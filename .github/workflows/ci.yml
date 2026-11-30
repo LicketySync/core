@@ -362,6 +362,13 @@ jobs:
       - run: cargo deny check
       - run: cargo deny --config deny-production.toml check bans
       - run: cargo audit
+      - run: cargo audit --file fuzz/Cargo.lock
+      # The ignore of RUSTSEC-2026-0620 in .cargo/audit.toml and deny.toml,
+      # checked by ci/check-curve25519.sh (its header lists what it checks),
+      # which reads the advisory cargo audit has just fetched; tested first
+      # on toy workspaces. gate.sh runs both too.
+      - run: ci/test-check-curve25519.sh
+      - run: ci/check-curve25519.sh
       - run: cargo machete
       - name: cargo vet (unaudited dependency changes)
         run: cargo vet --locked

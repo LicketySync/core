@@ -282,12 +282,12 @@ notes = "Phase 0 exemption (licketysync-keys): constant-time helpers beneath the
 [[exemptions.curve25519-dalek]]
 version = "4.1.3"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike B, feature webtransport; for review): snow's X25519 in its RustCrypto resolver, compiled on wasm32 only and never selected: libp2p-noise does all of Noise's Diffie-Hellman with x25519-dalek 3.0.0 on curve25519-dalek 5.0.0 (deny.toml wrapper); dalek-cryptography. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike B, feature webtransport; for review): snow's X25519 in its RustCrypto resolver, compiled on wasm32 only and never selected: libp2p-noise does all of Noise's Diffie-Hellman with x25519-dalek 3.0.0 on curve25519-dalek 5.1.0 (deny.toml wrapper); dalek-cryptography. Not covered by the imported audits at this version."
 
 [[exemptions.curve25519-dalek]]
-version = "5.0.0"
+version = "5.1.0"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-keys): curve arithmetic beneath ed25519-dalek (deny.toml wrapper); dalek-cryptography. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-keys): curve arithmetic beneath ed25519-dalek (deny.toml wrapper); dalek-cryptography; 5.1.0 read in the RUSTSEC-2026-0620 fix of 2026-11-30 (its diff from 5.0.0: the fix, the AVX-512 IFMA backend's negate_lazy bias raised from 16p to 32p, with regression tests; refactors with the same behaviour: FieldElement51's squaring moved from pow2k into square_limbs, the NAF-digit steps into an add_naf_digit macro, the 16p limbs into SIXTEEN_P = p_times(16); additions only: CompressedEdwardsY::decompress_rfc8032 and decompress_nist_full, HalfWidthScalar, and EdwardsPoint::vartime_triple_scalar_mul_basepoint with its serial and SIMD back ends and its tables of the basepoint times 2^128; build.rs and the backend selection unchanged; every file of the crate but those cargo writes is upstream commit d0d2dd7's). Not covered by the imported audits at this version."
 
 [[exemptions.curve25519-dalek-derive]]
 version = "0.1.1"
@@ -1297,7 +1297,7 @@ notes = "Phase 0 exemption (licketysync-net, spike B, feature webtransport; for 
 [[exemptions.x25519-dalek]]
 version = "3.0.0"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike B, feature webtransport; for review): all of Noise's Diffie-Hellman, ephemeral and static, inside libp2p-noise 0.47's own keypair, on native and wasm32 (deny.toml-wrapped to libp2p-noise; on curve25519-dalek 5.0.0); dalek-cryptography. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike B, feature webtransport; for review): all of Noise's Diffie-Hellman, ephemeral and static, inside libp2p-noise 0.47's own keypair, on native and wasm32 (deny.toml-wrapped to libp2p-noise; on curve25519-dalek 5.1.0); dalek-cryptography. Not covered by the imported audits at this version."
 
 [[exemptions.x509-parser]]
 version = "0.18.1"

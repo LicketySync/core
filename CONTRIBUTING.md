@@ -363,6 +363,6 @@ toolchains that actions choose for themselves (CodeQL's Rust extractor sets its
 own, which moves only with the codeql-action pin, and ClusterFuzzLite builds in
 its own image); GitHub's runner images; and `fuzz/Cargo.lock` in part:
 `fuzz/` is a workspace of its own, so cargo-deny and cargo-vet do not read its
-lockfile, though `gate.sh` and `nightly.yml` audit it with `cargo audit --file`
+lockfile, though `gate.sh`, `ci.yml` and `nightly.yml` audit it with `cargo audit --file`
 and Dependabot updates it. `ci/pinned-actions.sh` and `ci/toolchains.sh` read
 lines, not YAML; their headers list what they cannot see.

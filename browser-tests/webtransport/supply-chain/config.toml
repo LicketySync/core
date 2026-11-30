@@ -178,7 +178,7 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath snow; the version core's store exempts too. Not covered by the imported audits at this version."
 
 [[exemptions.curve25519-dalek]]
-version = "5.0.0"
+version = "5.1.0"
 criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath ed25519-dalek, x25519-dalek; the version core's store exempts too. Not covered by the imported audits at this version."
 

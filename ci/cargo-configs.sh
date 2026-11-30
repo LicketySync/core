@@ -1,5 +1,6 @@
 # shellcheck shell=bash
-# Sourced by ci/geiger.sh and ci/rustc-wrapper.sh, never run.
+# Sourced by ci/geiger.sh, ci/rustc-wrapper.sh and ci/check-curve25519.sh,
+# never run.
 # cargo_configs <directory>: set the array `configs` to the cargo
 # configuration files that cargo, run in that directory (an absolute path),
 # reads: .cargo/config and .cargo/config.toml there and in each directory above
