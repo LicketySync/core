@@ -92,7 +92,9 @@ group. The groups:
    there), doc-tests, rustdoc with warnings denied.
 3. **Dependencies**: `cargo deny` (and the production bans of
    `deny-production.toml`), `cargo audit` on core's lockfile and on `fuzz/`'s,
-   `cargo machete`, `cargo vet --locked`.
+   then `ci/check-curve25519.sh`, which keeps the ignore of RUSTSEC-2026-0620
+   from hiding a reachable flaw (tested first by
+   `ci/test-check-curve25519.sh`), `cargo machete`, `cargo vet --locked`.
 4. **The browser test crate**, `browser-tests/webtransport`, a
    workspace of its own: its lockfile fetched `--locked`, audited,
    deny-checked and vetted against its own `supply-chain/`; its code formatted
@@ -363,6 +365,7 @@ toolchains that actions choose for themselves (CodeQL's Rust extractor sets its
 own, which moves only with the codeql-action pin, and ClusterFuzzLite builds in
 its own image); GitHub's runner images; and `fuzz/Cargo.lock` in part:
 `fuzz/` is a workspace of its own, so cargo-deny and cargo-vet do not read its
-lockfile, though `gate.sh`, `ci.yml` and `nightly.yml` audit it with `cargo audit --file`
-and Dependabot updates it. `ci/pinned-actions.sh` and `ci/toolchains.sh` read
-lines, not YAML; their headers list what they cannot see.
+lockfile, though `gate.sh`, `ci.yml` and `nightly.yml` audit it with
+`cargo audit --file` and Dependabot updates it. `ci/pinned-actions.sh` and
+`ci/toolchains.sh` read lines, not YAML; their headers list what they cannot
+see.
