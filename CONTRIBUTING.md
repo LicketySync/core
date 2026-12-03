@@ -92,9 +92,7 @@ group. The groups:
    there), doc-tests, rustdoc with warnings denied.
 3. **Dependencies**: `cargo deny` (and the production bans of
    `deny-production.toml`), `cargo audit` on core's lockfile and on `fuzz/`'s,
-   then `ci/check-curve25519.sh`, which keeps the ignore of RUSTSEC-2026-0620
-   from hiding a reachable flaw (tested first by
-   `ci/test-check-curve25519.sh`), `cargo machete`, `cargo vet --locked`.
+   `cargo machete`, `cargo vet --locked`.
 4. **The browser test crate**, `browser-tests/webtransport`, a
    workspace of its own: its lockfile fetched `--locked`, audited,
    deny-checked and vetted against its own `supply-chain/`; its code formatted

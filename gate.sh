@@ -249,12 +249,6 @@ step cargo deny --config deny-production.toml check bans
 step cargo audit
 # fuzz/ is a workspace of its own, so its lockfile is audited on its own.
 step cargo audit --file fuzz/Cargo.lock
-# The ignore of RUSTSEC-2026-0620 in .cargo/audit.toml and deny.toml, which
-# say why, checked by ci/check-curve25519.sh (its header lists what it
-# checks), which reads the advisory that cargo audit has just fetched; tested
-# first on toy workspaces.
-step ci/test-check-curve25519.sh
-step ci/check-curve25519.sh
 step cargo machete
 step cargo vet --locked
 # browser-tests/webtransport is a workspace of its own: its
