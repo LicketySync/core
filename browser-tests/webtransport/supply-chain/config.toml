@@ -503,9 +503,9 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath serde, serde_core (on some targets only); the version core's store exempts too. Not covered by the imported audits at this version."
 
 [[exemptions.serde_json]]
-version = "1.0.154"
+version = "1.0.157"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): beneath wasm-bindgen-test (the headless-Chrome test harness, wasm32 test code only, never shipped); dtolnay. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): beneath wasm-bindgen-test (the headless-Chrome test harness, wasm32 test code only, never shipped), without the raw_value feature; dtolnay; the version core's store exempts too, whose note records its diff from 1.0.154. Not covered by the imported audits at this version."
 
 [[exemptions.sha2]]
 version = "0.11.1"
@@ -535,12 +535,12 @@ notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in
 [[exemptions.syn]]
 version = "2.0.119"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath curve25519-dalek-derive, match-lookup, pin-project-internal, prost-derive, tracing-attributes; the version core's store exempts too. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath curve25519-dalek-derive, data-encoding-macro-internal, match-lookup, pin-project-internal, prost-derive, tracing-attributes; the version core's store exempts too. Not covered by the imported audits at this version."
 
 [[exemptions.syn]]
 version = "3.0.9"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath async-trait, data-encoding-macro-internal, futures-macro, serde_derive, thiserror-impl, wasm-bindgen-macro-support, wasm-bindgen-test-macro; the version core's store exempts too. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath async-trait, futures-macro, serde_derive, thiserror-impl, wasm-bindgen-macro-support, wasm-bindgen-test-macro; the version core's store exempts too. Not covered by the imported audits at this version."
 
 [[exemptions.thiserror]]
 version = "2.0.21"
