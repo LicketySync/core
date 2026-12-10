@@ -301,8 +301,26 @@ const NONE_HELD: Own = Own {
 fn the_budget_on_common_limits() {
     let idle = Usage::default();
     assert_eq!(budget(None, idle, NONE_HELD), Budget::Unlimited);
-    // The smallest default since Linux 5.11 leaves nothing beside the headroom.
-    assert_eq!(budget(lim(8192, 128), idle, NONE_HELD), more(0, 8192, 0, 0));
+    // The default before Linux 5.11: half stays free, half is this device's.
+    assert_eq!(headroom(8192), 4096);
+    assert_eq!(
+        budget(lim(8192, 128), idle, NONE_HELD),
+        more(4096, 8192, 0, 0)
+    );
+    assert_eq!(
+        budget(lim(8192, 128), others(1000, 3), NONE_HELD),
+        more(3096, 8192, 1000, 0)
+    );
+    // Half the limit up to 16 384, then 8 192.
+    assert_eq!(headroom(0), 0);
+    assert_eq!(headroom(1), 0);
+    assert_eq!(headroom(19), 9);
+    assert_eq!(headroom(16_383), 8191);
+    assert_eq!(headroom(16_384), 8192);
+    assert_eq!(
+        budget(lim(16_384, 128), idle, NONE_HELD),
+        more(8192, 16_384, 0, 0)
+    );
     assert_eq!(
         budget(lim(65_536, 128), idle, NONE_HELD),
         more(32_768, 65_536, 0, 0)
@@ -310,7 +328,9 @@ fn the_budget_on_common_limits() {
     // The headroom passes 8192 at a limit of 81 920.
     assert_eq!(headroom(81_919), 8192);
     assert_eq!(headroom(81_930), 8193);
+    assert_eq!(headroom(81_920), 8192);
     assert_eq!(headroom(1_048_576), 104_857);
+    assert_eq!(headroom(u64::MAX), u64::MAX / 10);
     assert_eq!(
         budget(lim(1_048_576, 128), others(900_000, 4), NONE_HELD),
         more(43_719, 1_048_576, 900_000, 0)
@@ -320,8 +340,9 @@ fn the_budget_on_common_limits() {
         budget(lim(100_000, 128), others(200_000, 1), NONE_HELD),
         more(0, 100_000, 200_000, 0)
     );
+    // Opening a watcher leaves 8 free.
     assert_eq!(
-        budget(lim(524_288, 128), others(0, 127), NONE_HELD),
+        budget(lim(524_288, 128), others(0, 119), NONE_HELD),
         more(262_144, 524_288, 0, 0)
     );
     // What could not be read is carried, for the person to be told.
@@ -359,6 +380,32 @@ fn no_watcher_only_when_this_process_holds_none_and_none_is_free() {
             unknown: 0
         }
     );
+    // Opening one would leave only 7 free for the person's other programs.
+    assert_eq!(
+        budget(lim(524_288, 128), others(0, 120), NONE_HELD),
+        Budget::NoWatcher {
+            limit: 128,
+            in_use: 120,
+            unknown: 0
+        }
+    );
+    assert_eq!(
+        budget(lim(524_288, 8), Usage::default(), NONE_HELD),
+        Budget::NoWatcher {
+            limit: 8,
+            in_use: 0,
+            unknown: 0
+        }
+    );
+    assert_eq!(
+        budget(lim(524_288, 9), Usage::default(), NONE_HELD),
+        more(262_144, 524_288, 0, 0)
+    );
+    // An estimate past any limit takes nothing, never wraps.
+    assert!(matches!(
+        budget(lim(524_288, u64::MAX), others(0, u64::MAX), NONE_HELD),
+        Budget::NoWatcher { .. }
+    ));
     // Its own watcher serves every folder: a full pool takes nothing from it.
     let holding = Own {
         watches: 1000,
@@ -397,13 +444,20 @@ fn a_second_folder_gets_what_the_first_left_of_the_share() {
 proptest! {
     #[test]
     fn the_budget_keeps_the_headroom_and_half_the_free(
-        limit in any::<u64>(),
-        in_use in prop_oneof![any::<u64>(), 0..2_000_000_u64],
-        held in prop_oneof![any::<u64>(), 0..2_000_000_u64],
+        limit in prop_oneof![any::<u64>(), 0..200_000_u64],
+        in_use in prop_oneof![Just(0), any::<u64>(), 0..2_000_000_u64],
+        held in prop_oneof![Just(0), any::<u64>(), 0..2_000_000_u64],
         watcher in any::<bool>(),
-        instances in 1..1000_u64,
+        instances in WATCHER_HEADROOM + 1..1000_u64,
+        watchers in 0..1000_u64,
     ) {
-        let usage = others(in_use, instances - 1);
+        // A watcher can be opened, or this process holds one.
+        let watchers = if watcher {
+            watchers
+        } else {
+            watchers.min(instances - WATCHER_HEADROOM - 1)
+        };
+        let usage = others(in_use, watchers);
         let own = Own { watches: held, watcher };
         let Budget::Watches { watches, limit: l, in_use: u, held: o, headroom: h, unknown } =
             budget(Some(Limits { watches: limit, instances }), usage, own)
@@ -412,7 +466,16 @@ proptest! {
         };
         prop_assert_eq!((l, u, o, h, unknown), (limit, in_use, held, headroom(limit), 0));
         let free = limit.saturating_sub(in_use);
-        prop_assert!(h >= MIN_HEADROOM && h >= limit / 10);
+        // A tenth of the limit, at least 8 192 or half of it, never more
+        // than half.
+        prop_assert!(h >= limit / 10);
+        prop_assert!(h >= MIN_HEADROOM.min(limit / 2));
+        prop_assert!(h <= limit / 2);
+        prop_assert!(h == limit / 10 || h == MIN_HEADROOM || h == limit / 2);
+        // So a device alone on a small limit gets half of it.
+        if in_use == 0 && held == 0 && limit < 10 * MIN_HEADROOM {
+            prop_assert_eq!(watches, limit / 2);
+        }
         prop_assert!(watches <= limit);
         prop_assert!(watches <= free / 2);
         // Never negative, and with what this process holds, at most half
@@ -425,16 +488,103 @@ proptest! {
     }
 
     #[test]
-    fn no_watcher_when_the_others_hold_them_all(
+    fn a_watcher_is_opened_only_while_eight_more_stay_free(
         limit in any::<u64>(),
-        instances in 0..1000_u64,
-        more_held in 0..1000_u64,
+        instances in prop_oneof![any::<u64>(), 0..1000_u64],
+        in_use in prop_oneof![any::<u64>(), 0..1000_u64],
+        watcher in any::<bool>(),
     ) {
-        let usage = others(0, instances + more_held);
-        prop_assert_eq!(
-            budget(Some(Limits { watches: limit, instances }), usage, NONE_HELD),
-            Budget::NoWatcher { limit: instances, in_use: instances + more_held, unknown: 0 }
-        );
+        let own = Own { watches: 0, watcher };
+        let got = budget(Some(Limits { watches: limit, instances }), others(0, in_use), own);
+        let left = u128::from(instances) - u128::from(in_use).min(u128::from(instances));
+        if !watcher && left < u128::from(WATCHER_HEADROOM) + 1 {
+            prop_assert_eq!(got, Budget::NoWatcher { limit: instances, in_use, unknown: 0 });
+        } else {
+            prop_assert!(matches!(got, Budget::Watches { .. }), "{got:?}");
+        }
+    }
+}
+
+fn holding(watches: u64) -> Own {
+    Own {
+        watches,
+        watcher: true,
+    }
+}
+
+#[test]
+fn a_full_pool_takes_back_the_headroom() {
+    // The estimate said 3 000; the kernel says the others hold the rest.
+    assert_eq!(
+        give_back(lim(8192, 128).unwrap(), others(3000, 2), holding(4096)),
+        4096
+    );
+    // Read again, the others hold more than the pool leaves them: what the
+    // estimate says counts, and 4 096 must be free beside it.
+    assert_eq!(
+        give_back(lim(8192, 128).unwrap(), others(3000, 2), holding(6000)),
+        6000 - (8192 - 4096 - 3000)
+    );
+    assert_eq!(
+        give_back(
+            lim(524_288, 128).unwrap(),
+            others(100_000, 5),
+            holding(200_000)
+        ),
+        52_428
+    );
+    // The others hold more than the estimate at the time of the budget.
+    assert_eq!(
+        give_back(
+            lim(524_288, 128).unwrap(),
+            others(450_000, 5),
+            holding(100_000)
+        ),
+        52_428 + 25_712
+    );
+    // The limit was lowered beneath what is held: everything goes.
+    assert_eq!(
+        give_back(
+            lim(100_000, 128).unwrap(),
+            others(120_000, 5),
+            holding(10_000)
+        ),
+        10_000
+    );
+    // Nothing held, nothing to give; no overflow at the edges.
+    assert_eq!(
+        give_back(lim(8192, 128).unwrap(), others(9000, 5), holding(0)),
+        0
+    );
+    assert_eq!(
+        give_back(
+            lim(u64::MAX, 128).unwrap(),
+            others(u64::MAX, 5),
+            holding(u64::MAX)
+        ),
+        u64::MAX
+    );
+}
+
+proptest! {
+    #[test]
+    fn what_is_given_back_frees_the_headroom_and_no_more(
+        limit in prop_oneof![any::<u64>(), 0..2_000_000_u64],
+        in_use in prop_oneof![any::<u64>(), 0..2_000_000_u64],
+        held in prop_oneof![any::<u64>(), 0..2_000_000_u64],
+    ) {
+        let back = give_back(Limits { watches: limit, instances: 128 }, others(in_use, 1), holding(held));
+        prop_assert!(back <= held);
+        // The pool is full: the others hold at least what this process does not.
+        let theirs = u128::from(in_use).max(u128::from(limit.saturating_sub(held)));
+        let free = |kept: u64| {
+            i128::from(limit)
+                - i128::try_from(theirs + u128::from(kept)).unwrap()
+        };
+        let h = i128::from(headroom(limit));
+        // Enough for the headroom, unless everything goes; one fewer is not.
+        prop_assert!(back == held || free(held - back) >= h);
+        prop_assert!(back == 0 || free(held - back + 1) < h);
     }
 }
 

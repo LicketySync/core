@@ -14,6 +14,8 @@
 //! others leave free, and leaves at least [`headroom`] free, so that a
 //! folder with very many directories, even one a writer filled on purpose,
 //! does not starve the person's other programs while the estimate holds.
+//! It opens its watcher only while [`WATCHER_HEADROOM`] more stay free
+//! beside it.
 //!
 //! The estimate can miss watches and watchers: a watcher that holds no
 //! watch has no such line; a process that may not be dumped (its `/proc`
@@ -21,8 +23,15 @@
 //! process or descriptor that cannot be read is counted only in
 //! [`Usage::unknown`]. It can also count too many: a watcher whose
 //! descriptor is shared (duplicated, or inherited across a fork) is counted
-//! once per descriptor. Watchers get no headroom: this device opens one
-//! while any is free.
+//! once per descriptor. When the estimate was low and the kernel refuses a
+//! watch for a full pool (`ENOSPC`) while this device is still inside its
+//! budget, the watcher (not yet written) is to give back [`give_back`] of
+//! its watches, the last chosen first, so that the headroom is free again,
+//! and scan those directories every [`TIMED_SCAN`] instead. The give-back
+//! lasts only if the watcher carries what the refusal showed, that the
+//! others hold at least the limit less what this device held, into later
+//! budgets as a floor under [`Usage::watches`]; else the next budget grants
+//! the same watches again.
 //!
 //! [`choose`] then gives the watches to the root first, then to the
 //! shallowest directories, the most recently changed first among those at
@@ -47,8 +56,13 @@ use crate::scan::Found;
 /// How often a directory with no watch is scanned.
 pub const TIMED_SCAN: Duration = Duration::from_secs(10 * 60);
 
-/// The fewest watches left free for the person's other programs.
+/// The fewest watches left free for the person's other programs, unless
+/// that is more than half the limit: then half of it is.
 pub const MIN_HEADROOM: u64 = 8192;
+
+/// The fewest watchers (inotify instances) left free for the person's other
+/// programs when this device opens its own.
+pub const WATCHER_HEADROOM: u64 = 8;
 
 /// One of the two inotify limits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -245,22 +259,26 @@ pub(crate) fn count_watches(info: &mut dyn Read) -> io::Result<u64> {
 }
 
 /// The watches left free for the person's other programs under a limit of
-/// `limit`: a tenth of it, and at least [`MIN_HEADROOM`].
+/// `limit`: a tenth of it, and at least [`MIN_HEADROOM`] or, under a
+/// smaller limit than twice that, half of it, so that a limit of 8 192 (the
+/// default before Linux 5.11) still leaves this device some watches.
 #[must_use]
 pub fn headroom(limit: u64) -> u64 {
-    (limit / 10).max(MIN_HEADROOM)
+    (limit / 10).max(MIN_HEADROOM.min(limit / 2))
 }
 
 /// How many more watches this device may hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Budget {
     /// No limit is known (not Linux, or `/proc/sys` could not be read):
-    /// every directory is watched. On Linux that leaves no headroom until
-    /// the watcher falls back to timed scans on a watch the system refuses.
+    /// every directory is watched, and the watcher is opened whatever
+    /// watchers are left. On Linux that leaves no headroom of watches until
+    /// the watcher falls back to timed scans on a watch the system refuses,
+    /// and none of watchers.
     Unlimited,
-    /// This process holds no watcher, and the other processes hold every
-    /// one the limit allows: it can open none, and the whole folder is
-    /// scanned on a timer.
+    /// This process holds no watcher, and opening one would leave fewer
+    /// than [`WATCHER_HEADROOM`] free beside what the other processes
+    /// hold: it opens none, and the whole folder is scanned on a timer.
     NoWatcher {
         /// `max_user_instances`.
         limit: u64,
@@ -292,13 +310,16 @@ pub enum Budget {
 /// what it holds itself (`own`): all of them together at most half of what
 /// the others leave free, and never so many that fewer than [`headroom`]
 /// stay free. So a second folder gets only what the first left of that
-/// share.
+/// share. Without a watcher yet, it gets none unless opening one leaves
+/// [`WATCHER_HEADROOM`] free.
 #[must_use]
 pub fn budget(limits: Option<Limits>, others: Usage, own: Own) -> Budget {
     let Some(limits) = limits else {
         return Budget::Unlimited;
     };
-    if !own.watcher && others.instances >= limits.instances {
+    // Opening one takes one of those left free: WATCHER_HEADROOM must stay.
+    let left = limits.instances.saturating_sub(others.instances);
+    if !own.watcher && left <= WATCHER_HEADROOM {
         return Budget::NoWatcher {
             limit: limits.instances,
             in_use: others.instances,
@@ -316,6 +337,26 @@ pub fn budget(limits: Option<Limits>, others: Usage, own: Own) -> Budget {
         headroom,
         unknown: others.unknown,
     }
+}
+
+/// How many of the watches this process holds (`own`) to give back when the
+/// kernel refused one for a full pool (`ENOSPC`): enough that [`headroom`]
+/// of the limit is free again, or all of them. The pool being full, the
+/// other processes hold at least what this one does not, whatever their
+/// `usage` (`others`, read again) says; when that says more, that too is
+/// given back. The watcher, when written, is to call this, move the watches
+/// it gives back, the last chosen first, to timed scans, and keep the
+/// others' floor for later budgets.
+#[must_use]
+pub fn give_back(limits: Limits, others: Usage, own: Own) -> u64 {
+    let theirs = others
+        .watches
+        .max(limits.watches.saturating_sub(own.watches));
+    let keep = limits
+        .watches
+        .saturating_sub(headroom(limits.watches))
+        .saturating_sub(theirs);
+    own.watches.saturating_sub(keep)
 }
 
 /// A problem with the device that the person is told about once, with the

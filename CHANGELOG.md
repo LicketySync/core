@@ -26,22 +26,30 @@ changed and why.
   be read is counted as unknown, and one gone meanwhile (`ENOENT`, or `ESRCH` for a process that
   exited mid-read) as nothing, never a panic. `budget` gives the device, all its folders together
   (`Own`: the watches this process holds and whether it holds its watcher), at most half the watches
-  the others leave free, and leaves at least a tenth of the limit, never fewer than 8 192, free; so a
-  second folder gets only what the first left of that share, and a folder with very many
-  directories, even one a writer filled on purpose, does not starve the person's editor while the
-  estimate holds (threat-model §3.6). When this process holds no watcher and the others hold every
-  one, the folder gets none. `choose` gives the watches to the root, then the shallowest
+  the others leave free, and leaves max(min(8 192, half the limit), a tenth of the limit) free: a
+  fixed minimum of 8 192 would leave nothing at a limit of 8 192, the default before Linux 5.11, so
+  every folder would sync only on the timer. So a second folder gets only what the first left of
+  that share, and a folder with very many directories, even one a writer filled on purpose, does not
+  starve the person's editor while the estimate holds (threat-model §3.6). The device opens its
+  watcher only while 8 more stay free beside it, so an editor started next can still watch; without
+  one, the folder gets no watch. `choose` gives the watches to the root, then the shallowest
   directories, the most recently changed first at each depth, then by path, so the same folder
   always gets the same choice; the rest are scanned every 10 minutes, and the choice carries one
-  `watch-limit` problem naming the setting to raise. Nothing raises a limit or changes a setting,
-  and only counts are kept. The estimate's limits are stated in threat-model §3.10: it misses
-  watchers with no watch, processes that may not be dumped and other PID namespaces, counts a
-  shared watcher descriptor once per descriptor, leaves watchers no headroom, and on Linux an
-  unreadable limit means every directory is watched until the watcher's fallback exists. All
+  `watch-limit` problem naming the setting to raise. `give_back` says how many watches to return
+  when the kernel refuses one for a full pool (`ENOSPC`) while the device is inside its budget,
+  because the estimate was low: enough, the last chosen first, that the headroom is free again,
+  counting the others as holding at least what the device does not; those directories move to
+  timed scans. Nothing raises a limit or changes a setting, and only counts are kept. The
+  estimate's limits are stated in threat-model §3.10: it misses watchers with no watch, processes
+  that may not be dumped and other PID namespaces, and counts a shared watcher descriptor once per
+  descriptor; a low estimate of watchers is never corrected; and on Linux an unreadable limit means
+  every directory is watched and the watcher opened until the watcher's fallback exists. All
   reading goes through a `Sys` trait; on Linux `System` reads `/proc` through `fs`'s `procfs.rs`,
   which Semgrep exempts from the disk rule and holds, by a new rule, to absolute paths under `/proc`
   (TM-4); elsewhere it knows no limit and every directory is watched. The watcher itself, and the
-  daemon's and `doctor`'s use of the budget, come with the next changes.
+  daemon's and `doctor`'s use of the budget, come with the next changes; the watcher must keep the
+  floor a refusal showed (the others hold at least the limit less what the device held) for later
+  budgets, or the next budget grants the given-back watches again.
 - Engine: the change brake's decisions (`brake`, new), not yet wired to a disk; `protocol.md` §4.7
   item 9 (new) states the rules and what they let through, and TM-35 follows. The deletion brake
   becomes one change brake: deletions and rewrites of files unchanged for an hour share one count,

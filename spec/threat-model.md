@@ -446,9 +446,12 @@ seal or a chunk past a reader's checks without an issue that names the record (T
 file beyond the archive's reach on a device whose versioning is on (TM-35); starve the person's
 other programs of Linux's inotify watches by filling the folder with directories: the watch budget
 (`fs`'s `watch`) gives the device, all its folders together, at most half the watches the user's
-other processes leave free and keeps at least max(8 192, a tenth of the limit) free, and the
-directories beyond it are scanned every 10 minutes instead (its residuals are section 3.10's; the
-watcher that places watches within it is phase 1 work).
+other processes leave free and keeps at least max(min(8 192, half the limit), a tenth of the limit)
+free; it opens its watcher only while 8 more stay free beside it; when the kernel finds the pool
+full while the device is inside its budget, the device gives back watches until that headroom is
+free again, and may then hold more than half of what the others leave free, but is granted no more;
+the directories beyond it are scanned every 10 minutes instead (its residuals are
+section 3.10's; the watcher that places watches within it is phase 1 work).
 
 ### 3.7 An attacker on the local network or a web page attacking the local API
 
@@ -573,11 +576,15 @@ can do nothing to the transport, because there is none yet: `net` has no memory 
 refuses to start until it has one (TM-22's residual (d): required before 1.0, fixed in phase 4).
 The watch budget (section 3.6) rests on an estimate from `/proc`, a stated residual: it misses
 watchers that hold no watch, processes that may not be dumped and processes in another PID
-namespace, and counts a watcher whose descriptor is shared once per descriptor; watchers get no
-headroom, so the device opens one while any is free; and on Linux, where `/proc/sys` cannot be read,
-no limit is known and every directory is watched, leaving no headroom until the watcher falls back to
-timed scans on a refused watch. Reading other processes' `fdinfo` keeps counts only: no process ID,
-inode or path is stored, logged or shown.
+namespace, and counts a watcher whose descriptor is shared once per descriptor. A low estimate of
+watches is corrected only when the kernel refuses a watch, and then by the device giving back
+watches until the headroom is free; the give-back lasts only if the watcher, which comes later,
+carries the floor the refusal showed (the others hold at least the limit less what the device held)
+into every later budget, which it must. A low estimate of watchers is never corrected, so watchers
+it missed use up the 8 left free. On Linux, where `/proc/sys` cannot be read, no limit is known:
+every directory is watched and the watcher is opened however few are free, leaving no headroom of
+watches until the watcher falls back to timed scans on a refused watch, and none of watchers. Reading other processes' `fdinfo` keeps counts only: no process ID, inode or path is
+stored, logged or shown.
 Denial of service by sheer traffic volume is out of scope (3.12); a write holder's flood is section
 3.6's.
 

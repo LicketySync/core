@@ -42,5 +42,5 @@ pub use resolver::{
 };
 pub use scan::{Change, Found, Ignore, Scan, Skip, Skipped, change, scan};
 pub use watch::{
-    Budget, Choice, Limits, Own, Problem, Setting, Sys, System, Usage, budget, choose,
+    Budget, Choice, Limits, Own, Problem, Setting, Sys, System, Usage, budget, choose, give_back,
 };
