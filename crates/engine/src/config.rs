@@ -18,8 +18,8 @@ use licketysync_keys::secret::DeviceSeed;
 use licketysync_keys::{FolderId, FolderKey};
 use licketysync_protocol::connection::Timing;
 use licketysync_protocol::limits::{
-    DEFAULT_MESSAGE_SIZE, DEFAULT_REQUESTS_IN_FLIGHT, MAX_CHUNK_PLAINTEXT, MAX_MESSAGE_SIZE,
-    MAX_PROOFS_PER_CONNECTION, MAX_REQUESTS_IN_FLIGHT, MIN_MESSAGE_SIZE,
+    DEFAULT_MESSAGE_SIZE, DEFAULT_REQUESTS_IN_FLIGHT, MAX_MESSAGE_SIZE, MAX_PROOFS_PER_CONNECTION,
+    MAX_REQUESTS_IN_FLIGHT, MIN_MESSAGE_SIZE,
 };
 use licketysync_protocol::parse::is_device_name;
 
@@ -46,9 +46,6 @@ pub const DEFAULT_RESUME_PROBE: Duration = Duration::from_secs(1);
 /// (`Counters::open_limit_refusals`), and raises `IssueKind::OpenLimit` for
 /// the folder.
 pub const MAX_FOLDERS: usize = MAX_PROOFS_PER_CONNECTION;
-/// The default size of the fixed-size chunks a write cuts (1 MiB;
-/// the keyed chunker is phase 1, a recorded deviation from `keys.md` 3.2).
-pub const DEFAULT_CHUNK_SIZE: usize = 1 << 20;
 
 /// Everything one engine instance runs with. The runtime's factory builds a
 /// fresh one at every start and restart.
@@ -72,9 +69,11 @@ pub struct EngineConfig {
     pub send_poll: Duration,
     /// See [`DEFAULT_RESUME_PROBE`].
     pub resume_probe: Duration,
-    /// The plaintext bytes of each chunk a write cuts, 1 to
-    /// `MAX_CHUNK_PLAINTEXT`: see [`DEFAULT_CHUNK_SIZE`].
-    pub chunk_size: usize,
+    /// Tests only: cut fixed-size chunks of this many bytes, 1 or more, in
+    /// place of the folder's keyed chunker (`keys.md` 3.2), so that a
+    /// test's files have many small chunks. No other build has it.
+    #[cfg(test)]
+    pub(crate) fixed_chunks: Option<usize>,
     /// The `max_records` of this side's index requests: 0 means 4 096
     /// (`protocol.md` 4.5).
     pub max_records: u32,
@@ -98,7 +97,8 @@ impl EngineConfig {
             send_budget: DEFAULT_SEND_BUDGET,
             send_poll: DEFAULT_SEND_POLL,
             resume_probe: DEFAULT_RESUME_PROBE,
-            chunk_size: DEFAULT_CHUNK_SIZE,
+            #[cfg(test)]
+            fixed_chunks: None,
             max_records: 0,
             max_requests_in_flight: DEFAULT_REQUESTS_IN_FLIGHT,
             max_message_size: DEFAULT_MESSAGE_SIZE,
@@ -114,7 +114,6 @@ impl fmt::Debug for EngineConfig {
             .field("send_budget", &self.send_budget)
             .field("send_poll", &self.send_poll)
             .field("resume_probe", &self.resume_probe)
-            .field("chunk_size", &self.chunk_size)
             .field("max_records", &self.max_records)
             .field("max_requests_in_flight", &self.max_requests_in_flight)
             .field("max_message_size", &self.max_message_size)
@@ -131,8 +130,6 @@ pub enum ConfigError {
     DuplicateFolder(FolderId),
     /// More than [`MAX_FOLDERS`] folders.
     TooManyFolders(usize),
-    /// `chunk_size` outside `1 ..= MAX_CHUNK_PLAINTEXT`.
-    ChunkSize(usize),
     /// `send_budget` is 0, or `send_poll`, `resume_probe` or the timing's
     /// `watermark_check` is zero (a check re-armed at once would never let
     /// time pass).
@@ -148,10 +145,6 @@ impl fmt::Display for ConfigError {
         match self {
             Self::DuplicateFolder(id) => write!(f, "two keys for folder {id}"),
             Self::TooManyFolders(n) => write!(f, "{n} folders, more than {MAX_FOLDERS}"),
-            Self::ChunkSize(n) => write!(
-                f,
-                "a chunk size of {n} bytes is outside 1..={MAX_CHUNK_PLAINTEXT}"
-            ),
             Self::Pacing => f.write_str("the send budget and every interval must be above zero"),
             Self::Limits => f.write_str("a Hello limit is out of range"),
             Self::DeviceName => f.write_str("the device name breaks the Status grammar"),
@@ -170,7 +163,8 @@ pub(crate) struct Settings {
     pub(crate) send_budget: usize,
     pub(crate) send_poll: Duration,
     pub(crate) resume_probe: Duration,
-    pub(crate) chunk_size: usize,
+    #[cfg(test)]
+    pub(crate) fixed_chunks: Option<usize>,
     pub(crate) max_records: u32,
     pub(crate) max_requests_in_flight: u32,
     pub(crate) max_message_size: u32,
@@ -190,9 +184,6 @@ pub(crate) fn check(config: &EngineConfig) -> Result<Settings, ConfigError> {
         if !seen.insert(key.folder_id()) {
             return Err(ConfigError::DuplicateFolder(key.folder_id()));
         }
-    }
-    if !(1..=MAX_CHUNK_PLAINTEXT).contains(&config.chunk_size) {
-        return Err(ConfigError::ChunkSize(config.chunk_size));
     }
     if config.send_budget == 0
         || config.send_poll.is_zero()
@@ -215,7 +206,8 @@ pub(crate) fn check(config: &EngineConfig) -> Result<Settings, ConfigError> {
         send_budget: config.send_budget,
         send_poll: config.send_poll,
         resume_probe: config.resume_probe,
-        chunk_size: config.chunk_size,
+        #[cfg(test)]
+        fixed_chunks: config.fixed_chunks,
         max_records: config.max_records,
         max_requests_in_flight: config.max_requests_in_flight,
         max_message_size: config.max_message_size,
@@ -254,7 +246,6 @@ mod tests {
         assert_eq!(s.send_budget, 16 << 20);
         assert_eq!(s.send_poll, Duration::from_millis(50));
         assert_eq!(s.resume_probe, Duration::from_secs(1));
-        assert_eq!(s.chunk_size, 1 << 20);
         assert_eq!(s.max_records, 0);
         assert_eq!(s.max_requests_in_flight, 64);
         assert_eq!(s.max_message_size, 16 << 20);
@@ -269,19 +260,6 @@ mod tests {
             check(&c),
             Err(ConfigError::DuplicateFolder(key(1).folder_id()))
         );
-        for (n, ok) in [
-            (0, false),
-            (1, true),
-            (MAX_CHUNK_PLAINTEXT, true),
-            (MAX_CHUNK_PLAINTEXT + 1, false),
-        ] {
-            let mut c = config();
-            c.chunk_size = n;
-            assert_eq!(check(&c).is_ok(), ok, "{n}");
-            if !ok {
-                assert_eq!(check(&c), Err(ConfigError::ChunkSize(n)));
-            }
-        }
         let mut c = config();
         c.send_budget = 0;
         assert_eq!(check(&c), Err(ConfigError::Pacing));
@@ -306,7 +284,6 @@ mod tests {
         for e in [
             ConfigError::DuplicateFolder(key(1).folder_id()),
             ConfigError::TooManyFolders(MAX_FOLDERS + 1),
-            ConfigError::ChunkSize(0),
             ConfigError::Pacing,
             ConfigError::Limits,
             ConfigError::DeviceName,

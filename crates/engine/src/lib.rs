@@ -9,10 +9,10 @@
 //! Status: the engine runs the real `licketysync-keys`,
 //! `licketysync-protocol` and `licketysync-index` crates on the
 //! deterministic simulator (`licketysync-sim`), where every gate scenario
-//! converges, with fixed-size chunks; it touches no real disk or network
-//! yet. Phase 1 brings the real disk (scanning, watching, conflicts, ignore
-//! files, the deletion brake and the Trash can archive), a per-path sync
-//! status and the keyed chunker (`keys.md` §3.2), with LAN discovery and
+//! converges, files cut by the keyed chunker (`keys.md` §3.2); it touches no
+//! real disk or network yet. Phase 1 brings the real disk (scanning,
+//! watching, conflicts, ignore files, the deletion brake and the Trash can
+//! archive) and a per-path sync status, with LAN discovery and
 //! QUIC in `licketysync-net` and the daemon that runs the engine on its
 //! SQLite store. The plan
 //! ("LicketySync: Project Plan") is the specification; `spec/` carries the
@@ -39,7 +39,7 @@
 //!   Misconfigured); `pause`: the store-failure pause and its probe;
 //!   `watermark`: a write holder's checks for a watermark and the rounds a
 //!   change of the greatest watermark owes.
-//! - `write`: fixed-size chunking and the four writes; [`inspect`]: read-only
+//! - `write`: keyed chunking and the four writes; [`inspect`]: read-only
 //!   views and [`Engine::read_file`].
 //! - `issues`: the bounded Issues list and the log counters; `folder`: the
 //!   folder state machine; `pacing`: the send budget; `timers`: timer ids.

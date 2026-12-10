@@ -131,6 +131,9 @@ impl Engine {
                 id,
                 tier,
                 index,
+                chunker: chunk_keys
+                    .as_ref()
+                    .map(licketysync_keys::chunk::ChunkKeys::chunker),
                 chunk_keys,
                 record_keys,
                 book: ChunkBook::new(stored_chunks),

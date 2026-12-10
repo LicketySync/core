@@ -16,10 +16,12 @@
 //!    that would write one path twice in one commit (step 3). NFC is the
 //!    caller's duty in phase 0 (gap G8: no normaliser is in the dependency
 //!    set; the workloads use ASCII; phase 1's scanner adds one).
-//! 2. A file is cut into fixed-size chunks of `chunk_size` (the
-//!    keyed chunker is phase 1, a recorded deviation from `keys.md` 3.2), and an
-//!    empty file has none. Each chunk is sealed by the keys crate
-//!    (`seal_chunk`: convergent, Padmé-padded, TM-12, TM-15).
+//! 2. A file is cut by the folder's keyed chunker (`keys.md` 3.2,
+//!    `ChunkKeys::chunker`), so every key holder cuts identical content into
+//!    identical chunks; an empty file has none, and one of more than
+//!    `MAX_CHUNKS` is refused ([`WriteFailure::TooLarge`]). Each chunk is
+//!    sealed by the keys crate (`seal_chunk`: convergent, Padmé-padded,
+//!    TM-12, TM-15).
 //! 3. The change, built from what is on the disk, never from what the index
 //!    holds (4.4, "The vector and names of a new record"; 4.7 item 6): an
 //!    edit, a delete (a tombstone taking the kind of the base it deletes) or
@@ -55,6 +57,7 @@ use std::collections::BTreeSet;
 
 use licketysync_index::{Change, Index, PathView, Place, Put, WriteError};
 use licketysync_keys::chunk::{SealedChunk, seal_chunk};
+use licketysync_keys::chunker::Chunker;
 use licketysync_keys::{CipherHash, FolderId, RecordHash};
 use licketysync_protocol::limits::MAX_CHUNKS;
 use licketysync_protocol::record::{Chunk, Kind, PathError, check_path};
@@ -211,10 +214,28 @@ fn copy_names(index: &Index, path: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// The plaintext pieces of `content`: fixed-size chunks of `chunk_size`
-/// bytes, the last one shorter; none for an empty file.
-pub(crate) fn cut(content: &[u8], chunk_size: usize) -> impl Iterator<Item = &[u8]> + '_ {
-    content.chunks(chunk_size.max(1))
+/// The plaintext pieces of `content`, cut by the folder's keyed chunker
+/// (`keys.md` 3.2); none for an empty file.
+///
+/// # Errors
+/// [`WriteFailure::TooLarge`] past `MAX_CHUNKS` pieces.
+pub(crate) fn cut<'d>(
+    chunker: &mut Chunker,
+    content: &'d [u8],
+) -> Result<Vec<&'d [u8]>, WriteFailure> {
+    at_most_max_chunks(chunker.chunks(content))
+}
+
+/// The pieces, unless there are more than `MAX_CHUNKS` of them: a record
+/// names at most that many chunks. Stops cutting at the first piece too many.
+fn at_most_max_chunks<'d>(
+    pieces: impl Iterator<Item = &'d [u8]>,
+) -> Result<Vec<&'d [u8]>, WriteFailure> {
+    let pieces: Vec<&[u8]> = pieces.take(MAX_CHUNKS + 1).collect();
+    if pieces.len() > MAX_CHUNKS {
+        return Err(WriteFailure::TooLarge);
+    }
+    Ok(pieces)
 }
 
 /// One write's three parts, from [`Engine::changes`].
@@ -548,16 +569,21 @@ impl Engine {
         ),
         WriteFailure,
     > {
-        let chunk_size = self.settings.chunk_size;
-        if content.len().div_ceil(chunk_size) > MAX_CHUNKS {
-            return Err(WriteFailure::TooLarge);
-        }
         let f = self
             .folders
-            .get(&folder)
+            .get_mut(&folder)
             .ok_or(WriteFailure::UnknownFolder)?;
         let keys = f.chunk_keys.as_ref().ok_or(WriteFailure::NotWriteKey)?;
-        let sealed: Vec<SealedChunk> = cut(content, chunk_size)
+        let chunker = f.chunker.as_mut().ok_or(WriteFailure::NotWriteKey)?;
+        #[cfg(test)]
+        let pieces = match self.settings.fixed_chunks {
+            Some(len) => at_most_max_chunks(content.chunks(len.max(1)))?,
+            None => cut(chunker, content)?,
+        };
+        #[cfg(not(test))]
+        let pieces = cut(chunker, content)?;
+        let sealed: Vec<SealedChunk> = pieces
+            .into_iter()
             .map(|raw| seal_chunk(keys, raw))
             .collect::<Result<_, _>>()
             .map_err(|_| WriteFailure::Internal)?;
@@ -596,32 +622,142 @@ impl Engine {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, reason = "test code")]
+#[allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::assert_is_empty,
+    reason = "test code"
+)]
 mod tests {
     use super::*;
-    use proptest::prelude::*;
+    use crate::testkit::{noise, write_key};
+    use licketysync_keys::chunker::MIN_CHUNK_LEN;
+    use licketysync_protocol::limits::MAX_CHUNK_PLAINTEXT;
 
-    proptest! {
-        #![proptest_config(crate::testkit::proptest_config(256))]
+    /// 24 MiB: some 16 chunks of `keys.md` 3.2's mean 1.47 MiB.
+    const LARGE: usize = 24 << 20;
 
-        /// Any content cuts into chunks that join back to it, of the size
-        /// asked but the last, and as many as the size says.
-        #[test]
-        fn fixed_size_chunks_reassemble(content in proptest::collection::vec(any::<u8>(), 0..5_000), size in 1usize..700) {
-            let pieces: Vec<&[u8]> = cut(&content, size).collect();
-            prop_assert_eq!(pieces.concat(), content.clone());
-            prop_assert_eq!(pieces.len(), content.len().div_ceil(size));
-            if let Some((last, rest)) = pieces.split_last() {
-                prop_assert!(rest.iter().all(|p| p.len() == size));
-                prop_assert!(!last.is_empty() && last.len() <= size);
-            }
+    fn lens(pieces: &[&[u8]]) -> Vec<usize> {
+        pieces.iter().map(|p| p.len()).collect()
+    }
+
+    #[test]
+    fn identical_content_under_one_folder_key_cuts_identically_for_write_and_read_keys() {
+        let content = noise(1, LARGE);
+        let w = write_key(1);
+        let mut chunker = w.chunk_keys().chunker();
+        let by_write = cut(&mut chunker, &content).unwrap();
+        assert!(by_write.len() > 4, "{} chunks", by_write.len());
+        assert_eq!(by_write.concat(), content, "the pieces are the content");
+        assert_eq!(
+            cut(&mut write_key(1).chunk_keys().chunker(), &content).unwrap(),
+            by_write
+        );
+        assert_eq!(
+            cut(&mut w.read_key().chunk_keys().chunker(), &content).unwrap(),
+            by_write
+        );
+        // The folder's one chunker, kept between writes, cuts alike again,
+        // even after a stream it left unfinished.
+        assert_eq!(chunker.next_cut(&content[..MIN_CHUNK_LEN]), None);
+        assert_eq!(cut(&mut chunker, &content).unwrap(), by_write);
+    }
+
+    #[test]
+    fn a_different_folder_key_cuts_the_same_content_elsewhere() {
+        let content = noise(2, LARGE);
+        let one = lens(&cut(&mut write_key(1).chunk_keys().chunker(), &content).unwrap());
+        let two = lens(&cut(&mut write_key(2).chunk_keys().chunker(), &content).unwrap());
+        assert_ne!(one, two);
+        let ends = |l: &[usize]| -> BTreeSet<usize> {
+            l.iter()
+                .scan(0, |end, n| {
+                    *end += n;
+                    Some(*end)
+                })
+                .collect()
+        };
+        assert_eq!(
+            ends(&one)
+                .intersection(&ends(&two))
+                .copied()
+                .collect::<Vec<_>>(),
+            vec![content.len()],
+            "no cut in common but the end"
+        );
+    }
+
+    #[test]
+    fn every_chunk_is_within_the_chunkers_bounds() {
+        let keys = write_key(3).chunk_keys();
+        // Repeated content: no window of this key cuts, so every chunk is the
+        // longest (a run of one byte value cuts at the shortest in one folder in
+        // 2^20, keys.md 3.2).
+        let flat = vec![0u8; 3 * MAX_CHUNK_PLAINTEXT + 5];
+        assert_eq!(
+            lens(&cut(&mut keys.chunker(), &flat).unwrap()),
+            vec![
+                MAX_CHUNK_PLAINTEXT,
+                MAX_CHUNK_PLAINTEXT,
+                MAX_CHUNK_PLAINTEXT,
+                5
+            ]
+        );
+        let content = noise(3, LARGE);
+        let pieces = cut(&mut keys.chunker(), &content).unwrap();
+        let (last, rest) = pieces.split_last().unwrap();
+        assert!(!last.is_empty() && last.len() <= MAX_CHUNK_PLAINTEXT);
+        for p in rest {
+            assert!(
+                (MIN_CHUNK_LEN..=MAX_CHUNK_PLAINTEXT).contains(&p.len()),
+                "{}",
+                p.len()
+            );
         }
     }
 
     #[test]
-    fn an_empty_file_has_no_chunks() {
-        assert_eq!(cut(&[], 10).count(), 0);
-        assert_eq!(cut(&[1], 10).count(), 1);
+    fn an_insertion_near_the_start_of_a_large_file_changes_only_its_first_chunk() {
+        let keys = write_key(4).chunk_keys();
+        let old = noise(4, LARGE);
+        let mut new = old.clone();
+        new.splice(1_000..1_000, *b"inserted");
+        let before = cut(&mut keys.chunker(), &old).unwrap();
+        let after = cut(&mut keys.chunker(), &new).unwrap();
+        assert_eq!(before.len(), after.len());
+        assert_ne!(before[0], after[0]);
+        assert_eq!(before[0].len() + 8, after[0].len());
+        assert_eq!(before[1..], after[1..], "every later chunk is unchanged");
+    }
+
+    #[test]
+    fn small_and_empty_files_are_one_chunk_and_none() {
+        let keys = write_key(5).chunk_keys();
+        assert!(cut(&mut keys.chunker(), &[]).unwrap().is_empty());
+        let small = noise(5, MIN_CHUNK_LEN);
+        assert_eq!(cut(&mut keys.chunker(), &small).unwrap(), vec![&small[..]]);
+    }
+
+    #[test]
+    fn at_most_max_chunks_pieces_are_kept_and_one_more_is_too_large() {
+        let content = vec![7u8; MAX_CHUNKS + 1];
+        let max = at_most_max_chunks(content[..MAX_CHUNKS].chunks(1)).unwrap();
+        assert_eq!(max.len(), MAX_CHUNKS);
+        assert_eq!(
+            at_most_max_chunks(content.chunks(1)),
+            Err(WriteFailure::TooLarge)
+        );
+        let mut taken = 0;
+        let over = content
+            .chunks(1)
+            .chain(content.chunks(1))
+            .inspect(|_| taken += 1);
+        assert_eq!(at_most_max_chunks(over), Err(WriteFailure::TooLarge));
+        assert_eq!(
+            taken,
+            MAX_CHUNKS + 1,
+            "cutting stops at the first piece too many"
+        );
     }
 
     #[test]

@@ -391,9 +391,7 @@ cuts again wherever it recurs, so that a lightly edited copy of a known file, wh
 stay, is recognisable by its chunk lengths with no chunk identical. Identical chunks show by
 design. Keyed rolling hashes that cut on the hash itself, FastCDC's gear table among them, are not
 used: each cut is an algebraic equation in their key, and Alexeev, Percival and Zhang (IACR
-ePrint 2025/532) and the paper above recover such keys from the cuts of known files. Phase 0's
-engine cuts fixed-size chunks (1 MiB by default, a recorded deviation; the engine adopts the keyed
-chunker with the disk layer), whose lengths depend only on a file's size.
+ePrint 2025/532) and the paper above recover such keys from the cuts of known files.
 
 ```
 raw            : the chunk's bytes (1 ..= MAX_CHUNK_PLAINTEXT)

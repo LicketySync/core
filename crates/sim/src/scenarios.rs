@@ -300,7 +300,7 @@ static ALL: [NamedScenario; 11] = [
 static ENGINE: [NamedScenario; 31] = [
     NamedScenario {
         name: "engine-clean",
-        about: "engines: five writers, the default workload, 1 MiB chunks",
+        about: "engines: five writers, the default workload, a 4 MiB 64 KiB file",
         run: engine_clean,
     },
     NamedScenario {

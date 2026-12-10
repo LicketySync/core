@@ -84,10 +84,25 @@ pub(crate) fn folder_key(seed: u8, tier: u8) -> FolderKey {
     }
 }
 
-/// A config for device `n` holding `folders`, with small chunks.
+/// `len` bytes from `seed` (xorshift) whose 64-byte windows almost surely
+/// do not repeat, so that the keyed chunker cuts them where its keys say.
+pub(crate) fn noise(seed: u64, len: usize) -> Vec<u8> {
+    let mut state = seed | 1;
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()[0]
+        })
+        .collect()
+}
+
+/// A config for device `n` holding `folders`, cutting 1 KiB chunks so that
+/// a test's files have many.
 pub(crate) fn config(n: u8, folders: Vec<FolderKey>) -> EngineConfig {
     let mut c = EngineConfig::new(DeviceSeed::from_bytes([0x40 + n; 32]), folders);
-    c.chunk_size = 1024;
+    c.fixed_chunks = Some(1024);
     c
 }
 

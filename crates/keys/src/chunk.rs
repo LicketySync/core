@@ -20,7 +20,6 @@
 //! The chunk keys also give the folder's keyed chunker ([`ChunkKeys::chunker`],
 //! [`crate::chunker`]), whose cuts are pseudorandom to anyone without the
 //! data key (TM-14), and whose longest chunk is `MAX_CHUNK_PLAINTEXT` (TM-15).
-//! Phase 0's engine cuts fixed-size chunks and does not call it yet.
 
 use core::fmt;
 

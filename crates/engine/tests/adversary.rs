@@ -33,7 +33,7 @@ use licketysync_protocol::{Cause, CloseReason};
 use licketysync_sim::member::{Ledger, Member, default_workload};
 use licketysync_sim::network::Partition;
 use licketysync_sim::scenario::{Fault, Scenario, Sim};
-use licketysync_sim::scenarios::engine::SMALL_CHUNK;
+use licketysync_sim::scenarios::engine::BIG_FILE;
 use licketysync_sim::world::{MAIN, World};
 use support::peers::{Adversary, AdversaryLog, Attack, FOLDER_A, TestPeer, write_key};
 
@@ -84,11 +84,10 @@ fn setup_in(
             return TestPeer::Adversary(Adversary::new(0x99, &k, attack, Rc::clone(&a)));
         }
         let mut config = EngineConfig::new(world.device_seed(id), world.keys_of(id));
-        config.chunk_size = SMALL_CHUNK;
         tweak(&mut config);
         let steps = default_workload(
             id,
-            SMALL_CHUNK,
+            BIG_FILE,
             Duration::from_secs(1),
             Duration::from_millis(300),
         );

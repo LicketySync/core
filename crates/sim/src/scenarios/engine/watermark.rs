@@ -38,7 +38,7 @@ use licketysync_engine::inspect::FolderView;
 use licketysync_engine::runtime::{Instant, PeerId};
 use licketysync_keys::{RecordHash, Tier};
 
-use super::{FIRST, Plan, Run, SMALL_CHUNK, p, write};
+use super::{FIRST, Plan, Run, p, write};
 use crate::member::{Action, Member, Step};
 use crate::network::Partition;
 use crate::scenario::Fault;
@@ -61,7 +61,7 @@ pub fn scaled(_: PeerId, config: &mut EngineConfig) {
 
 /// A plan of `peers` members with no workload and the scaled intervals.
 fn plan(peers: u32) -> Plan {
-    let mut plan = Plan::quiet(peers, SMALL_CHUNK);
+    let mut plan = Plan::quiet(peers);
     plan.tweak = scaled;
     plan
 }

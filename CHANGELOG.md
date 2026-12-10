@@ -5,6 +5,36 @@ changed and why.
 
 ## Unreleased
 
+- Engine: every write is cut by the folder's keyed chunker (`keys.md` §3.2, `ChunkKeys::chunker`) in
+  place of fixed-size chunks, so every key holder cuts identical content into identical chunks, and an
+  insertion near a file's start changes only its first chunk instead of every chunk after it. Chunks
+  are 512 KiB to `MAX_CHUNK_PLAINTEXT`; a file of more than `MAX_CHUNKS` of them is refused as before,
+  counted as it is cut, which stops at the first chunk too many. Each open folder of the write or read
+  tier keeps one chunker, built from its chunk keys when it opens, so a write builds no tables.
+  `EngineConfig::chunk_size`,
+  `DEFAULT_CHUNK_SIZE` and `ConfigError::ChunkSize` are gone: no device may cut by another rule. The
+  engine's own unit tests still cut 1 KiB chunks, through a setting compiled only into them, since
+  many need files of dozens of chunks; the simulator and every other build cut with the chunker.
+  - Simulator: the default workload's larger file is given by its length: 4 MiB 64 KiB (`BIG_FILE`, more
+    than the longest chunk, so two chunks or more under any key) in `engine-clean`, `engine-reconnect`
+    (2 % of pieces dropped, each drop followed by a reconnect after 2 to 5 s), `engine-cross-reorder`,
+    `engine-crash` and `engine-sealed-relay`, so that multi-chunk files cross faults, reordering, a
+    crash and a sealed relay; 56 KiB elsewhere (`SMALL_FILE`, the same bytes as before, now one chunk).
+    `engine-drops`, `engine-drops-stress` and `engine-chaos` drop a tenth or a fifth of the network's 64
+    KiB pieces, and a chunk of 512 KiB or more spans eight pieces or more, so more than half its
+    transfers fail: with a 3.5 MiB file, neither `engine-drops` nor `engine-chaos` converged within 600
+    s on seeds 0 to 4. The other scenarios keep the small file for memory: every peer holds every
+    writer's file, and with the larger file in all of them the converge tests under `cargo test`, as
+    cargo-mutants runs them with each process capped at 6 GiB, peaked at 9.0 GiB on 16 threads, against
+    4.0 GiB with these five. The adversary tests write the larger file too, so that a member with one
+    request in flight still has hashes to ask a silent adversary for. A test checks that every writer's
+    larger file and the 12 MiB pacing file cut into several chunks.
+  - Tests: identical content cuts identically under one folder key at the write and read tiers; another
+    folder key shares no cut but the end; chunks stay within 512 KiB and `MAX_CHUNK_PLAINTEXT`, a run of
+    one byte value cutting at the longest; an 8-byte insertion near the start of 24 MiB changes only the
+    first chunk; `MAX_CHUNKS` pieces are kept and one more is refused, cutting no further; a write of
+    6 MiB reaches a peer as the chunks the chunker cuts; a folder's one chunker cuts alike again after a
+    stream it left unfinished.
 - Fs: the scanner, the first part of scanning the disk. `scan` walks a folder beneath its root
   through the resolver and reads only stats: each directory is reached from the root again
   (`Root::dir`, new, which refuses a link, a mount point, another folder's root or the hidden

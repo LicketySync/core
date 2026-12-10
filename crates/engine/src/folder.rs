@@ -41,6 +41,7 @@ use std::collections::{BTreeSet, VecDeque};
 
 use licketysync_index::Index;
 use licketysync_keys::chunk::ChunkKeys;
+use licketysync_keys::chunker::Chunker;
 use licketysync_keys::sealed_meta::RecordKeys;
 use licketysync_keys::{CipherHash, FolderId, Tier};
 
@@ -161,6 +162,9 @@ pub(crate) struct Folder {
     pub(crate) index: Index,
     /// The chunk keys, for the write and read tiers.
     pub(crate) chunk_keys: Option<ChunkKeys>,
+    /// The folder's keyed chunker (`keys.md` 3.2), built once from the chunk
+    /// keys, for the write and read tiers; it wipes itself on drop.
+    pub(crate) chunker: Option<Chunker>,
     /// The record keys, for the write and read tiers.
     pub(crate) record_keys: Option<RecordKeys>,
     pub(crate) book: ChunkBook,

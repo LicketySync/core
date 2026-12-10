@@ -16,10 +16,21 @@
 //!
 //! Unless a scenario says otherwise, peers 0 to 4 hold the write key and run
 //! the default workload ([`default_workload`]), the first step at 1 s and the
-//! rest 300 ms apart. `engine-clean` and `engine-pacing` write 1 MiB chunks;
-//! the others write 16 KiB chunks, so that a chunk fits a piece of the
-//! simulated network and lossy runs finish (scenarios may set a smaller
-//! `chunk_size`). Where two groups must never meet for
+//! rest 300 ms apart. Files are cut by the folder's keyed chunker (`keys.md`
+//! 3.2), whose chunks are 512 KiB to 4 MiB. The default workload's larger
+//! file is a [`BIG_FILE`] of several chunks in `engine-clean`,
+//! `engine-reconnect` (2 % of pieces dropped), `engine-cross-reorder`,
+//! `engine-crash` and `engine-sealed-relay`, and a [`SMALL_FILE`] of one
+//! chunk elsewhere. In `engine-drops`, `engine-drops-stress` and
+//! `engine-chaos`, which drop a tenth or a fifth of the network's 64 KiB
+//! pieces, a chunk of 512 KiB or more spans eight pieces or more and more
+//! than half its transfers fail: with a 3.5 MiB file, neither `engine-drops`
+//! nor `engine-chaos` converged within 600 s on seeds 0 to 4. In the others
+//! the reason is memory: every peer holds every writer's file, and with the
+//! larger file in all of them, the converge tests run by `cargo test` (as
+//! cargo-mutants runs them, each process capped at 6 GiB) peaked at 9.0 GiB
+//! on 16 threads, against 4.0 GiB with these five. `engine-pacing` writes
+//! one 12 MiB file instead. Where two groups must never meet for
 //! the whole run, the members are cut from each other ([`Member::cut`]):
 //! a partition needs an end, which the run waits for before it can be
 //! quiescent.
@@ -66,10 +77,11 @@ pub const LIMIT: Instant = Instant::from_secs(600);
 pub const RECHECK: Duration = Duration::from_secs(60);
 /// How long the recheck may wait for that quiet moment.
 const LIMIT_AGAIN: Duration = Duration::from_secs(600);
-/// The chunk size of `engine-clean` and `engine-pacing`.
-pub const BIG_CHUNK: usize = 1 << 20;
-/// The chunk size of the other scenarios.
-pub const SMALL_CHUNK: usize = 16 << 10;
+/// The length of the default workload's larger file: 64 KiB more than the
+/// keyed chunker's longest chunk (4 MiB), so two chunks or more under any key.
+pub const BIG_FILE: usize = 65 << 16;
+/// The length of that file in the other scenarios: 56 KiB, one chunk.
+pub const SMALL_FILE: usize = 7 << 13;
 
 const FIRST: Duration = Duration::from_secs(1);
 const GAP: Duration = Duration::from_millis(300);
@@ -230,7 +242,6 @@ impl Run {
 /// How a scenario's members are made.
 struct Plan {
     world: World,
-    chunk_size: usize,
     tweak: fn(PeerId, &mut EngineConfig),
     workloads: BTreeMap<PeerId, Vec<Step>>,
     cuts: Vec<(Vec<PeerId>, Vec<PeerId>)>,
@@ -240,17 +251,17 @@ struct Plan {
 }
 
 impl Plan {
-    /// `peers` write members, each with the default workload.
-    fn new(peers: u32, chunk_size: usize) -> Self {
+    /// `peers` write members, each with the default workload, its larger
+    /// file `big` bytes long.
+    fn new(peers: u32, big: usize) -> Self {
         let world = World::new(peers);
         let workloads = world
             .ids()
             .into_iter()
-            .map(|id| (id, default_workload(id, chunk_size, FIRST, GAP)))
+            .map(|id| (id, default_workload(id, big, FIRST, GAP)))
             .collect();
         Self {
             world,
-            chunk_size,
             tweak: |_, _| {},
             workloads,
             cuts: Vec::new(),
@@ -261,8 +272,8 @@ impl Plan {
     }
 
     /// A plan with no workload.
-    fn quiet(peers: u32, chunk_size: usize) -> Self {
-        let mut plan = Self::new(peers, chunk_size);
+    fn quiet(peers: u32) -> Self {
+        let mut plan = Self::new(peers, 0);
         plan.workloads = BTreeMap::new();
         plan
     }
@@ -301,17 +312,15 @@ impl Plan {
             .into_iter()
             .map(|id| (id, self.cut(id)))
             .collect();
-        let (shared, w, workloads, chunk_size, tweak) = (
+        let (shared, w, workloads, tweak) = (
             Rc::clone(&ledger),
             world.clone(),
             self.workloads,
-            self.chunk_size,
             self.tweak,
         );
         let peers = u32::try_from(world.ids().len()).unwrap_or(0);
         let factory = move |id: PeerId| {
             let mut config = EngineConfig::new(w.device_seed(id), w.keys_of(id));
-            config.chunk_size = chunk_size;
             config.device_name = format!("peer-{}", id.as_u64());
             tweak(id, &mut config);
             let steps = workloads.get(&id).cloned().unwrap_or_default();
@@ -344,12 +353,12 @@ fn write(peer: u64, step: u64, path: &str, len: usize, delay: Duration) -> Step 
 }
 
 fn clean(seed: u64) -> Run {
-    Plan::new(5, BIG_CHUNK).build("engine-clean", seed, |s| s)
+    Plan::new(5, BIG_FILE).build("engine-clean", seed, |s| s)
 }
 
 /// A tenth of the pieces take their connection down (the gate's rate).
 fn drops(seed: u64) -> Run {
-    Plan::new(5, SMALL_CHUNK).build("engine-drops", seed, |s| {
+    Plan::new(5, SMALL_FILE).build("engine-drops", seed, |s| {
         s.network(NetworkConfig::default().drops(0.1))
     })
 }
@@ -357,13 +366,13 @@ fn drops(seed: u64) -> Run {
 /// A fifth of the pieces take their connection down: a stress run, outside
 /// the gate, whose pass rate is reported.
 fn drops_stress(seed: u64) -> Run {
-    Plan::new(5, SMALL_CHUNK).build("engine-drops-stress", seed, |s| {
+    Plan::new(5, SMALL_FILE).build("engine-drops-stress", seed, |s| {
         s.network(NetworkConfig::default().drops(0.2))
     })
 }
 
 fn reconnect(seed: u64) -> Run {
-    Plan::new(5, SMALL_CHUNK).build("engine-reconnect", seed, |s| {
+    Plan::new(5, BIG_FILE).build("engine-reconnect", seed, |s| {
         s.network(
             NetworkConfig::default()
                 .drops(0.02)
@@ -373,7 +382,7 @@ fn reconnect(seed: u64) -> Run {
 }
 
 fn cross_reorder(seed: u64) -> Run {
-    Plan::new(5, SMALL_CHUNK).build("engine-cross-reorder", seed, |s| {
+    Plan::new(5, BIG_FILE).build("engine-cross-reorder", seed, |s| {
         s.network(
             NetworkConfig::default().latency(Duration::from_millis(5), Duration::from_secs(2)),
         )
@@ -408,7 +417,7 @@ fn partition(seed: u64) -> Run {
     // After the default workload's last step.
     let during = CUT_EDITS.saturating_sub(FIRST + GAP * 6);
     let edit = |peer: u64| vec![write(peer, 20, P_PATH, 300, during)];
-    Plan::new(5, SMALL_CHUNK)
+    Plan::new(5, SMALL_FILE)
         .then(
             p(2),
             vec![
@@ -504,7 +513,7 @@ impl Plan {
 /// one counter to two records (no counter reuse within one device).
 fn crash(seed: u64) -> Run {
     let third = FIRST + GAP * 2 + Duration::from_millis(1);
-    Plan::new(5, SMALL_CHUNK)
+    Plan::new(5, BIG_FILE)
         .with_extra(crash_expect)
         .build("engine-crash", seed, |s| {
             s.fault(Fault::Crash {
@@ -575,7 +584,7 @@ fn clock_ahead(seed: u64) -> Run {
 }
 
 fn skewed(name: &'static str, seed: u64, four: Duration) -> Run {
-    Plan::new(5, SMALL_CHUNK)
+    Plan::new(5, SMALL_FILE)
         .then(p(0), vec![write(0, 30, S_PATH, 120, GAP)])
         .then(p(4), vec![write(4, 30, S_PATH, 130, GAP)])
         .with_extra(skew_expect)
@@ -612,7 +621,7 @@ fn skew_expect(run: &Run) -> Result<(), String> {
 /// Peer 0's disk is full from 0 to 5 s while the others write; its own
 /// writes start at 1 s, inside the window.
 fn disk_full(seed: u64) -> Run {
-    let mut plan = Plan::new(5, SMALL_CHUNK).with_extra(disk_full_expect);
+    let mut plan = Plan::new(5, SMALL_FILE).with_extra(disk_full_expect);
     plan.expect.store_failure = true;
     plan.build("engine-disk-full", seed, |s| {
         s.fault(Fault::DiskFull {
@@ -652,7 +661,7 @@ fn disk_full_expect(run: &Run) -> Result<(), String> {
 fn commit_persists(seed: u64) -> Run {
     let write = Instant::ZERO.saturating_add(FIRST + GAP);
     let micros = Duration::from_micros;
-    let mut plan = Plan::new(5, SMALL_CHUNK).with_extra(commit_persists_expect);
+    let mut plan = Plan::new(5, SMALL_FILE).with_extra(commit_persists_expect);
     plan.expect.store_failure = true;
     plan.build("engine-commit-persists", seed, |s| {
         s.fault(Fault::CommitsFail {
@@ -690,7 +699,7 @@ fn commit_persists_expect(run: &Run) -> Result<(), String> {
 /// 0 and 2 hold write, 1 and 3 read, 4 sealed; {0,1} never meet {2,3}, and
 /// 4 bridges.
 fn sealed_relay(seed: u64) -> Run {
-    let mut plan = Plan::new(5, SMALL_CHUNK).with_extra(sealed_expect);
+    let mut plan = Plan::new(5, BIG_FILE).with_extra(sealed_expect);
     plan.world = plan
         .world
         .holds(p(1), MAIN, Some(Tier::Read))
@@ -725,7 +734,7 @@ const LATE_FILES: u64 = 90;
 /// 1 s: it comes back with per-peer state, so it catches up through Since
 /// pages of 64 (and reconciliation, which ends each of its rounds).
 fn late_joiner(seed: u64) -> Run {
-    let mut plan = Plan::new(5, SMALL_CHUNK).with_extra(late_expect);
+    let mut plan = Plan::new(5, SMALL_FILE).with_extra(late_expect);
     plan.world = plan.world.holds(p(4), MAIN, Some(Tier::Read));
     plan.tweak = |id, c| {
         if id == p(4) {
@@ -779,9 +788,10 @@ fn late_expect(run: &Run) -> Result<(), String> {
     Ok(())
 }
 
-/// A 12 MiB file in 1 MiB chunks, a 2 MiB send budget, an 8 MiB send queue.
+/// A 12 MiB file in keyed chunks of 512 KiB to 4 MiB, a 2 MiB send budget,
+/// an 8 MiB send queue.
 fn pacing(seed: u64) -> Run {
-    let mut plan = Plan::new(5, BIG_CHUNK).with_extra(pacing_expect);
+    let mut plan = Plan::quiet(5).with_extra(pacing_expect);
     plan.workloads = BTreeMap::from([(p(0), vec![write(0, 1, "p0/huge.bin", 12 << 20, FIRST)])]);
     plan.tweak = |_, c| c.send_budget = 2 << 20;
     plan.build("engine-pacing", seed, |s| {
@@ -811,14 +821,14 @@ pub const CLONE_PATH: &str = "clones/shared.txt";
 /// clone so receives, under its own device ID, a record above its high-water
 /// mark (0's of 9 s at 5, 5's of 45 s at 0): the own-ID hint at both.
 fn clones(seed: u64) -> Run {
-    let mut plan = Plan::new(6, SMALL_CHUNK).with_extra(clones_expect);
+    let mut plan = Plan::new(6, SMALL_FILE).with_extra(clones_expect);
     plan.world = plan.world.clone_device(p(0), p(5));
     plan.cuts.push((vec![p(0)], vec![p(5)]));
     plan.expect.own_counter_ahead = true;
     let mut five = vec![write(5, 40, CLONE_PATH, 90, FIRST)];
     five.extend(default_workload(
         p(5),
-        SMALL_CHUNK,
+        SMALL_FILE,
         GAP,
         Duration::from_millis(100),
     ));
@@ -827,7 +837,7 @@ fn clones(seed: u64) -> Run {
     let mut zero = vec![write(0, 40, CLONE_PATH, 80, FIRST)];
     zero.extend(default_workload(
         p(0),
-        SMALL_CHUNK,
+        SMALL_FILE,
         Duration::from_secs(8),
         GAP,
     ));
@@ -873,7 +883,7 @@ fn clones_expect(run: &Run) -> Result<(), String> {
 /// Everything at once: drops 0.1, latency 5 to 500 ms, a partition, a crash
 /// and a restart, a full disk and skew; 0 to 3 write, 4 reads.
 fn chaos(seed: u64) -> Run {
-    let mut plan = Plan::new(5, SMALL_CHUNK);
+    let mut plan = Plan::new(5, SMALL_FILE);
     plan.world = plan.world.holds(p(4), MAIN, Some(Tier::Read));
     plan.workloads.remove(&p(4));
     plan.expect.store_failure = true;
@@ -926,7 +936,7 @@ pub const TREE_TWICE: &str = "twice";
 /// content, and every member holds all four tree deletes and keeps the same
 /// disk (oracle b').
 fn tree_delete(seed: u64) -> Run {
-    let mut plan = Plan::quiet(3, SMALL_CHUNK).with_extra(tree_expect);
+    let mut plan = Plan::quiet(3).with_extra(tree_expect);
     let gap = Duration::from_millis(10);
     let mkdir = |path: &str, delay| Step {
         delay,
@@ -1053,7 +1063,7 @@ pub const C_PATH: &str = "c.txt";
 /// ends in a cleanup that names V1 `because` V3, and 2 drops V1. Every clock
 /// is unskewed.
 fn sealed_cleanup(seed: u64) -> Run {
-    let mut plan = Plan::quiet(3, SMALL_CHUNK)
+    let mut plan = Plan::quiet(3)
         .with_extra(sealed_cleanup_expect)
         .with_probe(Instant::from_secs(35), sealed_cleanup_probe);
     plan.world =
@@ -1148,7 +1158,7 @@ const EXPIRY_STEP: u64 = 366 * 24 * 60 * 60;
 /// the old file, and brings it back (a deleted file comes back wherever a
 /// copy survives).
 fn expiry(seed: u64) -> Run {
-    let mut plan = Plan::quiet(3, SMALL_CHUNK)
+    let mut plan = Plan::quiet(3)
         .with_extra(expiry_expect)
         .with_probe(Instant::from_secs(25), expiry_probe);
     plan.tweak = watermark::scaled;
@@ -1324,8 +1334,7 @@ mod tests {
     /// which the engine refuses (`NotWriteKey`), and the run expects
     /// `refused` writes refused.
     fn one_refused(refused: u64) -> Run {
-        let mut plan =
-            Plan::quiet(2, SMALL_CHUNK).then(p(1), vec![write(1, 1, "r.txt", 40, FIRST)]);
+        let mut plan = Plan::quiet(2).then(p(1), vec![write(1, 1, "r.txt", 40, FIRST)]);
         plan.world = plan.world.holds(p(1), MAIN, Some(Tier::Read));
         plan.expect.refused = refused;
         plan.build("one-refused", 0, |s| s)
@@ -1363,5 +1372,32 @@ mod tests {
         let mut run = partition(29);
         run.sim.run_until(Instant::from_secs(5));
         assert!(p_and_q_on_every_disk(&run).is_err(), "the probe sees one");
+    }
+
+    /// The chunks the folder's keyed chunker cuts `content` into.
+    #[allow(clippy::expect_used, reason = "test code")]
+    fn chunks_of(world: &World, content: &[u8]) -> usize {
+        let main = world.folder_id(MAIN);
+        let key = world
+            .keys_of(p(0))
+            .into_iter()
+            .find(|k| Some(k.folder_id()) == main)
+            .and_then(|k| k.chunk_keys())
+            .expect("peer 0 holds the main folder's write key");
+        key.chunker().chunks(content).count()
+    }
+
+    #[test]
+    fn the_big_file_of_every_writer_and_the_pacing_file_cut_into_several_chunks() {
+        // The multi-chunk scenarios move files of several keyed chunks
+        // (keys.md 3.2) only if these cut more than once.
+        let world = World::new(6);
+        for peer in 0..6 {
+            let n = chunks_of(&world, &content(peer, 2, BIG_FILE));
+            assert!(n >= 2, "peer {peer}'s big file: {n} chunk");
+        }
+        let n = chunks_of(&world, &content(0, 1, 12 << 20));
+        assert!(n >= 4, "the pacing file: {n} chunks");
+        assert_eq!(chunks_of(&world, &content(0, 2, SMALL_FILE)), 1);
     }
 }

@@ -22,7 +22,7 @@ licketysync-index = { path = "../index" }
 [dev-dependencies]
 # The integration tests run the engine on the deterministic simulator (phase 0's gate).
 licketysync-sim = { path = "../sim" }
-# Property tests of the chunker (plan: Tests).
+# Property tests (plan: Tests).
 proptest = { version = "1", default-features = false, features = ["std"] }
 
 [features]

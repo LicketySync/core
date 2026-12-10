@@ -32,7 +32,7 @@ use licketysync_keys::Tier;
 use licketysync_protocol::CloseReason;
 use licketysync_sim::member::{Action, Ledger, Member, Step, default_workload};
 use licketysync_sim::scenario::{Scenario, Sim};
-use licketysync_sim::scenarios::engine::SMALL_CHUNK;
+use licketysync_sim::scenarios::engine::SMALL_FILE;
 use licketysync_sim::world::{MAIN, World};
 use support::peers::{Sniffed, Sniffer, TestPeer};
 
@@ -66,8 +66,7 @@ fn outsiders_are_refused_and_see_nothing_of_a_folder_they_do_not_hold() {
         .collect();
     let (l, w, s) = (Rc::clone(&ledger), world.clone(), seen.clone());
     let factory = move |id: PeerId| {
-        let mut config = EngineConfig::new(w.device_seed(id), w.keys_of(id));
-        config.chunk_size = SMALL_CHUNK;
+        let config = EngineConfig::new(w.device_seed(id), w.keys_of(id));
         let first = Duration::from_secs(1);
         match id {
             NO_KEY => TestPeer::Outsider(Sniffer::new(
@@ -95,7 +94,7 @@ fn outsiders_are_refused_and_see_nothing_of_a_folder_they_do_not_hold() {
                 ))
             }
             _ => {
-                let steps = default_workload(id, SMALL_CHUNK, first, Duration::from_millis(300));
+                let steps = default_workload(id, SMALL_FILE, first, Duration::from_millis(300));
                 TestPeer::Member(Member::new(
                     config,
                     id,

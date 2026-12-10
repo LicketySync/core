@@ -116,6 +116,49 @@ fn a_write_reaches_the_peer_and_its_chunks_read_back_there() {
 }
 
 #[test]
+fn a_write_is_cut_by_the_folders_keyed_chunker_and_reaches_the_peer() {
+    // keys.md 3.2: the engine cuts with the folder's chunker, so the peer
+    // stores the chunks that chunker cuts, and every key holder alike.
+    let mut configs = [0, 1].map(|n| config(n, vec![folder_key(1, 1)]));
+    for c in &mut configs {
+        c.fixed_chunks = None;
+    }
+    let mut net = Net::new(configs.into());
+    net.connect(0, 1);
+    net.advance(Duration::from_secs(2));
+    let content = crate::testkit::noise(1, 6 << 20);
+    let keys = crate::testkit::write_key(1).chunk_keys();
+    let cut = crate::write::cut(&mut keys.chunker(), &content).unwrap();
+    assert!(cut.len() > 1, "{} chunks", cut.len());
+    let hash = write(&mut net, 0, "docs/a.bin", &content).unwrap();
+    net.advance(Duration::from_secs(3));
+    let n = &net.nodes[1];
+    assert_eq!(
+        n.engine.read_file(&n.cx.storage, &folder(), &hash),
+        Ok(content.clone())
+    );
+    let v = n.engine.folder(&folder()).unwrap();
+    let record = v.records.iter().find(|r| r.hash == hash).unwrap();
+    let sealed: Vec<_> = cut
+        .iter()
+        .map(|raw| {
+            licketysync_keys::chunk::seal_chunk(&keys, raw)
+                .unwrap()
+                .cipher_hash
+        })
+        .collect();
+    assert_eq!(
+        record
+            .chunks
+            .iter()
+            .map(|c| c.cipher_hash)
+            .collect::<Vec<_>>(),
+        sealed
+    );
+    assert_eq!(v.stored_chunks.len(), cut.len());
+}
+
+#[test]
 fn a_failed_commit_sends_nothing_and_pauses_the_folder() {
     // protocol.md 4.5, "Durability before transmission", and section 5,
     // "Store failure": memory never runs ahead of disk and nothing is sent.
@@ -338,7 +381,7 @@ fn a_file_of_max_chunks_is_written_and_one_chunk_more_is_too_large() {
     // licketysync_protocol::limits::MAX_CHUNKS: a record names at most that
     // many chunks, so a file that needs one more is refused up front.
     let mut c = config(0, vec![folder_key(1, 1)]);
-    c.chunk_size = 1;
+    c.fixed_chunks = Some(1);
     let mut net = Net::new(vec![c]);
     let max = licketysync_protocol::limits::MAX_CHUNKS;
     let content: Vec<u8> = (0..=max).map(|i| (i % 251) as u8).collect();

@@ -30,11 +30,11 @@ the versions it replaces, and, sealed, the device ID its signer claims, a counte
 and a **version vector**; a device keeps only the latest versions of each path, a **tombstone**
 marks a deleted file, one **tree delete** a deleted directory with everything beneath it, and a
 write holder's signed **cleanup** tells sealed peers which records to forget; a **chunk** is a piece
-of a file, cut where a chunker keyed from the data key says (from phase 1; phase 0 cuts fixed-size
-pieces); a **sealed peer** holds ciphertext it cannot open; a browser in **vault mode** is a sealed
-peer that stores ciphertext in the browser's own storage; a **relay** forwards the encrypted bytes
-of a connection between peers that cannot reach each other, and is always public: anyone's device
-whose person turned relaying on, used only for the folders whose public-relays switch is on
+of a file, cut where a chunker keyed from the data key says; a **sealed peer** holds ciphertext it
+cannot open; a browser in **vault mode** is a sealed peer that stores ciphertext in the browser's
+own storage; a **relay** forwards the encrypted bytes of a connection between peers that cannot
+reach each other, and is always public: anyone's device whose person turned relaying on, used only
+for the folders whose public-relays switch is on
 (TM-25); **peer exchange** is peers telling each other the addresses of peers they share a folder
 with; the **archive** keeps replaced and deleted files (Trash can, 30 days by default, a setting);
 the **deletion brake** pauses a folder and announces no deletions when more than a threshold of its
@@ -905,21 +905,20 @@ it knows or chose (a universal hash, then AES-128; ePrint 2025/558), so that a k
 lengths show only its approximate size and number of chunks and what identical 64-byte windows
 show: a window decides alike wherever it recurs, so repeated content cuts predictably and a lightly
 edited copy of a known file, whose cut windows stay, is recognisable by its lengths (`keys.md`
-§3.2, section 5; phase 0 cuts fixed-size chunks, whose lengths show only a file's size); and a "do
-you have this chunk" query is answered only on a connection where the folder is open, which takes
-a proof of a key to it. Stops confirmation-of-a-file through content hashes and deduplication used
-as an oracle (Tahoe-LAFS known issues; Harnik, Pinkas and Shulman-Peleg 2010; Syncthing 1.28.0
-regression), and key recovery against keyed chunkers from the cuts of known or chosen files
-(Truong, Merz, Scarlata, Günther and Paterson 2025; Alexeev, Percival and Zhang 2025). Enforced by
-`keys` (`plain_hash`, `cipher_hash`, the chunker and its vectors), `engine` (never hashes plaintext
-another way, and, from phase 1, cuts with the keyed chunker) and `protocol` (have-queries are
-folder-scoped). What makes "never another way" hold is cargo-deny: `deny.toml`
-lets only `licketysync-keys` depend on `blake3` and on `chacha20poly1305`. `protocol` and `index`
-reach hashes only through `keys`, and `protocol` never sees plaintext. In `keys` and `protocol`, a
-Semgrep tripwire in `.semgrep/project.yml` flags every call into and every import of `blake3`
-outside `keys`'s labels module, which it excludes by path, outside test files, and outside a `mod
-tests`, with its cases in `.semgrep/tests/` run by CI; it catches mistakes, not intent (`suites.md`,
-hashing).
+§3.2, section 5); and a "do you have this chunk" query is answered only on a connection where the
+folder is open, which takes a proof of a key to it. Stops confirmation-of-a-file through content
+hashes and deduplication used as an oracle (Tahoe-LAFS known issues; Harnik, Pinkas and
+Shulman-Peleg 2010; Syncthing 1.28.0 regression), and key recovery against keyed chunkers from the
+cuts of known or chosen files (Truong, Merz, Scarlata, Günther and Paterson 2025; Alexeev, Percival
+and Zhang 2025). Enforced by `keys` (`plain_hash`, `cipher_hash`, the chunker and its vectors),
+`engine` (never hashes plaintext another way, and cuts with the keyed chunker) and
+`protocol` (have-queries are folder-scoped). What makes "never another way" hold is cargo-deny:
+`deny.toml` lets only `licketysync-keys` depend on `blake3` and on `chacha20poly1305`. `protocol`
+and `index` reach hashes only through `keys`, and `protocol` never sees plaintext. In `keys` and
+`protocol`, a Semgrep tripwire in `.semgrep/project.yml` flags every call into and every import of
+`blake3` outside `keys`'s labels module, which it excludes by path, outside test files, and outside
+a `mod tests`, with its cases in `.semgrep/tests/` run by CI; it catches mistakes, not intent
+(`suites.md`, hashing).
 
 **TM-15. Padmé padding of chunk sizes; the volume and timing leak is documented, not claimed away.**
 Every chunk is padded by the Padmé rule (at most 12% overhead, 3% on average) before encryption, so
@@ -2412,7 +2411,7 @@ only what is in the clear (`protocol.md` §4.4):
   of one byte value) cuts predictably, and a lightly edited copy of a file it already has, whose
   cut windows stay, is recognisable by its chunk lengths with no chunk identical; otherwise a file
   it already has is confirmed only as far as its approximate size, its chunk count and identical
-  chunks allow, as with phase 0's fixed-size chunks;
+  chunks allow;
 - that a record with no chunks is a deletion, a tree delete, a directory or an empty file, without
   telling which;
 - the **size class of each sealed part**: it is padded to the least power of two of at least 256

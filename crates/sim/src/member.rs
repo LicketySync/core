@@ -506,17 +506,13 @@ pub fn content(peer: u64, step: u64, len: usize) -> Vec<u8> {
         .collect()
 }
 
-/// The default workload of a writer: a small file, a file
-/// of more than three chunks, an empty file, a directory, an edit of the
-/// small file, a rename of it, and a delete of the empty file, `gap` apart,
-/// the first after `first`.
+/// The default workload of a writer: a small file, a larger file of `big`
+/// bytes (two chunks or more when longer than the keyed chunker's longest
+/// chunk, `keys.md` 3.2), an empty file, a directory, an edit of the small
+/// file, a rename of it, and a delete of the empty file, `gap` apart, the
+/// first after `first`.
 #[must_use]
-pub fn default_workload(
-    peer: PeerId,
-    chunk_size: usize,
-    first: Duration,
-    gap: Duration,
-) -> Vec<Step> {
+pub fn default_workload(peer: PeerId, big: usize, first: Duration, gap: Duration) -> Vec<Step> {
     let p = peer.as_u64();
     let path = |name: &str| format!("p{p}/{name}");
     let actions = vec![
@@ -526,7 +522,7 @@ pub fn default_workload(
         },
         Action::Write {
             path: path("big.bin"),
-            content: content(p, 2, chunk_size * 3 + chunk_size / 2),
+            content: content(p, 2, big),
         },
         Action::Write {
             path: path("empty.txt"),
@@ -571,7 +567,7 @@ mod tests {
     fn the_default_workload_has_the_seven_steps() {
         let w = default_workload(
             PeerId::new(3),
-            1024,
+            3584,
             Duration::from_secs(1),
             Duration::from_millis(300),
         );

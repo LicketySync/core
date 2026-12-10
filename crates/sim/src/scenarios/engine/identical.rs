@@ -39,7 +39,7 @@ use licketysync_engine::inspect::FileView;
 use licketysync_engine::runtime::{Instant, PeerId};
 use licketysync_keys::RecordHash;
 
-use super::{FIRST, Plan, Run, SMALL_CHUNK, p};
+use super::{FIRST, Plan, Run, p};
 use crate::member::{Action, Member, Step, content};
 use crate::network::Partition;
 use crate::scenario::Fault;
@@ -95,7 +95,7 @@ fn edit(peer: u64) -> Action {
 /// final check set.
 fn plan(name: &'static str, seed: u64, steps: Vec<(u64, Vec<Step>)>) -> Run {
     let n = u64::try_from(steps.len()).unwrap_or(0);
-    let mut plan = Plan::quiet(u32::try_from(n).unwrap_or(0), SMALL_CHUNK)
+    let mut plan = Plan::quiet(u32::try_from(n).unwrap_or(0))
         .with_extra(one_head)
         .with_probe(PROBE_AT, twins_shown_once);
     for (peer, s) in steps {
