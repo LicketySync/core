@@ -1202,19 +1202,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "libp2p-yamux"
-version = "0.48.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "308e4033fd1ac9312c827405d3bf568ae335a7d8248071dc7c75c8c0b64977f9"
-dependencies = [
- "futures",
- "libp2p-core",
- "thiserror 2.0.21",
- "tracing",
- "yamux",
-]
-
-[[package]]
 name = "libsqlite3-sys"
 version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1311,7 +1298,6 @@ dependencies = [
  "libp2p-swarm",
  "libp2p-tcp",
  "libp2p-tls",
- "libp2p-yamux",
  "licketysync-engine",
  "licketysync-keys",
  "licketysync-protocol",
@@ -1321,6 +1307,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "wtransport",
+ "yamux",
 ]
 
 [[package]]

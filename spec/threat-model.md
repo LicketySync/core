@@ -558,9 +558,8 @@ Initials from its address every 5 s, until QUIC Retry ((a)); from eight sources,
 inbound established slot with connections from fresh identities that never send a Hello, so that
 other peers' dials to the device are refused while it keeps them open (the device's own dials keep
 16 slots); as one TCP peer that
-delays its yamux pings, grow its connection's receive window toward yamux's 1 GiB ceiling, and, by
-stalling its streams in negotiation, keep one-byte frames alive continuously, bounded today only by
-its send rate (64 MiB a connection at yamux's starting window); and, as one QUIC peer that ends each
+stalls its streams in negotiation, keep one-byte frames alive continuously, about 64 times their
+bytes, 64 MiB a connection at yamux's fixed 256 KiB a stream; and, as one QUIC peer that ends each
 64 KiB read with a one-byte frame, keep alive far more memory than its connection's 4 MiB window
 counts, continuously: 498 MiB for its 4 streams (measured) and about 625 MiB with its CRYPTO stream
 (by reading quinn-proto); (h) concerns the native program, whose QUIC connections, those it accepts
@@ -1030,7 +1029,7 @@ announcing devices. libp2p's connection, stream and transient connection limits 
 set, and tested under a flood on TCP (`net`'s TCP flood test; QUIC's is residual (a) below); QUIC's
 three-to-one anti-amplification limit stays at its default; and the advisory feed in CI
 (cargo-audit, daily) catches the next such advisory in a dependency. Nine residuals of the transport
-as built (`net` on `libp2p-quic` 0.14, `libp2p-yamux` 0.48 and `libp2p-memory-connection-limits`
+as built (`net` on `libp2p-quic` 0.14, yamux 0.14 and `libp2p-memory-connection-limits`
 0.6), each required before 1.0: (a) to (c), (h) and (i), phase 1 items; (d), a phase 4 item; and (e)
 to (g), of the WebTransport listener, phase 6 items. The stream counts below (4 a connection, 4
 negotiating) are those of the one protocol `net` runs, and are derived again when phase 2 adds
@@ -1076,29 +1075,29 @@ beacon interfaces' prefixes are told, a home network's global IPv6 addresses are
 /64's 4 slots. **Required before 1.0**; phase 1 item "pending lockout": what remains is a QUIC
 connection refused before TLS and its source validated, once `net`'s own QUIC transport accepts
 lazily and sends Retry ((a)), a lockout test on QUIC, and LAN discovery telling the node its
-interfaces' prefixes as they change. (c) **yamux's window and frames on TCP.** `libp2p-yamux` 0.48 does
-not set yamux's connection receive window, whose ceiling stays yamux's 1 GiB; the window auto-tunes
-from the round trip yamux measures with its pings and the rate this side reads, so a remote that
-delays its ping answers inflates the estimate and can grow one connection's window, and what it may
-send unread, toward that ceiling. And yamux keeps each frame as an allocation of its own, 64 to
-73 bytes for a one-byte frame (measured), so unread one-byte frames hold about 64 times their bytes:
-16 MiB in a stream's initial 256 KiB window. With 4 streams a connection and 4 negotiating, no
-stream waits unaccepted, but a stream holds such frames while it is not read: a sync stream, this
-side's own included, for as long as the engine leaves it unread; and a stream in negotiation whose
-dialer sends requests (multistream-select's `ls`) and never reads the answers, since once this
-side's send window is full multistream-select waits to flush and stops reading, until the 5 s
-negotiation timeout, renewed at once with a new stream, so continuously (measured: 27.8 MiB for one
-connection in 5 s). That is 16 MiB a stream at yamux's starting window, and more where the window
-has grown: a stalled negotiation can first grow its own, with large valid protocol proposals that
-this side reads and answers `na` (yamux doubles a window whose updates come within twice the round
-trip it measures, which the dialer stretches by answering pings late), then stall with `ls`. So
-today that memory is bounded only by the dialer's send rate over the 5 s, held at about five times
-what it sends, and becomes 16 MiB a stream and 64 MiB a connection once the window is fixed.
-**Required before 1.0**; phase 1 item "yamux window": what remains is yamux configured by an adapter
-of `net`'s own on yamux 0.14, with a fixed connection window of 256 KiB a stream (1 MiB a
-connection), a window test, and a memory test that first grows a negotiating stream's window and
-then stalls it; the frames' memory is bounded only by yamux merging small frames into a stream's
-buffer (upstream) or by a cap on the answers one negotiation may send.
+interfaces' prefixes as they change. (c) **yamux's frames on TCP.** yamux runs through an adapter of `net`'s own
+(`net::muxer`, on yamux 0.14) that fixes a connection's receive window at 256 KiB a stream (1 MiB
+for its 4 streams). yamux grows a stream's window, when its updates come within twice the round
+trip it measures with its pings, only out of what that window has left beyond 256 KiB a stream,
+which is nothing, so a remote that answers pings late no longer grows what it may send unread
+(tested: a raw yamux peer that answers the node's ping only after 8 MiB is granted at most
+256 KiB of credit over 32 MiB). What remains is the memory behind those bytes: yamux keeps each
+frame as an allocation of its own, 64 to 73 bytes for a one-byte frame (measured), so unread
+one-byte frames hold about 64 times their bytes, 16 MiB a stream and 64 MiB a connection (tested:
+a peer that first has the node read 16 MiB with its ping answered late, then sends one-byte frames
+on the stream the node stops reading, sends at most 256 KiB of them and adds less than 24 MiB).
+On top of that count, yamux reads each data frame's body, up to 1 MiB, into a buffer before it
+checks the window, so an authenticated peer holds about 1 MiB a connection in a part-read frame,
+bounded by the connection limits.
+With 4 streams a connection and 4 negotiating, no stream waits unaccepted, but a stream holds such
+frames while it is not read: a sync stream, this side's own included, for as long as the engine
+leaves it unread; and a stream in negotiation whose dialer sends requests (multistream-select's
+`ls`) and never reads the answers, since once this side's send window is full multistream-select
+waits to flush and stops reading, until the 5 s negotiation timeout, renewed at once with a new
+stream, so continuously (measured before the window was fixed: 27.8 MiB for one connection in
+5 s). **Required before 1.0**; phase 1 item "yamux frames": the frames' memory bounded, by yamux
+merging small frames into a stream's buffer (upstream) or by a cap on the answers one negotiation
+may send.
 (d) **No process-memory limit on iOS, so no node on iOS.**
 `libp2p-memory-connection-limits` 0.6 requires sysinfo 0.38, which does not build for iOS on libc
 0.2.190 and later (libc keeps four of the items it uses for macOS only), so on iOS `net` builds

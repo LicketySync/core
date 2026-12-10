@@ -43,9 +43,9 @@ use wtransport::tls::Sha256Digest;
 use libp2p_memory_connection_limits as _;
 use {
     hex as _, idna_adapter as _, libp2p_connection_limits as _, libp2p_quic as _,
-    libp2p_swarm as _, libp2p_tcp as _, libp2p_tls as _, libp2p_yamux as _,
-    licketysync_engine as _, licketysync_keys as _, licketysync_protocol as _, memory_stats as _,
-    serde_json as _, tokio as _,
+    libp2p_swarm as _, libp2p_tcp as _, libp2p_tls as _, licketysync_engine as _,
+    licketysync_keys as _, licketysync_protocol as _, memory_stats as _, serde_json as _,
+    tokio as _, yamux as _,
 };
 
 // Generous: a 1 MiB echo in a debug build took 3.6 to 4.6 s under a loaded

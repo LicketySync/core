@@ -54,18 +54,20 @@
 //!   whatever rate an attacker sends (measured: 10 000 Initials at about
 //!   412 MB, about 41 KB each, and seconds of CPU). quinn's Retry or its
 //!   incoming cap would bound this; `libp2p-quic` exposes neither.
-//! - Not bounded either: yamux's connection receive window on TCP (TM-22's
-//!   residual (c)), which `libp2p-yamux` 0.48 does not let us set. It starts
-//!   at 256 KiB per stream and auto-tunes from the round trip yamux measures
-//!   with its pings and the rate this side reads, up to yamux's 1 GiB ceiling,
-//!   so a remote that delays its ping answers inflates the estimate and can
-//!   grow one connection's window, and what it may send unread, toward that
-//!   ceiling. And yamux keeps each frame as an allocation of its own, so
-//!   one-byte frames hold about 64 times their bytes: up to 16 MiB in a
-//!   stream's initial window, held while the stream is not read, a sync
-//!   stream for as long as the engine leaves it unread and a stream in
-//!   negotiation whose dialer never reads the answers until
-//!   [`Limits::negotiation_timeout`].
+//! - On TCP, at most 256 KiB a stream that a peer sent and this side has not
+//!   read: yamux's connection window is fixed at
+//!   [`Limits::max_streams_per_connection`] times 256 KiB ([`crate::muxer`]),
+//!   so no stream's window grows, however a remote answers yamux's pings.
+//!   The cost: one TCP stream carries at most about 256 KiB a round trip.
+//!   Not bounded: the memory behind those bytes (TM-22's residual (c)). yamux
+//!   keeps each frame as an allocation of its own, so one-byte frames hold
+//!   about 64 times their bytes, 16 MiB in a stream's window, held while the
+//!   stream is not read: a sync stream for as long as the engine leaves it
+//!   unread, and a stream in negotiation whose dialer never reads the answers
+//!   until [`Limits::negotiation_timeout`]. On top of that count, yamux reads
+//!   each data frame's body, up to 1 MiB, into a buffer before it checks the
+//!   window, so an authenticated peer holds about 1 MiB a connection in a
+//!   part-read frame, bounded by the connection limits.
 //! - And not bounded: the memory behind a QUIC connection's unread bytes.
 //!   [`Limits::connection_receive_window`] counts bytes, not memory: quinn
 //!   keeps each frame's data as a slice of the buffer of the UDP read it came
@@ -80,9 +82,9 @@
 use core::fmt;
 use core::time::Duration;
 
-/// yamux refuses (by panicking) a stream count above its 1 GiB connection
-/// window divided by its 256 KiB initial stream window; `libp2p-yamux` does
-/// not let the window be raised, so this is the most streams it accepts.
+/// The most streams a connection may have: yamux's connection window, fixed
+/// at 256 KiB a stream ([`crate::muxer`]), is then at most 1 GiB, yamux's
+/// default ceiling.
 pub const YAMUX_MAX_STREAMS: u32 = 4096;
 
 /// Whether `net` has its process-memory limit on the operating system `os`,

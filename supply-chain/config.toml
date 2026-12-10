@@ -529,11 +529,6 @@ version = "0.7.0"
 criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-net, spike A): TLS 1.3 for QUIC and TCP on aws-lc-rs (suites.md 2.6 and 3.1), deny.toml-wrapped to net and libp2p-quic; rust-libp2p. Not covered by the imported audits at this version."
 
-[[exemptions.libp2p-yamux]]
-version = "0.48.0"
-criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): the libp2p transport stack (rust-libp2p, libp2p/rust-libp2p, the project's own crate). Not covered by the imported audits at this version."
-
 [[exemptions.libsqlite3-sys]]
 version = "0.40.0"
 criteria = "safe-to-deploy"
@@ -1227,7 +1222,7 @@ notes = "Phase 0 exemption (licketysync-net, spike A): parsing the peer's libp2p
 [[exemptions.yamux]]
 version = "0.14.1"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): the TCP stream muxer beneath libp2p-yamux (TM-22: its stream count is set, its connection window is upstream's); libp2p/rust-yamux. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A; a direct dependency of licketysync-net): the TCP stream muxer, configured by net's own adapter (net::muxer: its stream count and a fixed connection window of 256 KiB a stream, TM-22 (c)); libp2p/rust-yamux. Not covered by the imported audits at this version."
 
 [[exemptions.yasna]]
 version = "0.5.2"

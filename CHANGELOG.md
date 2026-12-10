@@ -5,6 +5,15 @@ changed and why.
 
 ## Unreleased
 
+- `net`: yamux's window on TCP is fixed at 256 KiB a stream (TM-22's residual (c)). `libp2p-yamux` left
+  yamux's connection window at its 1 GiB ceiling and let each stream's window auto-tune from the round
+  trip yamux measures with its pings, so a peer that answered them late could grow what it may send
+  unread toward that ceiling. `net` now runs yamux 0.14 through an adapter of its own (`muxer`, the
+  same glue as `libp2p-yamux` 0.48, adapted from it under its MIT notice) that sets the connection
+  window to the stream count times 256 KiB, which leaves no room for any stream's window to grow, and
+  so carries at most about 256 KiB a stream each round trip; `libp2p-yamux` leaves the graph. Still open: yamux
+  keeps each frame as an allocation of its own, so unread one-byte frames hold about 64 times their
+  bytes, 16 MiB a stream.
 - `net`: inbound connections are admitted by source (TM-22's residuals (b) and (i)). One source could
   hold all 32 pending slots with connections that never finish their handshake, locking every
   inbound peer out, and could hold every established inbound slot with fresh identities. A new

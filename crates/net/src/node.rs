@@ -9,7 +9,8 @@
 //!   `libp2p-tls`'s configurations on `aws-lc-rs`, X25519MLKEM768 first.
 //! - **TCP** (`libp2p-tcp`): multistream-select offers exactly one security
 //!   protocol, `/tls/1.0.0` (`libp2p-tls`, the same configurations), then
-//!   exactly one muxer, `/yamux/1.0.0`. A dialer that proposes anything else
+//!   exactly one muxer, `/yamux/1.0.0` ([`muxer`]: yamux with a fixed
+//!   256 KiB window a stream). A dialer that proposes anything else
 //!   (Noise, plaintext) is answered `na` and gets no connection: no
 //!   unencrypted listener or dialer exists here.
 //!
@@ -63,7 +64,7 @@ use licketysync_keys::device::Libp2pIdentity;
 
 use crate::limits::{Limits, LimitsError, has_memory_limit};
 use crate::provider::{self, ProviderError};
-use crate::{admission, identity, sync};
+use crate::{admission, identity, muxer, sync};
 
 pub use libp2p_swarm::dial_opts;
 
@@ -416,8 +417,12 @@ fn transport(
     // if they can be made here they can be made there, and that unwrap is
     // never reached.
     let tls = libp2p_tls::Config::new(keypair).map_err(BuildError::Certificate)?;
-    let mut yamux = libp2p_yamux::Config::default();
-    yamux.set_max_num_streams(to_usize(limits.max_streams_per_connection));
+    let yamux = muxer::Config::new(to_usize(limits.max_streams_per_connection)).ok_or(
+        BuildError::Limits(LimitsError {
+            field: "max_streams_per_connection",
+            rule: "must be between 1 and YAMUX_MAX_STREAMS",
+        }),
+    )?;
     let tcp = libp2p_tcp::tokio::Transport::new(libp2p_tcp::Config::new().nodelay(true))
         .upgrade(Version::V1)
         .authenticate(tls)

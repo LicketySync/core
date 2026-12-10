@@ -131,13 +131,13 @@ async fn raw_quic(addr: Multiaddr) -> (libp2p_quic::tokio::Transport, StreamMuxe
 }
 
 /// A raw TCP connection to `addr` from identity 0xb0: TLS, then yamux with
-/// its defaults (512 streams).
+/// 512 streams, yamux's default count.
 async fn raw_tcp(addr: Multiaddr) -> StreamMuxerBox {
     let key = identity::keypair(&identity_of(0xb0)).unwrap();
     let mut transport = libp2p_tcp::tokio::Transport::new(libp2p_tcp::Config::new())
         .upgrade(Version::V1)
         .authenticate(libp2p_tls::Config::new(&key).unwrap())
-        .multiplex(libp2p_yamux::Config::default());
+        .multiplex(licketysync_net::muxer::Config::new(512).unwrap());
     let dial = transport
         .dial(
             addr,
