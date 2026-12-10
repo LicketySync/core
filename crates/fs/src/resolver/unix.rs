@@ -394,10 +394,10 @@ impl Root {
         self.verify()?;
         let held = self.hidden.as_ref().ok_or(ResolveError::NotFound)?;
         let fd = rustix::io::fcntl_dupfd_cloexec(held, 0).map_err(io_error)?;
-        Ok(self.dir(fd))
+        Ok(self.wrap(fd))
     }
 
-    fn dir(&self, fd: OwnedFd) -> Dir {
+    fn wrap(&self, fd: OwnedFd) -> Dir {
         Dir {
             fd,
             bounds: self.bounds,
@@ -431,7 +431,35 @@ impl Root {
             Some(fd) => fd,
             None => rustix::io::fcntl_dupfd_cloexec(&self.fd, 0).map_err(io_error)?,
         };
-        Ok((self.dir(fd), name))
+        Ok((self.wrap(fd), name))
+    }
+
+    /// The root directory itself, to list it.
+    ///
+    /// # Errors
+    /// [`ResolveError::RootChanged`] when the hidden directory was removed
+    /// or replaced, or the system's refusal.
+    pub fn top(&self) -> Result<Dir, ResolveError> {
+        self.verify()?;
+        let fd = rustix::io::fcntl_dupfd_cloexec(&self.fd, 0).map_err(io_error)?;
+        Ok(self.wrap(fd))
+    }
+
+    /// The directory at `path` itself, to list it: reached as
+    /// [`Root::parent`] reaches the directories on the way, its last
+    /// component included, so that it is never a symbolic link, a mount
+    /// point, another folder's root or the hidden directory. Nothing is
+    /// made.
+    ///
+    /// # Errors
+    /// [`ResolveError::RootChanged`] when the hidden directory was removed
+    /// or replaced, else the first refusal on the way:
+    /// [`ResolveError::NotFound`] when the directory is gone,
+    /// [`ResolveError::NotADirectory`] when it is a file now.
+    pub fn dir(&self, path: &IndexPath) -> Result<Dir, ResolveError> {
+        let (parent, name) = self.parent(path, Create::No)?;
+        let fd = self.step(parent.fd.as_fd(), name.as_str(), Create::No)?;
+        Ok(self.wrap(fd))
     }
 
     /// One directory on the way: opened (made first when missing and asked
@@ -570,6 +598,16 @@ impl Dir {
             return Err(ResolveError::Changed);
         }
         Ok(File::from(fd))
+    }
+
+    /// What this directory is now, as [`Dir::stat`] says of a name: the
+    /// directory held, whatever its name leads to since.
+    ///
+    /// # Errors
+    /// The system's refusal.
+    pub fn entry(&self) -> Result<Entry, ResolveError> {
+        self.bounds
+            .entry(&meta_of(self.fd.as_fd()).map_err(io_error)?)
     }
 
     /// The names in this directory, raw, as the file system lists them,

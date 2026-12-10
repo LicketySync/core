@@ -5,6 +5,41 @@ changed and why.
 
 ## Unreleased
 
+- Fs: the scanner, the first part of scanning the disk. `scan` walks a folder beneath its root
+  through the resolver and reads only stats: each directory is reached from the root again
+  (`Root::dir`, new, which refuses a link, a mount point, another folder's root or the hidden
+  directory at the last component as on the way; `Root::top` gives the root's own listing), so a
+  scan holds one listing open however deep or wide the tree, and each name is examined without
+  following it. It returns every file and directory with its stat (kind, file ID, size, times,
+  mode, links), and every name it left alone with the reason: the folder's ignore rules (a trait,
+  which the ignore-file work fills), a symbolic link, a FIFO, socket or device, a mount point,
+  another folder's root, a name the device cannot store, two names that read as one, a name kept in
+  a Unicode form it cannot be reached by, a name gone while the scan ran, or what could not be read.
+  A path is gone only when `Scan::absent` says so: never when it, or a directory above it, was left
+  alone or listed in part, so that an unreadable directory, a link or a mount point is never read as
+  everything beneath it deleted. On a file system that keeps Unicode forms apart (exFAT, SMB or NFS
+  on macOS), macOS's policy reads a decomposed name in NFC, by which the file cannot be reached: a
+  lone one is skipped, and two forms of one name are a collision, neither standing for the other.
+  On Linux a decomposed name is refused, since its NFC form names another file, but its NFC path
+  is held unknown: a synced `é.txt` renamed to its decomposed form is not read as deleted, nor is
+  what a directory of that name holds.
+  A scan is not a snapshot: a name listed and then gone before it is examined, or a directory gone
+  before it is listed, was renamed as often as removed, so it is skipped, not absent, until the next
+  scan. A name made after its directory was listed is not seen, and a look at the path afterwards
+  does not settle it: a file moved during the scan from a directory not yet listed into one already
+  listed reads as absent at both its old and its new path, and a fresh look at the old path agrees.
+  So one scan never decides a deletion; it needs two consecutive scans that agree. A directory is
+  found with the stat of the directory listed (`Dir::entry`, new), not of what its name led to when
+  its parent was listed. The hidden directory is checked as each directory is opened and once more
+  at the end, so a scan during which it was removed or replaced fails with `RootChanged`, and one
+  whose last check the system refuses fails with that error. `change` decides from two stats
+  whether a file must be read again: a new kind, file ID or mode, or for a file a new size or
+  modification time; a new change time or link count alone keeps the stat and reads nothing, as
+  does a directory's size or modification time.
+  Hashing, the scan state and observations in the engine come with the next changes, and with them
+  the rule for a file with other hard links (perhaps outside the folder; `Entry::nlink` says so; it
+  is read today) and the notice for an overlayfs or btrfs subvolume root, whose directories read
+  as other file systems.
 - Dependencies, CI: the weekly stay-current refresh of 2026-12-09: every pin at its newest release
   published on or before 2026-12-02, younger ones held back; the one younger release in the lockfiles is
   `serde_json` 1.0.157, taken earlier as a security fix (below). It takes what Dependabot's #25 and #32

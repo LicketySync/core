@@ -38,13 +38,15 @@ use crate::name::{HIDDEN_DIR, IndexPath, Name, NameError, NamePolicy};
 const POLICY: NamePolicy = NamePolicy::native();
 
 /// A fresh directory in the system's temporary directory, holding `root`
-/// and `outside`; removed when dropped.
-struct Scratch {
+/// and `outside`; removed when dropped. The other modules' tests build their
+/// trees with it, since only the resolver's files may reach the disk by a
+/// path.
+pub(crate) struct Scratch {
     base: PathBuf,
 }
 
 impl Scratch {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         loop {
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -67,21 +69,88 @@ impl Scratch {
         }
     }
 
-    fn root(&self) -> PathBuf {
+    pub(crate) fn root(&self) -> PathBuf {
         self.base.join("root")
     }
 
-    fn outside(&self) -> PathBuf {
+    pub(crate) fn outside(&self) -> PathBuf {
         self.base.join("outside")
     }
 
     /// A name beneath the root, for the test's own setting up.
-    fn at(&self, rel: &str) -> PathBuf {
+    pub(crate) fn at(&self, rel: &str) -> PathBuf {
         self.root().join(rel)
     }
 
     fn outside_is_empty(&self) -> bool {
         fs::read_dir(self.outside()).unwrap().next().is_none()
+    }
+
+    /// Writes the file `rel` beneath the root.
+    pub(crate) fn file(&self, rel: &str, content: &[u8]) {
+        fs::write(self.at(rel), content).unwrap();
+    }
+
+    /// Writes the file named by the raw bytes `raw` in the directory `rel`
+    /// beneath the root (`""`: the root).
+    pub(crate) fn raw_file(&self, rel: &str, raw: &[u8]) {
+        use std::os::unix::ffi::OsStrExt;
+        fs::write(self.at(rel).join(OsStr::from_bytes(raw)), b"").unwrap();
+    }
+
+    /// Makes the directory `rel` beneath the root, and those on the way.
+    pub(crate) fn dir(&self, rel: &str) {
+        fs::create_dir_all(self.at(rel)).unwrap();
+    }
+
+    /// Makes `rel` beneath the root a symbolic link to `target`.
+    pub(crate) fn link(&self, rel: &str, target: &Path) {
+        symlink(target, self.at(rel)).unwrap();
+    }
+
+    /// Makes `rel` beneath the root a FIFO (Linux and Android) or a socket
+    /// (elsewhere, where rustix makes no FIFO), held open until the returned
+    /// value is dropped.
+    pub(crate) fn special(&self, rel: &str) -> Option<std::os::unix::net::UnixListener> {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            rustix::fs::mkfifoat(rustix::fs::CWD, self.at(rel), Mode::RUSR | Mode::WUSR).unwrap();
+            None
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        Some(std::os::unix::net::UnixListener::bind(self.at(rel)).unwrap())
+    }
+
+    /// Sets the permission bits of `rel` beneath the root.
+    pub(crate) fn chmod(&self, rel: &str, mode: u32) {
+        fs::set_permissions(self.at(rel), Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// Renames `from` to `to`, both beneath the root.
+    pub(crate) fn rename(&self, from: &str, to: &str) {
+        fs::rename(self.at(from), self.at(to)).unwrap();
+    }
+
+    /// Removes the file `rel` beneath the root.
+    pub(crate) fn remove(&self, rel: &str) {
+        fs::remove_file(self.at(rel)).unwrap();
+    }
+
+    /// Sets the modification time of `rel` beneath the root to `secs`
+    /// seconds since 1970, leaving its size alone.
+    pub(crate) fn set_mtime(&self, rel: &str, secs: u64) {
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(self.at(rel))
+            .unwrap();
+        file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+            .unwrap();
+    }
+
+    /// Makes `rel` beneath the root another folder's root: a directory
+    /// holding `.licketysync`.
+    pub(crate) fn nested_folder(&self, rel: &str) {
+        fs::create_dir_all(self.at(rel).join(HIDDEN_DIR)).unwrap();
     }
 }
 
@@ -101,7 +170,7 @@ fn name(s: &str) -> Name {
 
 /// The root at `dir` twice: as it opens, and switched to the walk. On Linux
 /// the first resolves by `openat2`; elsewhere both walk.
-fn roots(dir: &Path) -> [Root; 2] {
+pub(crate) fn roots(dir: &Path) -> [Root; 2] {
     let first = Root::open(dir, POLICY).unwrap();
     let mut walking = Root::open(dir, POLICY).unwrap();
     force_walk(&mut walking);
@@ -110,7 +179,7 @@ fn roots(dir: &Path) -> [Root; 2] {
 
 /// As [`roots`], for a system directory where no hidden directory may be
 /// made (`/`, `/dev`).
-fn unmarked_roots(dir: &Path) -> [Root; 2] {
+pub(crate) fn unmarked_roots(dir: &Path) -> [Root; 2] {
     let first = Root::open_unmarked(dir, POLICY).unwrap();
     let mut walking = Root::open_unmarked(dir, POLICY).unwrap();
     force_walk(&mut walking);
@@ -118,12 +187,12 @@ fn unmarked_roots(dir: &Path) -> [Root; 2] {
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn force_walk(root: &mut Root) {
+pub(crate) fn force_walk(root: &mut Root) {
     root.force_walk();
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn force_walk(_: &mut Root) {}
+pub(crate) fn force_walk(_: &mut Root) {}
 
 /// A regular file's entry that matches nothing on the disk, for the calls
 /// that must refuse before comparing.
@@ -137,6 +206,11 @@ fn some_file() -> Entry {
         mode: 0o644,
         nlink: 1,
     }
+}
+
+/// Whether this process runs as root, which reads what a mode forbids.
+pub(crate) fn as_root() -> bool {
+    rustix::process::geteuid().is_root()
 }
 
 /// The variable that marks the child [`in_namespace`] starts.
@@ -1425,4 +1499,40 @@ fn stat_and_statx_agree() {
         .mode,
         0o4751
     );
+}
+
+/// `Root::dir` reaches a directory itself as `parent` reaches those on the
+/// way, and `Root::top` the root, to list them.
+#[test]
+fn a_directory_itself_is_reached_as_those_on_the_way() {
+    let s = Scratch::new();
+    fs::create_dir_all(s.at("a/b")).unwrap();
+    fs::write(s.at("a/f"), b"").unwrap();
+    fs::create_dir_all(s.at("nested").join(HIDDEN_DIR)).unwrap();
+    symlink(s.outside(), s.at("link")).unwrap();
+    for root in roots(&s.root()) {
+        let names = |dir: Dir| {
+            let mut names: Vec<Vec<u8>> = dir.entries().unwrap().map(Result::unwrap).collect();
+            names.sort();
+            names
+        };
+        assert_eq!(
+            names(root.dir(&ip("a")).unwrap()),
+            [b"b".to_vec(), b"f".to_vec()]
+        );
+        assert_eq!(names(root.dir(&ip("a/b")).unwrap()), Vec::<Vec<u8>>::new());
+        assert_eq!(names(root.top().unwrap()).len(), 4);
+        let refused = |p: &str| root.dir(&ip(p)).map(|_| ()).unwrap_err();
+        assert!(matches!(refused("a/f"), ResolveError::NotADirectory));
+        assert!(matches!(refused("a/missing"), ResolveError::NotFound));
+        assert!(matches!(refused("link"), ResolveError::Symlink));
+        assert!(matches!(refused("nested"), ResolveError::NestedFolder));
+        assert!(matches!(refused("link/x"), ResolveError::Symlink));
+    }
+    let opened = roots(&s.root());
+    fs::rename(s.at(HIDDEN_DIR), s.at("moved")).unwrap();
+    for root in opened {
+        assert!(matches!(root.top(), Err(ResolveError::RootChanged)));
+        assert!(matches!(root.dir(&ip("a")), Err(ResolveError::RootChanged)));
+    }
 }

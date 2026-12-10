@@ -85,7 +85,7 @@ mod walk;
 // `cfg(test)` alone, so that cargo-mutants knows the tests for test code.
 #[cfg(test)]
 #[cfg(unix)]
-mod tests;
+pub(crate) mod tests;
 #[cfg(unix)]
 mod unix;
 

@@ -16,6 +16,9 @@
 //!   into another folder or into the hidden directory, nor across a mount
 //!   point (by mount ID on Linux 5.8 and later, by device elsewhere). Linux
 //!   and macOS; Windows in phase 3.
+//! - [`scan`](mod@scan): a walk of the folder beneath its root through the resolver,
+//!   which reads only stats, and [`change`], whether a file must be read
+//!   again since its last stat.
 //!
 //! Every name is untrusted, whether a peer's record or the disk supplied it:
 //! nothing here panics on one, and what the policy admits is fuzzed against
@@ -23,8 +26,10 @@
 
 pub mod name;
 pub mod resolver;
+pub mod scan;
 
 pub use name::{HIDDEN_DIR, IndexPath, Name, NameError, NamePolicy};
 pub use resolver::{
     CROSSES_MOUNTS, Create, Dir, Entries, Entry, FileId, Kind, OpenError, ResolveError, Root, Time,
 };
+pub use scan::{Change, Found, Ignore, Scan, Skip, Skipped, change, scan};

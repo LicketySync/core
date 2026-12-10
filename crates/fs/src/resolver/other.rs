@@ -39,6 +39,22 @@ impl Root {
         match self.0 {}
     }
 
+    /// The root directory itself.
+    ///
+    /// # Errors
+    /// None: no root exists here.
+    pub fn top(&self) -> Result<Dir, ResolveError> {
+        match self.0 {}
+    }
+
+    /// The directory at `path` itself.
+    ///
+    /// # Errors
+    /// None: no root exists here.
+    pub fn dir(&self, _path: &IndexPath) -> Result<Dir, ResolveError> {
+        match self.0 {}
+    }
+
     /// The directory that holds `path`'s last component.
     ///
     /// # Errors
@@ -66,6 +82,14 @@ impl Dir {
     /// # Errors
     /// None: no directory exists here.
     pub fn open_file(&self, _name: &Name, _expect: &Entry) -> Result<File, ResolveError> {
+        match self.0 {}
+    }
+
+    /// What this directory is now.
+    ///
+    /// # Errors
+    /// None: no directory exists here.
+    pub fn entry(&self) -> Result<Entry, ResolveError> {
         match self.0 {}
     }
 
