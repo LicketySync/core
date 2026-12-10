@@ -24,6 +24,9 @@ yamux = "0.14.1"
 libp2p-connection-limits = "0.7.0"
 rustls = { version = "0.23.47", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std"] }
 futures = "0.3.34"
+# The device's interfaces, their flags and prefixes (`interfaces`);
+# `link-local` keeps the link-local addresses it otherwise drops.
+if-addrs = { version = "0.15.0", features = ["link-local"] }
 # Not called: it holds idna (beneath url, beneath multiaddr) on idna_adapter's
 # 1.0 line, the ASCII-only back end, an exception to the stay-current rule.
 # `~1.0` takes any 1.0.* release as usual; deny.toml bans the

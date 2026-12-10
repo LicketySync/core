@@ -21,6 +21,8 @@
 //! - [`muxer`]: yamux for TCP, its window fixed at 256 KiB a stream.
 //! - [`admission`]: inbound connections counted by source address, class
 //!   and transport.
+//! - [`interfaces`]: the device's beacon interfaces and their prefixes, and
+//!   what changed between two readings.
 //! - [`node`]: the swarm: QUIC and TCP, each with exactly one security
 //!   protocol (TLS 1.3, `libp2p-tls`), yamux on TCP, the limit behaviours and
 //!   [`sync`].
@@ -50,6 +52,7 @@ use idna_adapter as _;
 
 pub mod admission;
 pub mod identity;
+pub mod interfaces;
 pub mod limits;
 pub mod muxer;
 pub mod node;

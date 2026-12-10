@@ -96,8 +96,10 @@ impl fmt::Display for Carrier {
 }
 
 /// The prefix of an address a beacon interface of this device holds: the
-/// remote addresses inside it are on-link (`protocol.md` §3.7).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// remote addresses inside it are on-link (`protocol.md` §3.7). Two
+/// addresses of one prefix make equal values: only the prefix's own bits are
+/// kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Prefix {
     address: IpAddr,
     len: u8,
@@ -113,27 +115,36 @@ impl Prefix {
             IpAddr::V4(_) => (32, 16),
             IpAddr::V6(_) => (128, 64),
         };
-        (len <= bits).then_some(Self {
-            address,
-            len: len.max(shortest),
+        let len = len.max(shortest);
+        (len <= bits).then(|| Self {
+            address: mask(address, len),
+            len,
         })
     }
 
     /// Whether `ip` lies inside this prefix.
     #[must_use]
     pub fn contains(&self, ip: IpAddr) -> bool {
-        match (self.address, ip) {
-            (IpAddr::V4(a), IpAddr::V4(b)) => {
-                let mask = u32::MAX.checked_shl(32 - u32::from(self.len)).unwrap_or(0);
-                u32::from(a) & mask == u32::from(b) & mask
-            }
-            (IpAddr::V6(a), IpAddr::V6(b)) => {
-                let mask = u128::MAX
-                    .checked_shl(128 - u32::from(self.len))
-                    .unwrap_or(0);
-                u128::from(a) & mask == u128::from(b) & mask
-            }
-            _ => false,
+        self.address.is_ipv4() == ip.is_ipv4() && mask(ip, self.len) == self.address
+    }
+}
+
+/// `ip` with every bit past the first `len` cleared; `len` is at most the
+/// address's 32 or 128 bits (a longer one clears nothing).
+fn mask(ip: IpAddr, len: u8) -> IpAddr {
+    let len = u32::from(len);
+    match ip {
+        IpAddr::V4(v4) => {
+            let mask = u32::MAX
+                .checked_shl(32_u32.saturating_sub(len))
+                .unwrap_or(0);
+            IpAddr::V4(Ipv4Addr::from(u32::from(v4) & mask))
+        }
+        IpAddr::V6(v6) => {
+            let mask = u128::MAX
+                .checked_shl(128_u32.saturating_sub(len))
+                .unwrap_or(0);
+            IpAddr::V6(Ipv6Addr::from(u128::from(v6) & mask))
         }
     }
 }
@@ -289,8 +300,11 @@ impl Behaviour {
     /// Sets the prefixes of the addresses this device's beacon interfaces
     /// (`protocol.md` §3.7) hold: the
     /// LAN, for every connection admitted from now on. Called whenever they
-    /// change; until the first call, only the fixed LAN ranges count.
-    pub fn set_link_prefixes(&mut self, prefixes: Vec<Prefix>) {
+    /// change; until the first call, only the fixed LAN ranges count. Only
+    /// the first [`MAX_LINK_PREFIXES`](crate::interfaces::MAX_LINK_PREFIXES)
+    /// are kept, so that each inbound connection's check stays bounded.
+    pub fn set_link_prefixes(&mut self, mut prefixes: Vec<Prefix>) {
+        prefixes.truncate(crate::interfaces::MAX_LINK_PREFIXES);
         self.link = prefixes;
     }
 
@@ -812,6 +826,42 @@ mod tests {
         }
         node.pend(a).unwrap_err();
         node.pend(b).unwrap();
+    }
+
+    /// A prefix keeps only its own bits, so two addresses of one network
+    /// make one prefix; it never holds an address of the other family.
+    #[test]
+    fn a_prefix_is_its_network_and_one_family() {
+        let v4 = |d| IpAddr::V4(Ipv4Addr::new(192, 168, 1, d));
+        assert_eq!(Prefix::new(v4(5), 24), Prefix::new(v4(200), 24));
+        assert_ne!(Prefix::new(v4(5), 25), Prefix::new(v4(200), 25));
+        assert_eq!(prefix("2001:db8:1:2::a", 64), prefix("2001:db8:1:2::b", 48));
+        let mapped = IpAddr::V6(Ipv4Addr::new(192, 168, 1, 5).to_ipv6_mapped());
+        let ipv4 = Prefix::new(v4(5), 32).unwrap();
+        assert!(ipv4.contains(v4(5)));
+        assert!(!ipv4.contains(mapped));
+        assert!(!prefix("::ffff:0:0", 96).contains(v4(5)));
+        assert!(!prefix("::", 64).contains(IpAddr::V4(Ipv4Addr::UNSPECIFIED)));
+        assert_eq!(Prefix::new(v4(5), 33), None);
+        assert_eq!(Prefix::new(mapped, 129), None);
+    }
+
+    /// Admission keeps at most 256 link prefixes, whoever sets them.
+    #[test]
+    fn at_most_256_link_prefixes_are_kept() {
+        let many: Vec<Prefix> = (0..=u16::from(u8::MAX) + 44)
+            .map(|n| {
+                let [a, b] = n.to_be_bytes();
+                Prefix::new(IpAddr::V4(Ipv4Addr::new(10, a, b, 0)), 24).unwrap()
+            })
+            .collect();
+        assert_eq!(many.len(), 300);
+        let mut node = Node::new();
+        node.behaviour.set_link_prefixes(many.clone());
+        assert_eq!(
+            node.behaviour.link,
+            many.get(..crate::interfaces::MAX_LINK_PREFIXES).unwrap()
+        );
     }
 
     /// A LAN numbered from public IPv4 or from 100.64/10 is on-link when an

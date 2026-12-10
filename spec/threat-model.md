@@ -1063,7 +1063,7 @@ source, not yet validated on QUIC.** `max_pending_incoming` (32) connections may
 handshake, each ended at the handshake timeout (5 s, on QUIC and TCP), and `net`'s admission
 behaviour shares them out by source and class. The LAN class is what is on-link as `protocol.md`
 §3.7 defines it, inside the prefix (at most /16 or /64) of an address one of the beacon
-interfaces holds, as the node is told them (`set_link_prefixes`), and
+interfaces holds, as the node reads them (`follow_interfaces`, at most 256 prefixes), and
 loopback, the private ranges and link-local in any case; everything else is the public class. A
 source is the remote address exactly (an IPv4-mapped IPv6 address as the IPv4 address it carries),
 but a public IPv6 address by its /64. At most 4 pending from one source and at most 8 from one class
@@ -1085,11 +1085,20 @@ device (TCP's handshake proves its source). Both close with QUIC Retry ((a)). Un
 `protocol.md` §3.7's on-link rule, admission excludes nothing inside a prefix (the device's own
 addresses, multicast, a prefix's network or broadcast address): such a source, which only a forged packet carries, is
 counted like any other. Until the
-beacon interfaces' prefixes are told, a home network's global IPv6 addresses are public and its devices share their
-/64's 4 slots. **Required before 1.0**; phase 1 item "pending lockout": what remains is a QUIC
+first reading of the interfaces, a home network's global IPv6 addresses are public and its devices share their
+/64's 4 slots. What is on-link is what the link's router and DHCP server say, so a hostile one can
+make any prefix the LAN. An established connection keeps the class and source it was admitted with
+when the prefixes change, so for its lifetime a host can hold past the per-source count. Which
+interfaces are beacon interfaces is read only in part: on Windows the adapter type is not read, so
+every adapter but loopback, PPP and tunnel ones counts as none (a Wintun adapter, WireGuard's or Tailscale's, would
+otherwise pass for a LAN); elsewhere whether a link can multicast is not read, so a cellular link
+that cannot (Android's `rmnet_data*`, Linux's raw-IP `wwan*`) counts as one; and a link that goes
+down and up between two readings is not seen, so joining another network with the same address
+draws no round and no new mDNS names. Each must close before beacons, rounds or mDNS names go out
+on these interfaces (`protocol.md` §3.7). **Required before 1.0**; phase 1 item "pending lockout": what remains is a QUIC
 connection refused before TLS and its source validated, once `net`'s own QUIC transport accepts
-lazily and sends Retry ((a)), a lockout test on QUIC, and LAN discovery telling the node its
-interfaces' prefixes as they change. (c) **yamux's frames on TCP.** yamux runs through an adapter of `net`'s own
+lazily and sends Retry ((a)), a lockout test on QUIC, and the daemon reading the interfaces at
+start and whenever they may have changed. (c) **yamux's frames on TCP.** yamux runs through an adapter of `net`'s own
 (`net::muxer`, on yamux 0.14) that fixes a connection's receive window at 256 KiB a stream (1 MiB
 for its 4 streams). yamux grows a stream's window, when its updates come within twice the round
 trip it measures with its pings, only out of what that window has left beyond 256 KiB a stream,

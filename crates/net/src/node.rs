@@ -64,7 +64,7 @@ use licketysync_keys::device::Libp2pIdentity;
 
 use crate::limits::{Limits, LimitsError, has_memory_limit};
 use crate::provider::{self, ProviderError};
-use crate::{admission, identity, muxer, sync};
+use crate::{admission, identity, interfaces, muxer, sync};
 
 pub use libp2p_swarm::dial_opts;
 
@@ -141,6 +141,27 @@ impl Behaviour {
     /// interfaces, calls this when they change.
     pub fn set_link_prefixes(&mut self, prefixes: Vec<admission::Prefix>) {
         self.admission.set_link_prefixes(prefixes);
+    }
+
+    /// Reads the interfaces from `source`, and when their link prefixes
+    /// changed since `watch`'s last reading, sets them
+    /// ([`Self::set_link_prefixes`]). Called at start and whenever the
+    /// interfaces may have changed.
+    ///
+    /// # Errors
+    ///
+    /// When `source` cannot list the interfaces; the prefixes and `watch`
+    /// then stay as they were.
+    pub fn follow_interfaces(
+        &mut self,
+        watch: &mut interfaces::Watch,
+        source: &mut impl interfaces::Interfaces,
+    ) -> std::io::Result<interfaces::Changes> {
+        let changes = watch.update(&source.list()?);
+        if let Some(prefixes) = &changes.prefixes {
+            self.set_link_prefixes(prefixes.clone());
+        }
+        Ok(changes)
     }
 }
 
@@ -717,5 +738,75 @@ mod tests {
             ..Limits::default()
         };
         assert_eq!(memory_limit(&limits).max_allowed_bytes(), 123_456_789);
+    }
+
+    /// A fake list of interfaces, or a failure to list them.
+    struct Listing(std::io::Result<Vec<interfaces::Interface>>);
+
+    impl interfaces::Interfaces for Listing {
+        fn list(&mut self) -> std::io::Result<Vec<interfaces::Interface>> {
+            match &self.0 {
+                Ok(list) => Ok(list.clone()),
+                Err(e) => Err(std::io::Error::new(e.kind(), "fake")),
+            }
+        }
+    }
+
+    /// TM-22 (b): once the node follows its interfaces, two hosts on the
+    /// Wi-Fi's global IPv6 /64 are each a LAN source of their own, not one
+    /// public source; a failed reading keeps the prefixes it had, and an
+    /// interface that goes down takes its prefix with it.
+    #[test]
+    fn following_the_interfaces_sets_the_link_prefixes() {
+        let mut node = behaviour(&Limits::default());
+        let local: Multiaddr = "/ip6/::/tcp/1".parse().unwrap();
+        let mut next = 0;
+        let mut pend = |node: &mut Behaviour, remote: &str| {
+            next += 1;
+            node.admission.handle_pending_inbound_connection(
+                ConnectionId::new_unchecked(next),
+                &local,
+                &remote.parse().unwrap(),
+            )
+        };
+        let wifi = interfaces::Interface {
+            index: 2,
+            up: true,
+            kind: interfaces::Kind::Link {
+                broadcast: true,
+                multicast: true,
+            },
+            addresses: vec![interfaces::Address {
+                ip: "2001:db8:1:2::1".parse().unwrap(),
+                prefix_len: 64,
+            }],
+        };
+        let mut watch = interfaces::Watch::new();
+        let changes = node
+            .follow_interfaces(&mut watch, &mut Listing(Ok(vec![wifi.clone()])))
+            .unwrap();
+        assert_eq!(changes.came_up, vec![2]);
+        let failed = node.follow_interfaces(
+            &mut watch,
+            &mut Listing(Err(std::io::ErrorKind::Other.into())),
+        );
+        assert!(failed.is_err());
+        for _ in 0..4 {
+            pend(&mut node, "/ip6/2001:db8:1:2::a/tcp/1").unwrap();
+        }
+        pend(&mut node, "/ip6/2001:db8:1:2::a/tcp/1").unwrap_err();
+        pend(&mut node, "/ip6/2001:db8:1:2::b/tcp/1").unwrap();
+
+        let down = interfaces::Interface { up: false, ..wifi };
+        let changes = node
+            .follow_interfaces(&mut watch, &mut Listing(Ok(vec![down])))
+            .unwrap();
+        assert_eq!(changes.went_down, vec![2]);
+        // Off the LAN, the /64 is one source: two hosts share its 4.
+        for _ in 0..2 {
+            pend(&mut node, "/ip6/2001:db8:1:2::c/tcp/1").unwrap();
+            pend(&mut node, "/ip6/2001:db8:1:2::d/tcp/1").unwrap();
+        }
+        pend(&mut node, "/ip6/2001:db8:1:2::d/tcp/1").unwrap_err();
     }
 }

@@ -51,7 +51,7 @@ engine 94 4419 23 2 64
 fs 162 5883 32 3 112
 index 94 4419 23 2 64
 keys 94 4419 23 2 64
-net 261 20761 337 23 580
+net 261 20830 337 23 580
 protocol 94 4419 23 2 64
 sim 94 4419 23 2 64
 generated libsqlite3-sys bindgen.rs

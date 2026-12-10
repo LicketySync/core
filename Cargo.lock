@@ -1289,6 +1289,7 @@ dependencies = [
  "futures",
  "hex",
  "idna_adapter",
+ "if-addrs",
  "libp2p-connection-limits",
  "libp2p-core",
  "libp2p-identity",

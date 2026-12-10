@@ -432,7 +432,7 @@ notes = "Phase 0 exemption (licketysync-net, spike A): the ASCII-only IDNA back 
 [[exemptions.if-addrs]]
 version = "0.15.0"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): interface addresses beneath if-watch. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): interface addresses beneath if-watch; since phase 1 a direct dependency of licketysync-net (its interfaces module). Not covered by the imported audits at this version."
 
 [[exemptions.if-watch]]
 version = "3.2.2"

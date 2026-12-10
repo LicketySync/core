@@ -47,6 +47,19 @@ changed and why.
     confirm, undo and a quiet leave; no path in `Debug`; and property tests against a model of the
     window, polled at random late times, and of any sequence of findings, withdrawals, polls,
     confirms and undos at repeated paths.
+- `net`: the node reads the device's interfaces and tells admission their prefixes (TM-22's
+  residual (b)). Nothing called `set_link_prefixes`, so a home network's devices on global IPv6
+  addresses shared one /64's 4 pending slots. A new `interfaces` module reads the interfaces through
+  a trait (the system's with `if-addrs`, now a direct dependency: 69 more unsafe expressions in
+  `net`'s geiger count), keeps the beacon interfaces of `protocol.md` §3.7 and their prefixes (at
+  most 256, which admission also enforces), and says which interfaces came up, changed address or
+  went down. `node::Behaviour::follow_interfaces` sets the prefixes from a reading; a failed reading
+  keeps the last. A prefix now keeps only its network's bits. Still open, each to close before
+  beacons or mDNS go out: Windows adapters count as no beacon interface, since `if-addrs` does not
+  give the adapter type and a Wintun VPN adapter would pass for a LAN; elsewhere every link is taken
+  to multicast, cellular ones included; a link that goes down and up between two readings is not
+  seen; and nothing calls `follow_interfaces` yet.
+||||||| 31daadf
 - `net`: yamux's window on TCP is fixed at 256 KiB a stream (TM-22's residual (c)). `libp2p-yamux` left
   yamux's connection window at its 1 GiB ceiling and let each stream's window auto-tune from the round
   trip yamux measures with its pings, so a peer that answered them late could grow what it may send
