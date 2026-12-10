@@ -5,6 +5,19 @@ changed and why.
 
 ## Unreleased
 
+- Engine: phase C's loops are bounded, so a call that kept reporting more work can no longer spin a
+  handler for ever. `Engine::send` stops after 64 × (connections + 1) × (folders + 1) steps and
+  counts an engine bug; the work it left (requests due, rounds owed, subtree pushes, statuses,
+  pumps, `chunk_stored` notices and passes) is carried to a handler of its own after the send poll's
+  delay, under a fresh bound (the delay doubling, up to a minute, while the carried work trips it
+  again), so a connection that announced a request due once still sends it and its round completes
+  without a reconnect. `Engine::pump` stops after its folders' held records and two for each reply
+  being served, plus the chunk requests waiting, counts a bug and arms the connection's send poll,
+  which serves the rest. No peer can reach either bound; only an engine bug trips one, and the
+  simulator fails on any engine bug counted. Five mutants of the weekly mutation test that hung the
+  engine's tests (`ChunkBook::refresh`, `send_next_sync`, `serve_page`, `serve_chunk` and
+  `answer_not_found` made to report more work) now fail them instead; a test-only fault makes each
+  loop spin.
 - Fs: the inotify watch budget, the first part of watching the disk. Linux limits the watches all of
   one user's programs hold together (`fs.inotify.max_user_watches`) and the watchers they open
   (`max_user_instances`), and editors, IDEs and other sync programs draw on the same pool. Before a
@@ -59,7 +72,6 @@ changed and why.
   give the adapter type and a Wintun VPN adapter would pass for a LAN; elsewhere every link is taken
   to multicast, cellular ones included; a link that goes down and up between two readings is not
   seen; and nothing calls `follow_interfaces` yet.
-||||||| 31daadf
 - `net`: yamux's window on TCP is fixed at 256 KiB a stream (TM-22's residual (c)). `libp2p-yamux` left
   yamux's connection window at its 1 GiB ceiling and let each stream's window auto-tune from the round
   trip yamux measures with its pings, so a peer that answered them late could grow what it may send

@@ -65,6 +65,11 @@ impl Engine {
     /// connection's send poll armed.
     pub(crate) fn defer(&mut self, cx: &mut dyn Context, peer: PeerId) {
         bump(&mut self.counters.deferrals);
+        self.poll_later(cx, peer);
+    }
+
+    /// Arms the connection's send poll, which pumps it again.
+    pub(crate) fn poll_later(&mut self, cx: &mut dyn Context, peer: PeerId) {
         let at = cx.now().saturating_add(self.settings.send_poll);
         if !self.timers.arm_once(cx, Purpose::SendPoll(peer), at) {
             self.counters.bug();

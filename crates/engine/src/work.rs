@@ -90,6 +90,63 @@ impl Work {
     }
 }
 
+/// Phase C's queues, carried from a handler whose bound tripped to a later
+/// one (`Engine::send`).
+#[derive(Debug, Default)]
+pub(crate) struct Carried {
+    pub(crate) requests: BTreeSet<(PeerId, FolderId)>,
+    owe: BTreeSet<(FolderId, Option<PeerId>)>,
+    moved: BTreeSet<FolderId>,
+    subtrees: Vec<crate::sync::Subtree>,
+    status: BTreeSet<PeerId>,
+    pump: BTreeSet<PeerId>,
+    chunks_stored: BTreeMap<FolderId, u64>,
+    passes: BTreeSet<FolderId>,
+}
+
+impl Work {
+    /// Whether phase C has anything left to do.
+    pub(crate) fn sending(&self) -> bool {
+        !(self.sync.requests.is_empty()
+            && self.sync.owe.is_empty()
+            && self.sync.moved.is_empty()
+            && self.sync.subtrees.is_empty()
+            && self.status.is_empty()
+            && self.pump.is_empty()
+            && self.chunks_stored.is_empty()
+            && self.passes.is_empty())
+    }
+
+    /// Takes phase C's queues, to carry to a later handler.
+    pub(crate) fn carry(&mut self) -> Carried {
+        Carried {
+            requests: core::mem::take(&mut self.sync.requests),
+            owe: core::mem::take(&mut self.sync.owe),
+            moved: core::mem::take(&mut self.sync.moved),
+            subtrees: core::mem::take(&mut self.sync.subtrees),
+            status: core::mem::take(&mut self.status),
+            pump: core::mem::take(&mut self.pump),
+            chunks_stored: core::mem::take(&mut self.chunks_stored),
+            passes: core::mem::take(&mut self.passes),
+        }
+    }
+
+    /// Adds carried queues to this handler's.
+    pub(crate) fn resume(&mut self, c: Carried) {
+        self.sync.requests.extend(c.requests);
+        self.sync.owe.extend(c.owe);
+        self.sync.moved.extend(c.moved);
+        self.sync.subtrees.extend(c.subtrees);
+        self.status.extend(c.status);
+        self.pump.extend(c.pump);
+        for (folder, n) in c.chunks_stored {
+            let m = self.chunks_stored.entry(folder).or_insert(0);
+            *m = m.saturating_add(n);
+        }
+        self.passes.extend(c.passes);
+    }
+}
+
 /// Takes the first element of a set.
 pub(crate) fn pop<T: Ord + Copy>(set: &mut BTreeSet<T>) -> Option<T> {
     set.pop_first()

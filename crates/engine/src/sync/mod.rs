@@ -147,6 +147,10 @@ pub(crate) struct ToPush {
     pub(crate) except: Option<PeerId>,
 }
 
+/// A subtree to push after a `RECORDS` reply ended: the connection, the
+/// folder, the prefix and the hashes the reply carried.
+pub(crate) type Subtree = (PeerId, FolderId, Prefix, Option<Vec<RecordHash>>);
+
 /// One handler's index-sync work for phases B and C.
 #[derive(Debug, Default)]
 pub(crate) struct SyncWork {
@@ -166,7 +170,7 @@ pub(crate) struct SyncWork {
     /// where it is open (`crate::watermark`).
     pub(crate) moved: BTreeSet<FolderId>,
     /// The subtrees to push after a `RECORDS` reply ended.
-    pub(crate) subtrees: Vec<(PeerId, FolderId, Prefix, Option<Vec<RecordHash>>)>,
+    pub(crate) subtrees: Vec<Subtree>,
     /// What the handler's local write made.
     pub(crate) written: Option<Result<RecordHash, crate::write::WriteFailure>>,
     /// Chunks phase B newly stored, per folder: one `chunk_stored` each.
@@ -256,6 +260,11 @@ impl ConnSync {
     /// `folder` paused: no longer caught up until a round ends caught up.
     pub(crate) fn lost_round(&mut self, folder: &FolderId) {
         self.caught_up.remove(folder);
+    }
+
+    /// The folders with a reply being served.
+    pub(crate) fn replying(&self) -> impl Iterator<Item = &FolderId> {
+        self.replies.keys()
     }
 
     /// The first folder with a reply being served.

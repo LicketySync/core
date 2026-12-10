@@ -233,8 +233,34 @@ impl Engine {
 
     /// Phase C: sends what waits on the connection (reply pages, then chunk
     /// answers) while the budget and the queue take it.
+    ///
+    /// Each step sends a page or answers a request: a reply's pages are at
+    /// most its folder's held records and two (a reset, or a reconcile
+    /// answer and an empty last page), and no request is added while this
+    /// runs. A step that kept reporting a send past that bound would spin
+    /// for ever, so past it an engine bug is counted and the rest waits for
+    /// the send poll.
     pub(crate) fn pump(&mut self, cx: &mut dyn Context, work: &mut Work, peer: PeerId) {
-        loop {
+        let Some(c) = self.conns.get(&peer) else {
+            return;
+        };
+        let pages = c
+            .sync
+            .replying()
+            .map(|f| self.folders.get(f).map_or(0, |f| f.index.len()))
+            .fold(0usize, |n, held| n.saturating_add(held).saturating_add(2));
+        let steps = pages
+            .saturating_add(c.chunk_requests.len())
+            .saturating_add(1);
+        #[cfg(test)]
+        {
+            self.spin.pump_steps = 0;
+        }
+        for _ in 0..steps {
+            #[cfg(test)]
+            if crate::engine::Spin::step(self.spin.pump, &mut self.spin.pump_steps, steps) {
+                continue;
+            }
             let Some(c) = self.conns.get(&peer) else {
                 return;
             };
@@ -252,6 +278,8 @@ impl Engine {
                 return;
             }
         }
+        self.counters.bug();
+        self.poll_later(cx, peer);
     }
 
     /// Answers the request at the front of the connection's queue, if the

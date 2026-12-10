@@ -38,6 +38,9 @@ pub(crate) enum Purpose {
     /// Index work that phase C brought waits for a commit: make it now, in
     /// a handler of its own (`crate::sync`).
     Deferred,
+    /// Phase C's bound left work: take it up in a handler of its own
+    /// (`Engine::send`).
+    Carried,
     /// At least once per `WATERMARK_CHECK_INTERVAL` of monotonic time while
     /// a folder this device writes is open: check for a watermark
     /// (`protocol.md` 4.4, "When a write holder signs one").
@@ -54,6 +57,7 @@ impl Purpose {
             Self::ResumeProbe
             | Self::ChunkPatience
             | Self::Deferred
+            | Self::Carried
             | Self::WatermarkCheck
             | Self::FreeTick => None,
         }

@@ -42,7 +42,7 @@ use crate::inflight::{InFlight, patience};
 use crate::issues::{Counters, Issue, IssueKind, Issues, Subject, bump};
 use crate::runtime::{Context, Instant, Peer, PeerId, TimerId};
 use crate::timers::{Purpose, TimerTable};
-use crate::work::{Work, pop};
+use crate::work::{Carried, Work, pop};
 
 /// The sync engine of one device (the crate documentation).
 pub struct Engine {
@@ -73,6 +73,12 @@ pub struct Engine {
     /// markers) rides the next commit (the `work` module). Bounded by the
     /// folders' stored chunks.
     pub(crate) forget: BTreeSet<(FolderId, CipherHash)>,
+    /// Phase C's work that a handler's bound left, for the next handler
+    /// ([`Engine::send`]).
+    pub(crate) carried: Option<Carried>,
+    /// The handlers in a row whose bound tripped while they had carried
+    /// work: the delay before the next doubles with each ([`carry_delay`]).
+    pub(crate) carry_trips: u32,
     pub(crate) issues: Issues,
     pub(crate) counters: Counters,
     /// Every reset served, with whether it claimed a redraw, for the test
@@ -86,6 +92,38 @@ pub struct Engine {
         FolderId,
         Vec<Result<licketysync_protocol::connection::Judgement, licketysync_protocol::Cause>>,
     )>,
+    /// A fault for the tests of phase C's bounds: steps of `send` or of
+    /// `pump` that report or queue more work for ever, counted ([`Spin`]).
+    #[cfg(test)]
+    pub(crate) spin: Spin,
+}
+
+/// Which phase C loop a test makes spin, the steps each loop's spin took in
+/// its current or last run, and the steps `send` had taken when its bound
+/// last tripped.
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct Spin {
+    pub(crate) sync: bool,
+    pub(crate) passes: bool,
+    pub(crate) pump: bool,
+    pub(crate) send_steps: usize,
+    pub(crate) pump_steps: usize,
+    pub(crate) send_trip: Option<usize>,
+}
+
+#[cfg(test)]
+impl Spin {
+    /// One step, counted in `steps`, that reports more work if `on`; a step
+    /// past `bound` fails the test, so that a loop without its bound fails
+    /// instead of hanging.
+    pub(crate) fn step(on: bool, steps: &mut usize, bound: usize) -> bool {
+        if on {
+            *steps += 1;
+            assert!(*steps <= bound, "a phase C loop ran past its bound");
+        }
+        on
+    }
 }
 
 /// Prints the device ID, the folders (their IDs, tiers and state) and counts;
@@ -101,6 +139,31 @@ impl fmt::Debug for Engine {
             .finish_non_exhaustive()
     }
 }
+
+/// The most steps phase C takes in one handler ([`Engine::send`]):
+/// [`SEND_STEPS_PER_PAIR`] × (connections + 1) × (folders + 1).
+pub(crate) fn send_steps(conns: usize, folders: usize) -> usize {
+    conns
+        .saturating_add(1)
+        .saturating_mul(folders.saturating_add(1))
+        .saturating_mul(SEND_STEPS_PER_PAIR)
+}
+
+/// The delay before carried work is taken up after `trips` handlers in a
+/// row tripped with it: the send poll's, doubled for each, at most
+/// [`MAX_CARRY_DELAY`].
+pub(crate) fn carry_delay(poll: Duration, trips: u32) -> Duration {
+    poll.saturating_mul(1 << trips.min(16)).min(MAX_CARRY_DELAY)
+}
+
+/// The longest wait before carried work is taken up again.
+const MAX_CARRY_DELAY: Duration = Duration::from_secs(60);
+
+/// Phase C's steps for each connection and folder. A pair queues at most a
+/// request, a round owed, a status, a pump, a watermark move, chunks stored,
+/// a pass and the subtrees of a `RECORDS` reply's end at a time, each queued
+/// again only by a later step.
+const SEND_STEPS_PER_PAIR: usize = 64;
 
 /// The tick a connection call takes now.
 pub(crate) fn tick(cx: &dyn Context, peer: PeerId) -> Tick {
@@ -145,12 +208,16 @@ impl Engine {
             patience_at: None,
             deferred: BTreeMap::new(),
             forget: BTreeSet::new(),
+            carried: None,
+            carry_trips: 0,
             issues: Issues::default(),
             counters: Counters::default(),
             #[cfg(test)]
             resets_log: Vec::new(),
             #[cfg(test)]
             judged_log: Vec::new(),
+            #[cfg(test)]
+            spin: Spin::default(),
         })
     }
 
@@ -406,11 +473,64 @@ impl Engine {
     }
 
     /// Phase C: everything that carries a record or a chunk, after the
-    /// commit, then whatever the outputs of those calls bring.
+    /// commit, then whatever the outputs of those calls bring, starting with
+    /// what an earlier handler's bound left.
+    ///
+    /// Each step takes one item of work. A call that kept reporting more
+    /// would spin here for ever, so past [`send_steps`] steps an engine bug
+    /// is counted (section 5: nothing is silently skipped) and the work left
+    /// is carried to a handler of its own (`Purpose::Carried`), under a
+    /// bound of its own: no request due, round owed or subtree push is lost.
+    /// The delay doubles while the carried work trips the bound again, so a
+    /// bug that keeps tripping it costs little.
     fn send(&mut self, cx: &mut dyn Context, work: &mut Work) {
         self.send_records(cx, work);
+        let resumed = match self.carried.take() {
+            Some(carried) => {
+                work.resume(carried);
+                true
+            }
+            None => false,
+        };
+        #[cfg(test)]
+        {
+            self.spin.send_steps = 0;
+        }
+        let bound = send_steps(self.conns.len(), self.folders.len());
+        let mut steps = 0;
         loop {
             self.react_all(cx, work);
+            let pending = work.sending();
+            #[cfg(test)]
+            let pending = pending || self.spin.sync;
+            if !pending {
+                if resumed {
+                    self.carry_trips = 0;
+                }
+                return;
+            }
+            if steps == bound {
+                self.counters.bug();
+                #[cfg(test)]
+                {
+                    self.spin.send_trip = Some(steps);
+                }
+                self.carried = Some(work.carry());
+                if resumed {
+                    self.carry_trips = self.carry_trips.saturating_add(1);
+                }
+                let delay = carry_delay(self.settings.send_poll, self.carry_trips);
+                let at = cx.now().saturating_add(delay);
+                if !self.timers.arm_once(cx, Purpose::Carried, at) {
+                    self.counters.bug();
+                }
+                return;
+            }
+            steps += 1;
+            #[cfg(test)]
+            if Spin::step(self.spin.sync, &mut self.spin.send_steps, bound) {
+                continue;
+            }
             if self.send_next_sync(cx, work) {
                 continue;
             }
@@ -422,8 +542,10 @@ impl Engine {
                 self.notify_stored(cx, work, folder, n);
             } else if let Some(folder) = pop(&mut work.passes) {
                 self.drive_passes(cx, work, folder);
-            } else {
-                break;
+                #[cfg(test)]
+                if Spin::step(self.spin.passes, &mut self.spin.send_steps, bound) {
+                    work.passes.insert(folder);
+                }
             }
         }
     }
@@ -620,8 +742,9 @@ impl Engine {
                 self.patience_at = None;
                 work.passes.extend(self.folders.keys().copied());
             }
-            // Phase B makes the commit the deferred work waits for.
-            Purpose::Deferred => {}
+            // Phase B makes the commit the deferred work waits for; phase C
+            // takes the carried work.
+            Purpose::Deferred | Purpose::Carried => {}
             Purpose::WatermarkCheck => self.watermark_checks_due(cx),
             Purpose::FreeTick => {
                 self.reread_blobs(cx, work);
@@ -750,6 +873,7 @@ mod tests {
     use crate::runtime::{Instant, MAX_SEND_QUEUE, PeerId};
     use crate::testkit::{Hold, Net, config, folder_key};
     use crate::tests::{folder, pair, write};
+    use crate::timers::Purpose;
 
     #[test]
     fn an_idle_engine_sets_no_timer_and_the_free_tick_only_while_chunks_wait() {
@@ -796,6 +920,146 @@ mod tests {
         net.advance(Duration::from_secs(61));
         assert_eq!(listed(&net), 0, "freed within the minute");
         assert!(idle(&net), "idle again: {:?}", net.nodes[0].cx.timers);
+    }
+
+    #[test]
+    fn a_phase_c_step_that_always_reports_more_work_stops_at_the_bound_and_counts_a_bug() {
+        // `Engine::send`: a call that kept reporting more work spun the
+        // handler for ever. Past `send_steps` the handler ends, an engine
+        // bug counted, and its work is carried to a later handler.
+        let mut net = pair();
+        net.nodes[0].engine.spin.sync = true;
+        let bugs = net.nodes[0].engine.counters().internal_errors;
+        let hash = write(&mut net, 0, "a.txt", b"a").unwrap();
+        let e = &net.nodes[0].engine;
+        assert!(e.counters().internal_errors > bugs, "a bug counted");
+        assert_eq!(
+            e.spin.send_trip,
+            Some(super::send_steps(1, 1)),
+            "stopped at the bound"
+        );
+        assert!(e.carried.is_some(), "its work carried");
+        net.nodes[0].engine.spin.sync = false;
+        net.advance(Duration::from_secs(3));
+        assert!(net.nodes[0].engine.carried.is_none(), "taken up");
+        let n = &net.nodes[1];
+        assert_eq!(
+            n.engine.read_file(&n.cx.storage, &folder(), &hash),
+            Ok(b"a".to_vec())
+        );
+    }
+
+    #[test]
+    fn carried_work_that_trips_the_bound_again_waits_twice_as_long() {
+        // One handler that trips counts one bug and arms the carried work's
+        // handler a send poll later; each that trips again with it doubles
+        // the wait, up to a minute; one that finishes it starts over.
+        let mut net = pair();
+        let poll = config(0, vec![]).send_poll;
+        let at = |net: &Net| {
+            let n = &net.nodes[0];
+            let id = n.engine.timers.id_of(Purpose::Carried).unwrap();
+            n.cx.timers.get(&id).map(|at| at.as_nanos() - net.now)
+        };
+        let n = &mut net.nodes[0];
+        n.engine.spin.sync = true;
+        let bugs = n.engine.counters().internal_errors;
+        n.engine.run(&mut n.cx, |_, _, _| ());
+        assert_eq!(n.engine.counters().internal_errors, bugs + 1);
+        assert_eq!(at(&net), Some(poll.as_nanos() as u64));
+        net.advance(poll);
+        assert_eq!(net.nodes[0].engine.carry_trips, 1);
+        assert_eq!(at(&net), Some(2 * poll.as_nanos() as u64));
+        assert_eq!(super::carry_delay(poll, 5), poll * 32);
+        assert_eq!(super::carry_delay(poll, 40), Duration::from_secs(60));
+        net.nodes[0].engine.spin.sync = false;
+        net.advance(Duration::from_secs(1));
+        let e = &net.nodes[0].engine;
+        assert!(e.carried.is_none());
+        assert_eq!(e.carry_trips, 0);
+    }
+
+    #[test]
+    fn a_request_due_left_by_a_tripped_bound_is_sent_by_a_later_handler() {
+        // The bug: a tripped `send` bound dropped the handler's work, and
+        // a connection announces a request due once, so this side's round
+        // with the peer stalled until a reconnect. The request is carried,
+        // and the round completes on the same connection.
+        let mut net = Net::new(vec![
+            config(0, vec![folder_key(1, 1)]),
+            config(1, vec![folder_key(1, 1)]),
+        ]);
+        let hash = write(&mut net, 1, "r.txt", b"r").unwrap();
+        net.nodes[0].engine.spin.sync = true;
+        let bugs = net.nodes[0].engine.counters().internal_errors;
+        net.connect(0, 1);
+        net.advance(Duration::from_secs(2));
+        let e = &net.nodes[0].engine;
+        assert!(e.counters().internal_errors > bugs, "a bug counted");
+        assert!(
+            e.carried
+                .as_ref()
+                .is_some_and(|c| c.requests.contains(&(PeerId::new(1), folder()))),
+            "the request due is carried"
+        );
+        let n = &net.nodes[0];
+        assert!(n.engine.read_file(&n.cx.storage, &folder(), &hash).is_err());
+        net.nodes[0].engine.spin.sync = false;
+        net.advance(Duration::from_secs(3));
+        let n = &net.nodes[0];
+        assert_eq!(
+            n.engine.read_file(&n.cx.storage, &folder(), &hash),
+            Ok(b"r".to_vec())
+        );
+        assert_eq!(n.engine.connections().count(), 1, "no reconnect");
+    }
+
+    #[test]
+    fn a_pass_that_always_queues_itself_again_stops_at_the_bound_and_counts_a_bug() {
+        // `Engine::send`: a pass that queued another for its folder every
+        // time spun the handler for ever, as the other steps would.
+        let mut net = pair();
+        net.nodes[1].engine.spin.passes = true;
+        let bugs = net.nodes[1].engine.counters().internal_errors;
+        let hash = write(&mut net, 0, "a.bin", &[5u8; 3000]).unwrap();
+        let e = &net.nodes[1].engine;
+        assert!(e.counters().internal_errors > bugs, "a bug counted");
+        assert_eq!(
+            e.spin.send_trip,
+            Some(super::send_steps(1, 1)),
+            "stopped at the bound"
+        );
+        net.nodes[1].engine.spin.passes = false;
+        net.advance(Duration::from_secs(3));
+        let n = &net.nodes[1];
+        assert_eq!(
+            n.engine.read_file(&n.cx.storage, &folder(), &hash),
+            Ok(vec![5u8; 3000])
+        );
+    }
+
+    #[test]
+    fn a_pump_step_that_always_reports_a_send_stops_at_the_bound_and_counts_a_bug() {
+        // `Engine::pump`: a page or an answer that kept reporting a send
+        // spun the handler for ever. Past the pages and requests waiting,
+        // the pump ends, an engine bug counted, and the send poll serves
+        // them later.
+        let mut net = pair();
+        net.nodes[0].engine.spin.pump = true;
+        let bugs = net.nodes[0].engine.counters().internal_errors;
+        let hash = write(&mut net, 0, "a.bin", &[3u8; 3000]).unwrap();
+        net.advance(Duration::from_secs(3));
+        assert!(
+            net.nodes[0].engine.counters().internal_errors > bugs,
+            "a bug counted"
+        );
+        net.nodes[0].engine.spin.pump = false;
+        net.advance(Duration::from_secs(120));
+        let n = &net.nodes[1];
+        assert_eq!(
+            n.engine.read_file(&n.cx.storage, &folder(), &hash),
+            Ok(vec![3u8; 3000])
+        );
     }
 
     #[test]
