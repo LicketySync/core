@@ -217,6 +217,16 @@ pub(crate) fn cut(content: &[u8], chunk_size: usize) -> impl Iterator<Item = &[u
     content.chunks(chunk_size.max(1))
 }
 
+/// One write's three parts, from [`Engine::changes`].
+struct Planned {
+    /// The changes of the write.
+    changes: Vec<Change>,
+    /// The blobs to stage.
+    blobs: Vec<SealedChunk>,
+    /// The path whose version the write returns.
+    target: Option<String>,
+}
+
 impl Engine {
     /// Writes `content` at `path` (module documentation).
     ///
@@ -317,7 +327,11 @@ impl Engine {
     ) -> Result<(), WriteFailure> {
         self.refuse_up_front(folder, &op)?;
         let promotes = self.promotions(folder, &op)?;
-        let (mut changes, blobs, target) = self.changes(cx, folder, op, mtime_ns)?;
+        let Planned {
+            mut changes,
+            blobs,
+            target,
+        } = self.changes(cx, folder, op, mtime_ns)?;
         promotes
             .into_iter()
             .rev()
@@ -365,39 +379,26 @@ impl Engine {
 
     /// The changes of `op` from the disk, the blobs to stage, and the path
     /// whose version the write returns.
-    #[allow(clippy::type_complexity, reason = "one write's three parts")]
     fn changes(
         &mut self,
         cx: &mut dyn Context,
         folder: FolderId,
         op: Edit<'_>,
         mtime_ns: i64,
-    ) -> Result<(Vec<Change>, Vec<SealedChunk>, Option<String>), WriteFailure> {
+    ) -> Result<Planned, WriteFailure> {
         let f = self
             .folders
             .get(&folder)
             .ok_or(WriteFailure::UnknownFolder)?;
-        let put = |path: &str, kind, size, chunks, plain_hashes, deleted| Put {
-            path: path.to_owned(),
-            kind,
-            size,
-            mtime_ns,
-            mode: 0,
-            chunks,
-            plain_hashes,
-            deleted,
-        };
         let target = Some(op.path().to_owned());
+        let planned = |change, blobs, target| Planned {
+            changes: vec![change],
+            blobs,
+            target,
+        };
         match op {
-            Edit::Mkdir { path } => Ok((
-                vec![Change::Put(put(
-                    path,
-                    Kind::Directory,
-                    0,
-                    vec![],
-                    vec![],
-                    false,
-                ))],
+            Edit::Mkdir { path } => Ok(planned(
+                Change::Put(Put::directory(path.to_owned(), mtime_ns)),
                 vec![],
                 target,
             )),
@@ -408,17 +409,17 @@ impl Engine {
                     .filter(|c| !c.deleted)
                     .ok_or(WriteFailure::NoSuchPath)?;
                 if base.kind == Kind::Directory {
-                    return Ok((
-                        vec![Change::TreeDelete {
+                    return Ok(planned(
+                        Change::TreeDelete {
                             path: path.to_owned(),
                             mtime_ns,
-                        }],
+                        },
                         vec![],
                         None,
                     ));
                 }
-                Ok((
-                    vec![Change::Put(put(path, base.kind, 0, vec![], vec![], true))],
+                Ok(planned(
+                    Change::Put(Put::tombstone(path.to_owned(), base.kind, mtime_ns)),
                     vec![],
                     target,
                 ))
@@ -429,33 +430,37 @@ impl Engine {
                     .current(from)
                     .filter(|c| !c.deleted)
                     .ok_or(WriteFailure::NoSuchPath)?;
-                Ok((
-                    vec![Change::Rename {
+                Ok(planned(
+                    Change::Rename {
                         from: from.to_owned(),
-                        to: put(
-                            to,
-                            base.kind,
-                            base.size,
-                            base.chunks,
-                            base.plain_hashes,
-                            false,
-                        ),
-                    }],
+                        to: Put {
+                            path: to.to_owned(),
+                            kind: base.kind,
+                            size: base.size,
+                            mtime_ns,
+                            mode: 0,
+                            chunks: base.chunks,
+                            plain_hashes: base.plain_hashes,
+                            deleted: false,
+                        },
+                    },
                     vec![],
                     target,
                 ))
             }
             Edit::File { path, content } => {
                 let (chunks, plain_hashes, blobs) = self.seal(cx, folder, content)?;
-                Ok((
-                    vec![Change::Put(put(
-                        path,
-                        Kind::File,
-                        content.len() as u64,
+                Ok(planned(
+                    Change::Put(Put {
+                        path: path.to_owned(),
+                        kind: Kind::File,
+                        size: content.len() as u64,
+                        mtime_ns,
+                        mode: 0,
                         chunks,
                         plain_hashes,
-                        false,
-                    ))],
+                        deleted: false,
+                    }),
                     blobs,
                     target,
                 ))

@@ -1267,3 +1267,17 @@ fn a_file_at_a_tree_deletes_path_covering_its_dot_does_not_refuse_it() {
     assert!(r.holds(&tree) && r.holds(&e));
     assert!(!r.holds(&x), "what it covers beneath is dropped");
 }
+
+#[test]
+fn put_constructors_name_every_field() {
+    let t = crate::Put::tombstone("a/b".into(), licketysync_protocol::record::Kind::File, 7);
+    assert!(t.deleted && t.size == 0 && t.mode == 0 && t.mtime_ns == 7);
+    assert!(t.chunks.is_empty() && t.plain_hashes.is_empty());
+    assert_eq!(t.path, "a/b");
+    assert_eq!(t.kind, licketysync_protocol::record::Kind::File);
+    let d = crate::Put::directory("a".into(), 9);
+    assert!(!d.deleted && d.size == 0 && d.mode == 0 && d.mtime_ns == 9);
+    assert!(d.chunks.is_empty() && d.plain_hashes.is_empty());
+    assert_eq!(d.path, "a");
+    assert_eq!(d.kind, licketysync_protocol::record::Kind::Directory);
+}

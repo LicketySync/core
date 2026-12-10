@@ -31,7 +31,6 @@ use licketysync_protocol::Parse;
 use licketysync_protocol::frame::{Frame, FrameDecoder, FrameKind, MessageType};
 use licketysync_protocol::limits::MAX_MESSAGE_SIZE;
 use licketysync_protocol::messages::{ChunkReply, ChunkRequest};
-use licketysync_protocol::record::Kind;
 
 use crate::config::EngineConfig;
 use crate::engine::Engine;
@@ -100,18 +99,7 @@ pub(crate) fn records_of(seed: u8, writer: u8, n: usize) -> Vec<SignedRecord> {
     let (mut index, _) = Index::create(folder_key(seed, 1), DeviceId([writer; 32]), &mut rng);
     let mut txn = index.begin();
     let changes: Vec<Change> = (0..n)
-        .map(|i| {
-            Change::Put(Put {
-                path: format!("w{writer}/{i}"),
-                kind: Kind::Directory,
-                size: 0,
-                mtime_ns: 0,
-                mode: 0,
-                chunks: vec![],
-                plain_hashes: vec![],
-                deleted: false,
-            })
-        })
+        .map(|i| Change::Put(Put::directory(format!("w{writer}/{i}"), 0)))
         .collect();
     let written = txn
         .write(&changes, 1_767_225_600_000_000, &mut rng)

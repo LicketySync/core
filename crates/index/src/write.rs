@@ -72,6 +72,33 @@ pub struct Put {
     pub deleted: bool,
 }
 
+impl Put {
+    /// A tombstone at `path` for a version of `kind`: no content, no mode,
+    /// no chunks.
+    #[must_use]
+    pub fn tombstone(path: String, kind: Kind, mtime_ns: i64) -> Self {
+        Self {
+            path,
+            kind,
+            size: 0,
+            mtime_ns,
+            mode: 0,
+            chunks: Vec::new(),
+            plain_hashes: Vec::new(),
+            deleted: true,
+        }
+    }
+
+    /// A directory version at `path`: no content, no mode, no chunks.
+    #[must_use]
+    pub fn directory(path: String, mtime_ns: i64) -> Self {
+        Self {
+            deleted: false,
+            ..Self::tombstone(path, Kind::Directory, mtime_ns)
+        }
+    }
+}
+
 /// One change of a batch (4.7 item 6).
 #[derive(Clone, Debug)]
 pub enum Change {
@@ -242,6 +269,36 @@ fn join<'a>(metas: impl IntoIterator<Item = &'a Meta>) -> BTreeMap<DeviceId, u64
         }
     }
     out
+}
+
+/// Tombstones for the bases beneath `dir` that the pruned `vector` misses:
+/// one per path, whatever the bases there (the path itself and its conflict
+/// copies, which may be of another kind), its kind the `Place::Path` base's
+/// when it has one (two tombstones at one path would make the tree delete that
+/// path twice); and for the twins it misses, at a path with
+/// no such base, the kind of the twin. Each tombstone's `S` holds that path's
+/// bases and twins.
+fn tombstone_paths(
+    beneath: &[((PathTag, Place), RecordHash, Meta)],
+    twins: &[(PathTag, RecordHash, Meta)],
+    vector: &Vector,
+    dir: &str,
+) -> BTreeMap<String, Kind> {
+    let mut tomb_paths: BTreeMap<String, Kind> = BTreeMap::new();
+    for ((_, place), _, m) in beneath {
+        if m.path != dir && !m.deleted && !vector.covers(&m.dot) {
+            let kind = tomb_paths.entry(m.path.clone()).or_insert(m.kind);
+            if *place == Place::Path {
+                *kind = m.kind;
+            }
+        }
+    }
+    for (_, _, m) in twins {
+        if m.path != dir && !m.deleted && !vector.covers(&m.dot) {
+            tomb_paths.entry(m.path.clone()).or_insert(m.kind);
+        }
+    }
+    tomb_paths
 }
 
 /// Prunes a join to `cap` entries: the `mandatory` devices' entries are kept,
@@ -482,6 +539,23 @@ impl Txn<'_> {
         })
     }
 
+    /// What a tree delete at `dir` with `vector` covers, held (through the
+    /// index by path, 4.4 "Judging a tree delete without a walk") or kept as a
+    /// base, at or beneath it.
+    fn covered_set(&self, dir: &str, vector: &Vector) -> Vec<RecordHash> {
+        let mut covers: BTreeSet<RecordHash> =
+            self.ix.s.covered_beneath(dir, vector).into_iter().collect();
+        covers.extend(
+            self.ix
+                .s
+                .base_only
+                .iter()
+                .filter(|(_, b)| at_or_beneath(&b.meta.path, dir) && vector.covers(&b.meta.dot))
+                .map(|(h, _)| *h),
+        );
+        covers.into_iter().collect()
+    }
+
     /// A tree delete of `dir`: its vector the join of every base at or
     /// beneath it and of their twins, pruned with the devices of the records
     /// it names at its own tag mandatory; those names the first
@@ -554,80 +628,27 @@ impl Txn<'_> {
                 overflow.push(f);
             }
         }
-        // Tombstones for the bases beneath it that the pruned vector misses:
-        // one per path, whatever the bases there (the path itself and its
-        // conflict copies, which may be of another kind), its kind the
-        // `Place::Path` base's when it has one (the R1 review's IR-3: two
-        // tombstones at one path made the tree delete one path twice); and
-        // for the twins it misses, at a path with no such base, the kind of
-        // the twin. Each tombstone's `S` holds that path's bases and twins.
-        let mut tomb_paths: BTreeMap<String, Kind> = BTreeMap::new();
-        for ((_, place), _, m) in &beneath {
-            if m.path != dir && !m.deleted && !vector.covers(&m.dot) {
-                let kind = tomb_paths.entry(m.path.clone()).or_insert(m.kind);
-                if *place == Place::Path {
-                    *kind = m.kind;
-                }
-            }
-        }
-        for (_, _, m) in &twins {
-            if m.path != dir && !m.deleted && !vector.covers(&m.dot) {
-                tomb_paths.entry(m.path.clone()).or_insert(m.kind);
-            }
-        }
-        // What it covers, held (through the index by path, 4.4 "Judging a
-        // tree delete without a walk") or kept as a base, at or beneath it.
-        let mut covers: BTreeSet<RecordHash> = self
-            .ix
-            .s
-            .covered_beneath(&dir, &vector)
-            .into_iter()
-            .collect();
-        covers.extend(
-            self.ix
-                .s
-                .base_only
-                .iter()
-                .filter(|(_, b)| at_or_beneath(&b.meta.path, &dir) && vector.covers(&b.meta.dot))
-                .map(|(h, _)| *h),
-        );
+        let tomb_paths = tombstone_paths(&beneath, &twins, &vector, &dir);
+        let covers = self.covered_set(&dir, &vector);
         let clears = beneath.iter().map(|(slot, _, _)| slot.clone()).collect();
         plans.push(Plan {
             order: Order::TreeDelete,
             tag,
-            put: Put {
-                path: dir,
-                kind: Kind::Directory,
-                size: 0,
-                mtime_ns,
-                mode: 0,
-                chunks: Vec::new(),
-                plain_hashes: Vec::new(),
-                deleted: true,
-            },
+            put: Put::tombstone(dir, Kind::Directory, mtime_ns),
             tree: true,
             vector,
             replaces,
             overflow,
             noted: Vec::new(),
             clears,
-            covers: covers.into_iter().collect(),
+            covers,
         });
         for (path, kind) in tomb_paths {
             let t = self.tag(&path).ok_or(WriteError::NotWriteKey)?;
             plans.push(self.plan_put(
                 Order::Tombstone,
                 t,
-                Put {
-                    path,
-                    kind,
-                    size: 0,
-                    mtime_ns,
-                    mode: 0,
-                    chunks: Vec::new(),
-                    plain_hashes: Vec::new(),
-                    deleted: true,
-                },
+                Put::tombstone(path, kind, mtime_ns),
                 false,
                 spent,
             )?);
@@ -692,16 +713,7 @@ impl Txn<'_> {
                 }
                 Change::Rename { from, to } => {
                     plans.push(put_plan(self, Order::Version, to, false, &mut spent)?);
-                    let tomb = Put {
-                        path: from.clone(),
-                        kind: to.kind,
-                        size: 0,
-                        mtime_ns: to.mtime_ns,
-                        mode: 0,
-                        chunks: Vec::new(),
-                        plain_hashes: Vec::new(),
-                        deleted: true,
-                    };
+                    let tomb = Put::tombstone(from.clone(), to.kind, to.mtime_ns);
                     plans.push(put_plan(self, Order::Tombstone, &tomb, false, &mut spent)?);
                 }
                 Change::TreeDelete { path, mtime_ns } => {

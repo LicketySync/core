@@ -119,6 +119,10 @@ changed and why.
   `a_chunk_kept_for_a_waiting_peer_that_asks_late_counts_its_patience_from_when_it_was_kept` now
   spends both of the waiting peer's windows to make its ask late: the Status spends the first
   window, then x's own trigger the freed one.
+- Index, engine: no change in behaviour. `Put::tombstone` and `Put::directory` replace the repeated
+  tombstone literals, `plan_tree_delete` hands its tombstone paths and covered set to
+  `tombstone_paths` and `covered_set`, and the engine's `changes` returns a named `Planned` instead
+  of an unnamed triple.
 - Index, engine: three mutants of the index that tests missed or hung on, and a store rule no test held.
   A tree delete is covered only by a later tree delete: one that arrives after a file at its own path
   whose vector covers its dot (a write-key holder can sign one) is held and drops what it covers
