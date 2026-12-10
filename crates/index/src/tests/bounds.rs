@@ -131,7 +131,7 @@ fn a_round_names_at_most_max_peer_names_of_one_peers_notes() {
 }
 
 #[test]
-fn a_write_names_a_peers_notes_only_within_its_window_n10() {
+fn a_write_names_a_peers_notes_only_within_its_window() {
     // Two stale copies at one path from one peer, the peer's window at one
     // name: the write names one and leaves the other noted, counted with the
     // cleanups' names ("in writes and cleanups together").

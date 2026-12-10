@@ -749,7 +749,7 @@ fn serve_records(
 /// that did not fit, never the records held beside its subtree, never the
 /// subtree again.
 #[test]
-fn a_records_reply_pages_its_subtree_by_key_cr1() {
+fn a_records_reply_pages_its_subtree_by_key() {
     let mut d = Dev::sealed(0xa2);
     let all = held_unsigned(&mut d, 400);
     let key = |h: &RecordHash| d.ix.s.held[h].record.key();
@@ -796,7 +796,7 @@ fn a_records_reply_pages_its_subtree_by_key_cr1() {
 /// The same in a large index: the root (more than two pages) and a deep and a
 /// one-nibble prefix read only their records, plus one key a page.
 #[test]
-fn a_records_reply_reads_only_its_subtree_ir5() {
+fn a_records_reply_reads_only_its_subtree() {
     let mut d = Dev::sealed(0xa2);
     let n = 9_000;
     let all = held_unsigned(&mut d, n);
@@ -829,7 +829,7 @@ fn a_records_reply_reads_only_its_subtree_ir5() {
 /// that left out its own first or last key sent nothing for a 128-nibble
 /// prefix, and no other test showed it.
 #[test]
-fn records_by_key_over_shared_tags_cleanups_and_changes_fc2() {
+fn records_by_key_over_shared_tags_cleanups_and_changes() {
     use prost::Message as _;
     let mut d = Dev::sealed(0xa2);
     // 6 file IDs, 40 records each (one tag, many hashes), held directly.
@@ -991,7 +991,7 @@ fn records_by_key_over_shared_tags_cleanups_and_changes_fc2() {
 /// records, at prefixes of 1, 2, 64 and 128 nibbles: pushes read from the root
 /// sent the whole folder, and no other test showed it.
 #[test]
-fn subtree_pushes_stay_in_their_subtree_fc2() {
+fn subtree_pushes_stay_in_their_subtree() {
     let mut d = Dev::sealed(0xa2);
     let all = held_unsigned(&mut d, 300);
     let key = |h: &RecordHash| d.ix.s.held[h].record.key();

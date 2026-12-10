@@ -528,7 +528,7 @@ fn an_opaque_record_moves_neither_the_mark_nor_the_greatest_watermark() {
 }
 
 #[test]
-fn a_stale_copy_is_verified_before_it_is_noted_c1_sc1() {
+fn a_stale_copy_is_verified_before_it_is_noted() {
     // A write holder notes a record a peer offers that it
     // holds replaced (a stale copy) only after its signature verifies; a
     // forged one closes, and nothing is noted.

@@ -400,7 +400,7 @@ fn numbered_from_one(ix: &Index) {
 /// served, pushed or fetched. Now every record is numbered afresh under a
 /// new epoch, and put again with its number.
 #[test]
-fn a_repeated_stored_local_sequence_number_is_renumbered_is3() {
+fn a_repeated_stored_local_sequence_number_is_renumbered() {
     let mut d = Dev::writer(0xd0);
     let a = d.put("a", 1);
     let b = d.put("b", 2);
@@ -468,7 +468,7 @@ fn a_stored_copy_of_a_record_is_not_a_repeated_number() {
 /// A stored local sequence number of 0 or above `MAX_LOCAL_SEQ`: renumbered
 /// alike (4.5, "Cursors").
 #[test]
-fn a_stored_local_sequence_number_out_of_range_is_renumbered_is3() {
+fn a_stored_local_sequence_number_out_of_range_is_renumbered() {
     for bad in [0, licketysync_protocol::limits::MAX_LOCAL_SEQ + 1, u64::MAX] {
         let mut d = Dev::writer(0xd0);
         let a = d.put("a", 1);
@@ -489,7 +489,7 @@ fn a_stored_local_sequence_number_out_of_range_is_renumbered_is3() {
 /// taken as it was, so that root replies carried a `through` every peer
 /// refuses: renumbered under a new epoch now.
 #[test]
-fn a_stored_next_local_sequence_past_the_bound_is_renumbered_is3() {
+fn a_stored_next_local_sequence_past_the_bound_is_renumbered() {
     for next in [licketysync_protocol::limits::MAX_LOCAL_SEQ + 2, u64::MAX] {
         let mut d = Dev::writer(0xd0);
         d.put("a", 1);
@@ -522,7 +522,7 @@ fn a_stored_next_local_sequence_past_the_bound_is_renumbered_is3() {
 /// Dropping a record removes only its own entry of the local-sequence map, so
 /// that a number two records share cannot lose the other's.
 #[test]
-fn dropping_a_record_removes_only_its_own_local_sequence_entry_is3() {
+fn dropping_a_record_removes_only_its_own_local_sequence_entry() {
     let mut d = Dev::writer(0xd0);
     let a = d.put("a", 1);
     let b = d.put("b", 2);
@@ -686,7 +686,7 @@ fn the_open_reports_the_entries_the_store_could_not_decode() {
 /// Beside a record changed at rest, still one epoch: the first the open's
 /// randomness gives.
 #[test]
-fn an_open_with_entries_the_store_could_not_decode_draws_a_new_epoch_once_f2() {
+fn an_open_with_entries_the_store_could_not_decode_draws_a_new_epoch_once() {
     let mut d = Dev::writer(0xd0);
     let a = d.put("a", 1);
     let b = d.put("b", 2);
@@ -728,7 +728,7 @@ fn an_open_with_entries_the_store_could_not_decode_draws_a_new_epoch_once_f2() {
 /// `MAX_LOCAL_SEQ + 1`, is held under it, nothing numbered afresh, the epoch
 /// kept (the bound from below).
 #[test]
-fn a_stored_local_sequence_number_of_max_local_seq_is_kept_is3() {
+fn a_stored_local_sequence_number_of_max_local_seq_is_kept() {
     use licketysync_protocol::limits::MAX_LOCAL_SEQ;
     let mut d = Dev::writer(0xd0);
     let a = d.put("a", 1);

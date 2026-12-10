@@ -407,7 +407,7 @@ fn restored_device() -> Value {
 /// The lost update: S is the bases and their twins,
 /// never a record held whose content is not on the disk; V2, a later
 /// version of V1, is no twin of it whatever its content (4.4, "Bases").
-pub(crate) fn lost_update_s1() -> Value {
+pub(crate) fn lost_update() -> Value {
     let mut a = Dev::writer(0xa0);
     let v1 = a.put("f", 1);
     let mut d = Dev::writer(0xd0);
@@ -1051,7 +1051,7 @@ fn tree_delete_record(
 /// reads when it holds a tree delete, only the paths where it dropped records,
 /// is the engine's test.)
 #[test]
-fn the_base_slots_beneath_a_directory_are_read_by_range_ep_s1() {
+fn the_base_slots_beneath_a_directory_are_read_by_range() {
     use licketysync_protocol::record::at_or_beneath;
     let mut r = Dev::reader(0xa1);
     let mut paths: Vec<(String, u8)> = (0..20_000).map(|i| (format!("d/{i:05}"), 0x31)).collect();
@@ -1370,7 +1370,7 @@ fn vector_heads() {
             "display_order": display_order(),
             "pruning": pruning(),
             "restored_device": restored_device(),
-            "lost_update": lost_update_s1(),
+            "lost_update": lost_update(),
             "conflict_copy": conflict_copy_promoted(),
             "store_ahead_of_the_clock_at_open": store_ahead_of_the_clock_at_open(),
             "base_failing_at_open": base_failing_at_open(),
@@ -1387,12 +1387,12 @@ fn vector_heads() {
 }
 
 #[test]
-fn the_lost_update_r1_b2_s1() {
-    lost_update_s1();
+fn a_local_write_builds_only_from_its_bases() {
+    lost_update();
 }
 
 #[test]
-fn expiry_by_the_watermark_depends_only_on_the_records_held_b1() {
+fn expiry_by_the_watermark_depends_only_on_the_records_held() {
     expiry_by_the_watermark();
 }
 
@@ -1402,7 +1402,7 @@ fn expiry_by_the_watermark_depends_only_on_the_records_held_b1() {
 /// names that path's disk again (the engine's test is
 /// `rules::a_local_tree_delete_with_a_pruned_vector_keeps_the_disk_of_a_tree_delete_it_leaves`).
 #[test]
-fn a_tree_delete_reports_the_path_of_a_slot_it_clears_and_leaves_held_r3_1() {
+fn a_tree_delete_reports_the_path_of_a_slot_it_clears_and_leaves_held() {
     let mut w = Dev::writer(0xb0);
     // B, a tree delete of `d/sub` with the lowest counter beneath `d`.
     let b = tree_delete_record("d/sub", 0x60, T0 + 1, &[]);

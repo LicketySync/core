@@ -43,7 +43,7 @@ fn conflict_and_opaque() -> (
 }
 
 #[test]
-fn wanted_lists_every_head_and_opaque_record_with_chunks_i2() {
+fn wanted_lists_every_head_and_opaque_record_with_chunks() {
     let (d, e, v1, v2, bad) = conflict_and_opaque();
     for tier in TIERS {
         let mut x = Dev::new(tier, 0xa0);
@@ -87,7 +87,7 @@ fn wanted_lists_every_head_and_opaque_record_with_chunks_i2() {
 }
 
 #[test]
-fn file_gives_the_content_of_any_applied_file_head_i2() {
+fn file_gives_the_content_of_any_applied_file_head() {
     let (d, e, v1, v2, bad) = conflict_and_opaque();
     let mut w = Dev::writer(0xd2);
     let dir = w.mkdir("h");
@@ -122,7 +122,7 @@ fn file_gives_the_content_of_any_applied_file_head_i2() {
 /// `protocol.md` 8 item 11: a sealed holder with two stale copies and one
 /// real conflict counts 3, a read holder with that conflict 1.
 #[test]
-fn extra_versions_at_a_sealed_and_a_key_holder_i2() {
+fn extra_versions_at_a_sealed_and_a_key_holder() {
     let mut d = Dev::writer(0xd0);
     let [a1, _, a3] = [d.put("a", 1), d.put("a", 2), d.put("a", 3)];
     let [b1, _, b3] = [d.put("b", 1), d.put("b", 2), d.put("b", 3)];
@@ -154,7 +154,7 @@ fn extra_versions_at_a_sealed_and_a_key_holder_i2() {
 }
 
 #[test]
-fn fault_names_the_writer_fault_of_an_opaque_record_i2() {
+fn fault_names_the_writer_fault_of_an_opaque_record() {
     let (d, _, v1, _, bad) = conflict_and_opaque();
     for tier in TIERS {
         let mut x = Dev::new(tier, 0xa0);
@@ -248,7 +248,7 @@ fn bases_beneath_lists_the_slots_there_with_heads_or_without() {
 }
 
 #[test]
-fn set_base_refuses_what_it_cannot_name_i2() {
+fn set_base_refuses_what_it_cannot_name() {
     let (d, _, v1, _, bad) = conflict_and_opaque();
     let mut x = Dev::reader(0xa0);
     x.take(&d, &[v1]);
@@ -294,7 +294,7 @@ fn set_base_refuses_what_it_cannot_name_i2() {
 /// The pending-free input (4.7 item 1, "Chunks"): a change reports the chunk
 /// hashes no held record names any more, and only those.
 #[test]
-fn the_change_set_frees_the_chunks_no_record_names_any_more_i2() {
+fn the_change_set_frees_the_chunks_no_record_names_any_more() {
     // A write replaces a version: its chunk goes, unless another record
     // names it.
     let mut d = Dev::writer(0xd0);
@@ -348,7 +348,7 @@ fn the_change_set_frees_the_chunks_no_record_names_any_more_i2() {
 /// heads changed (key holders) and whether the folder's wants of chunks
 /// changed.
 #[test]
-fn accepted_reports_the_paths_and_chunks_it_changed_i2() {
+fn accepted_reports_the_paths_and_chunks_it_changed() {
     let mut d = Dev::writer(0xd0);
     let v1 = d.put("f", 1);
     let v2 = d.put("f", 2);
@@ -391,7 +391,7 @@ fn accepted_reports_the_paths_and_chunks_it_changed_i2() {
 /// What a write reports: the paths its records touched, sorted, each
 /// once.
 #[test]
-fn written_reports_the_paths_its_records_touched_i2() {
+fn written_reports_the_paths_its_records_touched() {
     let mut d = Dev::writer(0xd0);
     d.put("a", 1);
     let w = d.rename("a", "b");

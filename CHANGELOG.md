@@ -5,6 +5,7 @@ changed and why.
 
 ## Unreleased
 
+- Tests: test names that carried review-round labels now say what the case is, and the cleanups golden vector's `r1_b1` key is `cleanup_group_because_held`.
 - Engine: every write is cut by the folder's keyed chunker (`keys.md` §3.2, `ChunkKeys::chunker`) in
   place of fixed-size chunks, so every key holder cuts identical content into identical chunks, and an
   insertion near a file's start changes only its first chunk instead of every chunk after it. Chunks

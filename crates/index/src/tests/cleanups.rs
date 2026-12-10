@@ -569,7 +569,7 @@ fn vector_cleanups() {
             "read_holder": at_a_read_holder(),
             "one_dot_two_sealed_peers": one_dot_two_sealed_peers(),
             "replaced_because": a_replaced_because(),
-            "r1_b1": cleanup_group_acts_only_while_its_because_is_held(),
+            "cleanup_group_because_held": cleanup_group_acts_only_while_its_because_is_held(),
             "replayed_old_tombstone": the_replayed_old_tombstone(),
             "write_holder_notes": a_write_holders_notes(),
             "file_ids": file_ids(),
@@ -578,7 +578,7 @@ fn vector_cleanups() {
 }
 
 #[test]
-fn cleanup_group_acts_only_while_its_because_is_held_r1_b1() {
+fn a_cleanup_group_acts_only_while_its_because_is_held() {
     cleanup_group_acts_only_while_its_because_is_held();
 }
 
@@ -590,7 +590,7 @@ fn cleanup_group_acts_only_while_its_because_is_held_r1_b1() {
 /// check signs a watermark that passes it and stops at the second, still
 /// young.
 #[test]
-fn a_signed_watermark_reports_the_paths_of_what_it_expires_s3_c() {
+fn a_signed_watermark_reports_the_paths_of_what_it_expires() {
     let mut w = Dev::writer(0xb0);
     let tree = |device: u8, counter: u64| {
         let mut m = sealed_file("t", dev(device), counter);

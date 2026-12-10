@@ -73,7 +73,7 @@ fn dry_accept(w: &mut Dev, peer: licketysync_keys::DeviceId, signed: &SignedReco
 // I-3: the write refusals, each staging nothing.
 
 #[test]
-fn a_read_or_sealed_holder_writes_nothing_not_write_key_i3() {
+fn a_read_or_sealed_holder_writes_nothing_not_write_key() {
     for tier in [Tier::Read, Tier::Sealed] {
         let mut x = Dev::new(tier, 0xa0);
         let clock = x.clock;
@@ -94,7 +94,7 @@ fn a_read_or_sealed_holder_writes_nothing_not_write_key_i3() {
 }
 
 #[test]
-fn a_counter_past_max_counter_is_refused_counter_exhausted_i3() {
+fn a_counter_past_max_counter_is_refused_counter_exhausted() {
     let mut d = Dev::writer(0xd0);
     d.put("f", 1);
     // One counter left: one record fits, a batch of two does not.
@@ -120,7 +120,7 @@ fn a_counter_past_max_counter_is_refused_counter_exhausted_i3() {
 }
 
 #[test]
-fn one_path_twice_in_a_batch_is_refused_duplicate_path_i3() {
+fn one_path_twice_in_a_batch_is_refused_duplicate_path() {
     let mut d = Dev::writer(0xd0);
     d.put("a", 1);
     d.apply("a");
@@ -149,7 +149,7 @@ fn one_path_twice_in_a_batch_is_refused_duplicate_path_i3() {
 }
 
 #[test]
-fn a_path_that_breaks_the_grammar_is_refused_path_i3() {
+fn a_path_that_breaks_the_grammar_is_refused_path() {
     let mut d = Dev::writer(0xd0);
     let clock = d.clock;
     let mut txn = d.ix.begin();
@@ -217,7 +217,7 @@ fn per_peer_state_made_by_a_names_count_survives_a_reopen_round_ended_us() {
 /// of any round, so one from a peer that never ends a round with this device
 /// still goes, at another peer's round's end.
 #[test]
-fn a_note_from_a_peer_that_never_ends_a_round_is_named_at_another_peers_r7() {
+fn a_note_from_a_peer_that_never_ends_a_round_is_named_at_another_peers_round_end() {
     let (d, [v1, _, v3]) = three_versions();
     let mut w = Dev::writer(0xa0);
     w.take(&d, &[v3]);
@@ -765,7 +765,7 @@ fn a_dropped_transaction_gives_back_the_whole_state() {
 /// one batch. Now one tombstone is planned per path, of the kind of the base
 /// at the path itself.
 #[test]
-fn a_pruned_tree_delete_over_two_kinds_of_base_at_one_path_is_written_ir3() {
+fn a_pruned_tree_delete_over_two_kinds_of_base_at_one_path_is_written() {
     let mut w = Dev::writer(0xa0);
     w.ix.bounds.vector = 2;
     let mut a = Dev::writer(0x01);
@@ -817,7 +817,7 @@ fn a_pruned_tree_delete_over_two_kinds_of_base_at_one_path_is_written_ir3() {
 /// cannot make a key holder search beneath a directory for each replayed old
 /// tree delete (TM-22: 24 to 48 ms each at 20 000 files, before).
 #[test]
-fn an_expired_tree_delete_is_judged_before_what_it_replaces_is1() {
+fn an_expired_tree_delete_is_judged_before_what_it_replaces() {
     let mut d = Dev::writer(0xd0);
     let files: Vec<RecordHash> = (0..20u8).map(|i| d.put(&format!("d/{i:02}"), i)).collect();
     d.apply_all();
@@ -852,7 +852,7 @@ fn an_expired_tree_delete_is_judged_before_what_it_replaces_is1() {
 /// A record's `written_at` is its writer's clock in microseconds since the
 /// Unix epoch, the unit of the clock (4.4, "Dots and counters"); it was once whole seconds.
 #[test]
-fn written_at_is_the_clock_in_microseconds_i6() {
+fn written_at_is_the_clock_in_microseconds() {
     let mut d = Dev::writer(0xd0);
     d.clock = T0 + 123_456;
     let v = d.put("f", 1);
@@ -911,7 +911,7 @@ fn an_empty_batch_writes_no_record() {
 /// error at the counter ceiling (it was `CounterExhausted`). A read or sealed
 /// holder's is still refused.
 #[test]
-fn an_empty_batch_leaves_the_high_water_mark_and_stages_nothing_f1() {
+fn an_empty_batch_leaves_the_high_water_mark_and_stages_nothing() {
     let mut d = Dev::writer(0xd0);
     d.put("a", 1);
     let hw = d.ix.hw();

@@ -1070,7 +1070,7 @@ fn a_skipped_page_makes_its_pass_not_quiet() {
 /// reply and the root ends EQUAL; the round still ends not caught up, with no
 /// cursor, and owes another.
 #[test]
-fn a_round_that_skipped_a_record_is_never_caught_up_p2() {
+fn a_round_that_skipped_a_record_is_never_caught_up() {
     let mut p = pair_with(&[], &[]);
     let f = p.b.folder_id();
     // No stored cursor: B's next round is the Check, and it starts at once.
@@ -1145,7 +1145,7 @@ fn raised(out: &crate::connection::Output) -> Vec<(u64, u64)> {
 /// order, no cursor rises to another push's `through`, and a late judgement
 /// finds no entry.
 #[test]
-fn a_push_judgement_finds_its_own_entry_ps6() {
+fn a_push_judgement_finds_its_own_entry() {
     let mut p = pair_with(&[], &[]);
     let f = p.b.folder_id();
     let e = p.b.conn.counting(&f).unwrap();
@@ -1420,7 +1420,7 @@ fn a_page_after_the_last_page_is_malformed() {
 /// out of range cannot make this side send a push, a page or a root reply that
 /// every peer refuses as malformed.
 #[test]
-fn a_through_above_max_local_seq_is_never_sent_is3() {
+fn a_through_above_max_local_seq_is_never_sent() {
     let over = MAX_LOCAL_SEQ + 1;
     let mut p = pair_with(&[], &[]);
     let f = p.a.folder_id();
@@ -2650,7 +2650,7 @@ fn a_change_of_the_greatest_watermark_owes_a_round_daily_toward_a_sealed_peer() 
 /// folder open on it, and refilled once a window of `INDEX_RESYNC_INTERVAL`
 /// has passed, not at a round's end (`protocol.md` 4.5 "Stale copies").
 #[test]
-fn one_note_budget_per_connection_ps1() {
+fn one_note_budget_per_connection() {
     let keys = [
         licketysync_keys::folder::FolderKey::from(folder(0x10)),
         licketysync_keys::folder::FolderKey::from(folder(0x20)),

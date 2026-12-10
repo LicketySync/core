@@ -1,4 +1,8 @@
 {
+  "cleanup_group_because_held": {
+    "first": "held",
+    "second": "held"
+  },
   "description": "protocol.md 8 item 12, the index's part: the sealed-peer rule and every cleanup outcome, on a sealed holder unless named; records of the keys crate's fixed folder written at T0 or forged with fixed nonces. The 100 000-record tree delete is scaled to 100 records at 16 names a cleanup record, which pages into seven records as 100 000 do at 16 384.",
   "file_ids": [
     {
@@ -100,10 +104,6 @@
       "e654f498bbf6e8d404c5a450156c6117971eee2ef522f1f2d7998c22ace2316a",
       "330cb263e7548b8cf963e408af6fad0ce9852d168d4f3e64be2981baf7461bbd"
     ]
-  },
-  "r1_b1": {
-    "first": "held",
-    "second": "held"
   },
   "read_holder": [
     {
