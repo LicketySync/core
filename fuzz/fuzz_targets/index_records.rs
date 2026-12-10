@@ -1,6 +1,7 @@
 #![no_main]
 //! `IndexRecords` bodies from a peer and the keys crate's envelope decoder
-//! (keys review ruling SF6). Two checks: the input as a page, every embedded
+//! (`keys.md` 5.1: the envelope and the body's common prefix, suite and record
+//! type 16 or 17). Two checks: the input as a page, every embedded
 //! record of which the keys crate's `SignedRecord::from_bytes` must accept and
 //! step 1 then judges for the test vectors' folder, and whose `epoch`,
 //! `through`, `more` and `reset` keep the rules of 4.5; and the input as one

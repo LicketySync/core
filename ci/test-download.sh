@@ -407,11 +407,10 @@ job_ends_within_an_hour() { # job_ends_within_an_hour <workflow file> <job>: not
 }
 chrome_job_allows_two_downloads() { job_allows nightly.yml webtransport-chrome $((2 * $(stuck_bound) + 900)); }
 # The largest file is Chrome for Testing's chrome-linux64.zip at the version in
-# ci/pins.env: 201,329,937 bytes (a HEAD request, 2026-11-09). A try must let it
-# arrive at 1 MB/s or less (curl would otherwise cut a slow download that
-# progresses, and start again). A bump of CHROME_FOR_TESTING changes the size:
-# set it to `wc -c chrome-linux64.zip` of the new zip (the steps are in
-# ci/chrome-install.sh).
+# ci/pins.env: 208,053,173 bytes (a HEAD request). A try must let it arrive at
+# 1 MB/s or less (curl would otherwise cut a slow download that progresses, and
+# start again). A bump of CHROME_FOR_TESTING changes the size: set it to `wc -c
+# chrome-linux64.zip` of the new zip (the steps are in ci/chrome-install.sh).
 chrome_zip_bytes=208053173
 try_fits_chrome() { [ $(($(arg_after --max-time) * 1000000)) -ge "$chrome_zip_bytes" ]; }
 

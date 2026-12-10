@@ -506,7 +506,7 @@ pub fn content(peer: u64, step: u64, len: usize) -> Vec<u8> {
         .collect()
 }
 
-/// The default workload of a writer (the brief's 13.2): a small file, a file
+/// The default workload of a writer: a small file, a file
 /// of more than three chunks, an empty file, a directory, an edit of the
 /// small file, a rename of it, and a delete of the empty file, `gap` apart,
 /// the first after `first`.

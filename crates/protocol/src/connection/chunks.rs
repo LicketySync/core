@@ -10,7 +10,7 @@
 //! hashes: [`FolderChunks`]), the ciphertext hash of every chunk sent and
 //! received, and Status
 //! with `chunks_stored` and the device name. Any peer with the folder open may
-//! ask for any chunk, whatever tier it reports (ruling S-3).
+//! ask for any chunk, whatever tier it reports (`protocol.md` 4.6).
 
 use std::collections::BTreeMap;
 
@@ -366,7 +366,7 @@ impl Connection {
         }))?;
         if status == ChunkStatus::Ok {
             // What a peer can make this side send in volume never waits in
-            // the backlog (SEC-SF2).
+            // the backlog.
             if !self.has_room(tick, frame.len()) {
                 return Err(SendError::WouldBlock { len: frame.len() });
             }
@@ -519,7 +519,7 @@ impl Connection {
     }
 
     /// A round of this side's with the peer completed: a trigger, remembered
-    /// whatever the pass is doing (R2-B1).
+    /// whatever the pass is doing.
     pub(super) fn round_completed_for_chunks(&mut self, folder: FolderId, out: &mut Output) {
         if let Some(x) = open_mut(&mut self.folders, &folder) {
             x.chunks.fired.round = true;

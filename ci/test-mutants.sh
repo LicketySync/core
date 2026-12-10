@@ -353,10 +353,10 @@ tmo=/usr/bin/timeout # as ci/mutants.sh finds it
 # stand-in that cannot trap it; a descriptor inherited from a plain flock holds
 # its lock while any process of the case is alive.
 as_ci="$(cd "$(dirname "$0")" && pwd)/as_ci.py"
-# python3 -I -c "$caller" <command>: run the command as the caller of
-# 2026-11-14 below: SIGINT ignored (a background job of a script ignores it)
-# and SIGTERM blocked, Python's own ignored SIGPIPE and SIGXFSZ back to their
-# defaults. The check of as_ci and the run of this suite by itself use it.
+# python3 -I -c "$caller" <command>: run the command as the caller described below:
+# SIGINT ignored (a background job of a script ignores it) and SIGTERM blocked,
+# Python's own ignored SIGPIPE and SIGXFSZ back to their defaults. The check of
+# as_ci and the run of this suite by itself use it.
 caller='
 import os, signal, sys
 signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -510,12 +510,12 @@ case_ "every mutant caught" 0 3/16 180m \
   "== cargo-mutants shard 3/16: 3 caught, 0 missed, 0 timed out, 1 unviable
 == every mutant of this shard was caught" \
   FAKE_CAUGHT='a\nb\nc\n' FAKE_UNVIABLE='d\n'
-case_ "survivors are reported, not failing (phase 0)" 0 0/16 180m \
+case_ "survivors are reported, not failing" 0 0/16 180m \
   "== cargo-mutants shard 0/16: 1 caught, 2 missed, 0 timed out, 0 unviable
 == Surviving mutants (missed: the tests still pass with this change):
   $m1
   $m2
-::notice title=cargo-mutants shard 0/16::2 missed, 0 timed out; reported, not failing, until the end of phase 0 (decision 2026-10-22)" \
+::notice title=cargo-mutants shard 0/16::2 missed, 0 timed out; reported, not failing, until the backlog is cleared in phase 1" \
   FAKE_EXIT=2 FAKE_CAUGHT='a\n' FAKE_MISSED="$m1\n$m2\n"
 case_ "timeouts and survivors are reported, not failing (exit 3)" 0 15/16 180m \
   "== cargo-mutants shard 15/16: 0 caught, 1 missed, 1 timed out, 0 unviable
@@ -530,8 +530,8 @@ case_ "a cargo-mutants usage error" 1 1/16 180m "" FAKE_EXIT=1
 case_ "a cargo-mutants internal error" 1 1/16 180m \
   "::error title=cargo-mutants shard 1/16::cargo-mutants failed with exit 70" FAKE_EXIT=70
 case_ "killed by a signal" 1 1/16 180m "" FAKE_EXIT=137
-# The run of 2026-10-22 (39755196041) was cancelled at GitHub's 6 h job limit
-# with nothing to say why; a shard past its budget fails with its findings so far.
+# A run cancelled at GitHub's 6 h job limit gave nothing to say why; a shard
+# past its budget fails with its findings so far.
 case_ "the shard runs past its budget (run 39755196041)" 1 2/16 1s \
   "  $m1
 ::error title=cargo-mutants shard 2/16::stopped after 1s, before the shard finished: give mutants.yml more shards, or see the timeouts listed above" \
@@ -555,7 +555,7 @@ case_ "a test process past a cap fails, its mutant caught by a cap (run 42399213
 == Surviving mutants (missed: the tests still pass with this change):
   $m1
   $m2
-::notice title=cargo-mutants shard 7/16::2 missed, 0 timed out; reported, not failing, until the end of phase 0 (decision 2026-10-22)" \
+::notice title=cargo-mutants shard 7/16::2 missed, 0 timed out; reported, not failing, until the backlog is cleared in phase 1" \
   FAKE_TESTS="$r1|hog memory $((6442450944 + (64 << 20)))
 $m1|hog memory $((6442450944 - (256 << 20)))
 $r2|hog file 1073741825
@@ -587,7 +587,7 @@ case_ "rustc cannot name the host" 1 5/16 180m \
   "::error title=cargo-mutants shard 5/16::rustc -vV did not name the host, so the test processes cannot be capped" \
   FAKE_RUSTC_EXIT=1
 # cargo-mutants gives an explicit --timeout to the unmutated tree's tests too;
-# those of 2026-11-07 took 143 to 295 s against the 300 s it was then.
+# those once took 143 to 295 s against the 300 s it was then.
 case_ "the unmutated tree's tests may take longer than 300 s" 0 6/16 180m \
   "INFO Auto-set test timeout to 800s
 == every mutant of this shard was caught" \
@@ -898,20 +898,20 @@ fi
 if [ -n "${LICKETYSYNC_TEST_MUTANTS_NESTED:-}" ]; then
   echo "skipped: the runs of this suite by itself (LICKETYSYNC_TEST_MUTANTS_NESTED is set: this is one)"
 else
-  # The stand-ins left running on 2026-11-14: a run of this suite whose caller
-  # ignored SIGINT left, in each case that waits for the budget's SIGINT,
-  # timeout(1), the stand-in cargo-mutants and its child blocked for good, and
-  # their inherited descriptor of the cargo lock kept it held for about 15
-  # minutes. So the suite runs itself again as gate.sh runs it (a
-  # non-interactive bash under `flock -o` on a lock), with SIGINT ignored and
-  # SIGTERM blocked, inside a plain flock on a second lock whose descriptor its
-  # processes inherit, as the cargo lock's was. It must pass, leave no process
-  # running (its processes all carry LICKETYSYNC_TEST_MUTANTS_NESTED) and leave
-  # both locks free. It runs in the background (again, above, which gives it
-  # five minutes), so that the cleanup ends it when this suite is stopped. This
-  # run and the stop runs below make their directories under $tmp/t (TMPDIR),
-  # which the cleanup removes whatever they leave; a short name, so that the
-  # sccache case's socket path stays under the 108 bytes of a Unix socket's.
+  # The stand-ins left running: a run of this suite whose caller ignored SIGINT
+  # left, in each case that waits for the budget's SIGINT, timeout(1), the
+  # stand-in cargo-mutants and its child blocked for good, and their inherited
+  # descriptor of the cargo lock kept it held for about 15 minutes. So the
+  # suite runs itself again as gate.sh runs it (a non-interactive bash under
+  # `flock -o` on a lock), with SIGINT ignored and SIGTERM blocked, inside a
+  # plain flock on a second lock whose descriptor its processes inherit, as the
+  # cargo lock's was. It must pass, leave no process running (its processes all
+  # carry LICKETYSYNC_TEST_MUTANTS_NESTED) and leave both locks free. It runs
+  # in the background (again, above, which gives it five minutes), so that the
+  # cleanup ends it when this suite is stopped. This run and the stop runs
+  # below make their directories under $tmp/t (TMPDIR), which the cleanup
+  # removes whatever they leave; a short name, so that the sccache case's
+  # socket path stays under the 108 bytes of a Unix socket's.
   running="LICKETYSYNC_TEST_MUTANTS_NESTED=$tmp"
   again "$tmp/nested" 300 "$running"
   nested=0
@@ -922,7 +922,7 @@ else
   done
   left=$(survivors "$running")
   running=
-  bug="the stand-ins left running on 2026-11-14"
+  bug="the stand-ins left running by an earlier version"
   if [ "$nested" = 0 ] && [ -z "$held" ] && [ -z "$left" ]; then
     echo "ok   run with SIGINT ignored, SIGTERM blocked and under two locks, the suite passes, leaves no" \
       "process running and frees both locks ($bug)"

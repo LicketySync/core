@@ -2,12 +2,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! One focused test per rule the review found no test of (its I-3, I-5 and
-//! IR-1): the write refusals, each staging nothing; the two fixes of the
-//! first round that had no regression test; and the rules of the open, of
-//! writing, of notes and the end of a round, of expiry, of serving, of the
-//! undo log, and of the local sequence and per-peer state, each of which a
-//! test here fails without.
+//! One focused test per rule that had no test of its own: the write refusals,
+//! each staging nothing; the two fixes of the first round that had no
+//! regression test; and the rules of the open, of writing, of notes and the
+//! end of a round, of expiry, of serving, of the undo log, and of the local
+//! sequence and per-peer state, each of which a test here fails without.
 
 use licketysync_keys::records::SignedRecord;
 use licketysync_keys::{RecordHash, Tier};
@@ -179,7 +178,7 @@ fn a_path_that_breaks_the_grammar_is_refused_path_i3() {
     assert!(txn.finish().0.is_empty(), "nothing staged");
 }
 
-// I-5: the two fixes of the first round that had no regression test.
+// Two fixes that had no regression test.
 
 /// The bug: per-peer state made by the names count at a round's end carried
 /// no round end, so the next open dropped it as past `PEER_STATE_HORIZON`,
@@ -214,7 +213,7 @@ fn per_peer_state_made_by_a_names_count_survives_a_reopen_round_ended_us() {
     );
 }
 
-/// The R7 deviation (`protocol.md` 4.4 (b)): every note is named at the end
+/// Notes (`protocol.md` 4.4 (b)): every note is named at the end
 /// of any round, so one from a peer that never ends a round with this device
 /// still goes, at another peer's round's end.
 #[test]
@@ -242,7 +241,7 @@ fn a_note_from_a_peer_that_never_ends_a_round_is_named_at_another_peers_r7() {
     assert!(!s.holds(&v1), "the sealed peer drops it");
 }
 
-// IR-1: the open.
+// The open.
 
 #[test]
 fn the_open_raises_a_stored_high_water_mark_below_the_greatest_counter() {
@@ -292,7 +291,7 @@ fn a_silent_drop_at_the_open_draws_a_new_epoch() {
     assert_ne!(d.ix.epoch(), before);
 }
 
-// IR-1: writing.
+// Writing.
 
 /// `S` puts this device's own records first: with room for one base, a
 /// write at a path with a conflict copy of its own names its own version,
@@ -363,8 +362,8 @@ fn a_tree_delete_names_the_shared_writer_faults_at_its_tag() {
 /// its own names there, up to `MAX_REPLACES` names in all, and the cleanup
 /// it writes `because` it names the rest (4.4, "Its names"), as a version's
 /// write does: 70 faults beside the directory, of which 63 are named and 7
-/// go by the cleanup. Its own names there are at most 32 (the
-/// identical-heads fix's round of 2026-11-08), so the faults always have
+/// go by the cleanup. Its own names there are at most 32 (4.4,
+/// "Its names"), so the faults always have
 /// room; a fault past `MAX_REPLACES` in its names would have the write
 /// refused.
 #[test]
@@ -464,7 +463,7 @@ fn notes_beyond_max_replaces_wait_for_the_rounds_cleanup() {
     assert_eq!(c.groups()[0].forget.len(), left);
 }
 
-// IR-1: expiry.
+// Expiry.
 
 /// Expiry drops a deletion that is its path's base with its base slot, so
 /// the path has no base and no record kept only as a base is left: here by
@@ -490,7 +489,7 @@ fn expiry_drops_the_deletions_base_with_it() {
     assert!(w.ix.current("f").is_none());
 }
 
-// IR-1: notes and the end of a round.
+// Notes and the end of a round.
 
 /// At a round's end a note already named by a held cleanup, in any group,
 /// is dropped unnamed, and so is one that nothing held replaces any more.
@@ -541,7 +540,7 @@ fn a_waiting_group_applies_when_its_because_arrives() {
     }
 }
 
-// IR-1: serving.
+// Serving.
 
 /// The last page of a Since reply carries the local sequence when serving
 /// began as its `through`, not its last record's number: a record numbered
@@ -697,7 +696,7 @@ fn a_request_for_another_epoch_is_reset_without_a_new_epoch_whatever_its_since()
     );
 }
 
-// IR-1: the undo log.
+// The undo log.
 
 /// A dropped transaction gives back the whole state exactly: notes made and
 /// dropped, records kept only as bases, base slots, metadata and per-peer
@@ -762,10 +761,9 @@ fn a_dropped_transaction_gives_back_the_whole_state() {
 
 /// A tree delete whose pruned vector misses two bases at one path, the path
 /// itself and a conflict copy of another kind (a directory and a file), was
-/// refused for ever: it planned two tombstones at that path, one path twice
-/// in one batch. Now one tombstone is planned per path, of the kind of the
-/// base at the path itself (the R1 review's IR-3,
-/// `probe_tree_delete_two_uncovered_bases_at_one_path`).
+/// refused for ever: it planned two tombstones at that path, one path twice in
+/// one batch. Now one tombstone is planned per path, of the kind of the base
+/// at the path itself.
 #[test]
 fn a_pruned_tree_delete_over_two_kinds_of_base_at_one_path_is_written_ir3() {
     let mut w = Dev::writer(0xa0);
@@ -814,11 +812,10 @@ fn a_pruned_tree_delete_over_two_kinds_of_base_at_one_path_is_written_ir3() {
     );
 }
 
-/// An expired tree delete is judged by the greatest watermark held alone,
-/// by its counter, before anything it may replace is looked at, so that a
-/// peer cannot make a key holder search beneath a directory for each
-/// replayed old tree delete (the index security review's IS-1(a): 24 to 48
-/// ms each at 20 000 files, before).
+/// An expired tree delete is judged by the greatest watermark held alone, by
+/// its counter, before anything it may replace is looked at, so that a peer
+/// cannot make a key holder search beneath a directory for each replayed old
+/// tree delete (TM-22: 24 to 48 ms each at 20 000 files, before).
 #[test]
 fn an_expired_tree_delete_is_judged_before_what_it_replaces_is1() {
     let mut d = Dev::writer(0xd0);
@@ -853,8 +850,7 @@ fn an_expired_tree_delete_is_judged_before_what_it_replaces_is1() {
 }
 
 /// A record's `written_at` is its writer's clock in microseconds since the
-/// Unix epoch, the unit of the clock (the coordinator's ruling I-6, the
-/// spec's ninth fixup): it was whole seconds.
+/// Unix epoch, the unit of the clock (4.4, "Dots and counters"); it was once whole seconds.
 #[test]
 fn written_at_is_the_clock_in_microseconds_i6() {
     let mut d = Dev::writer(0xd0);
@@ -896,8 +892,8 @@ fn noting(paths: &[&str]) -> (Dev, Vec<RecordHash>) {
 }
 
 /// An empty batch is a no-op: it signs no record, drops none, stages nothing
-/// and is no error (the high-water mark and the counter ceiling: F-1's test,
-/// below).
+/// and is no error (the high-water mark and the counter ceiling: the next
+/// test).
 #[test]
 fn an_empty_batch_writes_no_record() {
     let mut d = Dev::writer(0xd0);
@@ -907,13 +903,13 @@ fn an_empty_batch_writes_no_record() {
     assert_eq!(d.all(), [a].into_iter().collect());
 }
 
-/// F-1: an empty batch leaves the high-water mark as it was, since no record
-/// takes a counter (4.4, "The writer's rule": the mark is the greatest
-/// counter of a record held or written), and stages nothing, with the clock
-/// a day ahead of the mark (it raised the mark to the clock less one, staged
-/// that, and so carried a fast clock into the next write's counter, TM-40);
-/// and it is no error at the counter ceiling (it was `CounterExhausted`).
-/// A read or sealed holder's is still refused.
+/// An empty batch leaves the high-water mark as it was, since no record takes
+/// a counter (4.4, "The writer's rule": the mark is the greatest counter of a
+/// record held or written), and stages nothing, with the clock a day ahead of
+/// the mark (it raised the mark to the clock less one, staged that, and so
+/// carried a fast clock into the next write's counter, TM-40); and it is no
+/// error at the counter ceiling (it was `CounterExhausted`). A read or sealed
+/// holder's is still refused.
 #[test]
 fn an_empty_batch_leaves_the_high_water_mark_and_stages_nothing_f1() {
     let mut d = Dev::writer(0xd0);
@@ -1073,7 +1069,7 @@ fn a_write_names_only_the_noted_copies_its_vector_covers() {
 
 /// A round's end pages its groups into cleanup records of at most
 /// `MAX_CLEANUP_ENTRIES` names across their groups (4.4, "Cleanup"; lowered
-/// to 2, the test parameter of ruling Q7): three notes, each because
+/// to 2, a test parameter): three notes, each because
 /// another version, make a record of two names and one of one; a group of
 /// three names beside one of one is split where it passes a record's.
 #[test]

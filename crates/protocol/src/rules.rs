@@ -9,7 +9,7 @@
 //! differences in what two peers hold. *Issue against the record* is for
 //! what a valid signature covers: the body is what a write holder signed and
 //! the sender merely carried it, so the issue names the record, never a
-//! device (ruling S-4), and the connection stays open. [`Cause`] names every
+//! device, and the connection stays open. [`Cause`] names every
 //! row of the table but the two about this device's own index store, which
 //! are the index's and the engine's: "Store failure", for a record that
 //! arrived on a connection and that the store cannot take, and "Stored

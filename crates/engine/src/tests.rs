@@ -383,7 +383,7 @@ fn a_connection_that_closes_drops_its_index_sync_tables_at_once() {
 #[test]
 fn the_open_issue_gives_the_counts_and_at_most_sixteen_hashes() {
     // protocol.md section 5, "Stored record fails its check": one issue, the
-    // counts, at most 16 record hashes (a fixed engine constant, ruling F4).
+    // counts, at most 16 record hashes (a fixed engine constant).
     let mut storage = FakeStorage::default();
     let mut stored = records_of(1, 1, 1);
     stored.extend(

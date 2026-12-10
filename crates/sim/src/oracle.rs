@@ -2,9 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! What "converged" means for engine members (the phase 0 gate; the brief's
-//! 13.3), as a cheap predicate the scheduler evaluates whenever nothing is in
-//! flight, and as the full oracle a run applies once at its end.
+//! What "converged" means for engine members (the phase 0 gate), as a cheap
+//! predicate the scheduler evaluates whenever nothing is in flight, and as the
+//! full oracle a run applies once at its end.
 //!
 //! **The predicate** ([`converged`]) holds when at least one member runs and
 //! every running member has finished its workload, has no staged writes, and
@@ -37,8 +37,8 @@
 //! many writes refused as the scenario expects (none unless members write
 //! with a read or sealed key), every start shown as Checking, and, over
 //! every instance of each member, no high-water mark that fell and no counter
-//! given to two records (no counter reuse within one device, the brief's
-//! engine-crash criterion, checked everywhere).
+//! given to two records (no counter reuse within one device, checked
+//! everywhere).
 
 use core::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};

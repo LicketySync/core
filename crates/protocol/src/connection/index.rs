@@ -1152,9 +1152,9 @@ impl Connection {
     /// local sequence of its last record (0 for a reconciliation's push), its
     /// `epoch` this side's. It goes at once or not at all: when the send queue
     /// cannot take it, it is dropped, and the peer is owed one empty push for
-    /// the folder, which waits in order and is never dropped (3.1, PUSH-1).
-    /// The output's frames say which: the push, the empty push, or nothing
-    /// (one already owed).
+    /// the folder, which waits in order and is never dropped (`protocol.md`
+    /// 3.1; 4.5, "Pushes"). The output's frames say which: the push, the empty
+    /// push, or nothing (one already owed).
     ///
     /// # Errors
     /// [`SendError::Malformed`] for a page with `request_id`, `more` or

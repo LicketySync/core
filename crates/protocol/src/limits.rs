@@ -6,8 +6,8 @@
 //! peer-controlled length or count is checked against one of these before the
 //! bytes behind it are allocated (TM-2), and every per-connection table is
 //! bounded by one of them (`protocol.md` section 5, "Limits are per
-//! connection"; TM-22). None grows with the number of writers in a folder
-//! (ruling R-K4). The intervals are the spec's; the simulator may scale them,
+//! connection"; TM-22). None grows with the number of writers in a folder.
+//! The intervals are the spec's; the simulator may scale them,
 //! both sides alike, through [`crate::connection::Timing`].
 //!
 //! Counters (`protocol.md` 4.4, "Dots and counters") are microseconds since the
@@ -264,7 +264,7 @@ pub const WATERMARK_INTERVAL: Duration = Duration::from_secs(86_400);
 /// How often a connection that waits on the transport's send queue (queued
 /// frames waiting for room, or a request whose departure from the queue starts
 /// its reply deadline) asks to be called again, since the transport drains
-/// between handler calls and calls no handler when it has (decision: the spec
+/// between handler calls and calls no handler when it has (the spec
 /// leaves the poll to the implementation).
 pub const SEND_POLL_INTERVAL: Duration = Duration::from_secs(1);
 

@@ -4,8 +4,7 @@
 
 //! The bounds on a write holder's notes and names, each reached, with the
 //! caps lowered through `Bounds` where the real one is too large to reach in
-//! a test (the coordinator's ruling Q7; the R2 review's I-4): the notes kept
-//! (`MAX_STALE_KNOWN`, the oldest dropped first), the names per peer and
+//! a test: the notes kept (`MAX_STALE_KNOWN`, the oldest dropped first), the names per peer and
 //! window (`MAX_PEER_NAMES`, in a note, a write and a round's end), the
 //! verifications for notes per connection and window
 //! (`MAX_NOTE_VERIFICATIONS`, at its real value), and the paging of a
@@ -135,8 +134,7 @@ fn a_round_names_at_most_max_peer_names_of_one_peers_notes() {
 fn a_write_names_a_peers_notes_only_within_its_window_n10() {
     // Two stale copies at one path from one peer, the peer's window at one
     // name: the write names one and leaves the other noted, counted with the
-    // cleanups' names ("in writes and cleanups together"; the R2 review's
-    // N10).
+    // cleanups' names ("in writes and cleanups together").
     let mut d = Dev::writer(0xd0);
     let v1 = d.put("a", 1);
     let v2 = d.put("a", 2);
@@ -214,8 +212,8 @@ fn a_rounds_cleanups_are_paged_by_groups_and_names() {
 #[test]
 fn a_rounds_cleanups_are_paged_by_groups_alone() {
     // Five stale copies, each `because` its own path's newer version, with
-    // room for any number of names but two groups a record: three records,
-    // of two, two and one group (the R1 review's N16, `page_groups`).
+    // room for any number of names but two groups a record: three records, of
+    // two, two and one group (`page_groups`).
     let (d, mut w, old) = stale_copies(&["a", "b", "c", "d", "e"]);
     w.ix.bounds.cleanup_groups = 2;
     w.ix.bounds.cleanup_entries = 1_000;

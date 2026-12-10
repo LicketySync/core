@@ -35,9 +35,9 @@ pub(crate) enum Seq<'b, 'r> {
     Own(&'b mut RandomFill<'r>),
 }
 
-/// The bounds a test may lower (the coordinator's ruling Q7: the vector cap
-/// and similar bounds may be crate-private test parameters; production uses
-/// the spec's constants, and at least one test runs at the real cap).
+/// The bounds a test may lower (the vector cap and similar bounds are
+/// crate-private test parameters; production uses the spec's constants, and
+/// at least one test runs at the real cap).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Bounds {
     /// `MAX_VECTOR_ENTRIES`.

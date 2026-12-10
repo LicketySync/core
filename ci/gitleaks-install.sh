@@ -4,7 +4,7 @@
 # publishes. CI's gitleaks job runs it; locally, `ci/gitleaks-install.sh
 # ~/.local/bin` makes gate.sh run gitleaks too. Linux x86_64 only. The download
 # is ci/download.sh's, which retries a transient failure such as the HTTP 504
-# that failed CI run 42568260092 (2026-11-09); the SHA-256 check follows it.
+# that failed a CI run; the SHA-256 check follows it.
 # The release and its SHA-256 are GITLEAKS and GITLEAKS_LINUX_X64_SHA256 in
 # ci/pins.env; Dependabot cannot see them. To move to release <v>: take the
 # linux_x64 line of its checksums,

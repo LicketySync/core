@@ -287,7 +287,7 @@ fn vector_outcomes() {
         );
     }
 
-    // R2 S-B: a record whose vector fails step 7 (an entry equal to its
+    // A record whose vector fails step 7 (an entry equal to its
     // counter), which a held record would cover by that vector, in both
     // arrival orders: both held, the bad one opaque, covering nothing and
     // covered by nothing.
@@ -451,10 +451,10 @@ fn vector_outcomes() {
         );
     }
 
-    // A record that is forged and a writer fault too: the index opens its
-    // seal before the signature (step 3, judging no one), but a fault is a
-    // verdict only once the signature verifies, so it is forged that closes,
-    // at every tier, and nothing is staged (the R2 review's N6).
+    // A record that is forged and a writer fault too: the index opens its seal
+    // before the signature (step 3, judging no one), but a fault is a verdict
+    // only once the signature verifies, so it is forged that closes, at every
+    // tier, and nothing is staged.
     {
         let mut m = sealed_file("docs/faulty", dev(0xd0), 12);
         m.tree = true;
@@ -529,7 +529,7 @@ fn an_opaque_record_moves_neither_the_mark_nor_the_greatest_watermark() {
 
 #[test]
 fn a_stale_copy_is_verified_before_it_is_noted_c1_sc1() {
-    // Security C1 / SC-1: a write holder notes a record a peer offers that it
+    // A write holder notes a record a peer offers that it
     // holds replaced (a stale copy) only after its signature verifies; a
     // forged one closes, and nothing is noted.
     let (d, v1, v2) = two_versions();

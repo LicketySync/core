@@ -43,7 +43,7 @@
 //! limit ([`has_memory_limit`]): on iOS today (TM-22's residual (d)),
 //! [`build`] returns [`BuildError::NoMemoryLimitOnThisPlatform`] before it
 //! does anything else, so that `net` does not start there until the limit
-//! exists (the owner's answer of 2026-11-03).
+//! exists.
 
 use core::convert::Infallible;
 use core::fmt;

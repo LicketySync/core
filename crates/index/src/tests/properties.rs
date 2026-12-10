@@ -2,24 +2,22 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The property tests of `protocol.md` section 8 item 7, (a) to (l) ((m),
-//! the digests' property, is `structures`' and `digests`'), over random
-//! histories of writes (some made while a version of the path is still
-//! arriving), directories made, deletes, tree deletes and renames by several
-//! devices at every tier, with deliveries in any order (replays of old
-//! records included), rounds of exchange with their notes and cleanups,
-//! clocks that move by days and by horizons, write holders' checks for a
-//! watermark, and restored stores. Signing is
-//! slow in a debug build, so histories are short and cases few; the vector
-//! cap is lowered to 2 and 3, and a third of the histories are lines of
-//! versions through more writers than that, so that pruning takes place; the
-//! tests at the real cap are item 7's vectors. Every device of a history
-//! moves its clock by the same days, so the holders (e) compares share one
-//! clock; clocks apart by any amount are (d)'s. Files take one of
-//! three contents, directories are made at `d` and `d/e`, and a third of the
-//! histories start with every writer writing one path apart, so that twins
-//! are common (4.4, "Bases"; the R1 review of the identical-heads fix,
-//! R1-5).
+//! The property tests of `protocol.md` section 8 item 7, (a) to (l) ((m), the
+//! digests' property, is `structures`' and `digests`'), over random histories
+//! of writes (some made while a version of the path is still arriving),
+//! directories made, deletes, tree deletes and renames by several devices at
+//! every tier, with deliveries in any order (replays of old records included),
+//! rounds of exchange with their notes and cleanups, clocks that move by days
+//! and by horizons, write holders' checks for a watermark, and restored
+//! stores. Signing is slow in a debug build, so histories are short and cases
+//! few; the vector cap is lowered to 2 and 3, and a third of the histories are
+//! lines of versions through more writers than that, so that pruning takes
+//! place; the tests at the real cap are item 7's vectors. Every device of a
+//! history moves its clock by the same days, so the holders (e) compares share
+//! one clock; clocks apart by any amount are (d)'s. Files take one of three
+//! contents, directories are made at `d` and `d/e`, and a third of the
+//! histories start with every writer writing one path apart, so that twins are
+//! common (4.4, "Bases").
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -142,15 +140,13 @@ fn line() -> impl Strategy<Value = Vec<Op>> {
     )
 }
 
-/// A history that makes twins (the R1 review of the identical-heads fix,
-/// R1-5): every writer writes one path with one of two contents, or makes
-/// one directory, apart from the others; device 0 then holds every one of
-/// them and a random device what a round with it brings; one of them
-/// writes over the path (now and then before applying it), deletes it,
-/// renames it or deletes `d`, or, over a directory, makes it again or
+/// A history that makes twins: every writer writes one path with one of two
+/// contents, or makes one directory, apart from the others; device 0 then
+/// holds every one of them and a random device what a round with it brings;
+/// one of them writes over the path (now and then before applying it), deletes
+/// it, renames it or deletes `d`, or, over a directory, makes it again or
 /// deletes `d`; then random steps of every kind. So writes and tree deletes
-/// meet twins at their own path and beneath, with pruning at the lowered
-/// caps.
+/// meet twins at their own path and beneath, with pruning at the lowered caps.
 fn twins() -> impl Strategy<Value = Vec<Op>> {
     (
         (0u8..5, 0u8..2, any::<bool>()),
@@ -302,7 +298,7 @@ struct World {
     unexplained: Vec<String>,
     /// The records written whose vector pruning shortened.
     pruned: usize,
-    /// The writes made with a twin on the disk where they wrote (R1-5: the
+    /// The writes made with a twin on the disk where they wrote (the
     /// histories meet twins).
     twinned: usize,
 }
@@ -394,15 +390,14 @@ impl World {
             self.opened(*h);
             self.check_c(h, &bases);
         }
-        // Property (k), as bases.py states it (the R1 review's IR-6), its
-        // content on the disk counted as on the disk (the identical-heads
-        // fix of 2026-11-08): a version the write dropped was on the disk
-        // there, a base at its own path or a twin of one (or, for a scan's
-        // tree delete, at or beneath its directory), or one of those there
-        // covered it, or one of those there is a later record of its device
-        // (for a tree delete, at another path beneath its directory too:
-        // "Why it is safe" 8(a), a version held but not yet on the disk
-        // included, the owner's decision of 2026-11-08).
+        // Property (k), as bases.py states it, its content on the disk counted
+        // as on the disk (4.4, "Bases"): a version the write dropped was on
+        // the disk there, a base at its own path or a twin of one (or, for a
+        // scan's tree delete, at or beneath its directory), or one of those
+        // there covered it, or one of those there is a later record of its
+        // device (for a tree delete, at another path beneath its directory
+        // too: "Why it is safe" 8(a), a version held but not yet on the disk
+        // included).
         let tree_dirs: Vec<&str> = changes
             .iter()
             .filter_map(|c| match c {
@@ -870,7 +865,7 @@ fn a_line_through_five_writers_prunes_c() {
 /// one writes over the file and the other deletes `d`, each with a twin on
 /// its disk where it writes, at the directory's own path and beneath it,
 /// and (c) and (k) hold at every cap: the histories meet twins whatever the
-/// random cases are (R1-5).
+/// random cases are.
 #[test]
 fn a_history_of_twins_meets_them_c_k() {
     let ops = [
@@ -904,15 +899,14 @@ fn a_history_of_twins_meets_them_c_k() {
 }
 
 /// A write made while versions of its path are still arriving, beside a
-/// concurrent record of its base's content that is first among the heads
-/// (the confirm review's C1): device 0's base at `a` is X (`mtime_ns`
-/// 4 000); device 1, holding X on its disk, writes Y over it, other
-/// content, at 2 000; device 2 writes Z apart, X's content, at 3 000, so
-/// that Z comes after X in display order but first among the heads, the
-/// record the engine would put at `a`. Device 0 holds Y and Z, applies
-/// neither, and edits `a`: Z is not on its disk, the edit leaves it and Y
-/// beside it, and (k) holds at every cap. Before, the edit covered Z as X's
-/// twin, and (k) failed.
+/// concurrent record of its base's content that is first among the heads:
+/// device 0's base at `a` is X (`mtime_ns` 4 000); device 1, holding X on its
+/// disk, writes Y over it, other content, at 2 000; device 2 writes Z apart,
+/// X's content, at 3 000, so that Z comes after X in display order but first
+/// among the heads, the record the engine would put at `a`. Device 0 holds Y
+/// and Z, applies neither, and edits `a`: Z is not on its disk, the edit
+/// leaves it and Y beside it, and (k) holds at every cap. Before, the edit
+/// covered Z as X's twin, and (k) failed.
 #[test]
 fn a_write_beside_a_twin_first_among_the_heads_leaves_it_k() {
     let ops = [
@@ -996,14 +990,13 @@ proptest! {
     #![proptest_config(ProptestConfig { max_shrink_iters: 256, ..super::proptest_config(12) })]
 
     /// Every record this device signs is held (the rule `Txn::sign_and_hold`
-    /// and `Txn::end_round` state; the F-1 fix's security review, N1): over
-    /// histories of writes of every kind, deliveries and rounds, each
-    /// starting with a round's end that has a note to clean up, every record
-    /// a write or a round's end returns comes back with its local sequence
-    /// number, and the high-water mark is then the counter of the last of
-    /// them. The kit checks each write and round's end of a device, and
-    /// panics if `store` refused one of the device's own records; this test
-    /// makes sure both kinds were checked.
+    /// and `Txn::end_round` state): over histories of writes of every kind,
+    /// deliveries and rounds, each starting with a round's end that has a note
+    /// to clean up, every record a write or a round's end returns comes back
+    /// with its local sequence number, and the high-water mark is then the
+    /// counter of the last of them. The kit checks each write and round's end
+    /// of a device, and panics if `store` refused one of the device's own
+    /// records; this test makes sure both kinds were checked.
     #[test]
     fn every_record_this_device_signs_is_held(ops in history(24), cap in prop_oneof![Just(2usize), Just(32)]) {
         let mut all = a_note_to_clean_up();
@@ -1228,10 +1221,10 @@ proptest! {
     }
 
     /// (j) after the ordered crash between a change's records and its
-    /// removals, the next open gives the index the change would have made,
-    /// its bases included. The device is reopened first, so that it and the
-    /// copy it is compared with hold the same notes (none: notes live in
-    /// memory only), as the review's IR-4 found.
+    /// removals, the next open gives the index the change would have made, its
+    /// bases included. The device is reopened first, so that it and the copy
+    /// it is compared with hold the same notes (none: notes live in memory
+    /// only).
     #[test]
     fn a_reopen_after_the_crash_is_the_change_j(ops in proptest::collection::vec(op(), 1..12), content in any::<u8>()) {
         let mut w = run(&ops, 2, 32);
@@ -1444,12 +1437,12 @@ impl World {
 proptest! {
     #![proptest_config(ProptestConfig { max_shrink_iters: 256, ..super::proptest_config(12) })]
 
-    /// The models' checks, as strictly as the R1 review's probes put them
-    /// (IR-6): every step's change, dropped, gives the state back exactly;
-    /// no change drops a record nothing explains; at the end K2 holds on
-    /// every device, every store opens to what memory holds, and two key
-    /// holders whose rounds with each other both end caught up hold the same
-    /// records (K3 strictly).
+    /// The models' checks, as strictly as the model's properties put them:
+    /// every step's change, dropped, gives the state back exactly; no change
+    /// drops a record nothing explains; at the end K2 holds on every device,
+    /// every store opens to what memory holds, and two key holders whose
+    /// rounds with each other both end caught up hold the same records (K3
+    /// strictly).
     #[test]
     fn every_step_rolls_back_exactly_and_holders_agree_k1_k2_k3(ops in history(24), cap in prop_oneof![Just(2usize), Just(3), Just(32)]) {
         let _ = take_unexplained();
@@ -1489,8 +1482,7 @@ proptest! {
     }
 
     /// Pruning at the real cap: the mandatory devices' entries kept, then the
-    /// greatest counters, the smaller device ID first; counters unchanged
-    /// (the R1 review's `probe_prune`).
+    /// greatest counters, the smaller device ID first; counters unchanged.
     #[test]
     fn pruning_keeps_the_mandatory_then_the_greatest(
         entries in proptest::collection::btree_map(any::<u8>(), 1u64..50, 0..64),

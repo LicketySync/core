@@ -275,8 +275,7 @@ impl ProofStatus {
 /// type 16 (a cleanup, type 17, is [`CleanupRecord`]). Fields 4, 7, 8, 10 and
 /// 14 are reserved (`writer_key_id`, `previous`, `supersedes`, `epoch`,
 /// `resumes`), and so are 5, 6, 9, 11 and 16 (`device_id`, `counter`,
-/// `vector`, `deleted` and `tree` in the clear, inside the seal since
-/// 2026-10-25).
+/// `vector`, `deleted` and `tree`, which are inside the seal).
 #[derive(Clone, PartialEq, Eq, ::prost::Message)]
 pub struct IndexRecord {
     /// The folder's suite.

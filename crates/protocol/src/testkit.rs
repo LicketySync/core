@@ -507,7 +507,6 @@ pub(crate) struct Side {
 impl Side {
     fn new(seed: u8, folders: &[FolderKey], config: impl FnOnce(&mut Config)) -> (Self, Output) {
         let (key, libp2p) = device(seed);
-        // 2026-10-25, the day these vectors were made.
         let mut cfg = Config::new(libp2p);
         cfg.device_name = format!("device-{seed:02x}");
         config(&mut cfg);
@@ -689,7 +688,7 @@ impl Side {
             Event::RequestDue { .. } => {
                 let _ = self.request(now);
             }
-            // A Status the send queue cannot take is skipped (SEC-SF2).
+            // A Status the send queue cannot take is skipped.
             Event::StatusDue => {
                 let _ = self.status(now);
             }

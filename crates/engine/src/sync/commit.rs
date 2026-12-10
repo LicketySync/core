@@ -248,7 +248,7 @@ impl Engine {
 /// pending, and its marker. Returns what it took from the pending set, to
 /// put back if the commit fails (and every entry is put back then, a blob
 /// stored again in this handler included: its good copy was rolled back with
-/// the rest, C-H). A blob stored again since overwrote both, so its deletion
+/// the rest). A blob stored again since overwrote both, so its deletion
 /// is not staged; such an entry goes only once the commit succeeds.
 fn stage_forgotten(
     forget: &mut BTreeSet<(FolderId, CipherHash)>,
@@ -735,7 +735,7 @@ impl Engine {
         }
         // Re-reading the markers counts a blob changed at rest as stored
         // again, since its marker stays until its deletion commits: it is
-        // not, so it lacks and is fetched again (C-H).
+        // not, so it lacks and is fetched again.
         let pending: Vec<(FolderId, CipherHash)> = self.forget.iter().copied().collect();
         for (folder, hash) in pending {
             if let Some(f) = self.folders.get_mut(&folder) {

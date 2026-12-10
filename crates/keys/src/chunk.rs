@@ -71,8 +71,8 @@ pub(crate) fn padme_len(len: usize) -> Option<usize> {
 }
 
 /// A chunk's compression code (section 3.2): the codes this release
-/// implements, which a reader decodes; any other is a writer fault (ruling
-/// S-2). Phase 0 implements, writes and reads `0` only.
+/// implements, which a reader decodes; any other is a writer fault. Today it
+/// implements, writes and reads `0` only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Compression {

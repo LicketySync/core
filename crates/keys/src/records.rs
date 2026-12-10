@@ -630,9 +630,9 @@ mod tests {
         );
     }
 
-    /// Every `SignedRecord` declares the type it was signed for (security
-    /// review S-1): a signing function refuses a body that declares another
-    /// type, does not decode, or would pass the size cap, and signs nothing.
+    /// Every `SignedRecord` declares the type it was signed for: a signing
+    /// function refuses a body that declares another type, does not decode, or
+    /// would pass the size cap, and signs nothing.
     #[test]
     fn signing_refuses_a_body_of_another_type_or_none() {
         let w = write_key(7);

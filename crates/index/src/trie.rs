@@ -20,7 +20,7 @@
 //! whose subtree holds at most 64 records, above or below 64 nibbles, so no
 //! leaf holds more than 64: a change rehashes one leaf of at most 64 record
 //! hashes and the nodes above it, at most 128, however many records one file
-//! ID holds (the coordinator's ruling IS-2; TM-22). Serving reads the cache
+//! ID holds (TM-22). Serving reads the cache
 //! and computes no digest; the children of a subtree in leaf form are
 //! computed on demand from its at most 64 records.
 
@@ -206,8 +206,7 @@ impl Trie {
     /// The keys of the subtree at `prefix` in ascending order, after `after`
     /// (a key of that subtree, the last one sent) or from its first: the
     /// subtree is a range of keys, read one key at a time, `O(log n)` to
-    /// begin and constant memory (4.5, "Serving a `ReconcileRequest`"; the
-    /// coordinator's ruling CR-1).
+    /// begin and constant memory (4.5, "Serving a `ReconcileRequest`").
     pub(crate) fn keys_after<'a>(
         &'a self,
         prefix: &Prefix,

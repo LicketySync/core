@@ -57,8 +57,7 @@ pub(crate) fn write_key(secret: [u8; 32]) -> WriteKey {
     WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes(secret)).unwrap()
 }
 
-/// What an adversary does (the brief's 13.5, items 1 to 9 as the port brief
-/// changes them, the review's E2, and the port brief's three new attacks).
+/// What an adversary does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Attack {
     /// 1: pushes a record with one bit flipped inside its body.
@@ -72,9 +71,9 @@ pub(crate) enum Attack {
     /// 5: pushes a record whose chunk has the right ciphertext hash and a
     /// seal that will not open, and serves that chunk.
     CorruptChunk,
-    /// 5 beside 4: pushes an applied record whose chunk does not open for
-    /// it and an opaque record naming the same chunk by its stored length,
-    /// which keeps it (the security review's probe N3), and serves it.
+    /// 5 beside 4: pushes an applied record whose chunk does not open for it
+    /// and an opaque record naming the same chunk by its stored length, which
+    /// keeps it, and serves it.
     CorruptBesideOpaque,
     /// Pushes a record whose chunk opens for it but whose size is not the
     /// chunk's plaintext length, and serves the chunk.

@@ -4,7 +4,7 @@
 
 //! The Status this side sends (`protocol.md` 4.5): one entry per folder open
 //! on the connection, with the records it holds, the chunk bytes it still
-//! needs, whether it is paused, `free_disk_bytes` 0 (decision: phase 0 has
+//! needs, whether it is paused, `free_disk_bytes` 0 (phase 0 has
 //! no disk to measure), and its extra versions (at a sealed holder its
 //! stale copies and the folder's real conflicts together, at a key holder
 //! the extra heads of its conflicts, so that its person can see a sealed

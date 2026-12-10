@@ -326,26 +326,26 @@ step ci/test-rustc-wrapper.sh
 step ci/test-rerun-capacity.sh
 # ci/check-dep-info.sh, which runs after the builds below, on toy crates.
 step ci/test-check-dep-info.sh
-# 90% line coverage on each of the crates the plan names, on the index
-# crate, which TM-17, TM-40 and TM-41 name as their enforcer (review ruling of
-# 2026-10-22), and on fs, TM-4's, measured per crate: only that crate's own
-# files count, so a well-tested neighbour cannot mask it. These are the gate's
-# only runs of those crates' tests (nextest above leaves them out), but for the
-# engine scenarios that ci/engine-seeds.sh runs over more seeds.
-# The clean comes first. cargo-llvm-cov reports on every test binary of a
-# workspace crate in target/llvm-cov-target, but before a run it removes only
-# the crate it measures, so a binary of another crate from an earlier gate run
-# stays: engine's, which links the index, carries the index code of that run,
-# and its coverage map, counted against the new files, took the index from 98%
-# to 75% in a rerun of the case (views.rs and write.rs at about half): the gate
-# failed for no reason, twice on 2026-11-08. `clean --workspace` removes every
-# workspace crate's artifacts and the profile data there and keeps the
-# dependencies' build: the clean takes under a second, and the loop then takes
-# 124 s against 119 s without it (measured without sccache). Wider, a plain
-# `cargo llvm-cov clean` removes the whole directory, and the loop then builds
-# the dependencies again (156 s); narrower, deleting the test binaries by hand
-# would copy cargo-llvm-cov's own rules for which files are a crate's. Once is
-# enough: what the loop builds itself is of this tree.
+# 90% line coverage on each of the crates the plan names, on the index crate,
+# which TM-17, TM-40 and TM-41 name as their enforcer, and on fs, TM-4's,
+# measured per crate: only that crate's own files count, so a well-tested
+# neighbour cannot mask it. These are the gate's only runs of those crates'
+# tests (nextest above leaves them out), but for the engine scenarios that
+# ci/engine-seeds.sh runs over more seeds. The clean comes first.
+# cargo-llvm-cov reports on every test binary of a workspace crate in
+# target/llvm-cov-target, but before a run it removes only the crate it
+# measures, so a binary of another crate from an earlier gate run stays:
+# engine's, which links the index, carries the index code of that run, and its
+# coverage map, counted against the new files, took the index from 98% to 75%
+# in a rerun of the case (views.rs and write.rs at about half): the gate failed
+# for no reason, twice. `clean --workspace` removes every workspace crate's
+# artifacts and the profile data there and keeps the dependencies' build: the
+# clean takes under a second, and the loop then takes 124 s against 119 s
+# without it (measured without sccache). Wider, a plain `cargo llvm-cov clean`
+# removes the whole directory, and the loop then builds the dependencies again
+# (156 s); narrower, deleting the test binaries by hand would copy
+# cargo-llvm-cov's own rules for which files are a crate's. Once is enough:
+# what the loop builds itself is of this tree.
 step cargo llvm-cov clean --workspace
 for c in "${covered[@]}"; do
   others=$(ls crates | grep -vx "$c" | paste -sd'|' -)

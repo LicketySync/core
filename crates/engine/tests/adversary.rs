@@ -2,15 +2,12 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Adversaries on a real protocol connection with real keys (the brief's
-//! 13.5, items 3, 8 and 9 as the port brief changes them, and its three new
-//! attacks): two honest members run the default workload beside one
-//! adversary.
-//! In every case the honest members converge on the honest records and
-//! blame only the adversary, by the outcome section 5 gives its fault: a
-//! close and an issue naming the peer for what only the sender can be blamed
-//! for (TM-10), an issue naming the record and the connection kept for what
-//! a valid signature covers (ruling S-4).
+//! Adversaries on a real protocol connection with real keys: two honest
+//! members run the default workload beside one adversary. In every case the
+//! honest members converge on the honest records and blame only the adversary,
+//! by the outcome section 5 gives its fault: a close and an issue naming the
+//! peer for what only the sender can be blamed for (TM-10), an issue naming
+//! the record and the connection kept for what a valid signature covers.
 
 #![allow(
     unused_crate_dependencies,
@@ -271,11 +268,10 @@ fn a_chunk_whose_seal_will_not_open_is_corrupt_for_its_record_and_never_fetched_
 
 #[test]
 fn a_version_whose_chunk_fails_for_it_is_never_on_the_disk_though_another_record_keeps_the_chunk() {
-    // The security review's NIT 3, the bug (probe N3): a version counted as
-    // on the disk once each chunk it names was stored, so a chunk that an
-    // opaque record kept, and that does not open for the version, made the
-    // version the base at its path. A version is on the disk only when every
-    // chunk has verified for it.
+    // The bug: a version counted as on the disk once each chunk it names was
+    // stored, so a chunk that an opaque record kept, and that does not open
+    // for the version, made the version the base at its path. A version is on
+    // the disk only when every chunk has verified for it.
     let s = run(Attack::CorruptBesideOpaque, a_write());
     let (version, blob) = (s.log.borrow().records[0], s.log.borrow().blobs[0]);
     for id in [0, 1] {
@@ -302,9 +298,9 @@ fn a_version_whose_chunk_fails_for_it_is_never_on_the_disk_though_another_record
 
 #[test]
 fn a_version_whose_chunks_do_not_add_up_to_its_size_is_never_on_the_disk() {
-    // The security review's CS-N1: every chunk opens for the version, but
-    // their plaintext lengths do not sum to its size: a writer fault naming
-    // the record, and the version is never put on the disk.
+    // Every chunk opens for the version, but their plaintext lengths do not
+    // sum to its size: a writer fault naming the record, and the version is
+    // never put on the disk.
     let s = run(Attack::WrongSize, a_write());
     record_blamed(&s, IssueKind::SizeMismatch, RecordState::Applied);
     let version = s.log.borrow().records[0];
@@ -347,7 +343,7 @@ fn more_chunk_requests_than_advertised_close_with_protocol_error() {
 
 #[test]
 fn a_peer_that_takes_chunk_requests_and_never_answers_pins_no_hash_for_ever() {
-    // E2: any key holder may be asked for any hash (ruling S-3), and a
+    // E2: any key holder may be asked for any hash (`protocol.md` 4.6), and a
     // chunk request has no reply deadline. The honest members advertise
     // one request in flight each, so that every other hash they lack is
     // asked of the adversary first; after the chunk patience (60 s) the

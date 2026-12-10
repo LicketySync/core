@@ -1,12 +1,12 @@
-# Version updates wait 7 days after a release (the owner's messages of
-# 2026-10-25, quoted in the project's CLAUDE.md: take a release once it has
-# been out for at least 7 days, against supply-chain attacks, or at once when it
-# fixes a critical or high vulnerability); cooldown does not apply to security
-# updates, which come at once (GitHub's Dependabot options reference,
-# "cooldown"). fuzz/ and browser-tests/webtransport are workspaces of their own,
-# each with its own Cargo.lock. GitHub
-# Actions are pinned by commit with the release tag in a comment, which
-# Dependabot rewrites when it moves the pin (.github/workflows/ci.yml's header).
+# Version updates wait 7 days after a release (the project's "Stay current"
+# rule: take a release once it has been out for at least 7 days, against
+# supply-chain attacks, or at once when it fixes a critical or high
+# vulnerability); cooldown does not apply to security updates, which come at
+# once (GitHub's Dependabot options reference, "cooldown"). fuzz/ and
+# browser-tests/webtransport are workspaces of their own, each with its own
+# Cargo.lock. GitHub Actions are pinned by commit with the release tag in a
+# comment, which Dependabot rewrites when it moves the pin
+# (.github/workflows/ci.yml's header).
 version: 2
 updates:
   - package-ecosystem: cargo
@@ -16,8 +16,8 @@ updates:
     cooldown:
       default-days: 7
     open-pull-requests-limit: 10
-    # idna_adapter stays on its 1.0 line, an exception to the rule above that
-    # the owner approved on 2026-11-03 (crates/net/Cargo.toml, deny.toml); a
+    # idna_adapter stays on its 1.0 line, an exception to the rule above
+    # (crates/net/Cargo.toml, deny.toml); a
     # 1.0.* release is still taken.
     ignore:
       - dependency-name: "idna_adapter"

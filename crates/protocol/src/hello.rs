@@ -118,7 +118,7 @@ pub struct PeerHello {
 /// `LIMIT_TOO_SMALL`), `max_requests_in_flight ≥ 1` and the 32-byte nonce.
 /// The list bounds, entry ranges and the feature grammar were judged when the
 /// body was parsed, so a Hello with several faults is refused for the first
-/// one found in that order (decision). `frame` is the frame it came in.
+/// one found in that order. `frame` is the frame it came in.
 ///
 /// # Errors
 /// The close reason: `PROTOCOL_ERROR` unless noted above.

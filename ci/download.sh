@@ -4,7 +4,7 @@
 # scripts uses (ci/check-downloads.sh fails when a script, gate.sh or a
 # workflow calls curl or wget on its own), so that a short outage at a download
 # host, such as the HTTP 504s of GitHub's release downloads that turned main
-# red in CI run 42568260092 (2026-11-09), does not fail a job, and a future
+# red in CI, does not fail a job, and a future
 # download script gets the same behaviour by calling this one. It checks
 # nothing about the file but that there is one: the caller checks the file's
 # SHA-256 afterwards.
@@ -40,7 +40,7 @@
 #   that does not open in 30 s, or a transfer that takes more than 300 s,
 #   counts as a timeout and is retried. The largest file, Chrome for Testing's
 #   chrome-linux64.zip at the version in ci/pins.env, is 201,329,937 bytes (a
-#   HEAD request, 2026-11-09), which needs 0.67 MB/s (5.4 Mbit/s) to arrive in
+#   HEAD request), which needs 0.67 MB/s (5.4 Mbit/s) to arrive in
 #   300 s; chromedriver's zip is 11,898,387 bytes. curl starts a retry only if
 #   less than 450 s have passed since the first try began when a try fails; the
 #   wait before the retry is not counted (measured with curl 8.18.0: with a
@@ -64,7 +64,7 @@
 # options themselves; the 878 s bound needs 7.79.0 or later. Ubuntu 22.04 has
 # curl 7.81.0 and 24.04 has 8.5.0 (neither was run); CI's curl (8.5.0 on
 # ubuntu-latest) and the development machine's (8.18.0) are both past 7.79.0,
-# and ci/test-download.sh also passed with 8.15.0 and 8.21.0 (2026-11-09).
+# and ci/test-download.sh also passed with 8.15.0 and 8.21.0.
 # A retry never leaves a partial or appended file behind. The output is the one
 # file given to -o, and curl truncates it before it tries again (checked with
 # curl 8.18.0: a try cut off after 5946 of 11892 bytes, then a complete one,

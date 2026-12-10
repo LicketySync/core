@@ -366,7 +366,7 @@ fn a_failed_commit_reports_held_records_skipped_and_its_round_is_not_caught_up()
 
 #[test]
 fn a_failed_first_commit_pauses_the_folder_and_its_probe_handler_commits_once() {
-    // R1's NITs b and c, the bugs: a failure staging what the open changed
+    // The bugs: a failure staging what the open changed
     // paused no folder, so it synced with the open's work undone; and the
     // resume probe committed on its own, then phase B again in the same
     // handler. Now the folder pauses, the probe's commit is the handler's
@@ -408,10 +408,9 @@ fn a_failed_first_commit_pauses_the_folder_and_its_probe_handler_commits_once() 
 
 #[test]
 fn a_blob_forgotten_after_a_read_error_is_read_again_and_served() {
-    // The security review's NIT 4, the bug (probe P8): a blob that could not
-    // be read was forgotten, and nothing read it again before a restart, so
-    // its only holder could not serve it. It is read again, hash-checked, on
-    // the free tick.
+    // The bug: a blob that could not be read was forgotten, and nothing read
+    // it again before a restart, so its only holder could not serve it. It is
+    // read again, hash-checked, on the free tick.
     let mut net = pair();
     net.nodes[0].cx.storage.get_fails = true;
     let r = write(&mut net, 0, "a.bin", &[7u8; 2000]).unwrap();
@@ -428,13 +427,13 @@ fn a_blob_forgotten_after_a_read_error_is_read_again_and_served() {
 
 #[test]
 fn holding_a_tree_delete_reads_what_it_drops_not_the_twenty_thousand_files_left_beneath_it() {
-    // The security review's EP-S1 and CS-1 (TM-22), the bug: holding a tree
-    // delete walked every path of the folder, then (EP-S1's first fix) every
-    // path and base slot beneath its directory, 260 ms a tree delete at
-    // 20 000 files it does not cover. It reads now only the paths where it
-    // dropped records, and their slots. Node 1 holds 20 000 files beneath
-    // `w3` that node 0 never saw; node 0 makes `w3` and deletes it, so its
-    // tree delete drops node 0's one directory record there and nothing else.
+    // TM-22, the bug: holding a tree delete walked every path of the folder,
+    // then every path and base slot beneath its directory, 260 ms a tree
+    // delete at 20 000 files it does not cover. It reads now only the paths
+    // where it dropped records, and their slots. Node 1 holds 20 000 files
+    // beneath `w3` that node 0 never saw; node 0 makes `w3` and deletes it, so
+    // its tree delete drops node 0's one directory record there and nothing
+    // else.
     let mut storage = FakeStorage::default();
     crate::tests::store_records(&mut storage, crate::testkit::records_of(1, 3, 20_000));
     let mut net = Net::new(vec![config(0, vec![folder_key(1, 1)])]);
@@ -470,7 +469,7 @@ fn holding_a_tree_delete_reads_what_it_drops_not_the_twenty_thousand_files_left_
 
 #[test]
 fn a_tree_delete_leaves_the_disk_of_a_concurrent_edit_beneath_it_and_its_next_edit_covers_it() {
-    // EP-6, the bug: holding a tree delete cleared every base beneath its
+    // The bug: holding a tree delete cleared every base beneath its
     // directory, the base of a file it does not cover too. Node 2 has V1 of
     // d/x on its disk and holds node 1's concurrent edit E, whose content
     // has not arrived, when node 0's tree delete of d (which covers V1, not
@@ -529,12 +528,11 @@ fn a_tree_delete_leaves_the_disk_of_a_concurrent_edit_beneath_it_and_its_next_ed
 
 #[test]
 fn nested_tree_deletes_made_at_once_leave_the_same_disk_in_either_order() {
-    // CF-4, the bug: holding a tree delete of `d` cleared every slot
-    // beneath it left with no head, the slot of a tree delete of `d/e`
-    // still held among them, so a device that held `d/e`'s first kept no
-    // base there and one that held `d`'s first kept `d/e`'s: two disks for
-    // the same records. Node 0 deletes `d/e` while node 1 deletes `d`; each
-    // receives the other's.
+    // The bug: holding a tree delete of `d` cleared every slot beneath it left
+    // with no head, the slot of a tree delete of `d/e` still held among them,
+    // so a device that held `d/e`'s first kept no base there and one that held
+    // `d`'s first kept `d/e`'s: two disks for the same records. Node 0 deletes
+    // `d/e` while node 1 deletes `d`; each receives the other's.
     let mut net = pair();
     let f = folder();
     net.with(0, |e, cx| e.mkdir(cx, f, "d", 0)).unwrap();
@@ -571,11 +569,11 @@ fn second_version_held_back() -> (Net, RecordHash, RecordHash) {
 
 #[test]
 fn a_failed_commit_never_leaves_a_paths_base_old_for_good() {
-    // CS-3, the bug (probe P3b): V2's chunk arrived in a handler whose
-    // commit failed; its transaction had taken `f.txt` off the paths still
-    // to apply, and the rollback did not put it back, so once the store
-    // recovered and the chunk came again the base stayed V1 for good and
-    // the next edit was a spurious conflict with V2.
+    // The bug: V2's chunk arrived in a handler whose commit failed; its
+    // transaction had taken `f.txt` off the paths still to apply, and the
+    // rollback did not put it back, so once the store recovered and the chunk
+    // came again the base stayed V1 for good and the next edit was a spurious
+    // conflict with V2.
     let (mut net, _, v2) = second_version_held_back();
     net.nodes[1].cx.storage.commit_fails = true;
     net.release();
@@ -599,11 +597,10 @@ fn a_failed_commit_never_leaves_a_paths_base_old_for_good() {
 
 #[test]
 fn a_version_whose_chunk_a_failed_commit_rolled_back_is_not_on_the_disk() {
-    // CS-2: a position that verified stays verified after its chunk is
-    // forgotten (rolled back with a failed commit, here), so the version
-    // counted as on the disk with its chunk gone. It counts only while its
-    // chunks are stored too: node 1's base stays V1 until V2's chunk comes
-    // again.
+    // A position that verified stays verified after its chunk is forgotten
+    // (rolled back with a failed commit, here), so the version counted as on
+    // the disk with its chunk gone. It counts only while its chunks are stored
+    // too: node 1's base stays V1 until V2's chunk comes again.
     let (mut net, v1, v2) = second_version_held_back();
     net.nodes[1].cx.storage.commit_fails = true;
     net.release();
@@ -628,11 +625,11 @@ fn a_version_whose_chunk_a_failed_commit_rolled_back_is_not_on_the_disk() {
 
 #[test]
 fn a_blob_found_changed_when_read_again_raises_the_local_issue_and_is_deleted() {
-    // The security review's CS-N2 (probe P4b): a blob that could not be
-    // read, and is found changed when it is read again, is changed at rest:
-    // the local issue, and its blob and marker deleted with the next commit
-    // (no peer holds it here, so it is not fetched back). Without the
-    // re-read's hash check it would count as stored.
+    // A blob that could not be read, and is found changed when it is read
+    // again, is changed at rest: the local issue, and its blob and marker
+    // deleted with the next commit (no peer holds it here, so it is not
+    // fetched back). Without the re-read's hash check it would count as
+    // stored.
     let mut net = Net::new(vec![config(0, vec![folder_key(1, 1)])]);
     let r = write(&mut net, 0, "a.bin", &[5u8; 900]).unwrap();
     let chunk = chunks_of(&net, 0, &r)[0];
@@ -667,11 +664,11 @@ fn a_blob_found_changed_when_read_again_raises_the_local_issue_and_is_deleted() 
 
 #[test]
 fn a_page_of_duplicates_commits_nothing() {
-    // The security review's NIT 5 (CS-N3): a handler whose change sets are
-    // all empty makes no storage commit. Three nodes, settled, then one more
-    // directory from node 0: node 1 relays it to node 2, which has it from
-    // node 0 already, a page of one duplicate (its push counted, the cursor
-    // that raises commits in a handler of its own after).
+    // A handler whose change sets are all empty makes no storage commit. Three
+    // nodes, settled, then one more directory from node 0: node 1 relays it to
+    // node 2, which has it from node 0 already, a page of one duplicate (its
+    // push counted, the cursor that raises commits in a handler of its own
+    // after).
     let mut net = Net::new((0..3).map(|i| config(i, vec![folder_key(1, 1)])).collect());
     for (a, b) in [(0, 1), (0, 2), (1, 2)] {
         net.connect(a, b);
@@ -708,7 +705,7 @@ fn a_page_of_duplicates_commits_nothing() {
     assert_eq!(
         refreshes(&net),
         book_before,
-        "RS-N1: no chunk-book refresh for a page that held or dropped nothing"
+        "no chunk-book refresh for a page that held or dropped nothing"
     );
     assert!(
         duplicates(&net) > before,
@@ -728,13 +725,12 @@ fn a_page_of_duplicates_commits_nothing() {
 
 #[test]
 fn a_paused_folder_serving_a_reset_claims_no_redraw() {
-    // R1's NIT (a), CF-3 (a), the bug: a Since request whose `since` lies
-    // above this side's local sequence under its own epoch is answered with
-    // a reset that draws a new epoch; for a folder held paused that draw was
-    // dropped with its transaction, yet the reset claimed it, spending the
-    // connection's one redraw on nothing. Node 0 comes back from an older
-    // copy of its store (the same epoch, fewer records) with its folder
-    // paused.
+    // The bug: a Since request whose `since` lies above this side's local
+    // sequence under its own epoch is answered with a reset that draws a new
+    // epoch; for a folder held paused that draw was dropped with its
+    // transaction, yet the reset claimed it, spending the connection's one
+    // redraw on nothing. Node 0 comes back from an older copy of its store
+    // (the same epoch, fewer records) with its folder paused.
     let mut net = pair();
     let snapshot = net.nodes[0].cx.storage.clone();
     write(&mut net, 0, "a.txt", b"a").unwrap();
@@ -762,11 +758,10 @@ fn disks(net: &Net) -> Vec<Vec<(String, Place, RecordHash)>> {
 
 #[test]
 fn two_devices_deleting_one_directory_apart_keep_the_same_disk() {
-    // RC-1, the bug (probe P1, the security review's case (a)): each device
-    // named its own tree delete of `d` as `d`'s base and kept it beside the
-    // other's, so two devices with the same records kept different disks.
-    // At a path with no heads the base is the greatest tree delete held
-    // there.
+    // The bug: each device named its own tree delete of `d` as `d`'s base and
+    // kept it beside the other's, so two devices with the same records kept
+    // different disks. At a path with no heads the base is the greatest tree
+    // delete held there.
     let mut net = pair();
     let f = folder();
     net.with(0, |e, cx| e.mkdir(cx, f, "d", 0)).unwrap();
@@ -784,10 +779,10 @@ fn two_devices_deleting_one_directory_apart_keep_the_same_disk() {
 
 #[test]
 fn three_devices_holding_nested_tree_deletes_keep_the_same_disk() {
-    // RC-1 (probe P3): node 0 deletes d/p (TD_x); node 1 makes d/p, then
-    // deletes d (TD_y, covering its d/p, not TD_x); node 2 has TD_x, then
-    // node 1's d/p alone, then TD_y. All three hold the same records and
-    // keep the same disk: d/p's base is TD_x, d's is TD_y.
+    // Node 0 deletes d/p (TD_x); node 1 makes d/p, then deletes d (TD_y,
+    // covering its d/p, not TD_x); node 2 has TD_x, then node 1's d/p alone,
+    // then TD_y. All three hold the same records and keep the same disk: d/p's
+    // base is TD_x, d's is TD_y.
     let mut net = Net::new((0..3).map(|i| config(i, vec![folder_key(1, 1)])).collect());
     for (a, b) in [(0, 1), (0, 2), (1, 2)] {
         net.connect(a, b);
@@ -820,10 +815,10 @@ fn three_devices_holding_nested_tree_deletes_keep_the_same_disk() {
 
 #[test]
 fn a_tree_delete_that_drops_a_record_at_a_nested_tree_deletes_path_keeps_the_disk_the_same() {
-    // RC-1 (probe P5): node 0 deletes d/p (TD_x); node 1, never seeing it,
-    // writes a file at d/p (R) and deletes d (TD_y, covering R, not TD_x).
-    // Node 0 holds R (its content never arrives) when TD_y drops it; node 1
-    // gets TD_x only after TD_y. Both keep TD_x as d/p's base.
+    // Node 0 deletes d/p (TD_x); node 1, never seeing it, writes a file at d/p
+    // (R) and deletes d (TD_y, covering R, not TD_x). Node 0 holds R (its
+    // content never arrives) when TD_y drops it; node 1 gets TD_x only after
+    // TD_y. Both keep TD_x as d/p's base.
     let mut net = pair();
     let f = folder();
     net.with(0, |e, cx| e.mkdir(cx, f, "d", 0)).unwrap();
@@ -849,10 +844,10 @@ fn a_tree_delete_that_drops_a_record_at_a_nested_tree_deletes_path_keeps_the_dis
 
 #[test]
 fn nested_tree_deletes_arriving_in_one_handler_count_no_internal_error() {
-    // RC-3, the bug (probe P8): node 0 deletes d/e, then d, which covers the
-    // first; node 1 takes both in one handler, holds d/e's only until d's
-    // drops it, and named it d/e's base after that, an internal error. Only
-    // a tree delete still held is ever a base.
+    // The bug: node 0 deletes d/e, then d, which covers the first; node 1
+    // takes both in one handler, holds d/e's only until d's drops it, and
+    // named it d/e's base after that, an internal error. Only a tree delete
+    // still held is ever a base.
     let mut net = pair();
     let f = folder();
     net.with(0, |e, cx| e.mkdir(cx, f, "d", 0)).unwrap();
@@ -869,12 +864,11 @@ fn nested_tree_deletes_arriving_in_one_handler_count_no_internal_error() {
     assert_eq!(d[0], d[1], "the same disk");
 }
 
-/// The security review's cases (b) and (c): A (node 0) makes the directory
-/// d/e while C (node 1) writes a file d/e; D (node 2), holding both, deletes
-/// d (T, covering both), and A deletes d/e (T', covering only its own). X
-/// (node 3) receives C's file, its content only if `whole`, then T', then
-/// T; Y (node 4) receives the file whole, then T, then T'. Returns the net,
-/// T and T'.
+/// A (node 0) makes the directory d/e while C (node 1) writes a file d/e; D
+/// (node 2), holding both, deletes d (T, covering both), and A deletes d/e
+/// (T', covering only its own). X (node 3) receives C's file, its content only
+/// if `whole`, then T', then T; Y (node 4) receives the file whole, then T,
+/// then T'. Returns the net, T and T'.
 fn file_and_nested_deletes(whole: bool) -> (Net, RecordHash, RecordHash) {
     let mut net = Net::new((0..5).map(|i| config(i, vec![folder_key(1, 1)])).collect());
     let f = folder();
@@ -925,9 +919,8 @@ fn file_and_nested_deletes(whole: bool) -> (Net, RecordHash, RecordHash) {
 
 #[test]
 fn a_file_and_two_nested_tree_deletes_in_either_order_leave_the_same_disk() {
-    // RC-1 (the security review's cases (b) and (c)): X and Y hold the same
-    // records whatever order they came in, the file's content or not, and
-    // keep the same disk: d/e's base is T', d's is T.
+    // X and Y hold the same records whatever order they came in, the file's
+    // content or not, and keep the same disk: d/e's base is T', d's is T.
     for whole in [false, true] {
         let (net, t, t2) = file_and_nested_deletes(whole);
         let d = disks(&net);
@@ -958,11 +951,11 @@ fn a_file_and_two_nested_tree_deletes_in_either_order_leave_the_same_disk() {
 
 #[test]
 fn a_blob_this_device_freed_after_a_read_error_raises_no_corruption() {
-    // RC-2 (probe P7), the bug: node 1 could not read a blob at a restart
-    // and kept it to read again; it then freed that chunk itself (the
-    // version naming it was replaced), and the free tick, finding it gone,
-    // took it for a blob changed at rest. A blob this device freed is no
-    // longer one to read again.
+    // The bug: node 1 could not read a blob at a restart and kept it to read
+    // again; it then freed that chunk itself (the version naming it was
+    // replaced), and the free tick, finding it gone, took it for a blob
+    // changed at rest. A blob this device freed is no longer one to read
+    // again.
     let mut net = pair();
     let r1 = write(&mut net, 0, "a.bin", &[5u8; 900]).unwrap();
     net.advance(Duration::from_secs(3));
@@ -995,11 +988,11 @@ fn a_blob_this_device_freed_after_a_read_error_raises_no_corruption() {
 
 #[test]
 fn a_conflict_copy_keeps_its_place_on_the_disk_while_its_chunk_is_forgotten() {
-    // RS-2, the bug: a copy slot was cleared whenever its record was not on
-    // the disk at that moment, so a copy whose chunk could not be read at a
-    // restart lost its slot, and the next write over the conflict did not
-    // turn it into a file. A copy slot goes only once its record is no
-    // conflict copy any more.
+    // The bug: a copy slot was cleared whenever its record was not on the disk
+    // at that moment, so a copy whose chunk could not be read at a restart
+    // lost its slot, and the next write over the conflict did not turn it into
+    // a file. A copy slot goes only once its record is no conflict copy any
+    // more.
     let (mut net, v2, _) = conflict();
     let copy = file(&net, 0, "f.txt").unwrap().conflict_copies[0];
     let name = copy_name("f.txt", &copy).unwrap();
@@ -1031,12 +1024,12 @@ fn a_conflict_copy_keeps_its_place_on_the_disk_while_its_chunk_is_forgotten() {
 
 #[test]
 fn a_local_tree_delete_with_a_pruned_vector_keeps_the_disk_of_a_tree_delete_it_leaves() {
-    // R3-1, the bug (probe P9): 34 devices. Node 33 deletes d/sub first (B,
-    // the lowest counter beneath d); 32 others then write a file each
-    // beneath d; node 0, which wrote nothing there, deletes d. Its vector
-    // keeps the 32 greatest counters, so B is not covered and stays held,
-    // but the write cleared B's slot at d/sub without reporting the path,
-    // so node 0's disk lost B there while every other device kept it.
+    // The bug: 34 devices. Node 33 deletes d/sub first (B, the lowest counter
+    // beneath d); 32 others then write a file each beneath d; node 0, which
+    // wrote nothing there, deletes d. Its vector keeps the 32 greatest
+    // counters, so B is not covered and stays held, but the write cleared B's
+    // slot at d/sub without reporting the path, so node 0's disk lost B there
+    // while every other device kept it.
     let n = 34usize;
     let mut net = Net::new(
         (0..n)
@@ -1119,15 +1112,15 @@ fn two_tree_deletes_apart(mtime: i64) -> (Net, RecordHash, RecordHash) {
 
 #[test]
 fn a_watermark_that_expires_the_greater_tree_delete_leaves_the_other_as_the_base() {
-    // S3-C: node 0 and node 1 hold two tree deletes of d, d's base the
-    // greater, which is also the older. 200 days later node 2, back with
-    // V1, offers it, and node 0 names it at the round's end (V3 covers it,
-    // nothing held names it); node 1, which has held the older delete a
-    // year, checks and signs a watermark that expires it, and node 0 takes
-    // that watermark. Each commit that expires the older delete reports its
-    // path, so that both make the newer delete d's base: a commit that
-    // reported no paths left d with no base.
-    // The first of node 0's deletes, by its mtime, that sorts below node 1's.
+    // Node 0 and node 1 hold two tree deletes of d, d's base the greater,
+    // which is also the older. 200 days later node 2, back with V1, offers it,
+    // and node 0 names it at the round's end (V3 covers it, nothing held names
+    // it); node 1, which has held the older delete a year, checks and signs a
+    // watermark that expires it, and node 0 takes that watermark. Each commit
+    // that expires the older delete reports its path, so that both make the
+    // newer delete d's base: a commit that reported no paths left d with no
+    // base. The first of node 0's deletes, by its mtime, that sorts below node
+    // 1's.
     let (mut net, old, new) = (0..64)
         .map(two_tree_deletes_apart)
         .find(|(_, old, new)| old > new)
@@ -1169,10 +1162,10 @@ fn a_watermark_that_expires_the_greater_tree_delete_leaves_the_other_as_the_base
 
 #[test]
 fn a_write_that_stages_no_blob_has_its_version_judged_in_its_own_handler() {
-    // S3-B, the write's mark on the chunk book: a rename stages no blob
-    // (its content is stored already) and drops the old version, so only
-    // the write's own mark has the book judge the new version's stored
-    // chunks in the handler that wrote it.
+    // The write's mark on the chunk book: a rename stages no blob (its content
+    // is stored already) and drops the old version, so only the write's own
+    // mark has the book judge the new version's stored chunks in the handler
+    // that wrote it.
     let mut net = pair();
     write(&mut net, 0, "f.txt", &[6u8; 1500]).unwrap();
     let f = folder();
@@ -1260,14 +1253,13 @@ pub(crate) fn plant_and_restart(
 
 #[test]
 fn a_page_that_only_drops_a_record_stops_wanting_its_chunks() {
-    // S3-B, a page's mark on the chunk book when it only drops: node 0
-    // holds R1 at d/x (its chunk nobody has, so lacking) and a tree delete
-    // T of d that does not cover it. Node 1 sends R2, which replaces R1 but
-    // which T covers: R1 is dropped and R2 not held, so the page held
-    // nothing, and only its drop marks the book, which then stops lacking
-    // R1's chunk in that handler. (Freeing R1's chunk at a later round's end
-    // marks the book too, so the state is read before anything node 0
-    // answers goes out.)
+    // A page's mark on the chunk book when it only drops: node 0 holds R1 at
+    // d/x (its chunk nobody has, so lacking) and a tree delete T of d that
+    // does not cover it. Node 1 sends R2, which replaces R1 but which T
+    // covers: R1 is dropped and R2 not held, so the page held nothing, and
+    // only its drop marks the book, which then stops lacking R1's chunk in
+    // that handler. (Freeing R1's chunk at a later round's end marks the book
+    // too, so the state is read before anything node 0 answers goes out.)
     let us = 1_767_225_600_000_000;
     let r1 = crafted("d/x", 0x91, us + 1_000, &[], Some(0xc1));
     let r2 = crafted("d/x", 0x92, us + 2_000, &[(0x91, us + 1_000)], Some(0xc2));

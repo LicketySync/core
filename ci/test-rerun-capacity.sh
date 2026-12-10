@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for ci/rerun-capacity.sh on a stand-in gh that answers from
-# ci/rerun-fixtures/: GitHub's answers for three CI runs of 2026-11-17 whose
+# ci/rerun-fixtures/: GitHub's answers for three CI runs whose
 # macOS jobs were cancelled for runner capacity (44110056167, which also had a
 # real Windows test failure, 44113762557 and 44119568108, attempts 1 to 3).
 # They keep, of each run, its id, event, status, conclusion, attempt, branch

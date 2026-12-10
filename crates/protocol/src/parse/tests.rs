@@ -782,7 +782,7 @@ fn cleanup_record_step_one() {
                 ],
                 ..cleanup()
             },
-            "16 385 names over two groups (P-4)",
+            "16 385 names over two groups",
         ),
         (
             CleanupRecord {

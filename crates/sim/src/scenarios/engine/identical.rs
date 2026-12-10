@@ -2,8 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Concurrent heads with identical content, twins, end to end (the
-//! identical-heads bug of 2026-11-08; the index's own tests are
+//! Concurrent heads with identical content, twins, end to end (the index's own tests are
 //! `licketysync-index`'s `tests::identical`). Two or three write members,
 //! apart until [`APART_UNTIL`], each write [`T_PATH`] with the same bytes
 //! (or make [`T_DIR`]); once they meet, every member holds every twin as a

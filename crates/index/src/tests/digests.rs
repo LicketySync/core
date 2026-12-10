@@ -183,9 +183,8 @@ fn digests() -> Value {
     // 8 000 records at one tag held one at a time, then dropped by one
     // cleanup: each change rehashes at most one leaf of at most 64 record
     // hashes (65 when a subtree splits, spread over its new leaves) and at
-    // most 128 node-form subtrees, counted, not timed (the coordinator's
-    // ruling IS-2: before it, one file ID's leaf was rehashed whole, the
-    // square of its history). Held directly, unverified: the cost is the
+    // most 128 node-form subtrees, counted, not timed (a file ID's leaf
+    // once rehashed whole, the square of its history). Held directly, unverified: the cost is the
     // cache's.
     let mut big = Dev::sealed(0xa5);
     let many: Vec<licketysync_keys::records::SignedRecord> = (0..8_000u32)
@@ -743,13 +742,12 @@ fn serve_records(
 }
 
 /// A `RECORDS` reply pages its subtree in ascending key order from the last
-/// key sent (the spec's fifteenth fixup; the coordinator's ruling CR-1): at
-/// the root and at every 1-, 2- and 3-nibble prefix that holds a record, with
-/// pages of one record and of the default size, every record of the subtree
-/// is sent once, in key order, and a page reads only the keys it sends and
-/// the one that did not fit, never the records held beside its subtree,
-/// never the subtree again (the R1 review's IR-5 and CR2-1, its
-/// `probe_records_paths_at_prefixes_and_pages`).
+/// key sent (`protocol.md` 4.5, "Serving a `ReconcileRequest`"): at the root
+/// and at every 1-, 2- and 3-nibble prefix that holds a record, with pages of
+/// one record and of the default size, every record of the subtree is sent
+/// once, in key order, and a page reads only the keys it sends and the one
+/// that did not fit, never the records held beside its subtree, never the
+/// subtree again.
 #[test]
 fn a_records_reply_pages_its_subtree_by_key_cr1() {
     let mut d = Dev::sealed(0xa2);
@@ -824,12 +822,12 @@ fn a_records_reply_reads_only_its_subtree_ir5() {
 
 /// `RECORDS` paging by key over records that share file IDs (keys differing
 /// only in the record-hash half) and cleanups (keys of their hash twice), at
-/// prefixes above, at and beneath 64 nibbles and at full keys, at pages of
-/// one record and of the default size, with records held and dropped between
+/// prefixes above, at and beneath 64 nibbles and at full keys, at pages of one
+/// record and of the default size, with records held and dropped between
 /// pages: every record of the subtree that is held throughout is sent exactly
-/// once, in key order, nothing outside the subtree, nothing twice. A key
-/// range that left out its own first or last key sent nothing for a
-/// 128-nibble prefix, and no other test showed it (the final review's FC-2).
+/// once, in key order, nothing outside the subtree, nothing twice. A key range
+/// that left out its own first or last key sent nothing for a 128-nibble
+/// prefix, and no other test showed it.
 #[test]
 fn records_by_key_over_shared_tags_cleanups_and_changes_fc2() {
     use prost::Message as _;
@@ -989,10 +987,9 @@ fn records_by_key_over_shared_tags_cleanups_and_changes_fc2() {
     assert!(keys.windows(2).all(|w| w[0] < w[1]), "key order");
 }
 
-/// A reconciliation's pushes after a `RECORDS` reply carry only the
-/// subtree's records, at prefixes of 1, 2, 64 and 128 nibbles: pushes read
-/// from the root sent the whole folder, and no other test showed it (the
-/// final review's FC-2).
+/// A reconciliation's pushes after a `RECORDS` reply carry only the subtree's
+/// records, at prefixes of 1, 2, 64 and 128 nibbles: pushes read from the root
+/// sent the whole folder, and no other test showed it.
 #[test]
 fn subtree_pushes_stay_in_their_subtree_fc2() {
     let mut d = Dev::sealed(0xa2);

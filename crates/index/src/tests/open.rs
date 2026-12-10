@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Opening a folder (`protocol.md` 4.4 "Opening a folder", 4.7 items 1 and 8,
-//! TM-9), the store and the transaction overlay (ruling Q2): a reopen gives
+//! TM-9), the store and the transaction overlay: a reopen gives
 //! the same index; a record changed at rest is dropped and reported at every
 //! tier, once per open, with one new epoch; the ordered crash between a
 //! change's records and its removals is repaired; a store that refuses a
@@ -398,7 +398,7 @@ fn numbered_from_one(ix: &Index) {
 /// rest, or a non-atomic store resumed without a reopen): the open used to
 /// hold both and keep one in its local-sequence map, so the other was never
 /// served, pushed or fetched. Now every record is numbered afresh under a
-/// new epoch, and put again with its number (the coordinator's ruling IS-3).
+/// new epoch, and put again with its number.
 #[test]
 fn a_repeated_stored_local_sequence_number_is_renumbered_is3() {
     let mut d = Dev::writer(0xd0);
@@ -466,7 +466,7 @@ fn a_stored_copy_of_a_record_is_not_a_repeated_number() {
 }
 
 /// A stored local sequence number of 0 or above `MAX_LOCAL_SEQ`: renumbered
-/// alike (IS-3).
+/// alike (4.5, "Cursors").
 #[test]
 fn a_stored_local_sequence_number_out_of_range_is_renumbered_is3() {
     for bad in [0, licketysync_protocol::limits::MAX_LOCAL_SEQ + 1, u64::MAX] {
@@ -487,7 +487,7 @@ fn a_stored_local_sequence_number_out_of_range_is_renumbered_is3() {
 
 /// A stored next local sequence number past `MAX_LOCAL_SEQ + 1` used to be
 /// taken as it was, so that root replies carried a `through` every peer
-/// refuses: renumbered under a new epoch now (IS-3).
+/// refuses: renumbered under a new epoch now.
 #[test]
 fn a_stored_next_local_sequence_past_the_bound_is_renumbered_is3() {
     for next in [licketysync_protocol::limits::MAX_LOCAL_SEQ + 2, u64::MAX] {
@@ -519,8 +519,8 @@ fn a_stored_next_local_sequence_past_the_bound_is_renumbered_is3() {
     );
 }
 
-/// Dropping a record removes only its own entry of the local-sequence map,
-/// so that a number two records share cannot lose the other's (IS-3).
+/// Dropping a record removes only its own entry of the local-sequence map, so
+/// that a number two records share cannot lose the other's.
 #[test]
 fn dropping_a_record_removes_only_its_own_local_sequence_entry_is3() {
     let mut d = Dev::writer(0xd0);
@@ -544,7 +544,7 @@ fn dropping_a_record_removes_only_its_own_local_sequence_entry_is3() {
 
 /// A stored base slot whose record lies at another file ID is dropped and
 /// reported: `Txn::set_base` refuses such a base, and the next write would
-/// join an unrelated record's vector (the index security review's NIT 5).
+/// join an unrelated record's vector.
 #[test]
 fn a_stored_base_at_another_path_is_dropped_and_reported() {
     let mut d = Dev::writer(0xd0);
@@ -568,9 +568,9 @@ fn a_stored_base_at_another_path_is_dropped_and_reported() {
 }
 
 /// Stored per-peer state is clamped to the clock, so that a time ahead of it
-/// neither keeps an entry for ever nor keeps its names window from ending,
-/// and at most `MAX_PEER_STATES` entries are kept, the longest without a
-/// round going first (the index security review's NIT 4).
+/// neither keeps an entry for ever nor keeps its names window from ending, and
+/// at most `MAX_PEER_STATES` entries are kept, the longest without a round
+/// going first.
 #[test]
 fn stored_per_peer_state_is_clamped_to_the_clock_and_capped() {
     use licketysync_protocol::limits::MAX_PEER_STATES;
@@ -625,8 +625,8 @@ fn stored_per_peer_state_is_clamped_to_the_clock_and_capped() {
 
 /// After the ordered crash between a write's records and its removals, the
 /// next open keeps the write as its path's base: a store that cannot stage
-/// atomically writes the base slots with the metadata, after the records
-/// (the spec's twelfth fixup; the R1 review's NIT 8, `probe_crash_keeps_base`).
+/// atomically writes the base slots with the metadata, after the records (the
+/// spec's twelfth fixup).
 #[test]
 fn the_crash_after_the_records_keeps_the_write_as_its_paths_base() {
     let mut d = Dev::writer(0xd0);
@@ -678,13 +678,13 @@ fn the_open_reports_the_entries_the_store_could_not_decode() {
     assert!(report.is_clean());
 }
 
-/// F-2: an open that finds entries the store could not decode draws a new
-/// index epoch, once, and stages it (4.4 "Opening a folder": the store drops
-/// such bytes as the open drops a record that fails its checks; 4.7 item 8:
-/// an open that dropped anything draws a new epoch, once; 4.5; TM-9), so that
-/// every peer reconciles with this device and sends again what the store
-/// lost. Beside a record changed at rest, still one epoch: the first the
-/// open's randomness gives.
+/// An open that finds entries the store could not decode draws a new index
+/// epoch, once, and stages it (4.4 "Opening a folder": the store drops such
+/// bytes as the open drops a record that fails its checks; 4.7 item 8: an open
+/// that dropped anything draws a new epoch, once; 4.5; TM-9), so that every
+/// peer reconciles with this device and sends again what the store lost.
+/// Beside a record changed at rest, still one epoch: the first the open's
+/// randomness gives.
 #[test]
 fn an_open_with_entries_the_store_could_not_decode_draws_a_new_epoch_once_f2() {
     let mut d = Dev::writer(0xd0);
@@ -726,7 +726,7 @@ fn an_open_with_entries_the_store_could_not_decode_draws_a_new_epoch_once_f2() {
 /// `MAX_LOCAL_SEQ` itself is a local sequence number (4.5: "at most
 /// `MAX_LOCAL_SEQ`"): a record stored under it, the next number
 /// `MAX_LOCAL_SEQ + 1`, is held under it, nothing numbered afresh, the epoch
-/// kept (IS-3's bound, from below).
+/// kept (the bound from below).
 #[test]
 fn a_stored_local_sequence_number_of_max_local_seq_is_kept_is3() {
     use licketysync_protocol::limits::MAX_LOCAL_SEQ;

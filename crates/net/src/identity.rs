@@ -107,8 +107,8 @@ mod tests {
 
     use super::*;
 
-    /// The peer ID of the Ed25519 identity point, `01 00 … 00`, a key of
-    /// small order (the security review's case, SA-S3).
+    /// The peer ID of the Ed25519 identity point, `01 00 … 00`, a key of small
+    /// order.
     const IDENTITY_POINT_PEER: &str = "12D3KooW9tGaPdJo5jmCpadQ971nfiq4kLcQjeBPYTfutBTtckPH";
 
     #[test]

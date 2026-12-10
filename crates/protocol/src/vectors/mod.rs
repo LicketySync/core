@@ -17,7 +17,7 @@
 //! `LICKETYSYNC_REGENERATE_VECTORS=1 cargo test -p licketysync-protocol vector_`,
 //! which also rewrites the fuzz seeds under `fuzz/seeds/`, and review the
 //! diff. Item 7 (heads) and the cached-digest vectors of item 8 are the index
-//! crate's (coordinator ruling of 2026-10-22).
+//! crate's.
 
 #![allow(
     clippy::unwrap_used,

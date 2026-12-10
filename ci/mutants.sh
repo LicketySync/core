@@ -25,23 +25,21 @@
 # a runner dies anyway, the mutant it was testing is the one after the last
 # outcome in its log.
 #
-# Decision 2026-10-22 (phase 0): surviving mutants (missed: the tests still
-# pass with the code broken) and mutants whose tests ran past their limit
-# (timeout) are reported, not failing, until the end of phase 0, while the keys
-# crate is reworked to the shared-key model; the rule is revisited then. A
-# mutant killed by a cap is caught, like any whose tests fail, and the counts
-# say about how many of the caught were. The script fails (exit 1) when rustc
-# cannot name the host, when cargo-mutants cannot list the shard's mutants,
-# when the unmutated tree does not build or its tests fail (cargo-mutants exit
-# 4; naming the cap when a test process went past one), when the shard runs
-# past <budget> (saying so apart when no mutant was tested yet), or when
-# cargo-mutants stops on any other error (a usage or internal error, a
-# signal). Every case after the listing first prints the counts and the
-# surviving and timed-out mutants found so far, to the log and, on GitHub, to
-# the job summary.
-# Usage: ci/mutants.sh <k>/<n> <budget> [repo-root] (defaults to this
-# repository). Tested by ci/test-mutants.sh, which gate.sh, ci.yml and
-# mutants.yml run.
+# Surviving mutants (missed: the tests still pass with the code broken) and
+# mutants whose tests ran past their limit (timeout) are reported, not failing,
+# until the backlog is cleared in phase 1; then a surviving mutant fails the
+# job. A mutant killed by a cap is caught, like any whose tests fail, and the
+# counts say about how many of the caught were. The script fails (exit 1) when
+# rustc cannot name the host, when cargo-mutants cannot list the shard's
+# mutants, when the unmutated tree does not build or its tests fail
+# (cargo-mutants exit 4; naming the cap when a test process went past one),
+# when the shard runs past <budget> (saying so apart when no mutant was tested
+# yet), or when cargo-mutants stops on any other error (a usage or internal
+# error, a signal). Every case after the listing first prints the counts and
+# the surviving and timed-out mutants found so far, to the log and, on GitHub,
+# to the job summary. Usage: ci/mutants.sh <k>/<n> <budget> [repo-root]
+# (defaults to this repository). Tested by ci/test-mutants.sh, which gate.sh,
+# ci.yml and mutants.yml run.
 set -euo pipefail
 if [ $# -lt 2 ] || [ $# -gt 3 ]; then
   echo "usage: $0 <k>/<n> <budget, e.g. 180m> [repo-root]" >&2
@@ -77,16 +75,16 @@ title="title=cargo-mutants shard $shard"
 # the host's target (CARGO_TARGET_<TRIPLE>_RUNNER, the triple from rustc -vV, as
 # cargo reads it): cargo starts every test binary and doc-test through it,
 # never rustc or a build script. On another host the tests run uncapped, and
-# the log says so. Runs 40112234775, 41225873013 and 42399213062 each lost 3
-# to 5 shards to "The runner has received a shutdown signal". Each of those
-# traced (the five of 2026-11-07, two of 2026-10-31) died one to three minutes
-# into a mutant whose tests allocate without end (such as `replace < with > in
-# Connection::has_room` in the protocol crate, or `replace <= with > in build`
-# in the index crate's trie) until the 16 GiB runner died, before the 300 s
-# limit on their tests could stop them; the others were not traced.
+# the log says so. Without the caps, CI runs lost 3 to 5 shards each to "The
+# runner has received a shutdown signal". Those that were traced died one to
+# three minutes into a mutant whose tests allocate without end (such as
+# `replace < with > in Connection::has_room` in the protocol crate, or
+# `replace <= with > in build` in the index crate's trie) until
+# the 16 GiB runner died, before the 300 s limit on their tests could stop
+# them; the others were not traced.
 # - data, 6 GiB: the heap and every other private writable mapping. The
 #   unmutated tests peak at 1.85 GiB (engine's converge test, measured
-#   2026-11-08 with 4, 8 and all 20 of its tests at once), so 6 GiB is three
+#   with 4, 8 and all 20 of its tests at once), so 6 GiB is three
 #   times that and leaves 10 GiB of the runner's 16 to the rest. Not the
 #   address space (--as): it also counts the malloc arenas each test thread
 #   reserves without using, so it grows with the core count (converge: 2.8 GiB
@@ -98,8 +96,8 @@ title="title=cargo-mutants shard $shard"
 # - core, 0: no core dump of a capped process (up to 6 GiB) on the disk.
 # A test process past a cap dies: Rust aborts the process when an allocation
 # is refused, and a write past fsize raises SIGXFSZ. cargo test then fails, and
-# cargo-mutants counts the mutant caught: run so on 2026-11-08, each of the
-# five mutants that killed the runners of 2026-11-07 was caught within 70 s.
+# cargo-mutants counts the mutant caught: run so, each of the five
+# mutants that killed runners was caught within 70 s.
 # The baseline runs under the same caps, so tests that outgrow them fail it
 # (exit 4 below) instead of having every mutant counted caught.
 data_cap=$((6 << 30))
@@ -142,20 +140,20 @@ fi
 # Each mutant's time limit. cargo-mutants 27.1.0 (src/timeouts.rs) gives an
 # explicit --timeout to the baseline's tests as well as to each mutant's, and
 # ends the run with exit 4, as if they had failed, when the baseline's pass it:
-# with the 300 s of the runs to 2026-11-07, whose baselines tested for 143 to
+# with a fixed 300 s, whose baselines tested for 143 to
 # 295 s, a slower runner or a few more tests would have failed the shard. So
 # no --timeout: the baseline's tests have no limit but <budget>, and each
 # mutant's limit is their time times --timeout-multiplier, rounded up, at least
 # --minimum-test-timeout (the log says "Auto-set test timeout to <n>s").
 # - 2 times: a mutant's tests are its own crate's, and the engine crate's, the
-#   slowest, took 89 to 98 % of each shard's baseline on 2026-11-07 (its
+#   slowest, took 89 to 98 % of each shard's baseline (its
 #   surviving mutants), so an engine mutant may run its tests about twice as
 #   slowly as unmutated before it counts as timed out; the fixed 300 s gave
 #   them 1.13 times on the slowest runner (265 s in a baseline of 295). A
-#   mutant that hangs costs twice the baseline's test time (up to 590 s on
-#   2026-11-07, about 30 such mutants in the 16 shards).
-# - at least 300 s, the limit until 2026-11-08: no mutant times out sooner on
-#   a fast runner than it did then.
+#   mutant that hangs costs twice the baseline's test time (up to 590 s,
+#   about 30 such mutants in the 16 shards).
+# - at least 300 s, the earlier fixed limit: no mutant times out sooner on a
+#   fast runner than it did then.
 # --caught and --unviable print those outcomes too, as each mutant ends, the
 # way cargo-mutants prints the missed and timed-out ones.
 status=0
@@ -176,15 +174,14 @@ echo "== cargo-mutants shard $shard: $counts"
 # of <n> bytes failed", printed before it aborts; past the file cap, SIGXFSZ,
 # which cargo gives by its number only, "process didn't exit successfully:
 # `<runner> <test binary>` (signal: 25)" (cargo 1.99 names some signals, not
-# this one), and rustdoc by its name as well, "Test executable failed
-# (signal: 25 (SIGXFSZ))." for a doc-test run on its own. Checked with cargo
-# and rustdoc 1.99.1 on 2026-11-08, on a toy crate of edition 2021, where each
-# doc-test runs on its own. On edition 2024, the workspace's, rustdoc merges a
-# crate's doc-tests into one binary and runs it through the runner as one
-# process (checked with rustdoc 1.99.1 on 2026-11-14): the caps hold for those
-# doc-tests together, and one past the file cap leaves no sign, so its mutant
-# is counted caught but not capped. Doc-tests rustdoc cannot merge still run
-# on their own.
+# this one), and rustdoc by its name as well, "Test executable failed (signal:
+# 25 (SIGXFSZ))." for a doc-test run on its own. Checked with cargo and rustdoc
+# 1.99.1, on a toy crate of edition 2021, where each doc-test runs on its own.
+# On edition 2024, the workspace's, rustdoc merges a crate's doc-tests into one
+# binary and runs it through the runner as one process (checked with rustdoc
+# 1.99.1): the caps hold for those doc-tests together, and one past the file
+# cap leaves no sign, so its mutant is counted caught but not capped. Doc-tests
+# rustdoc cannot merge still run on their own.
 mem_sign="memory allocation of [0-9]+ bytes failed"
 file_sign="process didn't exit successfully: .*\(signal: 25\)$|\(SIGXFSZ\)"
 # Of the caught mutants, those stopped by a cap: those whose log (its first
@@ -231,12 +228,11 @@ fi
 case $status in
   0) echo "== every mutant of this shard was caught" ;;
   2 | 3)
-    echo "::notice $title::$missed missed, $timeouts timed out; reported, not failing, until the end of phase 0 (decision 2026-10-22)"
+    echo "::notice $title::$missed missed, $timeouts timed out; reported, not failing, until the backlog is cleared in phase 1"
     ;;
-  # Never a time-out since 2026-11-08: the unmutated tree's tests have no
-  # limit but <budget> (124 below). When the baseline's log carries a cap's
-  # sign, the message names the cap: the tests have outgrown it, or one runs
-  # away unmutated.
+  # Never a time-out: the unmutated tree's tests have no limit but <budget>
+  # (124 below). When the baseline's log carries a cap's sign, the message
+  # names the cap: the tests have outgrown it, or one runs away unmutated.
   4)
     past=
     if [ -n "$caps" ]; then

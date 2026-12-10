@@ -21,7 +21,7 @@ ignore = [
   # paste is archived ("no longer maintained"), not vulnerable: a build-time
   # proc macro beneath netlink-packet-core 0.8, beneath if-watch 3.2.2, which
   # libp2p-tcp and libp2p-quic use on Linux to watch interfaces. No if-watch
-  # release moves to netlink-packet-core 0.9 (2026-11-03); dropped from this
+  # release moves to netlink-packet-core 0.9; dropped from this
   # list when one does (TM-8).
   { id = "RUSTSEC-2024-0436", reason = "paste: unmaintained build-time proc macro beneath if-watch's netlink crates; no maintained path yet" },
 ]
@@ -64,7 +64,7 @@ deny = [
   { crate = "sha1", reason = "not an approved primitive" },
   { crate = "rust-crypto", reason = "unmaintained" },
   # BLAKE3 only through the keys crate's labelled helpers, so no other crate
-  # can compute an unlabelled hash (threat-model ruling of 2026-10-17).
+  # can compute an unlabelled hash (TM-14).
   { crate = "blake3", wrappers = ["licketysync-keys"], reason = "labelled hashing lives in licketysync-keys; the protocol crate takes its hashes from there" },
   # blake3's constant-time `Hash` equality. First-party code compares secrets
   # with subtle (suites.md 4.2).
@@ -101,7 +101,7 @@ deny = [
   { crate = "sha2", wrappers = ["ed25519-dalek", "libp2p-identity", "snow", "wtransport"], reason = "Ed25519's SHA-512 through ed25519-dalek; SHA-256 inside libp2p-identity, snow (Noise) and wtransport (the certificate hash)" },
   # libp2p-identity's `Keypair::derive_secret`, HKDF-SHA256 over the
   # identity's secret key, which libp2p-quic calls once for QUIC's stateless
-  # reset key (suites.md 2.6, the transport change of 2026-11-03).
+  # reset key (suites.md 2.6, the transport).
   { crate = "hkdf", wrappers = ["libp2p-identity"], reason = "QUIC's stateless-reset key, derived inside libp2p-identity only" },
   { crate = "hmac", wrappers = ["hkdf"], reason = "reached only through hkdf in libp2p-identity" },
   # proptest uses ChaCha20 as its test generator, a dev-dependency only;
@@ -133,23 +133,22 @@ deny = [
   # first-party crate uses rand: first-party randomness is getrandom (section
   # 4.3), and the simulator uses its own SplitMix64. Beneath the transport,
   # rand is the libp2p crates' and quinn-proto's own (suites.md 3.1), as
-  # `cargo tree -e no-dev -i rand` shows it on 2026-11-03; deny-production.toml
+  # `cargo tree -e no-dev -i rand` shows it; deny-production.toml
   # gives it the same wrappers without proptest.
   { crate = "rand", wrappers = ["proptest", "libp2p-core", "libp2p-quic", "libp2p-swarm", "quinn-proto", "libp2p-noise"], reason = "a test tool's generator, and the libp2p crates' and quinn's; first-party randomness is getrandom (suites.md 4.3)" },
   # quinn-proto's statistical generator (packet-number skipping, its
   # internal choices), never a key.
   { crate = "rand_pcg", wrappers = ["quinn-proto"], reason = "quinn-proto's own generator" },
   { crate = "rand_xorshift", wrappers = ["proptest"], reason = "proptest's test generator, never in first-party code" },
-  # Key encodings no first-party key uses (quality review NIT 9): banned so
-  # that a dependency or feature change that would build them fails here.
-  # The one key in such an encoding is libp2p-tls's certificate key, which
-  # ring writes as PKCS#8 and aws-lc-rs reads without these crates
-  # (suites.md 2.6).
+  # Key encodings no first-party key uses: banned so that a dependency or
+  # feature change that would build them fails here. The one key in such an
+  # encoding is libp2p-tls's certificate key, which ring writes as PKCS#8 and
+  # aws-lc-rs reads without these crates (suites.md 2.6).
   { crate = "pkcs8", reason = "no first-party key is read or written as PKCS#8" },
   { crate = "der", reason = "no first-party key is read or written as DER" },
   { crate = "spki", reason = "no first-party key is read or written as SPKI" },
   # ring's roles beneath the transport (suites.md 3.1), the wrappers
-  # `cargo tree -e no-dev -i ring` shows on 2026-11-03: in libp2p-tls
+  # `cargo tree -e no-dev -i ring` shows: in libp2p-tls
   # verifying the certificate's self-signature and the CertificateVerify
   # signature; in rcgen generating the certificate's key and self-signature;
   # in quinn-proto (its `ring` feature, which libp2p-quic turns on and which

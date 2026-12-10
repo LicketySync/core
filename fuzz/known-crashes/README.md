@@ -18,7 +18,7 @@ harmless because every decoded value is checked before use (discarded, looked
 up in the static table, or checked as a length against the bytes left).
 The input is the CONNECT request's HEADERS frame, from any client before
 authentication (`wtransport-0.7.2/src/driver/mod.rs` line 601, inside the
-worker task wtransport runs per connection). Found 2026-11-04 by a two-minute
+worker task wtransport runs per connection). Found by a two-minute
 run of `webtransport_proto.rs`; it is `threat-model.md` TM-23's residual (a),
 and `crates/net/tests/webtransport.rs`'s
 `a_panicking_session_request_is_contained` sends the same bytes to `net`'s

@@ -221,10 +221,9 @@ struct Plan {
     covers: Vec<RecordHash>,
 }
 
-/// The names a batch gives each offering peer's noted copies, counted
-/// against that peer's `MAX_PEER_NAMES` window, as the round's cleanups are
-/// ("at most `MAX_PEER_NAMES` in writes and cleanups together", 4.5; the R2
-/// review's N10).
+/// The names a batch gives each offering peer's noted copies, counted against
+/// that peer's `MAX_PEER_NAMES` window, as the round's cleanups are ("at most
+/// `MAX_PEER_NAMES` in writes and cleanups together", 4.5).
 struct Spent {
     clock_us: u64,
     by_peer: BTreeMap<DeviceId, u64>,
@@ -237,21 +236,19 @@ type Base = (Place, RecordHash, Meta);
 /// Whether the record `h` (`m`) held at a base's tag is a **twin** of that
 /// base, `b` (`bm`) standing for `place` (4.4, "Bases"): it holds the base's
 /// content ([`same_content`]: two tombstones, two directories, or two files
-/// with the same plaintext hashes; never a tree delete); it is concurrent
-/// with the base, its vector not covering the base's dot, so a later
-/// version of the base, one that changed only its mode or time say, is
-/// never its twin (the R2 review's R2-1); and, for the base at the path
-/// itself, it comes after the base in display order (the security review's
-/// F1). Neither of the last two implies the other: a concurrent record with
-/// a later `mtime_ns` comes first, and a later version with the same or an
-/// earlier one can come after. A conflict copy's base is matched by the
-/// first two alone: its place is beside the path, whatever the display
-/// order. (Two records' display ranks are never equal, the record hash
-/// ending them, so "after" is a strict order.) [`Txn::twins_at`] adds the
-/// last condition, for every base: a twin is never the first head in
-/// display order at its path, so it is never the head the engine has yet to
-/// put at the path, its time and mode not on the disk (the confirm review's
-/// C1).
+/// with the same plaintext hashes; never a tree delete); it is concurrent with
+/// the base, its vector not covering the base's dot, so a later version of the
+/// base, one that changed only its mode or time say, is never its twin; and,
+/// for the base at the path itself, it comes after the base in display order.
+/// Neither of the last two implies the other: a concurrent record with a later
+/// `mtime_ns` comes first, and a later version with the same or an earlier one
+/// can come after. A conflict copy's base is matched by the first two alone:
+/// its place is beside the path, whatever the display order. (Two records'
+/// display ranks are never equal, the record hash ending them, so "after" is a
+/// strict order.) [`Txn::twins_at`] adds the last condition, for every base: a
+/// twin is never the first head in display order at its path, so it is never
+/// the head the engine has yet to put at the path, its time and mode not on
+/// the disk.
 fn twin_of(place: &Place, b: &RecordHash, bm: &Meta, h: &RecordHash, m: &Meta) -> bool {
     same_content(bm, m)
         && !m.vector.covers(&bm.dot)
@@ -306,8 +303,7 @@ fn tombstone_paths(
 /// ID first between equal counters (4.4, "Pruning"). A join of applied
 /// records' dots is ascending with counters of at least 1, so the vector is
 /// always one; were it not, the write is refused, never signed with a vector
-/// that covers less than its join (the R1 review's NIT on the silent
-/// fallback).
+/// that covers less than its join, never silently replaced.
 ///
 /// # Errors
 /// [`WriteError::Draft`] with [`DraftError::VectorCounter`], unreachable.
@@ -364,13 +360,13 @@ impl Txn<'_> {
         self.first_in_s_order(bases, twins)
     }
 
-    /// `bases` and `twins` (at one tag), each record once, in `S`'s order:
-    /// the bases first, then the twins, this device's own records first
-    /// within each, then display order; the first `MAX_VECTOR_ENTRIES` of
-    /// them. So a twin never takes a place a base would have had, and
-    /// records signed under this device's ID with a base's content (a
-    /// cloned image, or a write holder writing under it, "Why it is safe"
-    /// 8(b)) cannot push the base out (the security review's F5).
+    /// `bases` and `twins` (at one tag), each record once, in `S`'s order: the
+    /// bases first, then the twins, this device's own records first within
+    /// each, then display order; the first `MAX_VECTOR_ENTRIES` of them. So a
+    /// twin never takes a place a base would have had, and records signed
+    /// under this device's ID with a base's content (a cloned image, or a
+    /// write holder writing under it, "Why it is safe" 8(b)) cannot push the
+    /// base out.
     fn first_in_s_order(
         &self,
         bases: Vec<Base>,
@@ -393,14 +389,13 @@ impl Txn<'_> {
     /// every other applied record held there that is a twin of one of them
     /// ([`twin_of`]) and is not the first head there in display order, in
     /// ascending record hash. At a read or write holder every such record is
-    /// live, a head beside the base it matches, which the display order
-    /// shows as one file with no conflict copy. The first head (never a tree
-    /// delete) is the record the engine puts at the path, its time and mode
-    /// not on the disk until it is a base; it is no twin even where
-    /// [`twin_of`]'s display order does not keep it out: when the base at the
-    /// path is no longer the first head (a later version still arriving
-    /// replaced it), or when it matches a conflict copy's base (the confirm
-    /// review's C1).
+    /// live, a head beside the base it matches, which the display order shows
+    /// as one file with no conflict copy. The first head (never a tree delete)
+    /// is the record the engine puts at the path, its time and mode not on the
+    /// disk until it is a base; it is no twin even where [`twin_of`]'s display
+    /// order does not keep it out: when the base at the path is no longer the
+    /// first head (a later version still arriving replaced it), or when it
+    /// matches a conflict copy's base.
     fn twins_at(&self, tag: &PathTag, bases: &[Base]) -> Vec<(RecordHash, Meta)> {
         let applied: Vec<(RecordHash, &Meta)> = self
             .ix
@@ -561,22 +556,19 @@ impl Txn<'_> {
     /// it names at its own tag mandatory; those names the first
     /// `MAX_VECTOR_ENTRIES` of the bases at its own tag and their twins, in
     /// `S`'s order ([`Self::first_in_s_order`]), so that every record it
-    /// names its vector covers (4.4, "Names"; "Why it is safe" 10; the
-    /// security review's F2 and F4), then the shared faults there; the
-    /// tombstones for bases and twins beneath it that the pruned vector
-    /// misses; and its cleanup's names, every record at or beneath it held
+    /// names its vector covers (4.4, "Names"; "Why it is safe" 10), then the shared faults there; the tombstones
+    /// for bases and twins beneath it that the pruned vector misses; and its cleanup's names, every record at or beneath it held
     /// or kept as a base that it covers. A record at its own tag past those
     /// names goes if the vector covers it, and otherwise stays a head until
     /// the next delete there (more than 32 device IDs at the directory
     /// itself; a stated residual). The cap also keeps the names within
-    /// `MAX_REPLACES` however many conflict copies sit at the directory's
-    /// path (the R1 review's outside finding: 64 or more made the directory
-    /// undeletable from that device). With no base at or beneath `dir` its
-    /// vector is empty: it covers nothing, and is written as asked, a record
-    /// of the directory's deletion that any later version beneath it
-    /// outlives (the R1 review's NIT: the engine writes one for a directory
-    /// gone from its disk, which had a base; this one is documented rather
-    /// than refused).
+    /// `MAX_REPLACES` however many conflict copies sit at the directory's path
+    /// (64 or more would make the directory undeletable from that device).
+    /// With no base at or beneath `dir` its vector is empty: it covers
+    /// nothing, and is written as asked, a record of the directory's deletion
+    /// that any later version beneath it outlives (the engine writes one for a
+    /// directory gone from its disk, which had a base; this one is documented
+    /// rather than refused).
     fn plan_tree_delete(
         &self,
         dir: String,
@@ -594,8 +586,8 @@ impl Txn<'_> {
             .filter(|(_, _, m)| at_or_beneath(&m.path, &dir))
             .collect();
         // The twins of those bases, on the disk as much as they are (4.4,
-        // "The vector and names of a new record"; the identical-heads bug of
-        // 2026-11-08: two identical directories, one deleted, came back).
+        // "The vector and names of a new record": without them, two identical
+        // directories, one deleted, came back).
         let twins = self.twins_beneath(&beneath);
         let joined = join(
             beneath
@@ -658,15 +650,14 @@ impl Txn<'_> {
 
     /// Writes a batch of changes as one commit (4.7 item 6): plans every
     /// record's vector and names from the bases and their twins, gives them
-    /// consecutive counters from one reading of `clock_us` in the order of
-    /// the writer's rule, seals and signs them (`rng` draws the seals'
-    /// nonces), holds them, writes the cleanups that go with them (a tree
-    /// delete's, `because` it, and one for shared writer faults that did not
-    /// fit a record's names), and makes each record the base of its path.
-    /// An empty batch writes nothing: it signs no record, stages nothing and
-    /// leaves the high-water mark as it was, the greatest counter of a record
-    /// held or written (4.4, "The writer's rule"), even at the counter
-    /// ceiling (F-1).
+    /// consecutive counters from one reading of `clock_us` in the order of the
+    /// writer's rule, seals and signs them (`rng` draws the seals' nonces),
+    /// holds them, writes the cleanups that go with them (a tree delete's,
+    /// `because` it, and one for shared writer faults that did not fit a
+    /// record's names), and makes each record the base of its path. An empty
+    /// batch writes nothing: it signs no record, stages nothing and leaves the
+    /// high-water mark as it was, the greatest counter of a record held or
+    /// written (4.4, "The writer's rule"), even at the counter ceiling.
     ///
     /// # Errors
     /// [`WriteError`]. The refusals of the batch itself (no write key, the
@@ -851,7 +842,7 @@ impl Txn<'_> {
             // each cleared slot's path is reported with the paths whose heads
             // changed, so that the engine names that path's disk again (a
             // tree delete whose pruned vector misses a tree delete beneath it
-            // clears that one's slot and leaves it held, R3-1).
+            // clears that one's slot and leaves it held).
             for slot in &plan.clears {
                 let at = self
                     .ix
@@ -1053,7 +1044,7 @@ impl Txn<'_> {
         }
         written.cleanup = true;
         written.dropped = out.dropped;
-        // The paths of what its cleanups dropped (S3-C).
+        // The paths of what its cleanups dropped.
         written.paths = out.paths;
         written.paths.sort();
         written.paths.dedup();

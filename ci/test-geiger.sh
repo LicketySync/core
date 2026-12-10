@@ -138,7 +138,7 @@ case_ "a ring directory nested in another package" 1 "$keys" a 1 "$never $reg/x-
 case_ "a ring directory outside the registry"   1 "$keys" a 1 "$never /src/ring-0.17.14/src/data/alg-rsa-encryption.der"$'\n'"error: Found 1 warnings" "$at"
 case_ "a .data file never scanned (ICU4X's baked Rust)" 1 "$keys" a 1 "$never /reg/icu_properties_data-2.4.0/data/property_binary_blank_v1.rs.data"$'\n'"error: Found 1 warnings" "$at"
 case_ "coloured count line"                     0 "$keys" a 1 "$readme"$'\n\e[1m\e[91merror\e[0m: Found 1 warnings' "$at"
-# what cargo-geiger printed for the keys crate on 2026-10-18, abridged
+# what cargo-geiger printed for the keys crate, abridged
 case_ "real noise around the warnings"          0 "$keys" a 1 '    Blocking waiting for file lock on package cache
      Removed 6 files, 741B total
     Checking licketysync-keys v0.0.1 (/w/crates/keys)

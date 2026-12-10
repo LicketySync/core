@@ -127,8 +127,8 @@ pub fn resolve(path: &std::path::Path) {
     let _ = std::fs::symlink_metadata(path);
 }
 
-// The same through an import, and Path's methods (the gate review's finding
-// S3: the method forms were not flagged).
+// The same through an import, and Path's methods (the method forms must be
+// flagged too).
 // ruleid: disk_by_path-only-in-resolver
 use std::fs;
 // ok: disk_by_path-only-in-resolver

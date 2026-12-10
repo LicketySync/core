@@ -7,11 +7,11 @@
 //! connections take their turns, and the hashes kept for a connection whose
 //! pass waits (`protocol.md` 4.6, "Several connections").
 //!
-//! A peer holding any key of the folder may be asked for any hash (ruling
-//! S-3), and the protocol gives a chunk request no reply deadline, so a peer
-//! that takes requests and never answers would otherwise keep each hash it
-//! was asked for from every other connection for as long as it stays
-//! connected. So each connection a hash is outstanding on notes when it was
+//! A peer holding any key of the folder may be asked for any hash
+//! (`protocol.md` 4.6), and the protocol gives a chunk request no reply
+//! deadline, so a peer that takes requests and never answers would otherwise
+//! keep each hash it was asked for from every other connection for as long as
+//! it stays connected. So each connection a hash is outstanding on notes when it was
 //! asked there, and once every one of them was asked at least [`patience`]
 //! ago, twice the Status interval with no answer (60 s at the spec's
 //! timing), the other connections where the folder is open may ask for it

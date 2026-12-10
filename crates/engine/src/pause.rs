@@ -12,17 +12,15 @@
 //! is **paused**: it judges no record (its pages are answered skipped, TM-22:
 //! no peer can make it verify the same record again and again), stores no
 //! chunk, asks for none, and refuses local writes, while it stays proven to
-//! its peers, serves what it holds and answers chunk requests (decision for
-//! gap G4). An issue names the cause, the Status says `paused`, and every
-//! connection where the folder is open holds it paused
-//! (`Connection::set_paused`: no round of this side's starts for it, and the
-//! peer's pushes are not counted, so no cursor passes a record that was
-//! refused), so it reads Syncing once it resumes until a round ends caught
-//! up. A resume probe stages `e/probe` every `resume_probe`, and the
-//! handler's one commit carries it; once one commits, the pause ends and
-//! each of those connections takes the folder again, which owes a round
-//! there and brings back what the folder skipped. A pause closes no
-//! connection.
+//! its peers, serves what it holds and answers chunk requests. An issue names
+//! the cause, the Status says `paused`, and every connection where the folder
+//! is open holds it paused (`Connection::set_paused`: no round of this side's
+//! starts for it, and the peer's pushes are not counted, so no cursor passes a
+//! record that was refused), so it reads Syncing once it resumes until a round
+//! ends caught up. A resume probe stages `e/probe` every `resume_probe`, and
+//! the handler's one commit carries it; once one commits, the pause ends and
+//! each of those connections takes the folder again, which owes a round there
+//! and brings back what the folder skipped. A pause closes no connection.
 
 use licketysync_keys::FolderId;
 

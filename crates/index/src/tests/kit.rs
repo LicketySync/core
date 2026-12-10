@@ -817,8 +817,8 @@ pub(crate) fn judgement(j: Judgement) -> &'static str {
     }
 }
 
-// What explains each drop (the R1 review's IR-6, its `probe_check_drops`):
-// the properties assert that no change ever drops a record nothing explains.
+// What explains each drop (`check_drops`): the properties assert that no
+// change ever drops a record nothing explains.
 
 thread_local! {
     static UNEXPLAINED: std::cell::RefCell<Vec<String>> =
@@ -831,9 +831,8 @@ pub(crate) fn take_unexplained() -> Vec<String> {
 }
 
 // Every record this device signs is held (the rule `Txn::sign_and_hold` and
-// `Txn::end_round` state, the F-1 fix's security review, N1): checked after
-// every write and round's end of a [`Dev`], and counted for the property
-// test that pins it.
+// `Txn::end_round` state): checked after every write and round's end of a
+// [`Dev`], and counted for the property test that pins it.
 
 thread_local! {
     static OWN_HELD: core::cell::Cell<(usize, usize)> = const { core::cell::Cell::new((0, 0)) };

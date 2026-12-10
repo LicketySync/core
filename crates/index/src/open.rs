@@ -130,8 +130,8 @@ pub(crate) fn open(
         ix.s.meta.hw = hw;
     }
     // The epoch: as stored, redrawn once when the open dropped anything (the
-    // entries the store could not decode included, F-2) or numbered the
-    // records afresh.
+    // entries the store could not decode included) or numbered the records
+    // afresh.
     if ix.s.meta.epoch == 0 {
         ix.s.meta.epoch = draw_epoch(rng);
     } else if silent || report.renumbered || !dropped.is_empty() || report.undecodable > 0 {
@@ -171,12 +171,12 @@ pub(crate) fn open(
     (ix, report)
 }
 
-/// The stored per-peer state (4.5, "Per-peer state"): each entry's times
-/// are clamped to the clock, so that a time ahead of it can neither keep an
-/// entry for ever nor keep its names window from ending; an entry past
+/// The stored per-peer state (4.5, "Per-peer state"): each entry's times are
+/// clamped to the clock, so that a time ahead of it can neither keep an entry
+/// for ever nor keep its names window from ending; an entry past
 /// `PEER_STATE_HORIZON` without a round goes; and at most `MAX_PEER_STATES`
-/// are kept, the ones longest without a round going first (the index
-/// security review's NIT 4). What changed is staged.
+/// are kept, the ones longest without a round going first. What changed is
+/// staged.
 fn peers_at_open(
     ix: &mut Index,
     stored_peers: Vec<(licketysync_keys::DeviceId, crate::PeerState)>,
@@ -215,11 +215,10 @@ fn peers_at_open(
 /// cleanup with the arrival `arrival` gives it at a write holder, then expiry
 /// by the greatest watermark held once every record is in, so that what the
 /// open expires depends on the records stored, not on their order. Returns
-/// whether
-/// anything stored went silently (a base slot whose record is not there, or
-/// a record a stored one replaces), for the epoch, and the base slots
-/// dropped because their record lies at another file ID (the index security
-/// review's NIT 5: `Txn::set_base` refuses such a base).
+/// whether anything stored went silently (a base slot whose record is not
+/// there, or a record a stored one replaces), for the epoch, and the base
+/// slots dropped because their record lies at another file ID (`Txn::set_base`
+/// refuses such a base).
 fn replay(
     ix: &mut Index,
     stored_bases: &[(BaseSlot, RecordHash)],

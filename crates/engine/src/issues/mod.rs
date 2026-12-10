@@ -12,7 +12,7 @@
 //! - a peer ([`Subject::Peer`]) only for a close this side made for the
 //!   peer's fault (`Report::IssueNamingPeer`), with whether it had proven a
 //!   folder key on the connection;
-//! - a record by hash, never a device (ruling S-4), for a writer fault, a
+//! - a record by hash, never a device, for a writer fault, a
 //!   chunk corrupt for that record, and a size mismatch at reassembly;
 //! - nothing, for a hint that this device was restored or cloned, and for a
 //!   folder whose counter is exhausted.

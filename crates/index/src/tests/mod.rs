@@ -6,14 +6,14 @@
 //! outcome), 7 (latest only, coverage, tree deletes, expiry, heads) whole, 8
 //! (set digests, their cache and serving) and 12 (the sealed-peer rule and
 //! every cleanup outcome), each a JSON vector under `tests/vectors/`; the
-//! open, the store and the transaction overlay; the property tests (a) to
-//! (m) of item 7 (`properties`; (l) also in `structures`, (m) in
-//! `structures` and `digests`); the structures that judge a tree delete
-//! without a walk and keep the digests (`structures`); the regressions,
-//! each named after the bug it pins; and the tests of concurrent heads with
-//! identical content, twins, under a write (`identical`, the identical-heads
-//! bug of 2026-11-08; item 7's vector of twins is theirs); and expiry by the
-//! watermark, the candidate, the arrivals and property (p) (`watermark`).
+//! open, the store and the transaction overlay; the property tests (a) to (m)
+//! of item 7 (`properties`; (l) also in `structures`, (m) in `structures` and
+//! `digests`); the structures that judge a tree delete without a walk and keep
+//! the digests (`structures`); the regressions, each named after the bug it
+//! pins; and the tests of concurrent heads with identical content, twins,
+//! under a write (`identical`; item 7's vector of twins is theirs); and expiry
+//! by the watermark, the candidate, the arrivals and property (p)
+//! (`watermark`).
 
 #![allow(
     clippy::unwrap_used,

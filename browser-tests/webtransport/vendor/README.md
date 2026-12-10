@@ -19,10 +19,9 @@ wasm-bindgen 0.2.108, and so the pinned wasm-bindgen-cli too, against the
 stay-current rule. The test crate's tree has no gloo-timers. Upstream pull
 requests #6446 and #6671 relax the pin; #6747 removes it.
 
-**#6747** is the owner's pull request to rust-libp2p
-(github.com/libp2p/rust-libp2p/pull/6747, opened 2026-11-06 from the owner's
-fork, branch `deps/unpin-wasm-bindgen-futures`, as the review of #6671
-suggested). It unpins `wasm-bindgen-futures`; read on 2026-11-09, it:
+**#6747** is this project's pull request to rust-libp2p
+(github.com/libp2p/rust-libp2p/pull/6747, branch
+`deps/unpin-wasm-bindgen-futures`). It unpins `wasm-bindgen-futures` and:
 
 - replaces rust-libp2p's workspace `wasm-bindgen-futures = "=0.4.58"` with
   `0.4.80`, so that nothing holds `wasm-bindgen` at 0.2.108 any more, and
@@ -31,7 +30,7 @@ suggested). It unpins `wasm-bindgen-futures`; read on 2026-11-09, it:
 - requires futures-timer 3.0.4, which moves its wasm timer to gloo-timers 0.4
   (it requires `0.4.0`, and so does its master). gloo-timers 0.4.0, released
   2026-03-25, lacks the fix for the `panic = "unwind"` build (ranile/gloo#562,
-  merged 2026-05-16, in no release). ranile/gloo#587 (open since 2026-11-08)
+  merged 2026-05-16, in no release). ranile/gloo#587 (open)
   prepares the release, gloo 0.13.0, and sets gloo-timers to 0.5.0, which
   futures-timer 3.0.4's requirement does not accept. So a gloo-timers release
   alone does not fix the emscripten build through futures-timer 3.0.4: it also
@@ -45,9 +44,8 @@ suggested). It unpins `wasm-bindgen-futures`; read on 2026-11-09, it:
 - adds `wasm-tests/timer-tests`, which checks in a headless browser that a
   `futures_timer::Delay` fires and that a `Swarm` closes an idle connection.
 
-It is open, and the owner asked there that it not be merged before gloo-timers
-publishes the fix (requested in ranile/gloo#586). It changes nothing here until
-a libp2p-webtransport-websys release carries it.
+It is merged, and ships with libp2p's unreleased 0.58 series. It changes
+nothing here until a libp2p-webtransport-websys release carries it.
 
 **Held to this copy:** `SHA256SUMS` lists every file here with its SHA-256,
 and `ci/check-vendored.sh` (run by `gate.sh` and CI) fails on any edit, any
@@ -56,8 +54,7 @@ release (`[policy.libp2p-webtransport-websys] audit-as-crates-io = true` in
 `../supply-chain/config.toml`, with an exemption for 0.6.0), which keys on the
 version and would not see an edit, hence the check.
 
-**When it goes** (owner, 2026-11-04: "Yes, keep the patched version until
-upstream releases the fix."): when a libp2p-webtransport-websys release without
+**When it goes:** when a libp2p-webtransport-websys release without
 the exact pin is published and has been out for at least 7 days. Then
 `browser-tests/webtransport/Cargo.toml` takes that release, its
 `[patch.crates-io]` entry, this directory and the vet policy are removed, and

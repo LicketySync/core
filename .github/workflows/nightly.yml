@@ -45,9 +45,9 @@ jobs:
   # One job per fuzz target, so that 30 minutes each fits GitHub's 6 h job
   # limit however many decoders there are. cargo-fuzz from crates.io:
   # install-action has no cargo-fuzz (its `cargo-fuzz` ref is a branch whose
-  # action installs nothing), so until 2026-10-22 the job ran without it, and
-  # `for t in $(cargo fuzz list)` hid the error: it passed in 17 s and fuzzed
-  # nothing (runs 39576345810, 39755196041). gate.sh checks this version.
+  # action installs nothing), so the job once ran without it, and `for t in
+  # $(cargo fuzz list)` hid the error: it passed in 17 s and fuzzed nothing.
+  # gate.sh checks this version.
   fuzz-targets:
     name: cargo-fuzz targets
     runs-on: ubuntu-latest
@@ -187,8 +187,8 @@ jobs:
       # 14 minutes for these counts. This job's runner took half as long
       # again for the four it has timed (engine-clean to
       # engine-cross-reorder), so about 22 minutes here. That leaves a margin
-      # against the 60 of this job's 120 minutes the engine brief allows
-      # them. `engine-drops-stress` is left out: a stress run that not every
+      # against the 60 of this job's 120 minutes that the engine scenarios may
+      # take. `engine-drops-stress` is left out: a stress run that not every
       # seed passes, its pass rate reported by hand.
       - name: Every scenario, seeds 0 to 19999 (engine scenarios 0 to 299 or 99)
         run: |

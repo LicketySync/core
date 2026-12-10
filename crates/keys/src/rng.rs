@@ -15,7 +15,7 @@
 //! Mapping from the engine's runtime: the engine's `Randomness` trait has
 //! `fn fill_random(&mut self, buf: &mut [u8])`; a handler with a context `cx`
 //! passes `&mut |buf| cx.fill_random(buf)`. Every generator handed to this
-//! crate is infallible (ruling 8 of 2026-10-17, as amended): the daemon's
+//! crate is infallible: the daemon's
 //! `getrandom`-backed implementation is the one place a failure of the
 //! operating system's generator is handled, and it ends the process with
 //! `std::process::exit` and an exit code kept for that failure alone, never

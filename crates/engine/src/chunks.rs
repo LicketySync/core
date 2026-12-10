@@ -36,7 +36,7 @@
 //! record's size, or that too is a writer fault naming the record. A record
 //! that comes to name a hash already stored is judged against the stored blob
 //! then; after a restart every wanted position is judged again the same way,
-//! once, since what was verified is not stored (decision).
+//! once, since what was verified is not stored.
 //!
 //! # A stored blob changed at rest (TM-10)
 //!
@@ -587,11 +587,10 @@ mod tests {
         assert!(!wrong, "another length is still refused");
     }
 
-    /// CS-2: a version is ready (on the disk) only while every chunk it
-    /// names is stored as well as verified for it, so forgetting a chunk
-    /// (changed at rest, unreadable, rolled back) takes it off the disk; and
-    /// chunks that verify but do not add up to its size never make it ready
-    /// (CS-N1).
+    /// A version is ready (on the disk) only while every chunk it names is
+    /// stored as well as verified for it, so forgetting a chunk (changed at
+    /// rest, unreadable, rolled back) takes it off the disk; and chunks that
+    /// verify but do not add up to its size never make it ready.
     #[test]
     fn a_version_is_ready_only_while_its_verified_chunks_are_stored() {
         let keys = write_key(1).chunk_keys();
@@ -639,9 +638,9 @@ mod tests {
         assert!(!wrong.ready(&RecordHash([8; 32])), "its size did not check");
     }
 
-    /// CS-N2 (probe P4b): reading again a blob that could not be read checks
-    /// its ciphertext hash: one that hashes to its name is stored again, one
-    /// changed or gone is reported changed, one still unreadable waits.
+    /// Reading again a blob that could not be read checks its ciphertext hash:
+    /// one that hashes to its name is stored again, one changed or gone is
+    /// reported changed, one still unreadable waits.
     #[test]
     fn reading_a_blob_again_checks_its_hash() {
         let keys = write_key(1).chunk_keys();
@@ -876,7 +875,7 @@ mod tests {
 
     #[test]
     fn every_refresh_is_counted() {
-        // RS-N1's test (`a_page_of_duplicates_commits_nothing`) reads this
+        // The test `a_page_of_duplicates_commits_nothing` reads this
         // count to show a page of duplicates refreshes nothing: a count that
         // stood still would pass it whatever the engine did.
         let mut book = ChunkBook::new(BTreeSet::new());

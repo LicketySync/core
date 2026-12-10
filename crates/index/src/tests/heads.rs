@@ -4,14 +4,14 @@
 
 //! `protocol.md` section 8 item 7 whole (`heads.json`): file IDs, coverage,
 //! arrival order, display order and "content differs", pruning, a restored
-//! device, the lost update (S-1), conflict copies, a store ahead of
-//! the clock at open, a base that fails at open, renames, opaque records and
-//! shared writer faults, tree deletes, expiry by the watermark, clocks far
-//! apart, and twins under a write (`identical`'s vector); each case that
-//! shows a write holder's heads is checked on a read holder given the same
-//! records (`same_on_a_reader`), and the display-order pairs, built on a read
-//! holder, on a write holder too; the cases that only a read holder or only
-//! one tier can show say so.
+//! device, the lost update, conflict copies, a store ahead of the clock at
+//! open, a base that fails at open, renames, opaque records and shared writer
+//! faults, tree deletes, expiry by the watermark, clocks far apart, and twins
+//! under a write (`identical`'s vector); each case that shows a write holder's
+//! heads is checked on a read holder given the same records
+//! (`same_on_a_reader`), and the display-order pairs, built on a read holder,
+//! on a write holder too; the cases that only a read holder or only one tier
+//! can show say so.
 
 use std::collections::BTreeSet;
 
@@ -404,7 +404,7 @@ fn restored_device() -> Value {
     json!({ "heads": hashes(&both), "hw_past_r1": d.ix.hw() >= r1_counter })
 }
 
-/// The lost update (rulings R1 B2 and S-1): S is the bases and their twins,
+/// The lost update: S is the bases and their twins,
 /// never a record held whose content is not on the disk; V2, a later
 /// version of V1, is no twin of it whatever its content (4.4, "Bases").
 pub(crate) fn lost_update_s1() -> Value {
@@ -803,8 +803,8 @@ fn tree_deletes() -> Value {
     json!(out)
 }
 
-/// Expiry by the watermark (4.4, "Expiry by the watermark"; B1 of all
-/// three reviewers, kept: never by a device's own clock): what a held
+/// Expiry by the watermark (4.4, "Expiry by the watermark"; never by a
+/// device's own clock): what a held
 /// watermark expires depends only on the records held.
 pub(crate) fn expiry_by_the_watermark() -> Value {
     let mut out = Vec::new();
@@ -1041,16 +1041,15 @@ fn tree_delete_record(
 }
 
 /// The base slots at or beneath a directory are read from the path-ordered
-/// index of the slots, never a walk of every slot (TM-22; the engine port's
-/// security review, EP-S1): `bases_beneath`, which the engine's views and
-/// the simulator's oracle use. At a read holder with 20 000 files at `d/…`,
-/// a file `e` with ten files at `e/…`, and neighbours that sort beside `e`'s
-/// runs (`e-x`, `e.x`, `e0`), each file its path's base: the slots at or
-/// beneath a directory are what a walk finds, read in as many entries as
-/// they hold; and a tree delete of `e` that covers `e` and its ten, not its
-/// neighbours, drops those eleven. (What the engine reads when it holds a
-/// tree delete, only the paths where it dropped records, is the engine's
-/// test.)
+/// index of the slots, never a walk of every slot (TM-22): `bases_beneath`,
+/// which the engine's views and the simulator's oracle use. At a read holder
+/// with 20 000 files at `d/…`, a file `e` with ten files at `e/…`, and
+/// neighbours that sort beside `e`'s runs (`e-x`, `e.x`, `e0`), each file its
+/// path's base: the slots at or beneath a directory are what a walk finds,
+/// read in as many entries as they hold; and a tree delete of `e` that covers
+/// `e` and its ten, not its neighbours, drops those eleven. (What the engine
+/// reads when it holds a tree delete, only the paths where it dropped records,
+/// is the engine's test.)
 #[test]
 fn the_base_slots_beneath_a_directory_are_read_by_range_ep_s1() {
     use licketysync_protocol::record::at_or_beneath;
@@ -1106,12 +1105,11 @@ fn the_base_slots_beneath_a_directory_are_read_by_range_ep_s1() {
     );
 }
 
-/// 4.4 "Judging a tree delete without a walk" (`protocol.md` 8 item 7; the
-/// coordinator's ruling IS-1(b)): a tree delete over 20 000 held files
-/// judged with at most two queries per vector entry and no walk, obsolete or
-/// not as a walk would judge it; one at `d` beside held records at `d-x`,
-/// `d.x`, `d0` and `d/x`; and one that covers only an earlier tree delete
-/// beneath its directory.
+/// 4.4 "Judging a tree delete without a walk" (`protocol.md` 8 item 7): a tree
+/// delete over 20 000 held files judged with at most two queries per vector
+/// entry and no walk, obsolete or not as a walk would judge it; one at `d`
+/// beside held records at `d-x`, `d.x`, `d0` and `d/x`; and one that covers
+/// only an earlier tree delete beneath its directory.
 fn tree_deletes_by_the_index() -> Value {
     let mut out = Vec::new();
     let mut r = Dev::reader(0xa1);
@@ -1170,7 +1168,7 @@ fn tree_deletes_by_the_index() -> Value {
     assert_eq!(walked.len(), 20_000);
     // Its judgement (step 3: does it replace anything held?) asks the index
     // once or twice and visits a few dozen of its nodes, not the 20 000 files
-    // beneath it (the security review's CS-1).
+    // beneath it (TM-22).
     let tc_record = Record::parse(tc.clone(), write_key().verifier()).unwrap();
     r.ix.s.by_path.queries.set(0);
     r.ix.s.by_path.visited.set(0);
@@ -1286,13 +1284,12 @@ fn tree_deletes_by_the_index() -> Value {
     json!(out)
 }
 
-/// The open-time check of the stored high-water mark (`protocol.md` 8 item
-/// 7, a connection-free vector; the R2 review's N6): above the greatest
-/// counter held and the clock floor by more than `MARK_SLACK`, reported
-/// corrupt and replaced; by exactly that, kept; one of `MAX_COUNTER` beside a
-/// held record at `MAX_COUNTER`, and beside a greatest held counter of
-/// `MAX_COUNTER` − 5, accepted with no report; one of `MAX_COUNTER` + 1,
-/// corrupt.
+/// The open-time check of the stored high-water mark (`protocol.md` 8 item 7,
+/// a connection-free vector): above the greatest counter held and the clock
+/// floor by more than `MARK_SLACK`, reported corrupt and replaced; by exactly
+/// that, kept; one of `MAX_COUNTER` beside a held record at `MAX_COUNTER`, and
+/// beside a greatest held counter of `MAX_COUNTER` − 5, accepted with no
+/// report; one of `MAX_COUNTER` + 1, corrupt.
 fn the_open_time_high_water_mark() -> Value {
     let mut out = Vec::new();
     for (over, corrupt) in [(MARK_SLACK, false), (MARK_SLACK + 1, true)] {
@@ -1402,8 +1399,8 @@ fn expiry_by_the_watermark_depends_only_on_the_records_held_b1() {
 /// A tree delete whose pruned vector misses a tree delete held beneath its
 /// directory clears that one's slot and leaves it held; the write reports
 /// the slot's path with the paths whose heads changed, so that the engine
-/// names that path's disk again (the engine port's round-3 review, R3-1;
-/// the engine's test is `rules::a_local_tree_delete_with_a_pruned_vector_keeps_the_disk_of_a_tree_delete_it_leaves`).
+/// names that path's disk again (the engine's test is
+/// `rules::a_local_tree_delete_with_a_pruned_vector_keeps_the_disk_of_a_tree_delete_it_leaves`).
 #[test]
 fn a_tree_delete_reports_the_path_of_a_slot_it_clears_and_leaves_held_r3_1() {
     let mut w = Dev::writer(0xb0);

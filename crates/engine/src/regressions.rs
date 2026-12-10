@@ -2,9 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Regression tests, each named after the bug it pins: what the reviews of
-//! the engine and their confirm rounds found that the latest-only index has
-//! not made impossible. Each fails without its fix.
+//! Regression tests, each named after the bug it pins: bugs of the engine that
+//! the latest-only index has not made impossible. Each fails without its fix.
 
 #![allow(
     clippy::unwrap_used,
@@ -163,7 +162,7 @@ fn a_blob_changed_at_rest_while_serving_is_deleted_with_its_marker_and_fetched_a
 
 #[test]
 fn deleting_a_blob_changed_at_rest_takes_no_commit_of_its_own() {
-    // C-G (brief section 7: at most one commit per handler): the deletion
+    // At most one commit per handler: the deletion
     // rides the next commit node 1 makes anyway.
     let mut net = three();
     let (_, chunk, _) = serve_a_bad_blob(&mut net, true);
@@ -184,7 +183,7 @@ fn deleting_a_blob_changed_at_rest_takes_no_commit_of_its_own() {
 
 #[test]
 fn a_storage_read_error_while_serving_never_deletes_the_blob_or_raises_an_issue() {
-    // C-B: a failed read is no sign the blob changed.
+    // A failed read is no sign the blob changed.
     let mut net = three();
     let (hash, chunk, _) = serve_a_bad_blob(&mut net, false);
     assert!(net.nodes[1].engine.counters().read_errors >= 1);
@@ -203,7 +202,7 @@ fn a_storage_read_error_while_serving_never_deletes_the_blob_or_raises_an_issue(
 
 #[test]
 fn a_storage_read_error_during_a_rewrite_raises_no_issue() {
-    // C-B, the write path: the blob is staged again, counted, no issue.
+    // The write path: the blob is staged again, counted, no issue.
     let mut net = Net::new(vec![key_config(0)]);
     let content = vec![9u8; 1500];
     let first = write(&mut net, 0, "a.bin", &content).unwrap();
@@ -220,7 +219,7 @@ fn a_storage_read_error_during_a_rewrite_raises_no_issue() {
 
 #[test]
 fn a_failed_refetch_commit_never_counts_a_blob_changed_at_rest_as_stored_and_good() {
-    // C-H (R1's probe): node 0 finds its blob changed at rest after a
+    // Node 0 finds its blob changed at rest after a
     // restart and asks node 1 again; only the handler that stages the good
     // copy fails its commit. The rollback leaves the bad blob and its
     // marker on disk, and re-reading the markers must not count it as
@@ -362,7 +361,7 @@ fn met_then_apart(n: usize, others: &[usize], probe: Duration) -> Net {
 
 #[test]
 fn a_pause_that_ends_during_a_reply_voids_the_reply_and_blames_nobody() {
-    // E5 (R1's probe), on the new exchange: 200 records in a Since reply of
+    // On the new exchange: 200 records in a Since reply of
     // pages of 64, one page every send poll; the first page fails to store,
     // the pause ends 75 ms later, mid-reply. The reply's later pages are
     // reported skipped, unjudged, up to its last, and the round owed brings
@@ -388,7 +387,7 @@ fn a_pause_that_ends_during_a_reply_voids_the_reply_and_blames_nobody() {
 
 #[test]
 fn void_pages_after_a_resume_never_keep_another_connections_owed_round_from_counting() {
-    // R1's two-peer probe (C-D), on the new exchange: node 1 comes back to
+    // Two peers, on the new exchange: node 1 comes back to
     // node 2 and node 0 at once; node 0's Since reply is paced and its first
     // page fails to store; the pause ends 75 ms later and the round owed to
     // node 2 begins, held by node 2 a second (INDEX_REQUEST_MIN_INTERVAL)
@@ -407,7 +406,7 @@ fn void_pages_after_a_resume_never_keep_another_connections_owed_round_from_coun
 
 #[test]
 fn void_pages_from_one_server_never_keep_the_folder_syncing_with_three_nodes() {
-    // R2's three-node probe (C-D), on the new exchange: nodes 0 and 2 hold
+    // Three nodes, on the new exchange: nodes 0 and 2 hold
     // the same 300 new records, and node 1 comes back to both, in Since
     // pages of 64 paced one per send poll; its first put fails and the pause
     // ends mid-reply.
@@ -501,7 +500,7 @@ fn a_pause_clears_caught_up_so_a_resumed_folder_reads_syncing_until_its_owed_rou
 
 #[test]
 fn a_round_that_completes_while_paused_does_not_count_as_caught_up() {
-    // E5 and E6, on the new exchange: a Since reply that began before the
+    // On the new exchange: a Since reply that began before the
     // pause and ends during it brought pages the folder did not judge; its
     // round is never caught up (the connection's rule for a round that
     // skipped a record), and the resumed folder reads Syncing until the
@@ -569,7 +568,7 @@ fn a_commit_that_fails_after_its_puts_leaves_no_record_in_memory_ahead_of_disk()
 
 #[test]
 fn a_folder_past_the_open_limit_of_a_connection_is_counted_and_named() {
-    // C-E: a peer refuses a proof once 64 folders are open on the
+    // A peer refuses a proof once 64 folders are open on the
     // connection (protocol.md 3.5 step 6), so a device sharing 65 folders
     // with one peer syncs 64 of them with it; the 65th must not go unseen.
     let keys = || -> Vec<_> { (1..=65u8).map(|n| folder_key(n, 1)).collect() };
@@ -917,7 +916,7 @@ fn two_peers_never_keep_a_chunk_from_an_honest_holder_by_reconnecting() {
     // node 3, is asked first at each expiry, refuses, and reconnects so that
     // its pass may ask again before node 3's. Each ask of node 1 restarted
     // the patience for every connection (`inflight`), so node 3 was never
-    // asked: two key holders of any tier (ruling S-3) kept the hash from an
+    // asked: two key holders of any tier kept the hash from an
     // honest holder for as long as they liked.
     let (first, last, to_1, to_3) = withheld_by_two(Rejoin::Reconnect);
     assert!(first && last, "fetched; asked node 1 {to_1}, node 3 {to_3}");
@@ -1058,10 +1057,10 @@ fn one_slot_ahead(slow: bool) -> Vec<(u64, [usize; 3], usize)> {
 
 #[test]
 fn a_one_slot_peer_that_serves_slowly_keeps_no_batch_from_the_honest_holder() {
-    // Review R1's probe C. Once node 0's patience ran out, node 1 was first
-    // in line for all eight hashes. Counted as able to ask while its one
-    // slot was taken, it kept the turn at the seven it could not ask for:
-    // node 3 was never asked, and node 2 got one chunk every 59 s.
+    // Once node 0's patience ran out, node 1 was first in line for all eight
+    // hashes. Counted as able to ask while its one slot was taken, it kept the
+    // turn at the seven it could not ask for: node 3 was never asked, and node
+    // 2 got one chunk every 59 s.
     let log = one_slot_ahead(true);
     assert!(log[0].1[2] > 0, "node 3 asked at 60 s: {log:?}");
     assert_eq!((log[1].0, log[1].2), (119, 0), "all held by 119 s: {log:?}");
@@ -1069,9 +1068,8 @@ fn a_one_slot_peer_that_serves_slowly_keeps_no_batch_from_the_honest_holder() {
 
 #[test]
 fn a_one_slot_peer_next_in_line_leaves_the_rest_of_a_batch_to_the_honest_holder() {
-    // Review R1's probe B: as above with node 1 answering at once. It took
-    // the hashes one at a time while node 3, with room for all, was asked
-    // for none.
+    // As above with node 1 answering at once. It took the hashes one at a time
+    // while node 3, with room for all, was asked for none.
     let log = one_slot_ahead(false);
     assert!(log[0].1[2] > 0, "node 3 asked at 60 s: {log:?}");
     assert_eq!((log[0].0, log[0].2), (60, 0), "all held at 60 s: {log:?}");
@@ -1079,13 +1077,13 @@ fn a_one_slot_peer_next_in_line_leaves_the_rest_of_a_batch_to_the_honest_holder(
 
 #[test]
 fn a_turn_passes_on_when_a_pass_past_the_hash_comes_to_wait() {
-    // Review R2's probe. Node 1's passes in folder one were driven while
-    // node 3, first in line for h, still counted as able to ask; its pass,
-    // past h after an earlier `CHUNK_NOT_FOUND`, came to wait without asking
-    // for it, and nothing drove the passes again, so node 4, the honest
-    // holder after it, was never asked. Node 3's pass got past h because
-    // folder two's passes ran first in the handler that brought its refusal
-    // and filled its room, and later handlers drove folder two alone.
+    // Node 1's passes in folder one were driven while node 3, first in line
+    // for h, still counted as able to ask; its pass, past h after an earlier
+    // `CHUNK_NOT_FOUND`, came to wait without asking for it, and nothing drove
+    // the passes again, so node 4, the honest holder after it, was never
+    // asked. Node 3's pass got past h because folder two's passes ran first in
+    // the handler that brought its refusal and filled its room, and later
+    // handlers drove folder two alone.
     let ids = [1u8, 2].map(|s| folder_key(s, 1).folder_id());
     let (s1, s2) = if ids[0] > ids[1] { (1u8, 2u8) } else { (2, 1) };
     let (f1, f2) = (folder_key(s1, 1).folder_id(), folder_key(s2, 1).folder_id());
@@ -1518,12 +1516,12 @@ fn a_rename_between_a_path_and_one_of_its_conflict_copies_counts_no_engine_bug()
 
 #[test]
 fn a_rename_between_two_paths_whose_conflict_copies_share_a_name_counts_no_engine_bug() {
-    // The security review of the rename fix: a rename first writes each
-    // conflict copy beside either of its paths as a version at the copy's
-    // name, so a copy beside each path under one name met at that name
-    // (`WriteError::DuplicatePath`): `Internal`, an engine bug counted.
-    // Two paths' copies share a name only if their record hashes collide in
-    // 128 bits (`copy_name`), so the slot beside `g.txt` is planted.
+    // A rename first writes each conflict copy beside either of its paths as a
+    // version at the copy's name, so a copy beside each path under one name
+    // met at that name (`WriteError::DuplicatePath`): `Internal`, an engine
+    // bug counted. Two paths' copies share a name only if their record hashes
+    // collide in 128 bits (`copy_name`), so the slot beside `g.txt` is
+    // planted.
     let (mut net, _, _) = conflict();
     let f = folder();
     let copy = file(&net, 0, "f.txt").unwrap().conflict_copies[0];

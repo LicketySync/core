@@ -9,7 +9,7 @@
 //! later version, a large tree delete with its paged cleanups, a cleanup
 //! naming a cleanup, a read holder's cleanups, a read holder meeting stale
 //! copies, two records with one dot, a replaced `because`, the two read
-//! holders of ruling R1 B-1, the replayed old tombstone, and a write
+//! holders judging a group alike, the replayed old tombstone, and a write
 //! holder's notes.
 
 use std::collections::BTreeSet;
@@ -122,9 +122,9 @@ fn the_nas_case() -> Value {
 fn groups() -> Value {
     let mut out = Vec::new();
     // A group whose because is not held: waiting; applied when that record
-    // arrives, and never before. The `because` lies at another path and
-    // names nothing, so that only the group can drop V1 (the R2 review's
-    // I-1: a `because` that named V1 itself tested the name, not the group).
+    // arrives, and never before. The `because` lies at another path and names
+    // nothing, so that only the group can drop V1 (a `because` that named V1
+    // itself would test the name, not the group).
     let (mut d, [v1, _, _]) = three_versions();
     let v2 = d.put("other", 9);
     assert!(!d.ix.s.held[&v2].record.replaces().contains(&v1));
@@ -193,8 +193,7 @@ fn groups() -> Value {
 
 fn a_large_tree_delete() -> Value {
     // Scaled (signing is slow in a debug build): 100 records beneath one
-    // directory with MAX_CLEANUP_ENTRIES lowered to 16 (the test parameter of
-    // ruling Q7), which pages the tree delete's cleanup into seven records,
+    // directory with MAX_CLEANUP_ENTRIES lowered to 16 (a test parameter), which pages the tree delete's cleanup into seven records,
     // as 100 000 records do at 16 384 a record; every record dropped at a
     // sealed peer and its chunks freed, the tree delete kept. The paging at
     // the real bound is `paging_at_the_real_bound`.
@@ -240,7 +239,7 @@ fn a_large_tree_delete() -> Value {
     json!({ "records": n, "cleanup_entries": 16, "cleanup_records": cleanups.len(), "scaled_from": 100_000 })
 }
 
-/// §8 item 12's case at its own size, outside the gate (ruling Q7): run it
+/// §8 item 12's case at its own size, outside the gate: run it
 /// with `cargo test --release -p licketysync-index -- --ignored`.
 #[test]
 #[ignore = "100 000 signed records: release builds only"]
@@ -389,7 +388,7 @@ fn a_replaced_because() -> Value {
     json!({ "sealed": "held", "read": "obsolete" })
 }
 
-/// Ruling R1 B-1: no applied bit. Two read holders, one that held a group's
+/// No applied bit is kept. Two read holders, one that held a group's
 /// `because` and the group, one that received the cleanup after the
 /// `because` had expired, judge the record the group named alike.
 pub(crate) fn cleanup_group_acts_only_while_its_because_is_held() -> Value {
@@ -495,8 +494,7 @@ fn a_write_holders_notes() -> Value {
     out.push(json!({ "name": "already-named-by-a-group-that-applies", "noted": false }));
     // The same copy named only in a held cleanup's group that waits (its
     // `because` is not held): obsolete by coverage, yet not verified and not
-    // noted either, since a held cleanup names it in a group (the fifth
-    // fixup's SC-2).
+    // noted either, since a held cleanup names it in a group.
     let mut w = Dev::writer(0xb0);
     w.take(&d, &[v3]);
     let waits = cleanup(
@@ -586,11 +584,10 @@ fn cleanup_group_acts_only_while_its_because_is_held_r1_b1() {
 
 /// A watermark that expires a tree delete reports its path with what it
 /// dropped, as accepting a record that expires it does, so that the engine
-/// names that path's disk again (S3-C of the engine port's round-3 security
-/// review; the engine's test is
+/// names that path's disk again (the engine's test is
 /// `rules::a_watermark_that_expires_the_greater_tree_delete_leaves_the_other_as_the_base`).
-/// Two tree deletes of `t` arrive 200 days apart; 400 days after the first
-/// the check signs a watermark that passes it and stops at the second, still
+/// Two tree deletes of `t` arrive 200 days apart; 400 days after the first the
+/// check signs a watermark that passes it and stops at the second, still
 /// young.
 #[test]
 fn a_signed_watermark_reports_the_paths_of_what_it_expires_s3_c() {

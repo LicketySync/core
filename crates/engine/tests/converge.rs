@@ -2,8 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The phase 0 gate: simulated peers converge (the engine brief's 13.4, as
-//! the port brief's section 3 updates it). Every engine scenario of
+//! The phase 0 gate: simulated peers converge Every engine scenario of
 //! `licketysync_sim::scenarios::engine` but the stress run
 //! (`engine-drops-stress`, whose pass rate is reported instead) runs here,
 //! one `#[test]` per scenario, over seeds 0 to 4, each with the harness's

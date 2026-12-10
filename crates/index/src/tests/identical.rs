@@ -2,19 +2,18 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Concurrent heads with identical content, **twins** (the identical-heads
-//! bug of 2026-11-08). `protocol.md` 4.4 shows two heads whose content does
-//! not differ as one file with no conflict copy, and section 9 ("Two devices
-//! create the same file independently") says the next save covers both. The
-//! engine names one base per path, the first head in display order (4.4,
-//! "Bases"), and `S` was built from the bases alone, so a write over the path
-//! covered only that one, and the other head stayed live on every device:
-//! after an edit as a conflict copy of the old content, after a delete or a
-//! rename as the file at the path, after a tree delete as the directory,
-//! after a new version over two tombstones as a second head. `S`, and a tree
-//! delete's join, now hold the bases' twins too (4.4, "The vector and names
-//! of a new record"), whose content is on the disk as much as a base's ("Why
-//! it is safe" 9).
+//! Concurrent heads with identical content, **twins**. `protocol.md` 4.4 shows
+//! two heads whose content does not differ as one file with no conflict copy,
+//! and section 9 ("Two devices create the same file independently") says the
+//! next save covers both. The engine names one base per path, the first head
+//! in display order (4.4, "Bases"), and `S` was built from the bases alone, so
+//! a write over the path covered only that one, and the other head stayed live
+//! on every device: after an edit as a conflict copy of the old content, after
+//! a delete or a rename as the file at the path, after a tree delete as the
+//! directory, after a new version over two tombstones as a second head. `S`,
+//! and a tree delete's join, now hold the bases' twins too (4.4, "The vector
+//! and names of a new record"), whose content is on the disk as much as a
+//! base's ("Why it is safe" 9).
 //!
 //! Each test here makes the twins at the record level, applies them to every
 //! device's disk as the engine does (`Dev::apply`), then writes over the path
@@ -31,8 +30,7 @@
 //! it; a tree delete, which is no one's twin; and the vector of `heads.json`
 //! ([`twins_vector`]).
 //!
-//! Then what a twin is not, and what the reviews of the fix found (round 1,
-//! 2026-11-08, and the confirm review): a later version of a base with its
+//! Then what a twin is not, and what the fix leaves alone: a later version of a base with its
 //! content (a mode change still arriving) and a concurrent record of it the
 //! engine has yet to put at the path stay conflicts, the latter whether the
 //! base is still the first head, was replaced by a later version still
@@ -41,8 +39,7 @@
 //! the base out of `S`; a twin arriving after the write and a tombstone
 //! beside a live base stay heads; a directory with 64 or more conflict
 //! copies at its path can be deleted; and a folder delete takes a file
-//! beneath it still arriving, through a twin's dot or a base's (the owner's
-//! decision of 2026-11-08, "Why it is safe" 8(a)).
+//! beneath it still arriving, through a twin's dot or a base's ("Why it is safe" 8(a)).
 
 use licketysync_keys::records::SignedRecord;
 use licketysync_keys::{DeviceId, RecordHash};
@@ -717,37 +714,35 @@ impl FortyDirs {
     }
 }
 
-/// The author's fixture: the `i`th directory at `mtime_ns` 10 000 + 1 000
+/// The ascending fixture: the `i`th directory at `mtime_ns` 10 000 + 1 000
 /// `i`, so that the 39th's sits at the path; deleted by device 0, whose own
 /// is the last in display order.
 fn ascending_mtimes(i: i64) -> i64 {
     10_000 + 1_000 * i
 }
 
-/// The fixtures of the reviews of the fix (R1-1's, mirrored: the display
-/// order ascending by device ID; R2-3's and the security review's P1: the
-/// deleter's own first in display order).
+/// The fixtures that mirror the others: the display order ascending by device
+/// ID, and the deleter's own first in display order.
 fn descending_mtimes(i: i64) -> i64 {
     100_000 - 1_000 * i
 }
 
-/// A tree delete names at its own path only records its pruned vector
-/// covers (4.4, "Names": a name says no more than coverage, "Why it is
-/// safe" 10): the devices of the records it names there are mandatory in
-/// its prune. Before, with no mandatory entry, the 32 smallest device IDs
-/// kept their places whatever it named, and of 40 identical directories it
-/// named records its vector missed (the security review's F4, probe P7:
-/// eight with the author's fixture, one with R1-1's).
+/// A tree delete names at its own path only records its pruned vector covers
+/// (4.4, "Names": a name says no more than coverage, "Why it is safe" 10): the
+/// devices of the records it names there are mandatory in its prune. Before,
+/// with no mandatory entry, the 32 smallest device IDs kept their places
+/// whatever it named, and of 40 identical directories it named records its
+/// vector missed (eight with one fixture, one with the other).
 #[test]
 fn a_tree_delete_names_at_its_own_path_only_what_its_vector_covers() {
     for (mtime, deleter, what) in [
         (
             ascending_mtimes as fn(i64) -> i64,
             0,
-            "the author's fixture",
+            "ascending mtimes, deleter first",
         ),
-        (descending_mtimes, 39, "R1-1's, mirrored"),
-        (descending_mtimes, 0, "R2-3's and P1"),
+        (descending_mtimes, 39, "descending mtimes, deleter last"),
+        (descending_mtimes, 0, "descending mtimes, deleter first"),
     ] {
         let f = FortyDirs::new(mtime, deleter);
         let missed: Vec<usize> = f
@@ -782,11 +777,11 @@ fn forty_identical_directories_a_tree_delete_names_its_own_twin_first() {
     assert_eq!(f.take_32_then_the_rest(), (1..9).collect::<Vec<_>>());
 }
 
-/// The same in the reviews' display orders (R1-1's mirrored fixture, the
-/// deleter last; R2-3's and P1, its own first): 32 go, those of the eight
+/// The same in other display orders (descending mtimes, the deleter
+/// last; and descending, the deleter first): 32 go, those of the eight
 /// devices named nowhere stay at `d` on the deleter and on a reader, and the
-/// next delete takes them. Before, R1-1's left seven and named one its vector
-/// missed; R2-3's left the same eight.
+/// next delete takes them. Before, the mirrored order left seven and named one its vector
+/// missed; the deleter-first order left the same eight.
 #[test]
 fn forty_identical_directories_in_any_display_order_go_within_two_tree_deletes() {
     let mut f = FortyDirs::new(descending_mtimes, 39);
@@ -802,13 +797,12 @@ fn forty_identical_directories_in_any_display_order_go_within_two_tree_deletes()
     assert_eq!(f.take_32_then_the_rest(), (32..40).collect::<Vec<_>>());
 }
 
-/// A tree delete names at most 32 records at its own path, so a directory
-/// with 64 or more conflict copies at its path can be deleted. Before, it
-/// named every base there, here the directory and 71 copies, past
-/// `MAX_REPLACES`, and the write was refused (`Draft(Replaces(72))`): the
-/// directory could not be deleted from that device (the R1 review's finding
-/// outside the fix). The 40 copies past its names, which its vector does not
-/// cover, stay heads at `d` until the next delete there.
+/// A tree delete names at most 32 records at its own path, so a directory with
+/// 64 or more conflict copies at its path can be deleted. Before, it named
+/// every base there, here the directory and 71 copies, past `MAX_REPLACES`,
+/// and the write was refused (`Draft(Replaces(72))`): the directory could not
+/// be deleted from that device. The 40 copies past its names, which its vector
+/// does not cover, stay heads at `d` until the next delete there.
 #[test]
 fn a_directory_with_64_or_more_conflict_copies_at_its_path_can_be_deleted() {
     let mut d = Dev::writer(0x10);
@@ -877,17 +871,16 @@ fn a_tree_delete_held_beside_a_tombstone_base_is_no_twin_of_it() {
     assert_eq!(x.heads("d"), vec![w]);
 }
 
-/// A later version of the base with its content, which changed only its
-/// mode, is no twin of it (the R2 review's R2-1, the security review's F1
-/// and probe P3): A writes `p`, X; B, holding X on its disk, makes `p`
+/// A later version of the base with its content, which changed only its mode,
+/// is no twin of it: A writes `p`, X; B, holding X on its disk, makes `p`
 /// executable, the same bytes, at X's `mtime_ns` moved by `shift` (0, as a
-/// `chmod` leaves it, or later, or earlier), Y, whose vector covers X. A
-/// holds Y but has not put it on its disk, X still its base, and its person
-/// changes `p` (`change`). Y covers X's dot, so it is no twin of X, and the
-/// change leaves it a head beside it, a conflict, on both devices, as 4.7
-/// item 6 says ("never one over the other"); before, Y counted as X's twin
-/// and the change covered it with no copy and nothing shown. A's heads, then
-/// B's, ascending; Y; the change.
+/// `chmod` leaves it, or later, or earlier), Y, whose vector covers X. A holds
+/// Y but has not put it on its disk, X still its base, and its person changes
+/// `p` (`change`). Y covers X's dot, so it is no twin of X, and the change
+/// leaves it a head beside it, a conflict, on both devices, as 4.7 item 6 says
+/// ("never one over the other"); before, Y counted as X's twin and the change
+/// covered it with no copy and nothing shown. A's heads, then B's, ascending;
+/// Y; the change.
 fn a_mode_change_still_arriving(
     shift: i64,
     change: fn(&mut Dev) -> RecordHash,
@@ -953,14 +946,14 @@ fn a_later_version_that_changed_only_the_mode_outlives_a_delete_made_before_it_r
     }
 }
 
-/// A record of the base's content, concurrent with it, that comes before it
-/// in display order is the head the engine has yet to put at the path, its
-/// time and mode not on the disk: it is no twin of the base until then (the
-/// security review's F1, its option (a)), so an edit made meanwhile leaves
-/// it a head, a conflict copy of the old content, as before the fix. B
-/// writes `p` with A's bytes apart from it, at a later `mtime_ns` and mode
-/// 0o755; A holds it, not yet applied, and edits `p`. (Once A has applied
-/// it, B's record is the base and A's own its twin, and an edit covers both:
+/// A record of the base's content, concurrent with it, that comes before it in
+/// display order is the head the engine has yet to put at the path, its time
+/// and mode not on the disk: it is no twin of the base until then), so an edit
+/// made meanwhile leaves it a head, a conflict copy of the old content, as
+/// before the fix. B writes `p` with A's bytes apart from it, at a later
+/// `mtime_ns` and mode 0o755; A holds it, not yet applied, and edits `p`.
+/// (Once A has applied it, B's record is the base and A's own its twin, and an
+/// edit covers both:
 /// `identical_concurrent_heads_with_different_mtimes_next_save_covers_both`.)
 #[test]
 fn a_concurrent_twin_the_engine_has_yet_to_put_at_the_path_stays_a_conflict() {
@@ -987,15 +980,14 @@ fn a_concurrent_twin_the_engine_has_yet_to_put_at_the_path_stays_a_conflict() {
     }
 }
 
-/// A concurrent record of the base's content that comes before the base at
-/// the path in display order but is not the first head is no twin either:
-/// the display-order condition, kept beside the first-head one (the confirm
-/// review's C1), keeps out what the display shows ahead of the version on
-/// the disk. A's X (`mtime_ns` 10 000) sits at `p`; B writes Q apart, other
-/// content, at 30 000, first among the heads; C writes T apart, X's bytes,
-/// mode 0o755, at 20 000, between the two. A holds both, applies neither,
-/// and edits `p`: the edit names X alone, and Q and T stay beside it,
-/// conflict copies, on A, B and C.
+/// A concurrent record of the base's content that comes before the base at the
+/// path in display order but is not the first head is no twin either: the
+/// display-order condition, kept beside the first-head one, keeps out what the
+/// display shows ahead of the version on the disk. A's X (`mtime_ns` 10 000)
+/// sits at `p`; B writes Q apart, other content, at 30 000, first among the
+/// heads; C writes T apart, X's bytes, mode 0o755, at 20 000, between the two.
+/// A holds both, applies neither, and edits `p`: the edit names X alone, and Q
+/// and T stay beside it, conflict copies, on A, B and C.
 #[test]
 fn a_concurrent_record_of_the_bases_content_ahead_of_it_but_not_first_stays_a_conflict() {
     let mut a = Dev::writer(0xa0);
@@ -1037,12 +1029,12 @@ type Shown = (Vec<RecordHash>, Vec<RecordHash>);
 
 /// A's base at `p` replaced by a later version still arriving, beside a
 /// concurrent record of the base's content that comes after the base in
-/// display order but first among the heads (the confirm review's C1). A's
-/// X (`mtime_ns` 10 000) is A's base; B, holding X on its disk, writes Y
-/// over it at `mtime_ns` 400, mode 0o700 (`same`: X's bytes; otherwise
-/// other content); C writes Z apart, X's bytes, mode 0o755, `mtime_ns` 500.
-/// A holds Y and Z, has applied neither, and edits `p`: W. X, Y, Z and W;
-/// what W names; what A, B and C show once each holds Y, Z and W.
+/// display order but first among the heads. A's X (`mtime_ns` 10 000) is A's
+/// base; B, holding X on its disk, writes Y over it at `mtime_ns` 400, mode
+/// 0o700 (`same`: X's bytes; otherwise other content); C writes Z apart, X's
+/// bytes, mode 0o755, `mtime_ns` 500. A holds Y and Z, has applied neither,
+/// and edits `p`: W. X, Y, Z and W; what W names; what A, B and C show once
+/// each holds Y, Z and W.
 fn a_twin_first_among_the_heads_once_its_base_is_replaced(
     same: bool,
 ) -> ([RecordHash; 4], Vec<RecordHash>, Vec<Shown>) {
@@ -1113,16 +1105,15 @@ fn a_twin_first_among_the_heads_once_its_base_is_replaced_by_its_content_stays_a
     }
 }
 
-/// A twin of a conflict copy's base that is first in display order is the
-/// head the engine has yet to put at the path: no twin (the confirm review's
-/// C1; a copy's base has twins whatever the display order, so only the
-/// first-head rule keeps it out). A's X (`mtime_ns` 10 000) sits at `p` and
-/// C's V, other content, at 5 000, is a conflict copy beside it on A's disk;
-/// E writes T apart, V's bytes, mode 0o755, at 20 000, so T comes first. A
-/// holds T, has not applied it, and edits `p`: the edit names X and V, and
-/// leaves T beside it, a conflict copy, on A, C and E. Before, T counted as
-/// V's twin and the edit covered it too, its mode and time gone with no
-/// copy, nothing left beside the edit.
+/// A twin of a conflict copy's base that is first in display order is the head
+/// the engine has yet to put at the path: no twin (a copy's base has twins
+/// whatever the display order, so only the first-head rule keeps it out). A's
+/// X (`mtime_ns` 10 000) sits at `p` and C's V, other content, at 5 000, is a
+/// conflict copy beside it on A's disk; E writes T apart, V's bytes, mode
+/// 0o755, at 20 000, so T comes first. A holds T, has not applied it, and
+/// edits `p`: the edit names X and V, and leaves T beside it, a conflict copy,
+/// on A, C and E. Before, T counted as V's twin and the edit covered it too,
+/// its mode and time gone with no copy, nothing left beside the edit.
 #[test]
 fn a_twin_of_a_conflict_copy_first_in_display_order_stays_a_conflict() {
     let mut a = Dev::writer(0xa0);
@@ -1161,14 +1152,13 @@ fn a_twin_of_a_conflict_copy_first_in_display_order_stays_a_conflict() {
     }
 }
 
-/// The same beneath a tree delete (the confirm review's C1, "wherever twins
-/// are found beneath a tree delete"): A's X at `d/p` replaced by B's Y,
-/// other content, still arriving, beside C's Z, X's bytes, apart, first
-/// among the heads. A deletes `d`: the tree delete's join takes X alone at
-/// `d/p`, not Z, so Z and Y stay heads there, `d/p` back (against a delete,
-/// a version still arriving is a file that comes back, "Why it is safe"
-/// 9). Before, the join took Z as X's twin and the delete covered it, Y
-/// alone left.
+/// The same beneath a tree delete ("wherever twins are found beneath a tree
+/// delete"): A's X at `d/p` replaced by B's Y, other content, still arriving,
+/// beside C's Z, X's bytes, apart, first among the heads. A deletes `d`: the
+/// tree delete's join takes X alone at `d/p`, not Z, so Z and Y stay heads
+/// there, `d/p` back (against a delete, a version still arriving is a file
+/// that comes back, "Why it is safe" 9). Before, the join took Z as X's twin
+/// and the delete covered it, Y alone left.
 #[test]
 fn a_tree_delete_leaves_a_twin_first_among_the_heads_beneath_it_once_its_base_is_replaced() {
     let mut a = Dev::writer(0xa0);
@@ -1210,13 +1200,12 @@ fn a_tree_delete_leaves_a_twin_first_among_the_heads_beneath_it_once_its_base_is
     }
 }
 
-/// A later version of a conflict copy's content is no twin of the copy
-/// either (the security review's F1: the first rule holds for every base):
-/// A's X sits at the path and C's Z, other content, is a conflict copy
-/// beside it on A's disk; C then changes only Z's mode, Z2, whose vector
-/// covers Z, and A holds Z2 but has not yet written it beside the path. A's
-/// edit covers X and Z, and leaves Z2 a head, a conflict copy, on both
-/// devices.
+/// A later version of a conflict copy's content is no twin of the copy either
+/// (the first rule holds for every base): A's X sits at the path and C's Z,
+/// other content, is a conflict copy beside it on A's disk; C then changes
+/// only Z's mode, Z2, whose vector covers Z, and A holds Z2 but has not yet
+/// written it beside the path. A's edit covers X and Z, and leaves Z2 a head,
+/// a conflict copy, on both devices.
 #[test]
 fn a_later_version_of_a_conflict_copy_with_its_content_stays_beside_an_edit() {
     let mut a = Dev::writer(0xa0);
@@ -1245,15 +1234,14 @@ fn a_later_version_of_a_conflict_copy_with_its_content_stays_beside_an_edit() {
     }
 }
 
-/// Records signed under the writer's own device ID with its base's content
-/// (a cloned disk image, or a write holder writing under its ID: "Why it is
-/// safe" 8(b)) cannot push the base out of `S` (the security review's F5,
-/// probe P6): `S` takes the bases first, then the twins. F's version is V's
-/// base; 32 records under V's ID with its content come after it in display
-/// order. V's save names and covers F's version and 31 of them, and the
-/// last, under the same dot, with them. Before, V's own records came first,
-/// the 32 took every place, and F's version stayed beside the save, a
-/// conflict copy of the old content.
+/// Records signed under the writer's own device ID with its base's content (a
+/// cloned disk image, or a write holder writing under its ID: "Why it is safe"
+/// 8(b)) cannot push the base out of `S`: `S` takes the bases first, then the
+/// twins. F's version is V's base; 32 records under V's ID with its content
+/// come after it in display order. V's save names and covers F's version and
+/// 31 of them, and the last, under the same dot, with them. Before, V's own
+/// records came first, the 32 took every place, and F's version stayed beside
+/// the save, a conflict copy of the old content.
 #[test]
 fn records_under_the_writers_own_id_cannot_push_its_base_out_of_s() {
     let mut f = Dev::writer(0xf0);
@@ -1277,11 +1265,10 @@ fn records_under_the_writers_own_id_cannot_push_its_base_out_of_s() {
     assert_eq!(v.heads("p"), vec![w]);
 }
 
-/// A twin that arrives after the write stays a head beside it, a conflict
-/// copy of the old content, on every device: the write did not hold it, so
-/// its vector does not cover it (the R2 review's R2-5, the security review's
-/// P4). The common case: a folder linked on devices that already hold it,
-/// edited before every device's records have arrived.
+/// A twin that arrives after the write stays a head beside it, a conflict copy
+/// of the old content, on every device: the write did not hold it, so its
+/// vector does not cover it. The common case: a folder linked on devices that
+/// already hold it, edited before every device's records have arrived.
 #[test]
 fn a_twin_arriving_after_the_write_stays_a_head_a_conflict_copy_of_the_old_content() {
     let mut a = Dev::writer(0xa0);
@@ -1305,9 +1292,9 @@ fn a_twin_arriving_after_the_write_stays_a_head_a_conflict_copy_of_the_old_conte
     }
 }
 
-/// A tombstone is no twin of a live version: beside a live base and its
-/// twin, a concurrent delete stays a head after the save that covers the
-/// two, the path not deleted (an edit beats a delete; the R2 review's R2-5).
+/// A tombstone is no twin of a live version: beside a live base and its twin,
+/// a concurrent delete stays a head after the save that covers the two, the
+/// path not deleted (an edit beats a delete).
 #[test]
 fn a_tombstone_beside_a_live_base_and_its_twin_is_no_twin_and_stays_a_head() {
     let mut a = Dev::writer(0xa0);
@@ -1334,10 +1321,9 @@ fn a_tombstone_beside_a_live_base_and_its_twin_is_no_twin_and_stays_a_head() {
     }
 }
 
-/// Three twins beside two conflict copies of one other content, the
-/// writer's own record neither at the path nor a copy (the security
-/// review's P5): one save names and covers all five. The two copies are
-/// both bases, one slot each.
+/// Three twins beside two conflict copies of one other content, the writer's
+/// own record neither at the path nor a copy: one save names and covers all
+/// five. The two copies are both bases, one slot each.
 #[test]
 fn three_twins_and_two_identical_conflict_copies_go_with_one_save() {
     let mut a = Dev::writer(0xa0);
@@ -1371,9 +1357,7 @@ fn three_twins_and_two_identical_conflict_copies_go_with_one_save() {
 /// A folder delete takes a file beneath it that the deleting device holds
 /// but has not yet put on its disk, when the file's device later wrote, at
 /// another path beneath the folder, a version the deleter has on its disk
-/// there (the owner's decision of 2026-11-08, "Delete it, archive"; 4.4
-/// "Why it is safe" 8(a) and 9; the R2 review's R2-2, the security review's
-/// F3 and probes P2 and P2b). F writes `P/y`, then `P/x` with the bytes of
+/// there (4.4 "Why it is safe" 8(a) and 9). F writes `P/y`, then `P/x` with the bytes of
 /// D's `P/x`; D holds both, but only `P/x` is on its disk, where F's version
 /// is the twin of D's own (`base` false: D's at the path, F's after it) or
 /// D's base (`base` true: F's later `mtime_ns` puts it at the path). D

@@ -10,10 +10,9 @@
 # `run:` step. Scheduled runs are supported on the default branch only;
 # workflow_dispatch is, in Scorecard's words, experimental.
 #
-# Pinning rule (the owner's decisions of 2026-10-25; in full in ci.yml's
-# header): every action pins by full commit SHA, GitHub's own included, since a
-# tag can be moved, with the release tag on that commit in a comment, which
-# Dependabot rewrites when it moves the pin.
+# Pinning rule (in full in ci.yml's header): every action pins by full commit
+# SHA, GitHub's own included, since a tag can be moved, with the release tag on
+# that commit in a comment, which Dependabot rewrites when it moves the pin.
 # Scorecard matches its approved actions by name, and its own published
 # workflow pins them by commit too. The action runs the container image
 # docker://ghcr.io/ossf/scorecard-action:v2.5.0, which its pinned commit names

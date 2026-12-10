@@ -34,7 +34,7 @@ pub const TYPE_LEN: usize = 2;
 
 /// The message types of major 1 (`protocol.md` section 4.1). 0x8006 (the
 /// drafts' key records) and 0x800D to 0x800F (0x800D a `Covered` message in
-/// an earlier draft of 2026-10-25) are reserved, so they read as unknown
+/// an earlier draft) are reserved, so they read as unknown
 /// critical types.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u16)]

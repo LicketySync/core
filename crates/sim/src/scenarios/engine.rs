@@ -6,21 +6,20 @@
 //! `Timing::SPEC` with 600 s of simulated time, any probes on the way, the
 //! oracle applied at the end and again, unchanged and with no new issue, at
 //! the first quiet moment 60 s (two `STATUS_INTERVAL`s) or more later
-//! ([`Run::check`]). They are the phase 0 gate (the engine brief's 13.1 as
-//! the port brief's section 3 updates it; `crates/engine/tests/converge.rs`
-//! runs every one but `engine-drops-stress` over seeds 0 to 4, and the
-//! nightly job over more). Measured on seeds 0 to 9: at a drop rate of 0.2
-//! (`engine-drops-stress`) none reaches a quiet moment within 600 s, since a
-//! handshake and a first round need some 25 pieces in a row to survive and
-//! the connections keep dropping; at 0.1 (`engine-drops`, the gate's rate)
-//! every one converges.
+//! ([`Run::check`]). They are the phase 0 gate
+//! (`crates/engine/tests/converge.rs` runs every one but
+//! `engine-drops-stress` over seeds 0 to 4, and the nightly job over more).
+//! Measured on seeds 0 to 9: at a drop rate of 0.2 (`engine-drops-stress`)
+//! none reaches a quiet moment within 600 s, since a handshake and a first
+//! round need some 25 pieces in a row to survive and the connections keep
+//! dropping; at 0.1 (`engine-drops`, the gate's rate) every one converges.
 //!
 //! Unless a scenario says otherwise, peers 0 to 4 hold the write key and run
 //! the default workload ([`default_workload`]), the first step at 1 s and the
 //! rest 300 ms apart. `engine-clean` and `engine-pacing` write 1 MiB chunks;
 //! the others write 16 KiB chunks, so that a chunk fits a piece of the
-//! simulated network and lossy runs finish (decision; the brief lets
-//! scenarios set a smaller `chunk_size`). Where two groups must never meet for
+//! simulated network and lossy runs finish (scenarios may set a smaller
+//! `chunk_size`). Where two groups must never meet for
 //! the whole run, the members are cut from each other ([`Member::cut`]):
 //! a partition needs an end, which the run waits for before it can be
 //! quiescent.
@@ -41,7 +40,7 @@
 //! The `engine-identical-*` runs (the `identical` module) are two or three
 //! members that write one path with the same bytes apart, meet, and then
 //! change it once: every twin is covered, and nothing of the old content is
-//! left anywhere (the identical-heads bug of 2026-11-08).
+//! left anywhere (the identical-heads bug).
 
 use core::cell::RefCell;
 use core::time::Duration;
@@ -79,7 +78,7 @@ const fn p(id: u64) -> PeerId {
     PeerId::new(id)
 }
 
-/// A scenario's own expectations beyond the oracle's (the brief's (g)).
+/// A scenario's own expectations beyond the oracle's.
 pub type Extra = fn(&Run) -> Result<(), String>;
 
 /// One engine scenario, built and ready to run.
@@ -1334,7 +1333,7 @@ mod tests {
 
     /// The bug: the oracle never read the ledger's refused writes, so a run
     /// in which the engine refused writes passed (fewer writes still
-    /// converge; the phase 0 gate review's finding S2). Exactly the count
+    /// converge). Exactly the count
     /// expected passes, any other fails.
     #[test]
     fn a_run_with_a_write_refused_unexpectedly_fails_the_oracle() {

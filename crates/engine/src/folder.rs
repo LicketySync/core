@@ -22,7 +22,7 @@
 //! - **Unreadable** when the store could not be read at the open; never
 //!   retried within an instance.
 //! - **Paused** from a store failure until a resume probe commits (section 5,
-//!   "Store failure"). The folder stays proven (decision for gap G4): only
+//!   "Store failure"). The folder stays proven: only
 //!   accepting records and writing stop. A pause also ends every round
 //!   caught up, so a resumed folder reads Syncing until a round completes
 //!   caught up again.

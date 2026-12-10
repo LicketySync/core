@@ -1,5 +1,4 @@
-# Project Semgrep rules written from the plan's hardening review. Add one rule
-# per class of bug the review named; keep them few and precise. The cases each
+# Project Semgrep rules, one per class of bug. Keep them few and precise. The cases each
 # rule must and must not flag are in .semgrep/tests/project.rs (`// ruleid:` on
 # the line before a line that must match, `// ok:` before one that must not);
 # ci/semgrep-scan.sh (gate.sh and CI) runs them with `semgrep --test` before

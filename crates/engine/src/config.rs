@@ -24,14 +24,14 @@ use licketysync_protocol::limits::{
 use licketysync_protocol::parse::is_device_name;
 
 /// The default send budget: the unsent bytes under which the engine hands
-/// over its next reply page or `CHUNK_OK` (decision: 16 MiB, an eighth of
+/// over its next reply page or `CHUNK_OK` (16 MiB, an eighth of
 /// `MAX_SEND_QUEUE`, so that pacing never reaches where the runtime cuts).
 pub const DEFAULT_SEND_BUDGET: usize = 16 << 20;
 /// How often the engine reads `Transport::unsent` again while it is over its
-/// budget (decision: 50 ms; nothing tells it when the queue drains).
+/// budget (50 ms; nothing tells it when the queue drains).
 pub const DEFAULT_SEND_POLL: Duration = Duration::from_millis(50);
 /// How often a folder paused for a store failure tries its store again
-/// (decision: 1 s; the `pause` module).
+/// (1 s; the `pause` module).
 pub const DEFAULT_RESUME_PROBE: Duration = Duration::from_secs(1);
 /// The most folders one config holds: each is proven on every connection,
 /// and a connection carries at most `MAX_PROOFS_PER_CONNECTION` proofs
@@ -46,7 +46,7 @@ pub const DEFAULT_RESUME_PROBE: Duration = Duration::from_secs(1);
 /// (`Counters::open_limit_refusals`), and raises `IssueKind::OpenLimit` for
 /// the folder.
 pub const MAX_FOLDERS: usize = MAX_PROOFS_PER_CONNECTION;
-/// The default size of the fixed-size chunks a write cuts (decision: 1 MiB;
+/// The default size of the fixed-size chunks a write cuts (1 MiB;
 /// the keyed chunker is phase 1, a recorded deviation from `keys.md` 3.2).
 pub const DEFAULT_CHUNK_SIZE: usize = 1 << 20;
 

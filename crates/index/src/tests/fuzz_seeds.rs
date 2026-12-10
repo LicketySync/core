@@ -2,16 +2,16 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The seeds of the `index_ops` fuzz target (`fuzz/fuzz_targets/index_ops.rs`,
-//! the index security review's NIT 9), written in that target's input format:
-//! a header (the tier, then this device's ID), then operations, each an
-//! opcode byte and its operands, in the order the target reads them. Each
-//! seed starts the fuzzer inside a case worth exploring: a history at each
-//! tier, broken stored local sequence numbers and metadata, a base at another
-//! path, tree deletes over records beneath them, cleanup groups that wait
-//! and apply, forged and garbage signatures, a store that crashes between a
-//! change's records and its removals, a watermark signed and delivered, and
-//! a clock set back.
+//! The seeds of the `index_ops` fuzz target
+//! (`fuzz/fuzz_targets/index_ops.rs`), written in that target's input format:
+//! a header (the tier, then this device's ID), then operations, each an opcode
+//! byte and its operands, in the order the target reads them. Each seed starts
+//! the fuzzer inside a case worth exploring: a history at each tier, broken
+//! stored local sequence numbers and metadata, a base at another path, tree
+//! deletes over records beneath them, cleanup groups that wait and apply,
+//! forged and garbage signatures, a store that crashes between a change's
+//! records and its removals, a watermark signed and delivered, and a clock set
+//! back.
 //!
 //! Regenerate with
 //! `LICKETYSYNC_REGENERATE_VECTORS=1 cargo test -p licketysync-index vector_`;

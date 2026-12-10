@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Outsiders (the brief's 13.5): members 0 to 2 hold folder A, and member 0
+//! Outsiders: members 0 to 2 hold folder A, and member 0
 //! also folder B; peer 3 holds no key, and peer 4 holds only B. Each outsider
 //! gets REJECTED for every proof where it shares nothing (`protocol.md` 3.5:
 //! the uniform answer, TM-32), the connection closes with `NO_COMMON_FOLDER`

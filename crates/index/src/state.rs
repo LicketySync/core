@@ -687,8 +687,7 @@ impl State {
 
     fn raw_unhold(&mut self, hash: &RecordHash) -> Option<Held> {
         let held = self.held.remove(hash)?;
-        // Only its own entry: a number another record holds stays its
-        // (the coordinator's ruling IS-3).
+        // Only its own entry: a number another record holds stays with that record.
         if self.by_seq.get(&held.seq) == Some(hash) {
             self.by_seq.remove(&held.seq);
         }

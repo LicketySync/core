@@ -2,13 +2,13 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The views the engine reads (R10 and R11; the review's I-2), at every
-//! tier: the chunks the folder wants, a file version's content, Status's
-//! `extra_versions` (`protocol.md` 8 item 11), a record's writer fault, the
-//! bases and their refusals, whether an index holds anything, and what a
-//! change reports of itself: the chunk hashes it freed, the paths it
-//! touched, whether the folder's wants changed, whether it changed anything
-//! the store keeps, and the records kept only as bases it removes.
+//! The views the engine reads, at every tier: the chunks the folder wants, a
+//! file version's content, Status's `extra_versions` (`protocol.md` 8 item
+//! 11), a record's writer fault, the bases and their refusals, whether an
+//! index holds anything, and what a change reports of itself: the chunk hashes
+//! it freed, the paths it touched, whether the folder's wants changed, whether
+//! it changed anything the store keeps, and the records kept only as bases it
+//! removes.
 
 use licketysync_keys::{CipherHash, RecordHash, Tier};
 use licketysync_protocol::record::WriterFault;
@@ -344,7 +344,7 @@ fn the_change_set_frees_the_chunks_no_record_names_any_more_i2() {
     }
 }
 
-/// What an accepted record reports for the engine (R3): the paths whose
+/// What an accepted record reports for the engine: the paths whose
 /// heads changed (key holders) and whether the folder's wants of chunks
 /// changed.
 #[test]
@@ -388,7 +388,7 @@ fn accepted_reports_the_paths_and_chunks_it_changed_i2() {
     }
 }
 
-/// What a write reports (R8): the paths its records touched, sorted, each
+/// What a write reports: the paths its records touched, sorted, each
 /// once.
 #[test]
 fn written_reports_the_paths_its_records_touched_i2() {

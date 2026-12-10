@@ -31,8 +31,8 @@
 //! - **C, send** (`exchange`, `serve`). The judgements go back to each
 //!   connection (`Connection::judged`, for every page, so a page whose
 //!   records were not judged reports them skipped), the records newly held
-//!   are pushed (ruling PUSH-2: to every connection where the folder is open
-//!   but the one each came on), the requests due are sent from the committed
+//!   are pushed (to every connection where the folder is open but the one
+//!   each came on), the requests due are sent from the committed
 //!   index, replies are served page by page under the send budget, and the
 //!   subtrees a `RECORDS` reply ends with are pushed.
 //!
@@ -140,7 +140,7 @@ impl Judged {
 }
 
 /// A record to push: to every connection where its folder is open, except
-/// the one it arrived on (`protocol.md` 4.5, "Pushes", ruling PUSH-2).
+/// the one it arrived on (`protocol.md` 4.5, "Pushes").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ToPush {
     pub(crate) hash: RecordHash,

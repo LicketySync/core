@@ -1005,8 +1005,8 @@ fn a_pass_stops_at_max_pass_requests() {
 }
 
 #[test]
-fn a_skipped_page_makes_its_pass_not_quiet_r4() {
-    // R4, revert check 16: B's store refuses every record of A's RECORDS
+fn a_skipped_page_makes_its_pass_not_quiet() {
+    // B's store refuses every record of A's RECORDS
     // replies. No pass is quiet, no cursor moves, the round owes another,
     // and the next round, once the store takes changes, brings them.
     let v = *folder(0x10).verifier();
@@ -1064,11 +1064,11 @@ fn a_skipped_page_makes_its_pass_not_quiet_r4() {
     assert_eq!(p.b.store.len(), 3);
 }
 
-/// A round that skipped a record is never caught up (4.5 "Rounds"; the
-/// review's P-2): a record pushed while B's store refuses changes is skipped
-/// during B's round, the store takes records again, the record comes back in
-/// that round's RECORDS reply and the root ends EQUAL; the round still ends
-/// not caught up, with no cursor, and owes another.
+/// A round that skipped a record is never caught up (4.5 "Rounds"): a record
+/// pushed while B's store refuses changes is skipped during B's round, the
+/// store takes records again, the record comes back in that round's RECORDS
+/// reply and the root ends EQUAL; the round still ends not caught up, with no
+/// cursor, and owes another.
 #[test]
 fn a_round_that_skipped_a_record_is_never_caught_up_p2() {
     let mut p = pair_with(&[], &[]);
@@ -1141,9 +1141,9 @@ fn raised(out: &crate::connection::Output) -> Vec<(u64, u64)> {
         .collect()
 }
 
-/// A push's judgement is matched to its own entry by its number (the
-/// review's PS NIT 6): judged out of order, no cursor rises to another
-/// push's `through`, and a late judgement finds no entry.
+/// A push's judgement is matched to its own entry by its number: judged out of
+/// order, no cursor rises to another push's `through`, and a late judgement
+/// finds no entry.
 #[test]
 fn a_push_judgement_finds_its_own_entry_ps6() {
     let mut p = pair_with(&[], &[]);
@@ -1163,7 +1163,7 @@ fn a_push_judgement_finds_its_own_entry_ps6() {
     assert_eq!(raised(&out), vec![(e, 1)], "its own through");
     // Out of order: the third judged before the second fails closed, the
     // cursor never passing a push whose records were not judged, and the
-    // counting stops (the confirm review's NIT).
+    // counting stops.
     let out = p.b.conn.judged(t, f, got[2], &[Ok(Judgement::Held)]);
     assert!(raised(&out).is_empty(), "the second is still unjudged");
     assert_eq!(p.b.conn.counting(&f), None, "the counting stopped");
@@ -1174,8 +1174,7 @@ fn a_push_judgement_finds_its_own_entry_ps6() {
 
 /// A judgement whose push's entry is gone (dropped as an earlier one, or
 /// forgotten past the bound) leaves the later entries alone: the search for
-/// its entry stops at the first later number (the confirm review's pin of
-/// the `n > push` break).
+/// its entry stops at the first later number (the `n > push` break).
 #[test]
 fn a_judgement_of_a_forgotten_push_leaves_the_later_ones() {
     let mut p = pair_with(&[], &[]);
@@ -1199,8 +1198,7 @@ fn a_judgement_of_a_forgotten_push_leaves_the_later_ones() {
 }
 
 /// Pushes left unjudged past `MAX_PENDING_PUSHES` stop the counting rather
-/// than grow the table, and their late judgements raise no cursor (the
-/// review's P NIT and PS NIT 6, from the security reviewer's probe).
+/// than grow the table, and their late judgements raise no cursor.
 #[test]
 fn pushes_left_unjudged_past_the_bound_stop_the_counting() {
     let mut p = pair_with(&[], &[]);
@@ -1272,7 +1270,7 @@ fn an_empty_push_uncounts_the_pushes_awaiting_judgement() {
 
 /// Which cursor a round keeps (4.5, "Rounds"): the `through` of the Since
 /// reply's last page, not the Check's root reply's; and without Since, the
-/// first root reply's, not a later pass's (the review's P NIT).
+/// first root reply's, not a later pass's.
 #[test]
 fn a_round_keeps_the_since_cursor_or_the_first_root_reply() {
     let v = *folder(0x10).verifier();
@@ -1320,9 +1318,7 @@ fn a_round_keeps_the_since_cursor_or_the_first_root_reply() {
 
 /// A request ID repeated while the first request is being served, even for
 /// another folder, closes; and an `IndexRequest`, a `ReconcileRequest` or a
-/// page for a folder not open closes (`Close(PROTOCOL_ERROR)`, section 5;
-/// the reviews' P and PS NITs, the latter from the security reviewer's
-/// probe).
+/// page for a folder not open closes (`Close(PROTOCOL_ERROR)`, section 5).
 #[test]
 fn a_request_id_reused_and_a_folder_not_open_close() {
     let keys = [
@@ -1390,8 +1386,7 @@ fn a_request_id_reused_and_a_folder_not_open_close() {
 }
 
 /// A page after a reply's last page, in the same delivery, before the last
-/// is judged, is malformed (4.5, "Replies and pushes"; the security
-/// reviewer's probe).
+/// is judged, is malformed (4.5, "Replies and pushes").
 #[test]
 fn a_page_after_the_last_page_is_malformed() {
     let (mut p, f, id) = scripted(1);
@@ -1421,9 +1416,9 @@ fn a_page_after_the_last_page_is_malformed() {
     );
 }
 
-/// A `through` above `MAX_LOCAL_SEQ` is never sent (the review's IS-3): a
-/// store whose numbers are out of range cannot make this side send a push,
-/// a page or a root reply that every peer refuses as malformed.
+/// A `through` above `MAX_LOCAL_SEQ` is never sent: a store whose numbers are
+/// out of range cannot make this side send a push, a page or a root reply that
+/// every peer refuses as malformed.
 #[test]
 fn a_through_above_max_local_seq_is_never_sent_is3() {
     let over = MAX_LOCAL_SEQ + 1;
@@ -1500,9 +1495,8 @@ fn a_through_above_max_local_seq_is_never_sent_is3() {
     );
 }
 
-/// The epoch is redrawn at most once per connection, and the connection
-/// holds the engine to it (the review's PS NIT 7): a reset that claims a
-/// second redraw is refused.
+/// The epoch is redrawn at most once per connection, and the connection holds
+/// the engine to it: a reset that claims a second redraw is refused.
 #[test]
 fn a_second_redraw_on_one_connection_is_refused() {
     let mut q = open_with(
@@ -1627,7 +1621,7 @@ fn pushes_are_counted_after_a_round_until_an_empty_push() {
     assert_eq!(p.b.conn.counting(&f), None);
     assert!(
         p.b.conn.round_owed(&f) || p.b.conn.round_under_way(&f),
-        "a round owed (the review's P-3)"
+        "a round owed"
     );
     // A skipped record in a push stops the counting too.
     let mut p = pair_with(&[], &[]);
@@ -1929,9 +1923,10 @@ fn the_serving_interval_holds_index_and_root_requests_only() {
 
 #[test]
 fn a_push_between_two_pages_of_a_reply_is_told_apart() {
-    // PUSH-2: A serves B's Since request page by page; a record A comes to
-    // hold meanwhile is pushed at once, between the pages, and told apart by
-    // request_id 0. B asks with max_records 1, served as 64.
+    // A push between pages (`protocol.md` 4.5, "Pushes"): A serves B's Since
+    // request page by page; a record A comes to hold meanwhile is pushed at
+    // once, between the pages, and told apart by request_id 0. B asks with
+    // max_records 1, served as 64.
     let v = *folder(0x10).verifier();
     let mut p = open_with(
         |p| {
@@ -2031,8 +2026,9 @@ fn a_reply_waits_for_room_and_goes_on_room() {
 
 #[test]
 fn push_dropped_owes_an_empty_push_and_a_round() {
-    // PUSH-1: A's send queue is full: its push is dropped, an empty push
-    // waits and goes when there is room, and B's owed round fetches it.
+    // The empty push (`protocol.md` 4.5, "Pushes"): A's send queue is full:
+    // its push is dropped, an empty push waits and goes when there is room,
+    // and B's owed round fetches it.
     let mut p = pair_with(&[], &[]);
     let h = records(1, 2, 1);
     p.a.unsent = MAX_SEND_QUEUE - 10;
@@ -2652,8 +2648,7 @@ fn a_change_of_the_greatest_watermark_owes_a_round_daily_toward_a_sealed_peer() 
 
 /// The note-verification budget is one per connection, shared by every
 /// folder open on it, and refilled once a window of `INDEX_RESYNC_INTERVAL`
-/// has passed, not at a round's end (`protocol.md` 4.5 "Stale copies"; the
-/// coordinator's ruling PS-1).
+/// has passed, not at a round's end (`protocol.md` 4.5 "Stale copies").
 #[test]
 fn one_note_budget_per_connection_ps1() {
     let keys = [

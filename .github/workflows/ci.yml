@@ -1,39 +1,38 @@
-# Every push to main, and the Dependabot pull requests (the only ones there are;
-# decision 2026-10-14). The checks here are the ones the plan's Engineering practice
-# table says run "every push"; nightly.yml, and the weekly mutants.yml and
-# scorecard.yml, hold the rest.
+# Every push to main, and the Dependabot pull requests (the only ones there
+# are). The checks here are the ones the plan's Engineering practice table says
+# run "every push"; nightly.yml, and the weekly mutants.yml and scorecard.yml,
+# hold the rest.
 #
-# Pinning rule (the owner's messages of 2026-10-25, "CI tools - pin." and the
-# "Stay current" rule, quoted in the project's CLAUDE.md): every action in every
-# workflow of core, site and web, GitHub's own included, is pinned by full
-# commit SHA, since a tag can be moved, with a comment after the pin naming the
-# release tag on that commit, which Dependabot rewrites when it moves the pin
-# (ci/pinned-actions.sh, run below and by gate.sh, checks the form). Every tool
-# and Rust toolchain a workflow installs is pinned to an exact version, written
-# once, in core, in ci/pins.env (site's zola, in site's own workflow, is the one
-# exception): each copy in a workflow here is that key's value, and gate.sh
-# stops when one differs. A pin is the newest release that has been out for at
-# least 7 days, or a newer one at once when it fixes a critical or high
-# vulnerability; Dependabot waits the same 7 days (.github/dependabot.yml),
-# except for security updates, and the weekly refresh moves what it cannot see
-# (CONTRIBUTING.md, "Pins and the weekly refresh").
+# Pinning rule (the "Stay current" rule in the project's CLAUDE.md): every
+# action in every workflow of core, site and web, GitHub's own included, is
+# pinned by full commit SHA, since a tag can be moved, with a comment after the
+# pin naming the release tag on that commit, which Dependabot rewrites when it
+# moves the pin (ci/pinned-actions.sh, run below and by gate.sh, checks the
+# form). Every tool and Rust toolchain a workflow installs is pinned to an
+# exact version, written once, in core, in ci/pins.env (site's zola, in site's
+# own workflow, is the one exception): each copy in a workflow here is that
+# key's value, and gate.sh stops when one differs. A pin is the newest release
+# that has been out for at least 7 days, or a newer one at once when it fixes a
+# critical or high vulnerability; Dependabot waits the same 7 days
+# (.github/dependabot.yml), except for security updates, and the weekly refresh
+# moves what it cannot see (CONTRIBUTING.md, "Pins and the weekly refresh").
 #
 # dtolnay/rust-toolchain has one tag, v1, on its master branch, where
-# `toolchain` has no default; its stable and nightly branches, used until
-# 2026-10-25, are that commit with a default. Each step installs RUST_STABLE,
-# or RUST_NIGHTLY in the jobs that need nightly (cargo-udeps here; fuzzing,
+# `toolchain` has no default; its stable and nightly branches are that commit
+# with a default, which is not used here. Each step installs RUST_STABLE, or
+# RUST_NIGHTLY in the jobs that need nightly (cargo-udeps here; fuzzing,
 # cargo-careful and Miri in nightly.yml), and RUSTUP_TOOLCHAIN, set for the
-# workflow below and again in each nightly job, names the same. RUSTUP_TOOLCHAIN
-# is what pins the toolchain: rust-toolchain.toml's `channel = "stable"`
-# outranks the default that rust-toolchain sets, so without it every cargo
-# command in the checkout would run the runner's stable of the day.
+# workflow below and again in each nightly job, names the same.
+# RUSTUP_TOOLCHAIN is what pins the toolchain: rust-toolchain.toml's `channel =
+# "stable"` outranks the default that rust-toolchain sets, so without it every
+# cargo command in the checkout would run the runner's stable of the day.
 # rust-toolchain.toml stays on stable, so that the dev machine needs no
 # separately named toolchain; gate.sh stops unless that stable is RUST_STABLE
-# and RUST_NIGHTLY is installed, and ci/toolchains.sh (run below and by gate.sh)
-# checks every workflow. Two toolchains are not ours to pin: CodeQL's Rust
-# extractor sets RUSTUP_TOOLCHAIN itself, to the release its CodeQL bundle names
-# (the pinned codeql-action's default bundle, so it moves only with that pin),
-# and ClusterFuzzLite builds in its own image.
+# and RUST_NIGHTLY is installed, and ci/toolchains.sh (run below and by
+# gate.sh) checks every workflow. Two toolchains are not ours to pin: CodeQL's
+# Rust extractor sets RUSTUP_TOOLCHAIN itself, to the release its CodeQL bundle
+# names (the pinned codeql-action's default bundle, so it moves only with that
+# pin), and ClusterFuzzLite builds in its own image.
 name: CI
 
 on:
@@ -186,12 +185,12 @@ jobs:
           retention-days: 7
 
   # The coverage report to Codecov, authenticated by GitHub's OIDC token, so no
-  # Codecov token is kept as a secret (owner approvals of 2026-10-23 and
-  # 2026-10-25; the Codecov app is installed on the organization). A job of its
-  # own, so that the id-token permission sits beside no build: the coverage job
-  # runs every test and every dependency's build script with a read-only token.
-  # Pushes to this repository's main only, so pull requests (Dependabot's among
-  # them) and forks, a fork's own main included, never mint a token.
+  # Codecov token is kept as a secret (the Codecov app is installed on the
+  # organization). A job of its own, so that the id-token permission sits
+  # beside no build: the coverage job runs every test and every dependency's
+  # build script with a read-only token. Pushes to this repository's main only,
+  # so pull requests (Dependabot's among them) and forks, a fork's own main
+  # included, never mint a token.
   #
   # The artifact came from the coverage job, which ran untrusted code, so it is
   # kept out of the checkout (a planted .git/config could run a command when
@@ -413,9 +412,9 @@ jobs:
         with:
           toolchain: 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      # Built with vendored OpenSSL so the tool never depends on the runner's OpenSSL
-      # (decision 2026-10-14); bootstrap.sh installs it the same way. The version
-      # is CARGO_GEIGER (ci/pins.env), which ci/geiger-baseline.txt names too,
+      # Built with vendored OpenSSL so the tool never depends on the runner's
+      # OpenSSL; bootstrap.sh installs it the same way. The version is
+      # CARGO_GEIGER (ci/pins.env), which ci/geiger-baseline.txt names too,
       # since counts differ between versions (ci/geiger.sh checks it); the
       # baseline's header says how to move to another.
       - run: cargo install cargo-geiger --version 0.14.0 --locked --features vendored-openssl

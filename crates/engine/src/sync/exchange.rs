@@ -213,8 +213,9 @@ impl Engine {
         false
     }
 
-    /// Pushes `items` of `folder` to every connection where it is open but
-    /// the one each came on, in local-sequence order (ruling PUSH-2).
+    /// Pushes `items` of `folder` to every connection where it is open but the
+    /// one each came on, in local-sequence order (`protocol.md` 4.5,
+    /// "Pushes").
     fn push(&mut self, cx: &mut dyn Context, work: &mut Work, folder: FolderId, items: &[ToPush]) {
         for peer in self.open_on(&folder) {
             let hashes: Vec<RecordHash> = items

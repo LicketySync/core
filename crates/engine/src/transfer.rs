@@ -14,7 +14,7 @@
 //!   (`crate::inflight`), and end (`pass_done`) when no lacking hash lies
 //!   above the position; the connection keeps the backoff, the waits after a
 //!   `CHUNK_NOT_FOUND` and their triggers. Any peer with the folder open may
-//!   be asked for any hash (ruling S-3). A paused folder asks for nothing. A
+//!   be asked for any hash (`protocol.md` 4.6). A paused folder asks for nothing. A
 //!   chunk that arrives for a hash stored already (a slow connection's
 //!   answer) is dropped and counted.
 //! - **Serving.** A request is answered only as its turn comes: the blob is

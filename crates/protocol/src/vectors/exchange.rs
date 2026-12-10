@@ -364,12 +364,12 @@ fn wire(m: &Message) -> Vec<u8> {
 }
 
 /// The fuzz seeds of the `handshake` target that start inside the exchange
-/// (the review's PS-3), written by this test and checked through the
-/// target's twin ([`harness::drive`]): a `RECORDS` reply and its pages, then
-/// `EQUAL`; `CHILDREN` answering a zero digest (a sender violation); `EQUAL`,
-/// then a push, an `IndexRequest`, a `ReconcileRequest` and an empty push; a
-/// descent through `CHILDREN` replies to `RECORDS` and `EQUAL`; a Since round
-/// then the Check; and requests the first side answers with `CHILDREN`.
+/// written by this test and checked through the target's twin
+/// ([`harness::drive`]): a `RECORDS` reply and its pages, then `EQUAL`;
+/// `CHILDREN` answering a zero digest (a sender violation); `EQUAL`, then a
+/// push, an `IndexRequest`, a `ReconcileRequest` and an empty push; a descent
+/// through `CHILDREN` replies to `RECORDS` and `EQUAL`; a Since round then the
+/// Check; and requests the first side answers with `CHILDREN`.
 #[test]
 fn vector_exchange_fuzz_seeds() {
     use crate::connection::Event;

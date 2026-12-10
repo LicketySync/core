@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Step 4 of the handshake (`protocol.md` 3.5): the folder proof, one for
-//! every tier (ruling S-1). The prover seals a `ProofPayload` naming the tier
+//! every tier. The prover seals a `ProofPayload` naming the tier
 //! it reports under the proof key of the transcript, with the hint as
 //! associated data; a payload that opens proves that its sender holds the
 //! folder's access key (TM-32). Every value is the keys crate's

@@ -15,8 +15,7 @@
 //! nothing tells it when the queue drains (gap G9: `Connection::has_room` is
 //! relative to `MAX_SEND_QUEUE`, so the budget is the engine's own check).
 //! Pushes and the connection's own small frames are not budgeted: a push the
-//! queue cannot take is the protocol's to drop (`protocol.md` 4.5, "Pushes";
-//! decision).
+//! queue cannot take is the protocol's to drop (`protocol.md` 4.5, "Pushes").
 
 use licketysync_protocol::exchange::PAGE_FIXED_OVERHEAD;
 use licketysync_protocol::frame::{LENGTH_LEN, TYPE_LEN};

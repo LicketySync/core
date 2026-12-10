@@ -7,7 +7,7 @@
 //! `compression:<c>` for every entry of `compressions` and `hash:<h>` for every
 //! entry of `hashes`, so every set contains `compression:none` and
 //! `hash:blake3`. Features are negotiated per connection, in the Hello, and
-//! nothing folder-wide requires one (ruling S-2); major 1 defines none beyond
+//! nothing folder-wide requires one; major 1 defines none beyond
 //! the compression and hash names.
 
 use crate::limits::{MAX_FEATURE_NAME_BYTES, MAX_LIST_ENTRY_BYTES};

@@ -36,10 +36,9 @@
 //!   1's archive), and every other path beneath it, a concurrent edit's say,
 //!   keeps its disk. A path whose live records are all opaque is left as it
 //!   is (4.4, "leaves the path on disk as it is": nothing this device cannot
-//!   judge is removed). That is a stated residual (S3-A, for the owner's
-//!   review, and a phase 1 question): such a path keeps whatever the disk
-//!   had when its last readable record went, so two devices that held the
-//!   same records in another order can differ there. The simulator's
+//!   judge is removed). That is a stated residual: such a path keeps whatever
+//!   the disk had when its last readable record went, so two devices that held
+//!   the same records in another order can differ there. The simulator's
 //!   oracle needs no carve-out for it: its check (b) refuses opaque records
 //!   in every gate scenario. A future scenario that plants them must make
 //!   its check (b′) skip each path with no heads and an opaque record.

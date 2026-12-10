@@ -611,8 +611,8 @@ fn held_not_open(how: NotOpen) -> Pair {
 /// it), is refused as one not held is: every message naming it closes with
 /// nothing of it handed to the engine (`Close(PROTOCOL_ERROR)`, 3.5 and
 /// section 5, "a message for a folder not open here"), and every send for it
-/// is refused. It fails if `Connection::is_open` answers "held" (TM-10,
-/// TM-14, TM-32; the phase 0 gate review's finding S1).
+/// is refused. It fails if `Connection::is_open` answers "held" (TM-10, TM-14,
+/// TM-32).
 #[test]
 fn a_folder_held_and_proven_but_not_open_is_refused_both_ways() {
     let (f, g) = (
@@ -912,7 +912,7 @@ fn proofs_sent(side: &crate::testkit::Side) -> usize {
 
 #[test]
 fn this_sides_own_proofs_are_bounded() {
-    // R2-SF4: at most MAX_PROOFS_PER_CONNECTION proofs sent or waiting, both
+    // At most MAX_PROOFS_PER_CONNECTION proofs sent or waiting, both
     // before the handshake ends (kept) and after (sent).
     let keys: Vec<FolderKey> = (0..=MAX_PROOFS_PER_CONNECTION).map(numbered).collect();
     for established in [false, true] {
@@ -955,7 +955,7 @@ fn this_sides_own_proofs_are_bounded() {
 
 #[test]
 fn no_proof_past_the_bound_answers_the_peers() {
-    // R2-SF4 (3.5 step 6): the proof this side sends in answer to an
+    // 3.5 step 6: the proof this side sends in answer to an
     // accepted one counts toward MAX_PROOFS_PER_CONNECTION too. A has sent
     // 256; B proves a 257th folder they share: accepted, and no proof back.
     let keys: Vec<FolderKey> = (0..=MAX_PROOFS_PER_CONNECTION).map(numbered).collect();
@@ -1099,8 +1099,8 @@ fn a_hello_carrying_the_removed_clock_days_is_accepted_and_no_clock_is_compared(
     .unwrap();
     let sent = Hello::decode(&out.frames[0][6..]).unwrap();
     assert_eq!(sent.encode_to_vec(), out.frames[0][6..].to_vec());
-    // The transport drops before anything closes: nothing is sent and no
-    // event is reported, once (the review's PS NIT 8).
+    // The transport drops before anything closes: nothing is sent and no event
+    // is reported, once.
     let out = p.a.conn.disconnected(p.a.tick(p.now));
     assert!(out.frames.is_empty(), "the transport is gone");
     assert!(out.events.is_empty());

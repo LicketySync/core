@@ -508,9 +508,9 @@ fn every_writer_fault_of_step_seven() {
             WriterFault::FileWithoutChunks,
         ),
         (with(&|m| m.kind = 3), &one, WriterFault::Kind(3)),
-        // The kind is checked after every check that does not depend on it
-        // (the review's P-1): a record with an unknown kind and a shared
-        // fault is the shared fault, whichever check finds it.
+        // The kind is checked after every check that does not depend on it: a
+        // record with an unknown kind and a shared fault is the shared fault,
+        // whichever check finds it.
         (
             with(&|m| {
                 m.kind = 3;
@@ -587,7 +587,7 @@ fn every_writer_fault_of_step_seven() {
         assert_eq!(fault.is_shared(), !matches!(fault, WriterFault::Kind(_)));
     }
     // The path's tag is not the record's, with and without an unknown kind
-    // (P-1: the shared fault comes back).
+    // (the shared fault comes back).
     assert_eq!(
         open(&forge_at(
             &key,
@@ -1031,7 +1031,7 @@ fn padded(key: &WriteKey, extra: usize) -> Result<SignedRecord, Malformed> {
 
 #[test]
 fn a_record_of_exactly_max_index_record_bytes_is_accepted() {
-    // R2-SF4: the cap is inclusive, and judged on the encoded envelope.
+    // The cap is inclusive, and judged on the encoded envelope.
     let key = folder(0x10);
     let mut extra = MAX_INDEX_RECORD_BYTES - 2_000;
     let mut exact = padded(&key, extra).unwrap();
@@ -1048,7 +1048,7 @@ fn a_record_of_exactly_max_index_record_bytes_is_accepted() {
     assert_eq!(bytes.len(), MAX_INDEX_RECORD_BYTES);
     let r = Record::from_bytes(&bytes, key.verifier()).unwrap();
     assert!(r.verify(key.verifier()).is_ok());
-    // One byte more is never signed (the keys crate's K-3), and the bytes
+    // One byte more is never signed (the keys crate refuses to sign it), and the bytes
     // of such an envelope are refused before anything is decoded.
     assert_eq!(
         padded(&key, extra + 1),
@@ -1070,7 +1070,7 @@ proptest! {
     #![proptest_config(crate::testkit::proptest_config(256))]
 
     /// `envelope_len` is the length `SignedRecord::to_bytes` lays out, for
-    /// bodies of any length across the varint boundaries (R2 N10).
+    /// bodies of any length across the varint boundaries.
     #[test]
     fn envelope_len_is_the_encoded_length(len in 0usize..70_000, byte in any::<u8>()) {
         let body = vec![byte; len];

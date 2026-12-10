@@ -141,7 +141,7 @@ fn a_chunk_is_requested_served_and_verified() {
 
 #[test]
 fn a_chunk_corrupt_in_storage_is_never_sent() {
-    // R2-SF5, TM-10: the holder checks the blob against the hash asked, one
+    // TM-10: the holder checks the blob against the hash asked, one
     // BLAKE3 pass, before it sends it; and its length first.
     let mut p = Pair::open();
     p.a.auto = false;
@@ -227,7 +227,7 @@ fn replies_that_close() {
     });
     p.a.receive(p.now, &frame(&bad));
     assert_eq!(closed(&p.a).map(|c| c.0), Some(CloseReason::ProtocolError));
-    // A request naming a folder not open here (R1-SF3).
+    // A request naming a folder not open here.
     let mut p = Pair::open();
     p.a.receive(p.now, &frame(&request(&FolderId([9; 32]), h)));
     assert_eq!(
@@ -302,7 +302,7 @@ fn busy_at_dispatch_exactly_at_half_the_queue() {
 
 #[test]
 fn chunk_ok_waits_for_room_and_not_found_does_not() {
-    // SEC-SF2: a CHUNK_OK never waits in the backlog; with no room it is
+    // A CHUNK_OK never waits in the backlog; with no room it is
     // refused, the engine waits for Event::Room and sends it then. A
     // CHUNK_NOT_FOUND is small and bounded by the in-flight limit: it queues.
     let mut p = Pair::open();
@@ -591,7 +591,7 @@ fn a_deferred_trigger_is_evaluated_on_the_latest_status_at_the_windows_end() {
 
 #[test]
 fn a_round_completed_while_the_pass_still_asks_is_a_trigger() {
-    // R2-B1 / R1-SF1, the regression: the NOT_FOUND comes during a pass, and
+    // The NOT_FOUND comes during a pass, and
     // the round with the peer completes while the pass is still asking; the
     // pass then ends, and that round is judged at once.
     let mut p = Pair::open();
@@ -711,7 +711,7 @@ fn a_completed_round_is_a_trigger_too() {
 
 #[test]
 fn a_sealed_peer_may_ask_for_any_chunk() {
-    // Ruling S-3: no permission rule, whatever tier the peer reports.
+    // `protocol.md` 4.6: no permission rule, whatever tier the peer reports.
     let sealed = FolderKey::from(folder(0x10)).lowered(Tier::Sealed).unwrap();
     let mut p = Pair::new(0xa0, 0xb0, &[FolderKey::from(folder(0x10))], &[sealed]);
     p.settle();
@@ -938,7 +938,7 @@ fn every_request_is_answered_two_for_one_hash_included() {
 
 #[test]
 fn a_status_without_room_is_skipped() {
-    // SEC-SF2: a Status never waits behind other frames: with no room it is
+    // A Status never waits behind other frames: with no room it is
     // refused, and the next one carries what it would have (the name too).
     let mut p = Pair::open();
     p.a.auto = false;

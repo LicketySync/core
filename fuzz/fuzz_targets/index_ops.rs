@@ -1,8 +1,7 @@
 #![no_main]
-//! The index crate from fuzzed stored state and fuzzed operations (the index
-//! security review's NIT 9, under `protocol.md` 4.4, 4.5 and 4.7): one
-//! device's index at a tier the input picks, under the test vectors' folder
-//! (write secret `10 11 .. 2f`).
+//! The index crate from fuzzed stored state and fuzzed operations (under
+//! `protocol.md` 4.4, 4.5 and 4.7): one device's index at a tier the input
+//! picks, under the test vectors' folder (write secret `10 11 .. 2f`).
 //!
 //! The input is a byte stream: a header (the tier, then this device's ID),
 //! then operations, each an opcode byte and its operands. A byte read past

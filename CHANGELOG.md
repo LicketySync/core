@@ -119,6 +119,7 @@ changed and why.
   `a_chunk_kept_for_a_waiting_peer_that_asks_late_counts_its_patience_from_when_it_was_kept` now
   spends both of the waiting peer's windows to make its ask late: the Status spends the first
   window, then x's own trigger the freed one.
+- Comments only: code, test and config comments no longer cite rulings, review rounds, owner answers, decision dates or the spec labels PUSH-1 and PUSH-2; each says the spec section, the TM number or the reason instead. The mutants notice says the backlog is cleared in phase 1, not at the end of phase 0, and a few test names and case labels say what the case is instead of naming a review item. `gates/phase-0.md` is a dated gate record and keeps its labels and dates.
 - Index, engine: no change in behaviour. `Put::tombstone` and `Put::directory` replace the repeated
   tombstone literals, `plan_tree_delete` hands its tombstone paths and covered set to
   `tombstone_paths` and `covered_set`, and the engine's `changes` returns a named `Planned` instead

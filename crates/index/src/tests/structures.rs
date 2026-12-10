@@ -469,12 +469,12 @@ fn reference(
 proptest! {
     #![proptest_config(super::proptest_config(48))]
 
-    /// (m) the incremental trie's digests, counts and records equal the
-    /// spec's definition computed afresh, after every insert and remove, at
-    /// every prefix along the key changed and at its children, with many
-    /// records at one tag so that subtrees split beneath it by record-hash
-    /// nibbles; no change rehashes more than one leaf of 65 hashes and 128
-    /// nodes (the R1 review's `probe_trie`, at 64-byte keys).
+    /// (m) the incremental trie's digests, counts and records equal the spec's
+    /// definition computed afresh, after every insert and remove, at every
+    /// prefix along the key changed and at its children, with many records at
+    /// one tag so that subtrees split beneath it by record-hash nibbles; no
+    /// change rehashes more than one leaf of 65 hashes and 128 nodes (at
+    /// 64-byte keys).
     #[test]
     fn the_trie_is_the_digest_after_every_change_m(ops in proptest::collection::vec((any::<bool>(), 0u8..4, any::<u8>(), any::<u8>()), 1..300)) {
         use licketysync_protocol::exchange::Prefix;

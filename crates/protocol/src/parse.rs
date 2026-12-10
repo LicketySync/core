@@ -298,10 +298,10 @@ impl Parse for ProofResult {
 /// One `SignedRecord` embedded as field `field`: at most
 /// `MAX_INDEX_RECORD_BYTES`, and decoded by the keys crate's strict decoder
 /// (`keys.md` 5.1: each field once, no groups, the signature's 64 bytes, the
-/// record type 16 or 17 of the body's common prefix), which every embedded record
-/// passes before anything else reads it (ruling SF6 of the keys review).
-/// Returns the raw bytes and the decoded envelope, so that a caller keeps
-/// whichever it needs and nothing decodes the record twice.
+/// record type 16 or 17 of the body's common prefix), which every embedded
+/// record passes before anything else reads it. Returns the raw bytes and the
+/// decoded envelope, so that a caller keeps whichever it needs and nothing
+/// decodes the record twice.
 fn signed_record<'a>(
     r: &mut Reader<'a>,
     wt: WireType,

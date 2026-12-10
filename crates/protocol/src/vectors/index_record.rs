@@ -485,8 +485,8 @@ fn vector_index_record() {
             }),
             true,
         ),
-        // The record-wide budget at its edge (the review's P-4): 16 385 names
-        // over two groups, each within the per-group bound, and 16 384.
+        // The record-wide budget at its edge: 16 385 names over two groups,
+        // each within the per-group bound, and 16 384.
         (
             "cleanup-with-16385-names-over-two-groups",
             Box::new(|b| {
