@@ -135,7 +135,15 @@ rules:
       Dir it gives, or add what is missing to the resolver.
     paths:
       include: ["/crates/fs/**", "/crates/engine/**", "/.semgrep/tests/**"]
-      exclude: ["/crates/fs/src/resolver.rs", "/crates/fs/src/resolver/**"]
+      # The resolver, and the reader of Linux's /proc for the inotify watch
+      # budget (procfs.rs and its tests), which reads no folder's disk: its
+      # paths are /proc and what it builds there from fixed text and decimal
+      # numbers, and procfs-reads-only-under-proc keeps them so.
+      exclude:
+        - "/crates/fs/src/resolver.rs"
+        - "/crates/fs/src/resolver/**"
+        - "/crates/fs/src/procfs.rs"
+        - "/crates/fs/src/procfs/**"
     pattern-either:
       - patterns:
           - pattern-either:
@@ -216,6 +224,20 @@ rules:
   # std::fs as g; then crate::resolver::g::read). A `pub use` there names one
   # of the resolver's own modules (unix, other, walk, linux), with or without
   # `self::`. `.semgrep/tests/**` as in the blake3 rules.
+  # TM-4: crates/fs/src/procfs.rs may read by a path, outside the resolver,
+  # only because it reads nothing but /proc. A string that starts with / is
+  # /proc or beneath it; the rest of each path is built there, relative to
+  # that root. `.semgrep/tests/**` as in the blake3 rules.
+  - id: procfs-reads-only-under-proc
+    languages: [regex]
+    severity: ERROR
+    message: >-
+      procfs.rs reads only /proc (TM-4): it is exempt from
+      disk_by_path-only-in-resolver for that alone. Reach anything else
+      through the resolver.
+    paths:
+      include: ["/crates/fs/src/procfs.rs", "/.semgrep/tests/**"]
+    pattern-regex: '"/(?!proc(?:"|/))'
   - id: resolver_re-exports-only-its-own-types
     languages: [rust]
     severity: ERROR

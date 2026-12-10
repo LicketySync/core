@@ -27,8 +27,13 @@ cap_lints = true
 # resolver where there is none yet (Windows: no root opens, so each of its
 # functions is unreachable or refuses), and its opener for the Unix systems
 # without openat2 (macOS: the walk alone, which the Linux tests take through
-# the same walk_open).
-exclude_globs = ["crates/fs/src/resolver/other.rs", "crates/fs/src/resolver/walk.rs"]
+# the same walk_open); and the watch budget's System where there is no
+# /proc (every system but Linux and Android: no limit is known).
+exclude_globs = [
+  "crates/fs/src/resolver/other.rs",
+  "crates/fs/src/resolver/walk.rs",
+  "crates/fs/src/watch/other.rs",
+]
 
 # Mutants that cannot change behaviour (each tested by a run of the crate).
 exclude_re = [

@@ -25,8 +25,10 @@
 #   types' re-export is not) and, as a renamed module, outside it; a read in
 #   a macro's arguments, flagged in engine and not in the resolver; a
 #   re-export written across a line break in a resolver file; std::os
-#   re-exported in engine, flagged; and an IP address and an enum named
-#   Command in engine, not flagged.
+#   re-exported in engine, flagged; an IP address and an enum named
+#   Command in engine, not flagged; and the /proc reader (procfs.rs and
+#   procfs/), left out of the disk rule, with a path outside /proc flagged
+#   there and not elsewhere.
 # - A copy of the script beside a stand-in tomllib.py must still use the
 #   standard module.
 # - Each other tree holds one fault and asserts exit 1 and its line, one per
@@ -148,6 +150,7 @@ u=unsafe_code-only-in-ffi-crates
 o=other_files-only-as-data
 d=disk_by_path-only-in-resolver
 r=resolver_re-exports-only-its-own-types
+p=procfs-reads-only-under-proc
 
 # A clean tree.
 tree "$tmp/clean"
@@ -242,6 +245,14 @@ printf 'use std::net::IpAddr;\npub enum Command {\n    A,\n}\npub fn c(_: IpAddr
 printf 'pub use std::os::unix;\n' > "$t/crates/engine/src/os.rs"
 printf 'pub fn m(p: &std::path::Path) {\n    assert!(std::fs::read(p).is_ok());\n}\npub\nuse crate::name::Name;\n' \
   > "$t/crates/fs/src/resolver/walk.rs"
+# The /proc reader: left out of the disk rule, held to /proc.
+mkdir -p "$t/crates/fs/src/procfs"
+printf '%s\n' 'pub fn a() -> bool { std::fs::read("/etc/passwd").is_ok() }' \
+  'pub fn b() -> bool { std::fs::read_dir("/proc").is_ok() }' \
+  'pub fn c() -> bool { std::fs::read("/proc/sys/fs/inotify/max_user_watches").is_ok() }' \
+  > "$t/crates/fs/src/procfs.rs"
+printf '%s\n' "$read" > "$t/crates/fs/src/procfs/tests.rs"
+printf 'pub const ETC: &str = "/etc";\n' > "$t/crates/fs/src/paths.rs"
 launch "$t"
 
 # One fault per tree: exit 1, and the fault's own line.
@@ -383,6 +394,11 @@ has "$(flag $d crates/engine/src/disk.rs:1)" "a read by a path in engine"
 lacks "crates/fs/src/resolver.rs" "a read by a path in the resolver, left out"
 lacks "crates/fs/src/resolver/unix.rs" "a read by a path beneath the resolver, left out"
 lacks "crates/net/src/disk.rs" "a read by a path in another crate, out of scope"
+lacks "== finding: $d at crates/fs/src/procfs" "a read by a path in the /proc reader and its tests, left out"
+has "$(flag $p crates/fs/src/procfs.rs:1)" "a path outside /proc in the /proc reader"
+lacks "$(flag $p crates/fs/src/procfs.rs:2)" "/proc in the /proc reader"
+lacks "$(flag $p crates/fs/src/procfs.rs:3)" "a path beneath /proc in the /proc reader"
+lacks "== finding: $p at crates/fs/src/paths.rs" "a path outside /proc elsewhere, not this rule's"
 has "$(flag $r crates/fs/src/resolver/other.rs:2)" "a re-export of std::fs from a resolver file"
 lacks "$(flag $r crates/fs/src/resolver/other.rs:1)" "a re-export of the resolver's own types"
 lacks "$(flag $r crates/fs/src/lib.rs:1)" "a re-export outside the resolver, not this rule's"

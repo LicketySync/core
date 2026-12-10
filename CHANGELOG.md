@@ -5,6 +5,30 @@ changed and why.
 
 ## Unreleased
 
+- Fs: the inotify watch budget, the first part of watching the disk. Linux limits the watches all of
+  one user's programs hold together (`fs.inotify.max_user_watches`) and the watchers they open
+  (`max_user_instances`), and editors, IDEs and other sync programs draw on the same pool. Before a
+  folder opens, `watch::usage` estimates what this user's other processes hold from the `inotify wd:`
+  lines of their `/proc/<pid>/fdinfo`, counted as the bytes pass; a process or descriptor that cannot
+  be read is counted as unknown, and one gone meanwhile (`ENOENT`, or `ESRCH` for a process that
+  exited mid-read) as nothing, never a panic. `budget` gives the device, all its folders together
+  (`Own`: the watches this process holds and whether it holds its watcher), at most half the watches
+  the others leave free, and leaves at least a tenth of the limit, never fewer than 8 192, free; so a
+  second folder gets only what the first left of that share, and a folder with very many
+  directories, even one a writer filled on purpose, does not starve the person's editor while the
+  estimate holds (threat-model §3.6). When this process holds no watcher and the others hold every
+  one, the folder gets none. `choose` gives the watches to the root, then the shallowest
+  directories, the most recently changed first at each depth, then by path, so the same folder
+  always gets the same choice; the rest are scanned every 10 minutes, and the choice carries one
+  `watch-limit` problem naming the setting to raise. Nothing raises a limit or changes a setting,
+  and only counts are kept. The estimate's limits are stated in threat-model §3.10: it misses
+  watchers with no watch, processes that may not be dumped and other PID namespaces, counts a
+  shared watcher descriptor once per descriptor, leaves watchers no headroom, and on Linux an
+  unreadable limit means every directory is watched until the watcher's fallback exists. All
+  reading goes through a `Sys` trait; on Linux `System` reads `/proc` through `fs`'s `procfs.rs`,
+  which Semgrep exempts from the disk rule and holds, by a new rule, to absolute paths under `/proc`
+  (TM-4); elsewhere it knows no limit and every directory is watched. The watcher itself, and the
+  daemon's and `doctor`'s use of the budget, come with the next changes.
 - Engine: the change brake's decisions (`brake`, new), not yet wired to a disk; `protocol.md` §4.7
   item 9 (new) states the rules and what they let through, and TM-35 follows. The deletion brake
   becomes one change brake: deletions and rewrites of files unchanged for an hour share one count,

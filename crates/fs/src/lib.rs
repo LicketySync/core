@@ -19,17 +19,28 @@
 //! - [`scan`](mod@scan): a walk of the folder beneath its root through the resolver,
 //!   which reads only stats, and [`change`], whether a file must be read
 //!   again since its last stat.
+//! - [`watch`](mod@watch): how many of a folder's directories this device
+//!   may watch under Linux's inotify limits, leaving room for the person's
+//!   other programs, and which; the rest are scanned on a timer, and the
+//!   person is told once ([`Problem`]).
 //!
 //! Every name is untrusted, whether a peer's record or the disk supplied it:
 //! nothing here panics on one, and what the policy admits is fuzzed against
 //! `check_path` (`fuzz/fuzz_targets/disk_names.rs`, TM-3).
 
 pub mod name;
+// Linux's /proc, for the watch budget; procfs.rs says why it is apart.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod procfs;
 pub mod resolver;
 pub mod scan;
+pub mod watch;
 
 pub use name::{HIDDEN_DIR, IndexPath, Name, NameError, NamePolicy};
 pub use resolver::{
     CROSSES_MOUNTS, Create, Dir, Entries, Entry, FileId, Kind, OpenError, ResolveError, Root, Time,
 };
 pub use scan::{Change, Found, Ignore, Scan, Skip, Skipped, change, scan};
+pub use watch::{
+    Budget, Choice, Limits, Own, Problem, Setting, Sys, System, Usage, budget, choose,
+};

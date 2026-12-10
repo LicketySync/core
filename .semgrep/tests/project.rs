@@ -696,3 +696,15 @@ mod tests {
         let _unused = Hasher::new_keyed(&[0; 32]);
     }
 }
+
+// procfs.rs reads beneath /proc only.
+// ruleid: procfs-reads-only-under-proc
+pub const ETC: &str = "/etc/passwd";
+// ruleid: procfs-reads-only-under-proc
+pub const PROCESS: &str = "/processes";
+// ok: procfs-reads-only-under-proc
+pub const PROC: &str = "/proc";
+// ok: procfs-reads-only-under-proc
+pub const INOTIFY: &str = "/proc/sys/fs/inotify";
+// ok: procfs-reads-only-under-proc
+pub const FDINFO: &str = "fdinfo";

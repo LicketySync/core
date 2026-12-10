@@ -443,7 +443,12 @@ and the exchange sends what each side lacks (TM-41, Kleppmann 2022); roll back a
 persisted newer records (TM-17; a peer with no persisted state for a path accepts what it is shown
 until it meets a fresher peer); have a record accepted without the folder key's signature; slip a
 seal or a chunk past a reader's checks without an issue that names the record (TM-10); destroy a
-file beyond the archive's reach on a device whose versioning is on (TM-35).
+file beyond the archive's reach on a device whose versioning is on (TM-35); starve the person's
+other programs of Linux's inotify watches by filling the folder with directories: the watch budget
+(`fs`'s `watch`) gives the device, all its folders together, at most half the watches the user's
+other processes leave free and keeps at least max(8 192, a tenth of the limit) free, and the
+directories beyond it are scanned every 10 minutes instead (its residuals are section 3.10's; the
+watcher that places watches within it is phase 1 work).
 
 ### 3.7 An attacker on the local network or a web page attacking the local API
 
@@ -566,6 +571,13 @@ counts, continuously: 498 MiB for its 4 streams (measured) and about 625 MiB wit
 and those it dials, run on quinn, not the browser client, whose QUIC is the browser's own. On iOS it
 can do nothing to the transport, because there is none yet: `net` has no memory limit there and
 refuses to start until it has one (TM-22's residual (d): required before 1.0, fixed in phase 4).
+The watch budget (section 3.6) rests on an estimate from `/proc`, a stated residual: it misses
+watchers that hold no watch, processes that may not be dumped and processes in another PID
+namespace, and counts a watcher whose descriptor is shared once per descriptor; watchers get no
+headroom, so the device opens one while any is free; and on Linux, where `/proc/sys` cannot be read,
+no limit is known and every directory is watched, leaving no headroom until the watcher falls back to
+timed scans on a refused watch. Reading other processes' `fdinfo` keeps counts only: no process ID,
+inode or path is stored, logged or shown.
 Denial of service by sheer traffic volume is out of scope (3.12); a write holder's flood is section
 3.6's.
 
@@ -683,7 +695,9 @@ that names `std::fs`, `std::process`, `std::os` or one of its modules but `std::
 `rustix::fs`, `rustix::net` or `rustix::process`, renames `std`, or renames or globs such a module;
 and, as text, the same calls inside a macro's arguments and with raw identifiers.
 `resolver_re-exports-only-its-own-types` keeps the resolver's files from re-exporting anything but
-their own types. Left to review, with TM-8: a macro that builds such a call from parts; a
+their own types. One other file of `fs` reads by a path: `procfs.rs` (and its tests), which reads
+Linux's `/proc` for the watch budget and no folder's disk; `procfs-reads-only-under-proc` refuses any
+absolute path in it but `/proc` and what lies beneath. Left to review, with TM-8: a macro that builds such a call from parts; a
 dependency, or another crate, that opens a path or re-exports one of those modules; `Path`'s
 functions called through a type alias or a re-export the rule cannot see; and a function of `std`
 outside those modules that takes a path.
