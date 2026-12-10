@@ -11,7 +11,7 @@
 //! deterministic simulator (`licketysync-sim`), where every gate scenario
 //! converges, files cut by the keyed chunker (`keys.md` §3.2); it touches no
 //! real disk or network yet. Phase 1 brings the real disk (scanning,
-//! watching, conflicts, ignore files, the deletion brake and the Trash can
+//! watching, conflicts, ignore files, the change brake and the Trash can
 //! archive) and a per-path sync status, with LAN discovery and
 //! QUIC in `licketysync-net` and the daemon that runs the engine on its
 //! SQLite store. The plan
@@ -41,6 +41,8 @@
 //!   change of the greatest watermark owes.
 //! - `write`: keyed chunking and the four writes; [`inspect`]: read-only
 //!   views and [`Engine::read_file`].
+//! - [`brake`]: the change brake's count, settle time and brake list, not
+//!   yet wired to a disk.
 //! - `issues`: the bounded Issues list and the log counters; `folder`: the
 //!   folder state machine; `pacing`: the send budget; `timers`: timer ids.
 //!
@@ -67,6 +69,7 @@
 //! daemon's logging redacts folder IDs by default, as TM-6 requires, before
 //! any of it reaches a log.
 
+pub mod brake;
 mod chunks;
 pub mod config;
 mod conn;

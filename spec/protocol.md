@@ -3025,7 +3025,7 @@ not the only way to build it.
      digest the simulator compares becomes the root set digest (4.5), equal on every tier for equal
      records, followed, for a key holder, by each path's heads by hash in display order.
    - *Tree deletes.* A scan that finds a directory gone, with everything beneath it, writes one tree
-     delete of that directory (after the deletion brake, as today), its vector the join of the bases
+     delete of that directory (after the change brake, item 9), its vector the join of the bases
      beneath it, their twins and the archived versions there, its names the first 32 of those at the
      directory's own path (4.4, "The vector and names of a new record"); the index then writes a
      tombstone for each base or twin beneath it that the pruned vector leaves uncovered (an archived
@@ -3087,6 +3087,37 @@ not the only way to build it.
    "Opening a folder"). Records that another stored record covers, and tombstones, tree deletes and
    cleanups that the greatest watermark held has expired, are dropped at open without a report. An
    open that dropped anything draws a new index epoch, once.
+9. **The change brake** (`crates/engine/src/brake.rs`, TM-35). It decides which changes a scan or
+   the watcher finds on this device's own disk are written. A **destructive change** is the deletion
+   of a file (alone, beneath a tree delete, or by a file turned into a directory), except of one
+   this device created less than `BRAKE_WINDOW` (1 hour) ago, or a **rewrite**: new content at a
+   path whose file had not changed for at least `BRAKE_WINDOW`. Nothing else is: a mode or time
+   change, identical content, a new file, a rename found by file ID or chunk hash, a rewrite of a
+   younger file, or anything the engine places itself. A file found by file ID or chunk hash
+   (renamed or copied) keeps the times of the file it came from, so renaming or copying first and
+   then deleting or rewriting is counted. A destructive change waits `BRAKE_SETTLE` (10 seconds), so
+   that a fast mass event is counted whole; other changes are not delayed. It is then decided as of
+   that instant, however late the device gets to it (it may have slept): it is written unless the
+   destructive changes found in the `BRAKE_WINDOW` before that instant, on the monotonic clock that
+   counts time asleep, number more than `min(⌈20 % of n⌉, 1 000)`, `n` being the folder's files in
+   its index when that window started. A folder of fewer than 10 files is exempt, and a folder
+   setting may change the threshold or turn it off. A path counts once per window, from its first
+   finding, and not again while its change settles, though a change always counts itself when it is
+   decided; a change put back still counts; a start-up walk or a full rescan counts everything it
+   finds as found at once. Over the threshold, the change goes on the folder's **brake list**, which
+   the store keeps: a braked path takes nothing in and sends nothing out (no record is written for
+   it and no incoming version placed at it, while its records are held, served and verified as any
+   path's). A path leaves the list quietly when its disk matches its first head again. Otherwise
+   only the person ends it, for a path or the whole folder: **confirm** writes the braked changes
+   from the disk as it stands, against the path's bases, so that a version that arrived meanwhile is
+   concurrent with them; **undo** moves a braked rewrite's content to the archive and places the
+   path's first head, writing no record. No timeout, restart or peer ends it. What gets through, for
+   the other devices' archives to keep: up to the threshold each hour, so a trickle at or below it
+   never trips the brake, and new changes are counted afresh once the window clears even while an
+   older brake list stands; deletions of files this device made within the hour; every change in a
+   folder of fewer than 10 files; more changes when junk files were added first to raise `n`; and
+   after a restart, a fresh count, since the window is kept in memory only (a start-up walk still
+   sees a mass event at once).
 
 ## 5. Rules
 

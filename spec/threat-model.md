@@ -37,12 +37,12 @@ reach each other, and is always public: anyone's device whose person turned rela
 for the folders whose public-relays switch is on
 (TM-25); **peer exchange** is peers telling each other the addresses of peers they share a folder
 with; the **archive** keeps replaced and deleted files (Trash can, 30 days by default, a setting);
-the **deletion brake** pauses a folder and announces no deletions when more than a threshold of its
-files vanish at once from a device's own disk, until the person confirms; it never holds back
-deletions that arrive from peers (TM-35); **unlinking** a folder removes it from a device and keeps
-its files and its archive; **sharing again** makes a new folder over existing files (`keys.md` §7);
-a **parcel link** is the plan's one-time "send one file to someone" invite, which carries addresses
-because the recipient may share no peer with the sender.
+the **change brake** holds back the deletions and rewrites found on a device's own disk when more
+than a threshold of them come within an hour, announcing none of them until the person confirms or
+undoes them; it never holds back changes that arrive from peers (TM-35); **unlinking** a folder
+removes it from a device and keeps its files and its archive; **sharing again** makes a new folder
+over existing files (`keys.md` §7); a **parcel link** is the plan's one-time "send one file to
+someone" invite, which carries addresses because the recipient may share no peer with the sender.
 
 ## 1. What we protect (assets)
 
@@ -2009,13 +2009,20 @@ a path's records became
 unreadable stay, past that retention and with versioning off, with a warning, until a version the
 device reads covers theirs, a head that does not cover it leaving them there (`protocol.md` §4.4,
 "A path with no heads"); a scan that finds the
-marker gone, the path unmounted, or more than the
-threshold of files missing at once pauses the folder and announces no deletions until the person
-confirms (the deletion brake). Deletions that arrive from peers are applied without a brake, however
-many: the archive is what keeps them. This is what limits a write
+marker gone, the path unmounted or the folder empty pauses the folder; one that finds more than the
+threshold of the folder's files deleted, or files unchanged for an hour rewritten, within an hour
+puts those changes on the folder's brake list: it announces none of them, and places nothing at
+those paths, until the person confirms or undoes them, and the rest of the folder keeps syncing (the
+change brake, `protocol.md` §4.7 item 9). No timeout, restart or peer ends a brake list. The
+brake does not stop up to the threshold each hour, deletions of files the device made within the
+hour, changes in a folder of fewer than 10 files, a threshold raised by junk files added first, or
+a fresh count after a restart; the other devices' archives keep those. Changes
+that arrive from peers are applied without a brake, however many: the archive is what keeps them.
+This is what limits a write
 holder's power to destroy (section 3.2): the archive keeps every file a remote change replaced or
 deleted, on each device whose versioning is on, and the brake keeps a device from announcing a mass
-disappearance of its own that it did not mean; neither stops a write holder who deletes on purpose,
+deletion or rewrite of its own that it did not mean, such as ransomware's or a runaway script's;
+neither stops a write holder who deletes on purpose,
 and what they limit is how much is lost for good. Unlinking a folder keeps its archive as ordinary
 files (`keys.md` §7.3), so what a removed person destroyed can still be restored after the others
 share again (TM-42). Stops partial files appearing as complete and limits what a hostile or mistaken
@@ -2146,7 +2153,8 @@ reads the clock is the LAN beacon window: a listener matches a beacon's folder h
 minutes within 5 of its own; no key expires. Everything else the local clock serves is advisory:
 lease lengths, the daily discovery hash (looked up for the neighbouring days too), protocol
 timeouts, per-peer state's age, the window that bounds the names a write holder issues for one peer,
-and the informational `written_at` field, which is what a key holder's views show as a version's
+the change brake's window and settle time, and the informational `written_at` field, which is what
+a key holder's views show as a version's
 write time, never its
 counter. Stops a clock from ordering versions, from deciding whether two conflict and from having a
 peer or a record refused, and stops the clock of a device without the write key from moving what

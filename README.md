@@ -53,7 +53,7 @@ store and the fs crate its resolver, but nothing syncs on a real disk or over
 a real network yet, and there is nothing to install.
 
 Phase 1 builds, by the plan's roadmap: the folder keys in use, LAN discovery
-(mDNS and broadcast), QUIC, scanning and watching the disk, the deletion
+(mDNS and broadcast), QUIC, scanning and watching the disk, the change
 brake, the Trash can archive, conflicts and ignore files on a real disk, and a
 per-path sync status. It also builds the engine side of the relay, coordinator
 and unreadable-copy spec change, the guided setup's starting values, the

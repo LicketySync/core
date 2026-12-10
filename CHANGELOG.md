@@ -5,6 +5,24 @@ changed and why.
 
 ## Unreleased
 
+- Engine: the change brake's decisions (`brake`, new), not yet wired to a disk; `protocol.md` §4.7
+  item 9 (new) states the rules and what they let through, and TM-35 follows. The deletion brake
+  becomes one change brake: deletions and rewrites of files unchanged for an hour share one count,
+  so ransomware or a runaway script is caught as a mass deletion is. Past the threshold only those
+  changes are held, on the folder's brake list, and the rest of the folder keeps syncing, where
+  TM-35 had the whole folder pause; the marker gone, the path unmounted or the folder empty still
+  pause it. Each change is decided as of its own settle instant, so a device that sleeps through the
+  settle time still brakes a mass event when it wakes, and a change always counts itself. Files this
+  device made within the hour, and folders of fewer than 10 files, are exempt; a renamed or copied
+  file keeps its original's times, so renaming first does not dodge the count. The scanner, the
+  watcher, the store's copy of the list, the notices and the commands come next.
+  - Tests: the threshold's bounds (9 and 10 files, 4 994 to 5 001) and off; a trickle at the
+    threshold and one a nanosecond faster; a mass deletion polled after two hours' sleep; a late
+    poll counting only what was found before each change settled; a path found again as its count
+    expires or while it settles; the exemptions; a path counted again only after its window;
+    confirm, undo and a quiet leave; no path in `Debug`; and property tests against a model of the
+    window, polled at random late times, and of any sequence of findings, withdrawals, polls,
+    confirms and undos at repeated paths.
 - `net`: yamux's window on TCP is fixed at 256 KiB a stream (TM-22's residual (c)). `libp2p-yamux` left
   yamux's connection window at its 1 GiB ceiling and let each stream's window auto-tune from the round
   trip yamux measures with its pings, so a peer that answered them late could grow what it may send
