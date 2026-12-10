@@ -62,6 +62,15 @@ changed and why.
     first chunk; `MAX_CHUNKS` pieces are kept and one more is refused, cutting no further; a write of
     6 MiB reaches a peer as the chunks the chunker cuts; a folder's one chunker cuts alike again after a
     stream it left unfinished.
+- Engine: tests for seven of the engine's mutants that its tests missed, and one they hung on. A
+  storage read error while serving forgets the blob as stored until it is read again; a reset whose
+  epoch draw fails to commit claims no redraw; `Issues::overflow_total` sums the classes' overflows;
+  `ChunkBook::any_lacking` is false when every lacking hash waits elsewhere; the `Debug` output of an
+  engine, a folder and a file view names their fields. A patience deadline past the clock's end now
+  fails its test at once instead of waiting the clock out. Five mutants still hang the tests: each
+  makes a call in the engine's phase C loop report more work forever (`ChunkBook::refresh`,
+  `send_next_sync`, `serve_page`, `serve_chunk`, `answer_not_found`), a spin no test can stop without
+  a bound in the loop itself.
 - Fs: the scanner, the first part of scanning the disk. `scan` walks a folder beneath its root
   through the resolver and reads only stats: each directory is reached from the root again
   (`Root::dir`, new, which refuses a link, a mount point, another folder's root or the hidden

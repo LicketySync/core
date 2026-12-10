@@ -926,6 +926,11 @@ mod tests {
         );
         assert_eq!(book.next_lacking(Some(hashes[2]), |_| true), None);
         assert!(book.any_lacking(|_| true));
+        assert!(
+            !book.any_lacking(|_| false),
+            "every lacking hash in flight elsewhere: none free"
+        );
+        assert!(book.any_lacking(|h| *h == hashes[1]));
         assert_eq!(book.stored_len(&hashes[1]), Some(46));
         assert!(
             book.judge(hashes[0], &[0; 46], None).0,

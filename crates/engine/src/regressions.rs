@@ -188,6 +188,11 @@ fn a_storage_read_error_while_serving_never_deletes_the_blob_or_raises_an_issue(
     let (hash, chunk, _) = serve_a_bad_blob(&mut net, false);
     assert!(net.nodes[1].engine.counters().read_errors >= 1);
     assert!(!named_changed_at_rest(&net, 1, chunk));
+    let view = net.nodes[1].engine.folder(&folder()).unwrap();
+    assert!(
+        view.lacking.contains(&chunk) && !view.stored_chunks.contains(&chunk),
+        "forgotten as stored until it is read again"
+    );
     write(&mut net, 1, "other.txt", b"other").unwrap();
     let s = &net.nodes[1].cx.storage;
     assert!(s.committed.contains_key(&chunk_key(&folder(), &chunk)));
@@ -681,6 +686,8 @@ fn asked_of_a_silent_peer(case: AtDeadline) -> (Net, RecordHash, Vec<u8>, u64) {
     let wait = crate::inflight::patience(&Timing::SPEC);
     assert_eq!(wait, Duration::from_secs(60));
     let deadline = asked.saturating_add(wait);
+    // A deadline past the clock's end would make the test wait it out.
+    assert_eq!(deadline.as_nanos(), net.now + 60_000_000_000);
     assert_eq!(
         net.nodes[2].engine.in_flight.next_expiry(wait, asked),
         Some(deadline),

@@ -441,6 +441,14 @@ mod tests {
             issues.overflow(IssueClass::Record),
             1_001 - MAX_RECORD_ISSUES_PER_FOLDER as u64
         );
+        for n in 1..=100 {
+            issues.raise(proven(n, Cause::Forged));
+        }
+        assert_eq!(
+            issues.overflow_total(),
+            1_001 - MAX_RECORD_ISSUES_PER_FOLDER as u64 + 100 + 1 - MAX_PEER_ISSUES as u64,
+            "the record and proven-peer overflows summed"
+        );
         // The same record raised again is one entry, counted.
         issues.raise(record_issue(1, 1_000));
         assert_eq!(

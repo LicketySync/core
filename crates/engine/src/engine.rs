@@ -799,6 +799,19 @@ mod tests {
     }
 
     #[test]
+    fn an_engines_debug_names_its_folders_and_counts() {
+        let mut net = pair();
+        write(&mut net, 0, "name.txt", b"text").unwrap();
+        let text = format!("{:?}", net.nodes[0].engine);
+        assert!(text.starts_with("Engine { device: "), "{text}");
+        assert!(text.contains("folders: {"), "{text}");
+        assert!(text.contains("Folder { id: "), "{text}");
+        assert!(text.contains(", state: "), "{text}");
+        assert!(text.contains("connections: 1, issues: 0, .. }"), "{text}");
+        assert!(!text.contains("name.txt"), "no path: {text}");
+    }
+
+    #[test]
     fn an_unknown_non_critical_type_is_answered_unsupported_once_then_ignored() {
         // Section 2, frames, step 4, and the section 5 table: a frame of an
         // unknown type with the critical bit clear is answered `Unsupported`

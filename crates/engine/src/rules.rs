@@ -749,6 +749,29 @@ fn a_paused_folder_serving_a_reset_claims_no_redraw() {
     assert!(resets.iter().all(|(_, redrew)| !redrew), "{resets:?}");
 }
 
+#[test]
+fn a_reset_whose_redraw_failed_to_commit_claims_no_redraw() {
+    // `ConnSync::undo_redraws`: the folder accepts writes, so the reset
+    // draws a new epoch, but the commit that carries the draw fails; the
+    // reset then goes without the claim, as for a folder held paused.
+    let mut net = pair();
+    let snapshot = net.nodes[0].cx.storage.clone();
+    write(&mut net, 0, "a.txt", b"a").unwrap();
+    write(&mut net, 0, "b.txt", b"b").unwrap();
+    net.advance(Duration::from_secs(3));
+    net.disconnect(0, 1);
+    net.nodes[0].cx.storage = snapshot;
+    net.restart(0, config(0, vec![folder_key(1, 1)]));
+    assert!(!matches!(state(&net, 0), FolderState::Paused(_)));
+    net.nodes[0].cx.storage.commit_fails = true;
+    net.connect(0, 1);
+    net.advance(Duration::from_millis(500));
+    assert!(matches!(state(&net, 0), FolderState::Paused(_)));
+    let resets = &net.nodes[0].engine.resets_log;
+    assert!(!resets.is_empty(), "a reset was served");
+    assert!(resets.iter().all(|(_, redrew)| !redrew), "{resets:?}");
+}
+
 /// Every node's disk: its base slots, all of them.
 fn disks(net: &Net) -> Vec<Vec<(String, Place, RecordHash)>> {
     (0..net.nodes.len())

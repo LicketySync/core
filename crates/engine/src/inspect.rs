@@ -410,5 +410,8 @@ mod tests {
         };
         let text = format!("{v:?}");
         assert!(!text.contains("secret"), "{text}");
+        assert!(text.starts_with("FileView { path: \"[path]\""), "{text}");
+        assert!(text.contains("deleted: false"), "{text}");
+        assert!(text.contains("bases (copy?, record): [(true, "), "{text}");
     }
 }
