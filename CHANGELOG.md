@@ -70,6 +70,11 @@ changed and why.
   the rule for a file with other hard links (perhaps outside the folder; `Entry::nlink` says so; it
   is read today) and the notice for an overlayfs or btrfs subvolume root, whose directories read
   as other file systems.
+  - Tests: the scan's tests on real directories, which use the resolver tests' Unix-only scratch
+    directory, are in their own module, built on Unix only, so that the crate's tests build on Windows
+    again; the tests of `change` and of what a scan records still run everywhere. The Linux-only
+    mount-point test's helper is imported on Linux and Android only, so that macOS builds the tests
+    without an unused import.
 - Dependencies, CI: the weekly stay-current refresh of 2026-12-09: every pin at its newest release
   published on or before 2026-12-02, younger ones held back; the one younger release in the lockfiles is
   `serde_json` 1.0.157, taken earlier as a security fix (below). It takes what Dependabot's #25 and #32
