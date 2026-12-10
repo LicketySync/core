@@ -678,14 +678,20 @@ fn stay_connected(mut swarm: Swarm, peer: PeerId) -> tokio::task::JoinHandle<()>
     })
 }
 
-/// TM-22's residual (i): with the default limits, 32 strangers fill every
+/// TM-22's residual (i): with the default totals, 32 strangers fill every
 /// inbound slot and a 33rd is refused, but the node's own dial out still
 /// connects, to one of the 16 slots only its dials can use. Each stranger
 /// holds a stream open, so that no connection closes at the 30 s idle
-/// timeout however slowly the test runs.
+/// timeout however slowly the test runs. The strangers all dial from
+/// 127.0.0.1, so the share of one source is raised to the total here
+/// (`tests/admission.rs` tests that share).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn tcp_a_dial_out_succeeds_while_strangers_hold_every_inbound_slot() {
-    let mut node = node_of(0xa0, &Limits::default());
+    let limits = Limits {
+        max_established_incoming_per_source: 32,
+        ..Limits::default()
+    };
+    let mut node = node_of(0xa0, &limits);
     let addr = listening(&mut node, Kind::Tcp).await;
     let mut its_peer = node_of(0xe0, &Limits::default());
     let its_peer_addr = listening(&mut its_peer, Kind::Tcp).await;

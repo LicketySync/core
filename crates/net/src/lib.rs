@@ -18,6 +18,8 @@
 //!   X25519MLKEM768 first, installed before any connection exists.
 //! - [`limits`]: every bound on connections, streams and buffers, with the
 //!   defaults.
+//! - [`admission`]: inbound connections counted by source address, class
+//!   and transport.
 //! - [`node`]: the swarm: QUIC and TCP, each with exactly one security
 //!   protocol (TLS 1.3, `libp2p-tls`), yamux on TCP, the limit behaviours and
 //!   [`sync`].
@@ -45,6 +47,7 @@ use {multistream_select as _, tokio as _};
 // (an exception to the stay-current rule; Cargo.toml says why).
 use idna_adapter as _;
 
+pub mod admission;
 pub mod identity;
 pub mod limits;
 pub mod node;

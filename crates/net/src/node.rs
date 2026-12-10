@@ -63,7 +63,7 @@ use licketysync_keys::device::Libp2pIdentity;
 
 use crate::limits::{Limits, LimitsError, has_memory_limit};
 use crate::provider::{self, ProviderError};
-use crate::{identity, sync};
+use crate::{admission, identity, sync};
 
 pub use libp2p_swarm::dial_opts;
 
@@ -77,18 +77,19 @@ pub const KEY_LOG_VARIABLE: &str = "SSLKEYLOGFILE";
 pub type Swarm = libp2p_swarm::Swarm<Behaviour>;
 
 /// The behaviours of a node, in the order the swarm consults them: the
-/// connection limits, the memory limit (none on iOS yet, TM-22's residual
-/// (d)), then the sync streams.
+/// connection limits, admission by source ([`admission`]), the memory limit
+/// (none on iOS yet, TM-22's residual (d)), then the sync streams.
 ///
 /// Written out, not derived: the derive would run each behaviour's handler
 /// beside the others, and give an inbound stream the longest of their
-/// negotiation timeouts, which for the two limit behaviours' handlers (they
+/// negotiation timeouts, which for the three limit behaviours' handlers (they
 /// run no protocol) is `libp2p-swarm`'s 10 s default. Here a connection's one
 /// handler is the sync behaviour's, so every stream negotiates within
 /// [`Limits::negotiation_timeout`]; the limit behaviours give only their
 /// verdicts.
 pub struct Behaviour {
     connection_limits: libp2p_connection_limits::Behaviour,
+    admission: admission::Behaviour,
     memory_limit: MemoryLimit,
     sync: sync::Behaviour,
 }
@@ -131,6 +132,15 @@ impl Behaviour {
     pub fn sync(&mut self) -> &mut sync::Behaviour {
         &mut self.sync
     }
+
+    /// Sets the prefixes of the addresses this device's beacon interfaces
+    /// hold (`protocol.md` §3.7: no tunnel or VPN), so that inbound
+    /// connections from inside them count as the LAN's, each address a
+    /// source of its own ([`admission`]). LAN discovery, which watches those
+    /// interfaces, calls this when they change.
+    pub fn set_link_prefixes(&mut self, prefixes: Vec<admission::Prefix>) {
+        self.admission.set_link_prefixes(prefixes);
+    }
 }
 
 /// A limit behaviour's event, which never exists, as the node's.
@@ -155,6 +165,8 @@ impl NetworkBehaviour for Behaviour {
             local_addr,
             remote_addr,
         )?;
+        self.admission
+            .handle_pending_inbound_connection(connection_id, local_addr, remote_addr)?;
         self.memory_limit.handle_pending_inbound_connection(
             connection_id,
             local_addr,
@@ -175,6 +187,9 @@ impl NetworkBehaviour for Behaviour {
         // are kept.
         let libp2p_swarm::dummy::ConnectionHandler = self
             .connection_limits
+            .handle_established_inbound_connection(connection_id, peer, local_addr, remote_addr)?;
+        let libp2p_swarm::dummy::ConnectionHandler = self
+            .admission
             .handle_established_inbound_connection(connection_id, peer, local_addr, remote_addr)?;
         let libp2p_swarm::dummy::ConnectionHandler = self
             .memory_limit
@@ -251,6 +266,7 @@ impl NetworkBehaviour for Behaviour {
 
     fn on_swarm_event(&mut self, event: FromSwarm) {
         self.connection_limits.on_swarm_event(event);
+        self.admission.on_swarm_event(event);
         self.memory_limit.on_swarm_event(event);
         self.sync.on_swarm_event(event);
     }
@@ -267,6 +283,9 @@ impl NetworkBehaviour for Behaviour {
 
     fn poll(&mut self, cx: &mut Context<'_>) -> Poll<ToSwarm<Event, THandlerInEvent<Self>>> {
         if let Poll::Ready(event) = self.connection_limits.poll(cx) {
+            return Poll::Ready(never(event));
+        }
+        if let Poll::Ready(event) = self.admission.poll(cx) {
             return Poll::Ready(never(event));
         }
         if let Poll::Ready(event) = self.memory_limit.poll(cx) {
@@ -381,6 +400,7 @@ fn behaviour(limits: &Limits) -> Behaviour {
                 .with_max_established_per_peer(Some(limits.max_established_per_peer))
                 .with_max_established(Some(limits.max_established_total)),
         ),
+        admission: admission::Behaviour::new(limits),
         memory_limit: memory_limit(limits),
         sync: sync::Behaviour::new(limits.max_inbound_sync_streams, limits.negotiation_timeout),
     }
@@ -493,7 +513,7 @@ mod tests {
     #[test]
     fn every_stream_negotiates_within_5_s_not_the_10_s_of_libp2p() {
         let mut node = behaviour(&Limits::default());
-        let addr = Multiaddr::empty();
+        let addr: Multiaddr = "/ip4/127.0.0.2/tcp/1".parse().unwrap();
         let inbound = node
             .handle_established_inbound_connection(
                 ConnectionId::new_unchecked(1),
@@ -568,10 +588,12 @@ mod tests {
             role_override: Endpoint::Dialer,
             port_use: PortUse::Reuse,
         };
+        // Each from a source of its own, so that only the totals bind.
         let inbound = |node: &mut Behaviour, n: u8| {
             let connection = ConnectionId::new_unchecked(n.into());
+            let remote: Multiaddr = format!("/ip4/127.0.0.{n}/tcp/1").parse().unwrap();
             let handler =
-                node.handle_established_inbound_connection(connection, peer(n), &addr, &addr);
+                node.handle_established_inbound_connection(connection, peer(n), &addr, &remote);
             if handler.is_ok() {
                 established(node, connection, peer(n), &listener);
             }
@@ -634,6 +656,50 @@ mod tests {
             Some(BuildError::NoMemoryLimitOnThisPlatform)
         ));
         assert_ne!(BuildError::NoMemoryLimitOnThisPlatform.to_string(), "");
+    }
+
+    /// A connection admission counted and the memory limit, consulted after
+    /// it, refused: the swarm then reports a `ListenFailure`, which gives
+    /// admission's slot back, so refusals elsewhere do not use up a source's
+    /// share.
+    #[cfg(not(target_os = "ios"))]
+    #[test]
+    fn a_refusal_after_admission_gives_the_slot_back_on_listen_failure() {
+        // Any process is above one byte.
+        let mut node = behaviour(&Limits {
+            max_process_memory_bytes: 1,
+            ..Limits::default()
+        });
+        let local: Multiaddr = "/ip4/127.0.0.1/tcp/9".parse().unwrap();
+        let remote: Multiaddr = "/ip4/127.0.0.2/tcp/1".parse().unwrap();
+        for n in 1..=8 {
+            let id = ConnectionId::new_unchecked(n);
+            let refused = node
+                .handle_pending_inbound_connection(id, &local, &remote)
+                .unwrap_err();
+            assert!(
+                refused
+                    .downcast_ref::<libp2p_memory_connection_limits::MemoryUsageLimitExceeded>()
+                    .is_some(),
+                "refused by the memory limit, after admission admitted"
+            );
+            let error = libp2p_swarm::ListenError::Denied { cause: refused };
+            node.on_swarm_event(FromSwarm::ListenFailure(
+                libp2p_swarm::behaviour::ListenFailure {
+                    local_addr: &local,
+                    send_back_addr: &remote,
+                    error: &error,
+                    connection_id: id,
+                    peer_id: None,
+                },
+            ));
+        }
+        // Eight refused, all released: the source's 4 are all free.
+        for n in 100..104 {
+            node.admission
+                .handle_pending_inbound_connection(ConnectionId::new_unchecked(n), &local, &remote)
+                .unwrap();
+        }
     }
 
     /// The iOS build fix keeps the memory limit everywhere else, its bound

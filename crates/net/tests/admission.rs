@@ -1,0 +1,345 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Admission by source (TM-22's residuals (b) and (i)) on real sockets: one
+//! host's connections take at most its share of the pending and established
+//! slots, and another host gets in while they are held.
+//!
+//! Linux only: the tests' second and further hosts are 127.0.0.2 and up, which
+//! Linux routes to loopback with no setup and macOS does not.
+
+#![cfg(target_os = "linux")]
+#![allow(
+    unused_crate_dependencies,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::cast_possible_truncation,
+    reason = "integration tests link every dev-dependency; test code"
+)]
+
+use std::net::{Ipv4Addr, SocketAddr};
+use std::time::Duration;
+
+use futures::StreamExt as _;
+use futures::channel::mpsc;
+use libp2p_core::Multiaddr;
+use libp2p_core::multiaddr::Protocol;
+use libp2p_identity::PeerId;
+use libp2p_swarm::{ListenError, SwarmEvent};
+use licketysync_keys::device::Libp2pIdentity;
+use licketysync_keys::secret::DeviceSeed;
+use licketysync_net::admission::{Carrier, Class, Refused};
+use licketysync_net::identity;
+use licketysync_net::limits::Limits;
+use licketysync_net::node::{self, Swarm, dial_opts::DialOpts};
+
+/// Every wait's bound: a deadline, never a sleep.
+const DEADLINE: Duration = Duration::from_secs(90);
+
+/// The keys crate's fixed test seed `start, start + 1, …`: public, never a
+/// real key (TM-6).
+fn identity_of(start: u8) -> Libp2pIdentity {
+    let seed: [u8; 32] = core::array::from_fn(|i| start.wrapping_add(i as u8));
+    Libp2pIdentity::from_device_seed(&DeviceSeed::from_bytes(seed))
+}
+
+fn peer_of(start: u8) -> PeerId {
+    identity::peer_id(&identity_of(start)).unwrap()
+}
+
+fn node_of(start: u8, limits: &Limits) -> Swarm {
+    node::build(&identity_of(start), limits).unwrap()
+}
+
+async fn within<T>(what: &str, fut: impl core::future::Future<Output = T>) -> T {
+    tokio::time::timeout(DEADLINE, fut)
+        .await
+        .unwrap_or_else(|elapsed| panic!("{what}: not done within {DEADLINE:?} ({elapsed})"))
+}
+
+fn host(last: u8) -> Ipv4Addr {
+    Ipv4Addr::new(127, 0, 0, last)
+}
+
+fn tcp_on(ip: Ipv4Addr) -> Multiaddr {
+    Multiaddr::empty()
+        .with(Protocol::Ip4(ip))
+        .with(Protocol::Tcp(0))
+}
+
+fn quic_on(ip: Ipv4Addr) -> Multiaddr {
+    Multiaddr::empty()
+        .with(Protocol::Ip4(ip))
+        .with(Protocol::Udp(0))
+        .with(Protocol::QuicV1)
+}
+
+/// Listens on `listen` and returns the address with its `/p2p/` part.
+async fn listening(swarm: &mut Swarm, listen: Multiaddr) -> Multiaddr {
+    swarm.listen_on(listen).unwrap();
+    within("listen", async {
+        loop {
+            if let SwarmEvent::NewListenAddr { address, .. } = swarm.select_next_some().await {
+                return address.with_p2p(*swarm.local_peer_id()).unwrap();
+            }
+        }
+    })
+    .await
+}
+
+fn tcp_port(addr: &Multiaddr) -> u16 {
+    addr.iter()
+        .find_map(|p| match p {
+            Protocol::Tcp(port) => Some(port),
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// What the listener saw.
+#[derive(Debug)]
+enum Seen {
+    Pending,
+    Established(PeerId),
+    Refused(ListenError),
+    Closed(PeerId),
+}
+
+/// Runs a listener until the test ends.
+fn watch(mut swarm: Swarm) -> mpsc::UnboundedReceiver<Seen> {
+    let (tx, rx) = mpsc::unbounded();
+    tokio::spawn(async move {
+        loop {
+            let seen = match swarm.select_next_some().await {
+                SwarmEvent::IncomingConnection { .. } => Seen::Pending,
+                SwarmEvent::ConnectionEstablished { peer_id, .. } => Seen::Established(peer_id),
+                SwarmEvent::IncomingConnectionError { error, .. } => Seen::Refused(error),
+                SwarmEvent::ConnectionClosed { peer_id, .. } => Seen::Closed(peer_id),
+                _ => continue,
+            };
+            if tx.unbounded_send(seen).is_err() {
+                return;
+            }
+        }
+    });
+    rx
+}
+
+/// How an inbound connection ended up.
+#[derive(Debug)]
+enum Outcome {
+    Established(PeerId),
+    Refused(ListenError),
+}
+
+impl Outcome {
+    fn established(self) -> PeerId {
+        match self {
+            Self::Established(peer) => peer,
+            Self::Refused(error) => panic!("refused: {error:?}"),
+        }
+    }
+
+    /// What the admission behaviour said, or a panic naming what came
+    /// instead.
+    fn refused_by_admission(self) -> Refused {
+        match self {
+            Self::Refused(ListenError::Denied { cause }) => *cause
+                .downcast_ref::<Refused>()
+                .unwrap_or_else(|| panic!("refused, but not by admission: {cause:?}")),
+            other => panic!("not refused by admission: {other:?}"),
+        }
+    }
+}
+
+/// The next refusal or establishment the listener reports, skipping the
+/// pending ones.
+async fn outcome(seen: &mut mpsc::UnboundedReceiver<Seen>) -> Outcome {
+    within("an outcome", async {
+        loop {
+            match seen.next().await.unwrap() {
+                Seen::Established(peer) => return Outcome::Established(peer),
+                Seen::Refused(error) => return Outcome::Refused(error),
+                Seen::Pending | Seen::Closed(_) => {}
+            }
+        }
+    })
+    .await
+}
+
+/// A TCP connection from `from` to the listener's `port` that never speaks.
+async fn idle_tcp(from: Ipv4Addr, port: u16) -> tokio::net::TcpStream {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind(SocketAddr::from((from, 0))).unwrap();
+    within(
+        "idle connect",
+        socket.connect(SocketAddr::from((Ipv4Addr::LOCALHOST, port))),
+    )
+    .await
+    .unwrap()
+}
+
+/// Dials `addr` once from a fresh node (identity `start`) listening on
+/// `listen` and waits until the dialer reports the connection.
+async fn connects_at_once(start: u8, listen: Option<Multiaddr>, addr: &Multiaddr) -> Swarm {
+    let mut dialer = node_of(start, &patient());
+    if let Some(listen) = listen {
+        listening(&mut dialer, listen).await;
+    }
+    dialer
+        .dial(
+            DialOpts::peer_id(peer_of(0xa0))
+                .addresses(vec![addr.clone()])
+                .build(),
+        )
+        .unwrap();
+    within("connect", async {
+        loop {
+            match dialer.select_next_some().await {
+                SwarmEvent::ConnectionEstablished { .. } => break,
+                SwarmEvent::OutgoingConnectionError { error, .. } => {
+                    panic!("the first dial was refused: {error}")
+                }
+                _ => {}
+            }
+        }
+    })
+    .await;
+    dialer
+}
+
+/// Limits under which no handshake ends and no idle connection closes before
+/// the test's [`DEADLINE`], however slowly it runs.
+fn patient() -> Limits {
+    Limits {
+        handshake_timeout: DEADLINE * 2,
+        idle_timeout: DEADLINE * 2,
+        ..Limits::default()
+    }
+}
+
+/// TM-22's residual (b): one host's 32 TCP connections that never speak,
+/// enough to fill every pending slot before, now hold 4; the rest are
+/// refused at once, and another host's first dial connects while they stay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tcp_one_host_holds_4_pending_slots_and_another_connects_at_once() {
+    let mut listener = node_of(0xa0, &patient());
+    let addr = listening(&mut listener, tcp_on(Ipv4Addr::LOCALHOST)).await;
+    let port = tcp_port(&addr);
+    let mut seen = watch(listener);
+
+    let mut idle = Vec::new();
+    for _ in 0..32 {
+        idle.push(idle_tcp(host(2), port).await);
+    }
+    for _ in 0..28 {
+        assert_eq!(
+            outcome(&mut seen).await.refused_by_admission(),
+            Refused::PendingPerSource { limit: 4 }
+        );
+    }
+
+    let _dialer = connects_at_once(0xb0, None, &addr).await;
+    assert_eq!(outcome(&mut seen).await.established(), peer_of(0xb0));
+    drop(idle);
+}
+
+/// TM-22's residual (b), across sources: 8 LAN hosts fill the LAN's TCP
+/// budget, a ninth is refused, and a QUIC dial from the LAN still connects at
+/// once, its budget its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tcp_full_lan_budget_leaves_quic_its_own() {
+    let mut listener = node_of(0xa0, &patient());
+    let tcp = listening(&mut listener, tcp_on(Ipv4Addr::LOCALHOST)).await;
+    let quic = listening(&mut listener, quic_on(Ipv4Addr::LOCALHOST)).await;
+    let port = tcp_port(&tcp);
+    let mut seen = watch(listener);
+
+    let mut idle = Vec::new();
+    for last in 2..=10 {
+        idle.push(idle_tcp(host(last), port).await);
+    }
+    assert_eq!(
+        outcome(&mut seen).await.refused_by_admission(),
+        Refused::PendingPerBudget {
+            class: Class::Lan,
+            carrier: Carrier::Tcp,
+            limit: 8
+        }
+    );
+
+    let _dialer = connects_at_once(0xb0, Some(quic_on(Ipv4Addr::LOCALHOST)), &quic).await;
+    assert_eq!(outcome(&mut seen).await.established(), peer_of(0xb0));
+    drop(idle);
+}
+
+/// Runs a dialer until the test ends; a message on the channel it returns
+/// makes it close its connections to the listener (identity 0xa0).
+fn drive(mut swarm: Swarm) -> (tokio::task::JoinHandle<()>, mpsc::UnboundedSender<()>) {
+    let (tx, mut rx) = mpsc::unbounded();
+    let task = tokio::spawn(async move {
+        loop {
+            futures::select! {
+                _ = swarm.select_next_some() => {}
+                close = rx.next() => {
+                    if close.is_some() {
+                        let _ = swarm.disconnect_peer_id(peer_of(0xa0));
+                    }
+                }
+            }
+        }
+    });
+    (task, tx)
+}
+
+/// TM-22's residual (i): over QUIC, five identities on one host finish their
+/// handshakes; four are kept, the fifth is refused, and another host still
+/// connects; once one of the four closes, the host gets its slot back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn quic_one_host_holds_4_established_slots_and_another_connects() {
+    // Patient on both sides, so that no connection closes as idle before the
+    // fifth arrives.
+    let mut listener = node_of(0xa0, &patient());
+    let addr = listening(&mut listener, quic_on(Ipv4Addr::LOCALHOST)).await;
+    let mut seen = watch(listener);
+
+    let mut held = Vec::new();
+    for start in 0xb0..0xb5u8 {
+        let mut dialer = node_of(start, &patient());
+        listening(&mut dialer, quic_on(host(2))).await;
+        dialer
+            .dial(
+                DialOpts::peer_id(peer_of(0xa0))
+                    .addresses(vec![addr.clone()])
+                    .build(),
+            )
+            .unwrap();
+        held.push(drive(dialer));
+        let outcome = outcome(&mut seen).await;
+        if start < 0xb4 {
+            assert_eq!(outcome.established(), peer_of(start));
+        } else {
+            assert_eq!(
+                outcome.refused_by_admission(),
+                Refused::EstablishedPerSource { limit: 4 }
+            );
+        }
+    }
+
+    let _dialer = connects_at_once(0xc0, Some(quic_on(host(3))), &addr).await;
+    assert_eq!(outcome(&mut seen).await.established(), peer_of(0xc0));
+
+    // The first of the four closes its connection; the host's next dial is
+    // admitted to the slot it freed.
+    held.first().unwrap().1.unbounded_send(()).unwrap();
+    within("the first closes", async {
+        while !matches!(seen.next().await, Some(Seen::Closed(peer)) if peer == peer_of(0xb0)) {}
+    })
+    .await;
+    let _again = connects_at_once(0xb5, Some(quic_on(host(2))), &addr).await;
+    assert_eq!(outcome(&mut seen).await.established(), peer_of(0xb5));
+    for (dialer, _) in held {
+        dialer.abort();
+    }
+}

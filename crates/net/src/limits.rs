@@ -19,15 +19,21 @@
 //!   most [`Limits::connection_receive_window`] bytes a peer sent and this
 //!   side has not read, on QUIC. Of them at most
 //!   [`Limits::max_established_incoming`] inbound, fewer than in all, so that
-//!   this side's own dials keep the rest: anyone can finish a handshake, so
-//!   strangers can hold every inbound slot (TM-22's residual (i)).
+//!   this side's own dials keep the rest, and at most
+//!   [`Limits::max_established_incoming_per_source`] from one source
+//!   ([`crate::admission`]). Anyone can finish a handshake with a fresh
+//!   identity, so strangers with enough sources can still hold every inbound
+//!   slot (TM-22's residual (i)).
 //! - At most [`Limits::max_pending_incoming`] connections in their handshake
-//!   as the swarm counts them, each ended by [`Limits::handshake_timeout`].
-//!   On TCP a connection one past it is refused at once and costs only its
-//!   socket (the TCP flood test). The counter is one for every source and
-//!   transport: that many connections that never finish their handshake lock
-//!   every inbound peer out for the handshake timeout, renewably (TM-22's
-//!   residual (b)).
+//!   as the swarm counts them, each ended by [`Limits::handshake_timeout`]; of
+//!   them at most [`Limits::max_pending_incoming_per_source`] from one source
+//!   and [`Limits::max_pending_incoming_per_budget`] from one address class
+//!   (LAN or not) over one transport ([`crate::admission`]). On TCP a
+//!   connection one past is refused at once and costs only its socket (the
+//!   TCP flood and pending lockout tests). Sources enough to fill a class's
+//!   budget, which on QUIC may be forged since `libp2p-quic` sends no Retry
+//!   (residual (a)), lock that class out of that transport for the handshake
+//!   timeout, renewably (TM-22's residual (b)).
 //! - No new connection while the process's resident memory is above
 //!   [`Limits::max_process_memory_bytes`] (`libp2p-memory-connection-limits`,
 //!   read at most every 100 ms). A node is built only on an operating system
@@ -103,12 +109,24 @@ pub struct Limits {
     /// Inbound connections still in their handshake (TCP: multistream-select,
     /// TLS and yamux; QUIC: its handshake). One past it is refused at once.
     pub max_pending_incoming: u32,
+    /// Inbound connections still in their handshake from one source (an IP
+    /// address, or a public IPv6 /64; [`crate::admission`]). One past it is
+    /// refused at once.
+    pub max_pending_incoming_per_source: u32,
+    /// Inbound connections still in their handshake from one address class
+    /// (the LAN, or the rest) over one transport (QUIC, or TCP). One past it
+    /// is refused at once. The four budgets' sum is, by default,
+    /// [`Limits::max_pending_incoming`].
+    pub max_pending_incoming_per_budget: u32,
     /// Outbound connections still in their handshake.
     pub max_pending_outgoing: u32,
     /// Established inbound connections. Fewer than
     /// [`Limits::max_established_total`], so that connections anyone can
     /// make leave room for this side's own dials.
     pub max_established_incoming: u32,
+    /// Established inbound connections from one source, as
+    /// [`Limits::max_pending_incoming_per_source`] counts sources.
+    pub max_established_incoming_per_source: u32,
     /// Established outbound connections.
     pub max_established_outgoing: u32,
     /// Established connections with one peer, both directions.
@@ -153,8 +171,11 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             max_pending_incoming: 32,
+            max_pending_incoming_per_source: 4,
+            max_pending_incoming_per_budget: 8,
             max_pending_outgoing: 32,
             max_established_incoming: 32,
+            max_established_incoming_per_source: 4,
             max_established_outgoing: 48,
             max_established_per_peer: 2,
             max_established_total: 48,
@@ -202,6 +223,17 @@ impl Limits {
                 "max_established_incoming",
                 "must be less than max_established_total",
             );
+        }
+        if self.max_pending_incoming_per_source == 0
+            || self.max_pending_incoming_per_source > self.max_pending_incoming_per_budget
+        {
+            return fail(
+                "max_pending_incoming_per_source",
+                "must be between 1 and max_pending_incoming_per_budget",
+            );
+        }
+        if self.max_established_incoming_per_source == 0 {
+            return fail("max_established_incoming_per_source", "must be at least 1");
         }
         if self.max_streams_per_connection == 0
             || self.max_streams_per_connection > YAMUX_MAX_STREAMS
@@ -292,8 +324,21 @@ mod tests {
         assert_eq!(Limits::default().check(), Ok(()));
     }
 
+    /// A source may hold a whole budget; and a budget or a source's share
+    /// above the totals is allowed, the totals then binding first.
+    #[test]
+    fn admission_bounds_may_reach_or_pass_the_totals() {
+        let mut limits = Limits::default();
+        limits.max_pending_incoming_per_source = limits.max_pending_incoming_per_budget;
+        assert_eq!(limits.check(), Ok(()));
+        limits.max_pending_incoming_per_budget = limits.max_pending_incoming + 1;
+        limits.max_established_incoming_per_source = limits.max_established_incoming + 1;
+        assert_eq!(limits.check(), Ok(()));
+    }
+
     /// The defaults as TM-22 and the threat model's 3.10 quote them (32
-    /// pending, 32 established inbound of 48, the 5 s handshake timeout, 4
+    /// pending, 4 a source and 8 a class and transport, 32 established
+    /// inbound of 48 and 4 a source, the 5 s handshake timeout, 4
     /// streams and 4 negotiating with the 5 s negotiation timeout, QUIC's
     /// 4 MiB connection window) and the rest, and yamux's stream ceiling as
     /// this module derives it: changing one changes this test and those texts
@@ -302,8 +347,11 @@ mod tests {
     fn defaults_are_the_values_the_threat_model_quotes() {
         let quoted = Limits {
             max_pending_incoming: 32,
+            max_pending_incoming_per_source: 4,
+            max_pending_incoming_per_budget: 8,
             max_pending_outgoing: 32,
             max_established_incoming: 32,
+            max_established_incoming_per_source: 4,
             max_established_outgoing: 48,
             max_established_per_peer: 2,
             max_established_total: 48,
@@ -327,7 +375,19 @@ mod tests {
 
     #[test]
     fn each_rule_names_its_field() {
-        let cases: [Case; 13] = [
+        let cases: [Case; 16] = [
+            (
+                |l| l.max_pending_incoming_per_source = 0,
+                "max_pending_incoming_per_source",
+            ),
+            (
+                |l| l.max_pending_incoming_per_source = l.max_pending_incoming_per_budget + 1,
+                "max_pending_incoming_per_source",
+            ),
+            (
+                |l| l.max_established_incoming_per_source = 0,
+                "max_established_incoming_per_source",
+            ),
             (
                 |l| l.max_established_incoming = l.max_established_total,
                 "max_established_incoming",

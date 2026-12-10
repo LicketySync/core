@@ -132,7 +132,9 @@ async fn real_peer_gets_through(addr: &Multiaddr) -> u32 {
     .await
 }
 
-/// The pending limit the flood runs against.
+/// The pending limit the flood runs against: `libp2p-connection-limits`'
+/// total, which runs before admission by source and here binds first, all
+/// the flood coming from 127.0.0.1 (`tests/admission.rs` tests that share).
 const PENDING: u32 = 4;
 
 /// Attempts in the flood, past the pending limit.

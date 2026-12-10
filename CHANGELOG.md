@@ -5,6 +5,23 @@ changed and why.
 
 ## Unreleased
 
+- `net`: inbound connections are admitted by source (TM-22's residuals (b) and (i)). One source could
+  hold all 32 pending slots with connections that never finish their handshake, locking every
+  inbound peer out, and could hold every established inbound slot with fresh identities. A new
+  admission behaviour counts inbound connections by source: at most 4 pending and 4 established from
+  one source, and at most 8 pending from one address class over one transport (QUIC or TCP). The LAN
+  class is what is on-link (`protocol.md` §3.7: inside a prefix, at most /16 or /64, of an address
+  one of the device's beacon interfaces holds, which the node is told through `set_link_prefixes`), plus
+  loopback, the private ranges and link-local; there a source is the exact address, so that a home
+  network's devices on global IPv6 addresses in one /64 are each their own source. Beyond the LAN a
+  source is the address, an IPv6 address by its /64. An inbound address that is not IP over TCP or
+  UDP is refused. Still open: sources are cheap (one LAN host can claim many addresses, an IPv6 host
+  holds a /56 or /48), so a few hosts still fill a budget; QUIC sources are not validated until `net`
+  sends Retry ((a)), so a host on the link, or one beyond it whose forged packets reach the device,
+  can forge Initials from a LAN peer's address (an on-link global IPv6 one, say) and lock that peer
+  out of QUIC, or from 8 such addresses and fill the LAN's QUIC budget; nothing yet tells the node
+  its beacon interfaces' prefixes; and connections whose peer
+  has proved no folder key have no budget of their own.
 - Tests: test names that carried review-round labels now say what the case is, and the cleanups golden vector's `r1_b1` key is `cleanup_group_because_held`.
 - Engine: every write is cut by the folder's keyed chunker (`keys.md` §3.2, `ChunkKeys::chunker`) in
   place of fixed-size chunks, so every key holder cuts identical content into identical chunks, and an

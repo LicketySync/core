@@ -549,10 +549,15 @@ as errors (TM-3, TM-23, rust-libp2p 2026 QUIC panic). What it can still do to th
 built, each a phase 1 item required before 1.0 (TM-22's residuals (a) to (c), (h) and (i)): cost the
 device a QUIC connection and a TLS server handshake per Initial it sends, whatever the limits, at
 its own send rate, so that memory and CPU follow that rate and connections are refused while they
-last; hold every pending slot with connections that never finish their handshake, locking every
-inbound peer out for the handshake timeout (5 s) at a time; hold every inbound established slot with
-connections from fresh identities that never send a Hello, so that other peers' dials to the device
-are refused while it keeps them open (the device's own dials keep 16 slots); as one TCP peer that
+last; from two sources, which one host on the LAN or one IPv6 host with its usual /56 or /48 has
+on its own (on QUIC, forged ones), hold the pending slots of an address class on a transport with
+connections that never finish their handshake, locking that class's inbound peers on that
+transport out for the handshake timeout (5 s) at a time, and, over QUIC, from the link or from
+beyond it wherever its forged packets reach the device, lock one chosen LAN peer out by forging 4
+Initials from its address every 5 s, until QUIC Retry ((a)); from eight sources, as cheap, hold every
+inbound established slot with connections from fresh identities that never send a Hello, so that
+other peers' dials to the device are refused while it keeps them open (the device's own dials keep
+16 slots); as one TCP peer that
 delays its yamux pings, grow its connection's receive window toward yamux's 1 GiB ceiling, and, by
 stalling its streams in negotiation, keep one-byte frames alive continuously, bounded today only by
 its send rate (64 MiB a connection at yamux's starting window); and, as one QUIC peer that ends each
@@ -1040,15 +1045,38 @@ scales with the attacker's send rate; quinn's Retry (address validation before a
 incoming-connection cap would bound it, and `libp2p-quic` exposes neither. **Required before 1.0**;
 phase 1 item "QUIC Initial limit": Retry under load or a lower incoming cap, through an upstream
 change or QUIC configured by `net` itself, and a QUIC Initial flood test with the bound it then
-states. (b) **One pending counter for
-every source.** `max_pending_incoming` (32) connections that never finish their handshake, TCP
-sockets that never speak or QUIC handshakes never answered, lock every inbound peer out for the
-handshake timeout (5 s, on QUIC and TCP), and an attacker can renew them for as long as it likes.
-**Required before 1.0**; phase 1 item "pending lockout": what remains is an admission behaviour of
-`net`'s own, with at most 4 pending connections a source (IPv6 by /64, except on the LAN) and the 32
-split into budgets per address class (LAN, public) and per transport, which refuses a QUIC
-connection before TLS once `net`'s own QUIC transport accepts lazily and sends Retry ((a)), and
-lockout tests on TCP and QUIC. (c) **yamux's window and frames on TCP.** `libp2p-yamux` 0.48 does
+states. (b) **Pending slots shared by
+source, not yet validated on QUIC.** `max_pending_incoming` (32) connections may be in their
+handshake, each ended at the handshake timeout (5 s, on QUIC and TCP), and `net`'s admission
+behaviour shares them out by source and class. The LAN class is what is on-link as `protocol.md`
+§3.7 defines it, inside the prefix (at most /16 or /64) of an address one of the beacon
+interfaces holds, as the node is told them (`set_link_prefixes`), and
+loopback, the private ranges and link-local in any case; everything else is the public class. A
+source is the remote address exactly (an IPv4-mapped IPv6 address as the IPv4 address it carries),
+but a public IPv6 address by its /64. At most 4 pending from one source and at most 8 from one class
+over one transport (QUIC or TCP), one past either refused at once (tested on TCP: one host's 32
+connections that never speak hold 4 slots while another host connects at once, and 8 LAN hosts fill
+the LAN's TCP budget while a LAN QUIC dial connects; and, by unit test, two hosts in one on-link
+global /64 are two LAN sources). So connections from the internet cannot take the slots of peers on
+the device's own links, nor a QUIC flood TCP's. What remains: two sources fill a budget, and sources
+are cheap: one host on the LAN can claim any number of IPv4, ULA or link-local addresses (nothing
+authenticates ARP or neighbour discovery), and an IPv6 host on the internet holds a /56 or a /48,
+256 or 65 536 sources; so one host can lock a class out of a transport for the handshake timeout,
+renewably. On QUIC the sources need not be real, since `libp2p-quic` sends no Retry ((a)): forged
+addresses fill QUIC's budgets, the LAN's too wherever packets with forged LAN sources reach the
+device, among them addresses in the device's own on-link global prefixes, which any host on the
+internet can forge (8 of them fill the LAN's QUIC budget); and a host on the link, or one beyond it
+whose forged packets reach the device, that forges 4 Initials every 5 s from one chosen LAN peer's
+address (its on-link global IPv6 address, say) locks that peer, and only it, out of QUIC at this
+device (TCP's handshake proves its source). Both close with QUIC Retry ((a)). Unlike
+`protocol.md` §3.7's on-link rule, admission excludes nothing inside a prefix (the device's own
+addresses, multicast, a prefix's network or broadcast address): such a source, which only a forged packet carries, is
+counted like any other. Until the
+beacon interfaces' prefixes are told, a home network's global IPv6 addresses are public and its devices share their
+/64's 4 slots. **Required before 1.0**; phase 1 item "pending lockout": what remains is a QUIC
+connection refused before TLS and its source validated, once `net`'s own QUIC transport accepts
+lazily and sends Retry ((a)), a lockout test on QUIC, and LAN discovery telling the node its
+interfaces' prefixes as they change. (c) **yamux's window and frames on TCP.** `libp2p-yamux` 0.48 does
 not set yamux's connection receive window, whose ceiling stays yamux's 1 GiB; the window auto-tunes
 from the round trip yamux measures with its pings and the rate this side reads, so a remote that
 delays its ping answers inflates the estimate and can grow one connection's window, and what it may
@@ -1156,14 +1184,19 @@ about 16.5 MiB, 5 × 2 049 × 1.65 KiB, and about 20 MiB with its other buffers,
 connections about 960 MiB, too close to the 1 GiB limit to rest on); a QUIC memory test that states
 the bound, from which the established-connection limit or the process limit is set; and quinn
 counting the read behind a frame, or copying small frames, upstream. (i) **Established slots held by
-strangers.** Anyone can finish a handshake with a fresh identity, so connections from one host that
-never send a Hello, each kept open by a stream it stalls in negotiation every few seconds, hold
-every inbound established slot (measured on QUIC), and other peers' dials to the device are refused
-while they last. `max_established_incoming` (32) is below `max_established_total` (48), so the
-device's own dials keep 16 slots (tested). **Required before 1.0**; phase 1 item "established
-lockout": budgets of established connections per source, and a budget for connections whose peer has
-not yet proved a key to a folder, which `net` closes when they open no sync stream within
-`HELLO_TIMEOUT` (10 s). Stops resource exhaustion through unbounded streams, connections and
+strangers.** Anyone can finish a handshake with a fresh identity, so connections that never send a
+Hello, each kept open by a stream stalled in negotiation every few seconds, can hold inbound
+established slots, and other peers' dials to the device are refused while they last. `net`'s
+admission behaviour keeps at most 4 established inbound connections from one source, counted as in
+(b) (tested on QUIC: a fifth from one host is refused and another host connects), so holding every
+inbound slot (32) takes 8 sources, which (b) says how cheaply one host has; `max_established_incoming`
+(32) is below `max_established_total` (48), so the device's own dials keep 16 slots (tested). A
+source can be shared: the devices behind one NAT or carrier-grade NAT share its address, so together
+they get 4 slots and a stranger behind the same address can take them; and a port forward that
+masquerades (some routers, a container's userland proxy) makes every internet source one LAN source.
+**Required before 1.0**; phase 1 item "established lockout": what remains is a budget for
+connections whose peer has not yet proved a key to a folder, which `net` closes when they open no
+sync stream within `HELLO_TIMEOUT` (10 s). Stops resource exhaustion through unbounded streams, connections and
 registrations, and amplification through QUIC (go-libp2p and rust-libp2p 2022; rendezvous 2026). The
 stated costs: any Hello that passes its checks costs one Ed25519 signature (the DeviceProof sent in
 answer) and one verification; a FolderProof from a peer with no key to the folder costs a lookup in
