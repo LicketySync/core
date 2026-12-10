@@ -11,6 +11,12 @@ version = 2
 # (CI run 39148844992 on a fresh runner, where cargo deny runs first).
 db-urls = ["https://github.com/rustsec/advisory-db"]
 yanked = "deny"
+# Every crate in the graph, not only the workspace's direct dependencies (the
+# default for unsound advisories, and for unmaintained ones since cargo-deny
+# 0.22): an unmaintained or unsound crate deep in the graph is still ours to
+# know about (TM-8).
+unmaintained = "all"
+unsound = "all"
 ignore = [
   # paste is archived ("no longer maintained"), not vulnerable: a build-time
   # proc macro beneath netlink-packet-core 0.8, beneath if-watch 3.2.2, which

@@ -45,7 +45,7 @@ permissions:
 
 # RUST_STABLE (ci/pins.env; ci.yml's header says why RUSTUP_TOOLCHAIN).
 env:
-  RUSTUP_TOOLCHAIN: 1.99.1
+  RUSTUP_TOOLCHAIN: 1.100.1
 
 jobs:
   build:
@@ -79,7 +79,7 @@ jobs:
       # both).
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
-          toolchain: 1.99.1
+          toolchain: 1.100.1
           targets: ${{ matrix.target }}
       # CARGO_AUDITABLE and CARGO_CYCLONEDX (ci/pins.env), so that no new
       # release changes what a tag builds; the weekly refresh moves them
@@ -87,9 +87,9 @@ jobs:
       # install-action checks each download's SHA-256 against its manifest, and
       # `fallback: none` makes a version missing from it fail here instead of
       # going to cargo-binstall (see the note in ci.yml's deps job).
-      - uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
-          tool: cargo-auditable@0.7.7,cargo-cyclonedx@0.5.9
+          tool: cargo-auditable@0.7.8,cargo-cyclonedx@0.5.10
           fallback: none
       - run: cargo auditable build --release --locked --target "$TARGET" --package licketysync-cli
       # What rustc read for each workspace crate in the build that ships: only

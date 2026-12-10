@@ -20,7 +20,7 @@ libp2p-quic = { version = "0.14.0", features = ["tokio"] }
 libp2p-tls = "0.7.0"
 libp2p-yamux = "0.48.0"
 libp2p-connection-limits = "0.7.0"
-rustls = { version = "0.23.46", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std"] }
+rustls = { version = "0.23.47", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std"] }
 futures = "0.3.34"
 # Not called: it holds idna (beneath url, beneath multiaddr) on idna_adapter's
 # 1.0 line, the ASCII-only back end, an exception to the stay-current rule.

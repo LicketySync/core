@@ -412,7 +412,7 @@ chrome_job_allows_two_downloads() { job_allows nightly.yml webtransport-chrome $
 # progresses, and start again). A bump of CHROME_FOR_TESTING changes the size:
 # set it to `wc -c chrome-linux64.zip` of the new zip (the steps are in
 # ci/chrome-install.sh).
-chrome_zip_bytes=201329937
+chrome_zip_bytes=208053173
 try_fits_chrome() { [ $(($(arg_after --max-time) * 1000000)) -ge "$chrome_zip_bytes" ]; }
 
 run_stub 0 "$url" "$out"

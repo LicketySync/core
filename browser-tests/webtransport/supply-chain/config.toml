@@ -38,9 +38,9 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath snow; the version core's store exempts too. Not covered by the imported audits at this version."
 
 [[exemptions.anyhow]]
-version = "1.0.104"
+version = "1.0.105"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath prost-derive; the version core's store exempts too. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath prost-derive; the version core's store exempts too; 1.0.105 read in the weekly refresh of 2026-12-09 (its diff from 1.0.104: one new unsafe vtable function, boxed_reallocate_boxed, that hands back the original boxed error so downcast works on it (same layout contract as the existing vtable functions), and one unsafe NonNull::new_unchecked replaced by the safe NonNull::from(Box::leak); ensure! names $crate::__private::Err; tests). Not covered by the imported audits at this version."
 
 [[exemptions.async-trait]]
 version = "0.1.92"
@@ -93,9 +93,9 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): the base version the imported audits' deltas start from; in the browser test crate's graph bs58 0.5.1 beneath libp2p-identity. Not covered by the imported audits at this version."
 
 [[exemptions.bytes]]
-version = "1.12.1"
+version = "1.12.2"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath asynchronous-codec, libp2p-noise, multiaddr, multistream-select, prost; the version core's store exempts too. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath asynchronous-codec, libp2p-noise, multiaddr, multistream-select, prost; the version core's store exempts too; 1.12.2 read in the weekly refresh of 2026-12-09 (its diff from 1.12.1: bug fixes: try_get_int and try_get_int_le sign-extend, truncating to zero releases the shared buffer, Chain::chunks_vectored keeps its order; new unsafe in BytesMut's put_u8, put_slice and put_bytes (writes and set_len right after their own reserve) and in extend on Vec-backed storage, within spare capacity; tests). Not covered by the imported audits at this version."
 
 [[exemptions.cast]]
 version = "0.3.0"
@@ -103,9 +103,9 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): numeric casts beneath wasm-bindgen-test's timing (the headless-Chrome test harness, wasm32 test code only, never shipped). Not covered by the imported audits at this version."
 
 [[exemptions.cc]]
-version = "1.10.0"
+version = "1.12.0"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph build-time only, beneath minicov, ring; the version core's store exempts too. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph build-time only, beneath minicov, ring; the version core's store exempts too; 1.12.0 read in the weekly refresh of 2026-12-09 (its diff from 1.10.0: CPPFLAGS read and passed before CFLAGS, a new remap_source_path for prefix maps, -march=x86-64 passed to GCC on x86_64 Linux unless rustc's target-cpu names another CPU, MSVC argument fixes, a regenerated target table; no unsafe code change, no build script, nothing reaches the network). Not covered by the imported audits at this version."
 
 [[exemptions.cfg-if]]
 version = "1.0.5"
@@ -128,9 +128,9 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath ctutils; the version core's store exempts too. Not covered by the imported audits at this version."
 
 [[exemptions.const-oid]]
-version = "0.10.2"
+version = "0.10.3"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath digest; the version core's store exempts too. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath digest; the version core's store exempts too; 0.10.3 read in the weekly refresh of 2026-12-09 (its diff from 0.10.2: the BER decoder builds arcs with checked arithmetic and rejects an arc above u32::MAX (ArcTooBig) instead of truncating it; the RFC 6211 algorithm-protection OID added; no unsafe code). Not covered by the imported audits at this version."
 
 [[exemptions.const-str]]
 version = "0.4.3"
@@ -153,9 +153,9 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath aes-gcm; the version core's store exempts too. Not covered by the imported audits at this version."
 
 [[exemptions.ctutils]]
-version = "0.4.6"
+version = "0.4.8"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath aes-gcm, digest, universal-hash; the version core's store exempts too. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath aes-gcm, digest, universal-hash; the version core's store exempts too; 0.4.8 read in the weekly refresh of 2026-12-09 (its diff from 0.4.6: no new unsafe code; constant-time code only: on Thumb-1 and riscv32 non-zero tests and ordered comparisons go through black_box-hardened helpers, ct_gt is defined through ct_lt, ct_neg uses wrapping_neg; codegen on x86_64 and aarch64 unchanged; cmov 0.5.4). Not covered by the imported audits at this version."
 
 [[exemptions.curve25519-dalek]]
 version = "5.1.0"
@@ -203,9 +203,9 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath itertools, libp2p-core; the version core's store exempts too. Not covered by the imported audits at this version."
 
 [[exemptions.find-msvc-tools]]
-version = "0.1.15"
+version = "0.1.16"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath cc; the version core's store exempts too. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath cc; the version core's store exempts too; 0.1.16 read in the weekly refresh of 2026-12-09 (its diff from 0.1.15: Windows only: a null or empty BSTR becomes an empty string instead of from_raw_parts on a null pointer, and setup-instance enumeration stops after a COM error; new unsafe only in tests). Not covered by the imported audits at this version."
 
 [[exemptions.futures]]
 version = "0.3.34"
@@ -293,14 +293,14 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath aead, cipher; the version core's store exempts too. Not covered by the imported audits at this version."
 
 [[exemptions.itertools]]
-version = "0.14.0"
+version = "0.15.0"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath prost-derive; the version core's store exempts too. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath prost-derive; the version core's store exempts too; 0.15.0 read in the weekly refresh of 2026-12-09 (its diff from 0.14.0: a semver-breaking line (Position becomes a struct, all_equal_value's error type changes) with new adaptors in safe code, tuple_windows and tuple_combinations deprecated, PadUsing::next_back fixed; the existing unsafe code untouched; no new dependency, no build script). Not covered by the imported audits at this version."
 
 [[exemptions.itoa]]
-version = "1.0.18"
+version = "1.0.19"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): integer formatting beneath serde_json, beneath wasm-bindgen-test (the headless-Chrome test harness, wasm32 test code only, never shipped); dtolnay. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): integer formatting beneath serde_json, beneath wasm-bindgen-test (the headless-Chrome test harness, wasm32 test code only, never shipped); dtolnay; 1.0.19 read in the weekly refresh of 2026-12-09 (its diff from 1.0.18: the digit writes into the MaybeUninit buffer use get_unchecked_mut instead of bounds-checked indexing, in bounds since each buffer holds the longest value; same output). Not covered by the imported audits at this version."
 
 [[exemptions.js-sys]]
 version = "0.3.106"
@@ -403,14 +403,14 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath parking_lot; the version core's store exempts too. Not covered by the imported audits at this version."
 
 [[exemptions.pin-project]]
-version = "1.1.13"
+version = "1.2.0"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath libp2p-core, multistream-select, rw-stream-sink; the version core's store exempts too. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath libp2p-core, multistream-select, rw-stream-sink; the version core's store exempts too; 1.2.0 read in the weekly refresh of 2026-12-09 (its diff from 1.1.13: no new unsafe code; re-exports core::marker::Sized for the macro's Drop check; pin-project-internal 1.2.0; expected expansions and UI tests). Not covered by the imported audits at this version."
 
 [[exemptions.pin-project-internal]]
-version = "1.1.13"
+version = "1.2.0"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath pin-project; the version core's store exempts too. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath pin-project; the version core's store exempts too; 1.2.0 read in the weekly refresh of 2026-12-09 (its diff from 1.1.13: syn 3, with the same generated code otherwise; a soundness fix: the generated check that forbids a user Drop impl uses T: ?Sized + Drop, so an always-unsized type can no longer slip one past it; no unsafe code in the macro). Not covered by the imported audits at this version."
 
 [[exemptions.pin-project-lite]]
 version = "0.2.19"
@@ -433,14 +433,14 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath async-trait, curve25519-dalek-derive, futures-macro, match-lookup, pin-project-internal, prost-derive, quote, serde_derive, syn, thiserror-impl, tracing-attributes, wasm-bindgen-macro-support, wasm-bindgen-test-macro; the version core's store exempts too. Not covered by the imported audits at this version."
 
 [[exemptions.prost]]
-version = "0.14.4"
+version = "0.14.6"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath libp2p-core, libp2p-identity, libp2p-noise; the version core's store exempts too. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath libp2p-core, libp2p-identity, libp2p-noise; the version core's store exempts too; 0.14.6 read in the weekly refresh of 2026-12-09 (its diff from 0.14.4: version bumps only (prost-derive 0.14.6); no code change). Not covered by the imported audits at this version."
 
 [[exemptions.prost-derive]]
-version = "0.14.4"
+version = "0.14.6"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath prost; the version core's store exempts too. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath prost; the version core's store exempts too; 0.14.6 read in the weekly refresh of 2026-12-09 (its diff from 0.14.4: generated map-field merging checks for the length-delimited wire type and rejects another; the macro no longer slices an attribute string at a fixed byte offset (a panic on non-ASCII); itertools up to 0.15; no unsafe code). Not covered by the imported audits at this version."
 
 [[exemptions.r-efi]]
 version = "5.3.0"
@@ -488,19 +488,19 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): libp2p-webtransport-websys's Send wrapper for single-threaded wasm (browser test crate). Not covered by the imported audits at this version."
 
 [[exemptions.serde]]
-version = "1.0.229"
+version = "1.0.228"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath multiaddr, serde_json (on some targets only), wasm-bindgen-test; the version core's store exempts too. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath multiaddr, serde_json (on some targets only), wasm-bindgen-test; the version core's store exempts too; 1.0.228 read in the weekly refresh of 2026-12-09 (its diff from 1.0.229: 1.0.229 is yanked (it moved serde_derive to syn 3, which broke the fallback resolver for older compilers), so this goes back to 1.0.228: an older no_serde_derive threshold in build.rs, which runs only $RUSTC --version and writes private.rs, a lint name, an equivalent visitor form; no unsafe code). Not covered by the imported audits at this version."
 
 [[exemptions.serde_core]]
-version = "1.0.229"
+version = "1.0.228"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath serde, serde_json; the version core's store exempts too. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath serde, serde_json; the version core's store exempts too; 1.0.228 read in the weekly refresh of 2026-12-09 (its diff from 1.0.229: back from the yanked 1.0.229 as serde is: the same build.rs (rustc version, private.rs, target-atomics cfgs), a lint name and an equivalent visitor form; no unsafe code). Not covered by the imported audits at this version."
 
 [[exemptions.serde_derive]]
-version = "1.0.229"
+version = "1.0.228"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath serde, serde_core (on some targets only); the version core's store exempts too. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath serde, serde_core (on some targets only); the version core's store exempts too; 1.0.228 read in the weekly refresh of 2026-12-09 (its diff from 1.0.229: back from the yanked 1.0.229: built on syn 2 instead of syn 3 (the syn 2 API and match statements in place of let-else), generating equivalent code; no build script, no unsafe code). Not covered by the imported audits at this version."
 
 [[exemptions.serde_json]]
 version = "1.0.157"
@@ -508,9 +508,9 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): beneath wasm-bindgen-test (the headless-Chrome test harness, wasm32 test code only, never shipped), without the raw_value feature; dtolnay; the version core's store exempts too, whose note records its diff from 1.0.154. Not covered by the imported audits at this version."
 
 [[exemptions.sha2]]
-version = "0.11.1"
+version = "0.11.3"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath ed25519-dalek, libp2p-identity, snow; the version core's store exempts too. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath ed25519-dalek, libp2p-identity, snow; the version core's store exempts too; 0.11.3 read in the weekly refresh of 2026-12-09 (its diff from 0.11.1: the soft and RISC-V backends refactored into per-round functions with round constants still read volatile; the SHA-512 AVX2 backend detects BMI1 and BMI2 at run time and drops two unsafe pointer-cast helpers; aarch64 backends fixed for big-endian; backend-selection cfg fixes; no dependency or build-script change). Not covered by the imported audits at this version."
 
 [[exemptions.signature]]
 version = "3.0.0"
@@ -523,9 +523,9 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath futures-util; the version core's store exempts too. Not covered by the imported audits at this version."
 
 [[exemptions.smallvec]]
-version = "1.16.4"
+version = "1.16.6"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath idna, multistream-select, parking_lot_core; the version core's store exempts too. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath idna, multistream-select, parking_lot_core; the version core's store exempts too; 1.16.6 read in the weekly refresh of 2026-12-09 (its diff from 1.16.4: no code change: lib.rs differs only in the order of use items; repository metadata and README). Not covered by the imported audits at this version."
 
 [[exemptions.snow]]
 version = "0.10.3"
@@ -535,12 +535,12 @@ notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in
 [[exemptions.syn]]
 version = "2.0.119"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath curve25519-dalek-derive, data-encoding-macro-internal, match-lookup, pin-project-internal, prost-derive, tracing-attributes; the version core's store exempts too. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath curve25519-dalek-derive, data-encoding-macro-internal, match-lookup, prost-derive, serde_derive, tracing-attributes; the version core's store exempts too. Not covered by the imported audits at this version."
 
 [[exemptions.syn]]
-version = "3.0.9"
+version = "3.0.10"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath async-trait, futures-macro, serde_derive, thiserror-impl, wasm-bindgen-macro-support, wasm-bindgen-test-macro; the version core's store exempts too. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath async-trait, futures-macro, pin-project-internal, thiserror-impl, wasm-bindgen-macro-support, wasm-bindgen-test-macro; the version core's store exempts too; 3.0.10 read in the weekly refresh of 2026-12-09 (its diff from 3.0.9: the expression-precedence fixup no longer rescans rightward when it need not, avoiding exponential time on long chains; no unsafe code). Not covered by the imported audits at this version."
 
 [[exemptions.thiserror]]
 version = "2.0.21"
@@ -592,10 +592,15 @@ version = "2.5.9"
 criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath multiaddr; the version core's store exempts too. Not covered by the imported audits at this version."
 
-[[exemptions.walkdir]]
-version = "2.5.0"
+[[exemptions.utf_types]]
+version = "1.0.0"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): beneath minicov (the headless-Chrome test harness, wasm32 test code only, never shipped); BurntSushi. Not covered by the imported audits at this version."
+notes = "Phase 1 exemption (browser-tests/webtransport, spike B; for review): in the browser test crate's graph beneath utf8_iter, beneath idna; the version core's store exempts too; UTF-8 and UTF-16 code-unit and sequence types; hsivonen; 1.0.0 read in the weekly refresh of 2026-12-09 (no_std, no dependency, build script or I/O; its unsafe code is unchecked constructors, each with a debug assertion and a checked twin, char::from_u32_unchecked on validated sequences and size-checked pointer casts, each with a SAFETY comment). Not covered by the imported audits at this version."
+
+[[exemptions.walkdir]]
+version = "2.5.1"
+criteria = "safe-to-deploy"
+notes = "Phase 0 exemption (browser-tests/webtransport, spike B; for review): beneath minicov (the headless-Chrome test harness, wasm32 test code only, never shipped); BurntSushi; 2.5.1 read in the weekly refresh of 2026-12-09 (its diff from 2.5.0: with follow_links(true) only, the root's ancestors seed loop detection (never used here: links are not followed); no unsafe code). Not covered by the imported audits at this version."
 
 [[exemptions.wasi]]
 version = "0.11.0+wasi-snapshot-preview1"

@@ -1,8 +1,74 @@
 
 # cargo-vet audits file
 
+[[audits.bumpalo]]
+who = "LicketySync maintainers"
+criteria = "safe-to-deploy"
+delta = "3.20.3 -> 3.20.4"
+notes = "Fixes GHSA-j7wg-xg3h-2pr6: allocating a zero-sized type from several threads raced on the shared empty chunk's footer; try_alloc_layout_fast now returns a dangling aligned pointer for a zero-size layout first, by one small unsafe NonNull::new_unchecked on a non-zero power-of-two alignment. realloc returns early for no size change. No I/O, build script or new dependency."
+
+[[audits.byteorder]]
+who = "LicketySync maintainers"
+criteria = "safe-to-deploy"
+delta = "1.5.0 -> 1.5.1"
+notes = "Removes unsafe code: the float slice casts use to_bits and from_bits, and read_f64_into loops safely on AIX; pack_size is a leading_zeros formula with the same results; regenerated Cargo.toml. No new unsafe code, I/O, build script or new dependency."
+
+[[audits.errno]]
+who = "LicketySync maintainers"
+criteria = "safe-to-deploy"
+delta = "0.3.14 -> 0.3.15"
+notes = "Only cfg changes on the errno-location declaration (NuttX, Fuchsia, mlibc, QNX 8); Linux unchanged. No new unsafe code, I/O, build script or new dependency."
+
 [[audits.form_urlencoded]]
 who = "LicketySync maintainers"
 criteria = "safe-to-deploy"
 delta = "1.2.2 -> 1.2.3"
 notes = "Serializer::for_suffix clamps start_position to the target's length with .min(len) instead of panicking; the percent-encoding requirement rises from 2.3.0 to 2.3.2. No new unsafe code, I/O, build script or new dependency."
+
+[[audits.hashbrown]]
+who = "LicketySync maintainers"
+criteria = "safe-to-deploy"
+delta = "0.17.1 -> 0.17.2"
+notes = "RawTable::into_allocation reads the allocator out of a ManuallyDrop once, so an empty table no longer leaks it; the probe sequence uses wrapping arithmetic; a transmute helper replaced by ptr::without_provenance_mut; the rest mechanical (cfg_select!, size_of, lints). No I/O, build script or new dependency."
+
+[[audits.ipnet]]
+who = "LicketySync maintainers"
+criteria = "safe-to-deploy"
+delta = "2.12.2 -> 2.12.3"
+notes = "Stricter parsing: IPv4 octets with a leading zero and IPv6 addresses whose :: stands for no group are rejected; a new alloc feature; boxed closures replaced in the parser; dev-dependencies only for tests. No unsafe code, I/O, build script or new normal dependency."
+
+[[audits.rand]]
+who = "LicketySync maintainers"
+criteria = "safe-to-deploy"
+delta = "0.10.3 -> 0.10.4"
+notes = "A deserialized Uniform<Duration> is checked, so a crafted one can no longer panic or loop when sampled (serde feature only); StdRng still wraps ChaCha12Rng, now named directly instead of through a private alias, the same algorithm; docs. No unsafe code, I/O, build script or new dependency."
+
+[[audits.rand_pcg]]
+who = "LicketySync maintainers"
+criteria = "safe-to-deploy"
+delta = "0.10.2 -> 0.10.3"
+notes = "Documentation only: a warning on splitting streams with advance. No code change."
+
+[[audits.rustls]]
+who = "LicketySync maintainers"
+criteria = "safe-to-deploy"
+delta = "0.23.46 -> 0.23.47"
+notes = "No new unsafe code. In TLS 1.2 (not built here: no tls12 feature), a write past the cipher suite's confidentiality limit fails with an error instead of dropping the data; QUIC gains read_hs_in_space, which refuses a handshake message split across packet-number spaces (quinn-proto 0.11.19 calls the deprecated read_hs, so that check is not in effect here), checks a NewSessionTicket's max_early_data_size (RFC 9001 4.6.1) and requires TLS13_AES_128_GCM_SHA256 in a QUIC server's provider; the TLS 1.3 server checks handshake alignment at EndOfEarlyData. No I/O, build script or new dependency."
+
+[[audits.rustls-webpki]]
+who = "LicketySync maintainers"
+criteria = "safe-to-deploy"
+delta = "0.103.16 -> 0.103.17"
+notes = "No new unsafe code. The embedded SCT-list extension is recognised and parsed with untrusted's bounds-checked reader (log IDs and timestamps; SCT signatures are not verified) instead of being an unknown extension; spki_for_anchor and VerifiedPath::issuer_spki added; path validation otherwise unchanged. No I/O, build script or new dependency."
+
+[[audits.utf8_iter]]
+who = "LicketySync maintainers"
+criteria = "safe-to-deploy"
+delta = "1.0.4 -> 1.1.0"
+notes = "Reorganised around a Utf8Handler trait on the new utf_types crate; the byte iterators are now safe code (deny(unsafe_code)), and the unsafe code left is in str.rs, decoding an already well-formed &str with from_utf8_unchecked, unwrap_unchecked and unchecked sequence constructors, each with a SAFETY comment. No I/O or build script."
+
+[[audits.zeroize]]
+who = "LicketySync maintainers"
+criteria = "safe-to-deploy"
+delta = "1.9.1 -> 1.9.2"
+notes = "On x86, x86_64, aarch64, arm, arm64ec, riscv, loongarch64 and s390x, slices and flat types are cleared with a plain fill or ptr::write_bytes followed by the existing inline-asm optimization barrier instead of per-element volatile writes; other targets keep volatile writes, and without asm the barrier is core::hint::black_box; new unsafe in zeroize_byte_ptr and a copy of core's as_chunks_mut; a public zeroize_bytes. No I/O, build script or new normal dependency."

@@ -20,12 +20,13 @@
 # in a directory of that name anywhere else, nested inside another package for
 # one, or under a name that only begins like one, ring-0x-1.0.0 for one), or
 # a generated Rust file the baseline accepts by producing package and file
-# name. Any other unscanned file fails, Rust or not (an .rs.in, an .inc or an
-# assembly file can hide code), as do a package with no metrics, any other exit
-# code, and an exit without the count (a build error). cargo-geiger's other
-# diagnostics are printed and not judged: cargo's progress lines, and "Failed to
-# match (ignoring source) package: ..." for each lockfile package outside the
-# scanned graph (the dev-dependencies, for one).
+# name (a .rs file, or an .expr file: a Rust expression compiled in with
+# include!, as rustversion writes). Any other unscanned file fails, Rust or
+# not (an .rs.in, an .inc or an assembly file can hide code), as do a package
+# with no metrics, any other exit code, and an exit without the count (a build
+# error). cargo-geiger's other diagnostics are printed and not judged: cargo's
+# progress lines, and "Failed to match (ignoring source) package: ..." for each
+# lockfile package outside the scanned graph (the dev-dependencies, for one).
 #
 # Also fails: a report without its totals line, a count that differs from the
 # baseline (the line to write is printed), a crate with no line, a line for a
@@ -122,10 +123,10 @@ fi
 lines=$(grep -vE '^(#|$)' "$baseline" || true)
 want=$(printf '%s\n' "$lines" | grep -E '^cargo-geiger ' || true)
 counts=$(printf '%s\n' "$lines" | grep -E '^[a-z0-9_-]+( [0-9]+){5}$' | grep -v '^generated ' || true)
-generated=$(printf '%s\n' "$lines" | grep -E '^generated [A-Za-z0-9_-]+ [A-Za-z0-9_.-]+\.rs$' || true)
+generated=$(printf '%s\n' "$lines" | grep -E '^generated [A-Za-z0-9_-]+ [A-Za-z0-9_.-]+\.(rs|expr)$' || true)
 if bad=$(printf '%s\n' "$lines" | grep -vxF -e "$want" -e '' | grep -vxF -f <(printf '%s\n' "$counts" "$generated" | grep .)); then
   echo "$baseline: not \`<crate> <functions> <expressions> <impls> <traits> <methods>\`" >&2
-  echo "nor \`generated <package> <file>.rs\`:" >&2
+  echo "nor \`generated <package> <file>.rs\` (or .expr):" >&2
   printf '%s\n' "$bad" >&2
   exit 1
 fi

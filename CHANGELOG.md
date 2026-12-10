@@ -5,6 +5,85 @@ changed and why.
 
 ## Unreleased
 
+- Dependencies, CI: the weekly stay-current refresh of 2026-12-09: every pin at its newest release
+  published on or before 2026-12-02, younger ones held back; the one younger release in the lockfiles is
+  `serde_json` 1.0.157, taken earlier as a security fix (below). It takes what Dependabot's #25 and #32
+  to #38 proposed.
+  - `blake3` 1.8.7 to 1.8.9 (2026-12-01): its AVX2 and AVX-512 assembly loaded 32 or 64 bytes where 16
+    were meant and so read past the input. This was reachable: `licketysync-keys` hashes inputs of
+    several chunks, which on x86_64 with AVX2 or AVX-512 runs that code, and a read past the end of a
+    buffer that ends at a page boundary can crash the process; the hashes were never wrong.
+  - `rusqlite` 0.41.1 to 0.43.0 (2026-11-15), for the daemon's store. 0.42 and 0.43 fix a
+    use-after-free: when `sqlite3_set_clientdata` failed (out of memory) while a busy handler was set,
+    SQLite freed the boxed callback, which stayed installed. Not reachable here: the store calls only
+    `busy_timeout`, which passes no callback (the failure needs `busy_handler(Some(..))`); the other
+    use-after-free and leak fixes are in features not built here (session, vtab, functions, column
+    metadata). `prepare` and `prepare_cached` now refuse empty or comment-only SQL with `Error::Empty`;
+    the store never prepares any, so it needs no change, and its tests pass as they were. The bundled
+    SQLite does not move: `libsqlite3-sys` 0.40.0 bundles the same 3.54.1 amalgamation, bindings and
+    build script as 0.39.1, byte for byte. No CVE on sqlite.org's list is fixed after 3.54.1; 3.55.0
+    (2026-12-07) is in no `libsqlite3-sys` release yet.
+  - `serde`, `serde_core` and `serde_derive` 1.0.229 to 1.0.228: 1.0.229 is yanked (its move to `syn` 3
+    broke cargo's fallback resolver on older compilers, serde-rs/serde#3088), which `deny.toml` denies,
+    and 1.0.230 is a day old. `serde_derive` builds on `syn` 2 again, already in the graph.
+  - `rustls` 0.23.47 (2026-12-02), and `net`'s floor with it: its fixes are not in effect here. A write
+    past a cipher suite's confidentiality limit now fails instead of being dropped, in TLS 1.2 only,
+    which is not built; the refusal of a QUIC handshake message split across packet-number spaces is
+    only in the new `read_hs_in_space`, and `quinn-proto` 0.11.19 calls the deprecated `read_hs`. A QUIC
+    server's provider must now include TLS13_AES_128_GCM_SHA256, which the suite list keeps (`suites.md`
+    2.6).
+  - Other fixes in the lockfiles: `bumpalo` 3.20.4 (GHSA-j7wg-xg3h-2pr6, zero-sized allocations from
+    several threads raced; beneath `wasm-bindgen`'s macro, which only wasm32 builds compile), `arrayvec`
+    0.7.9 (undefined behaviour in `IntoIter::as_slice`), `rustls-pki-types` 1.16.0, `rustls-webpki`
+    0.103.17, `aws-lc-rs` 1.19.0 and `aws-lc-sys` 0.47.0 (AWS-LC 5.11.0 to 5.12.0), `zeroize` 1.9.2
+    (clears with a plain fill and an inline-asm barrier on x86, x86_64, arm, aarch64, arm64ec, riscv,
+    loongarch64 and s390x, with volatile writes elsewhere, wasm32 included), `sha2` 0.11.3, `const-oid`
+    0.10.3, `prost` 0.14.6 (its derive checks a map field's wire type), `ctutils` 0.4.8, `pin-project`
+    1.2.0 (a soundness fix in its `Drop` check), `hashbrown` 0.17.2, `futures-lite` 2.7.0 and the rest
+    of `cargo update`'s moves in `Cargo.lock`; `fuzz/Cargo.lock` and the browser test crate's lockfile
+    move alike. New in the graph: `utf_types` 1.0.0 (beneath `utf8_iter` 1.1.0, beneath `idna`), and
+    `constant_time_eq` 0.6.2 for 0.4.2, whose build script builds on `rustversion`, already in
+    `Cargo.lock` and new in `fuzz/Cargo.lock`; `itertools` 0.15.0 replaces 0.14.0.
+  - Held back as younger than 7 days, none fixing a critical or high vulnerability: `block-buffer`
+    0.12.2, `cc` 1.13.0, `ctutils` 0.4.9, `find-msvc-tools` 0.1.17, `getrandom` 0.4.4, `hashlink`
+    0.12.3, `hybrid-array` 0.4.16, `memchr` 2.8.4, `polling` 3.12.0, `rand` 0.10.5, `rcgen` 0.14.11 and
+    0.14.12, `rustc-hash` 2.1.4, `rustls` 0.23.48, `schannel` 0.1.31 and `serde` 1.0.230. Every libp2p
+    crate is at its newest release. Held by others: in `Cargo.lock`, `wasm-bindgen` 0.2.108 with its
+    macro and shared crates, `wasm-bindgen-futures` 0.4.58, `js-sys` and `web-sys` 0.3.85, by
+    `libp2p-swarm`'s `wasm-bindgen-futures = "=0.4.58"` on wasm targets; in the browser test crate,
+    `minicov` 0.3.9, by `wasm-bindgen-test`'s `=0.3.8`; `idna_adapter` stays on its 1.0 line. Held by
+    choice: the browser test crate's `wasm-bindgen` 0.2.130, `wasm-bindgen-futures` 0.4.80,
+    `wasm-bindgen-test` 0.3.80, `js-sys` and `web-sys` 0.3.107 qualify, but one wasm build holds one
+    `wasm-bindgen` (`CONTRIBUTING.md`), so they move with `WASM_BINDGEN_CLI` and the vendored
+    `libp2p-webtransport-websys` (`vendor/README.md`). No manifest requirement has a newer major release
+    but the browser test crate's `getrandom =0.3.4`, which is 0.3's newest.
+  - Rust 1.99.1 to 1.100.1 (2026-11-27) and `nightly-2026-10-27` to `nightly-2026-12-02` (miri and
+    rust-src present); clippy and the tests pass on them unchanged.
+  - Tools: cargo-nextest 0.9.152, cargo-llvm-cov 0.9.2, cargo-deny 0.22.2, cargo-audit 0.23.0,
+    cargo-machete 0.10.1, cargo-auditable 0.7.8, cargo-cyclonedx 0.5.10, cargo-semver-checks 0.52.0,
+    typos 1.53.0, semgrep 1.188.0 and its image digest, and Chrome for Testing 158.0.8127.107 (the Linux
+    Stable of 2026-12-01) with its zips' SHA-256 and size. cargo-deny 0.22 narrowed unmaintained
+    advisories to the workspace's direct dependencies, so `deny.toml` sets them back to `all` (`paste`,
+    deep in the graph, is still reported and its ignore still applies); unsound advisories are set to
+    `all` too, wider than their default, always the workspace's direct dependencies, so an unsound crate
+    anywhere in the graph now fails the check (TM-8). Held back: cargo-vet 0.10.4, cargo-llvm-cov 0.9.3
+    and 0.9.4, cargo-deny 0.22.3 (too young; 0.10.4's fix, git credentials kept out of debug logs, does
+    not reach the gate).
+  - Actions: ossf/scorecard-action v2.6.0, github/codeql-action v4.39.5, taiki-e/install-action v2.90.12
+    (its manifests list every tool version installed here). Unchanged, each the newest that qualifies:
+    checkout, upload-artifact, download-artifact, attest-build-provenance, codecov-action, rust-cache,
+    rust-toolchain `v1`, clusterfuzzlite `v1`, gitleaks 8.30.1, the Codecov CLI 11.3.2, cargo-udeps,
+    cargo-mutants, cargo-fuzz, cargo-careful, cargo-geiger, the Android NDK and Xcode.
+  - `suites.md`: the Checked column of `blake3`, `zeroize`, `rustls` and `aws-lc-rs` moves to the
+    versions read here.
+  - cargo-vet: in both stores every exemption moves with its crate, its note saying what the diff holds;
+    crates the imported audits covered at the old version get delta audits of the diff, and `utf_types`
+    an exemption.
+  - cargo-geiger: `rustversion` writes `version.expr`, a struct literal of the compiler's version that
+    it compiles in with `include!`; `ci/geiger.sh` now accepts a generated `.expr` file the baseline
+    names, as it does a `.rs` one, with tests, and the baseline names this one. The counts rise with the
+    moved crates: every crate beneath `licketysync-keys` by 27 unsafe expressions and one method, the
+    daemon by 26 and one, net by 59 and six.
 - Dependencies: the nightly audit failed on two `serde_json` advisories, both fixed in 1.0.157. RUSTSEC-2026-0649: a `RawValue` deserialized from a `Map<String, Value>` was not checked, so it could hold more than one JSON value (commas, newlines) and change the JSON it is later written into. RUSTSEC-2026-0650: a `Value` parsed from input that uses the `"$serde_json::private::RawValue"` key could nest past the depth limit of 128 and overflow the stack. Neither was reachable: `serde_json` is only a dev-dependency here (of `licketysync-keys`, `-protocol`, `-index` and `-net`, whose tests read the committed vector files) and, in the browser test crate, beneath `wasm-bindgen-test`, so nothing shipped builds it, and no build turns on its `raw_value` feature, which both flaws need. `serde_json` moves from 1.0.154 to 1.0.157 in `Cargo.lock` and the browser test crate's lockfile (`fuzz/Cargo.lock` has none); no other version moves, and cargo's resolution builds that lockfile's `data-encoding-macro-internal` 0.1.19, which takes `syn` 1 to 3, on `syn` 2.0.119 instead of 3.0.9, as `Cargo.lock` already does. cargo-vet: the exemptions move to 1.0.157 in both stores, and the root store's note records the diff; the browser store's `syn` notes follow the moved edge, and the `snow` and `inout` notes are reworded where they misled (`snow` wipes no key material in any build; `inout` 0.2.6 came alongside the `snow` fix, not in it). `gates/phase-0.md` names `deny.toml`'s `aes` entry instead of a line number that had moved. cargo-deny and the cargo-geiger baseline are unchanged (cargo-geiger counts normal dependencies only).
 - Dependencies: the nightly audit failed on RUSTSEC-2026-0626: when a `snow` 0.10.0 `HandshakeState`'s `read_message` or `write_message` fails, it rolls back the handshake hash and chaining key but not the cipher's key and nonce, so a tampered, unauthenticated message can stall a handshake that is retried, and a retried `write_message` can reuse a key and nonce, which can expose part of an encrypted static key. Fixed in 0.10.2; `snow` moves to 0.10.3, which also makes `Builder` refuse a local private, fixed ephemeral or remote public key of the wrong length and keeps a P-256 remote static key whole in transport mode. Not reachable here: `snow` is only beneath `libp2p-noise` (net's `webtransport` feature, off by default, and the browser test crate), which gives up the handshake, and its `HandshakeState`, at the first error; it gives `Builder` no remote static key and always its 32-byte `SecretKey` as the local private key, and does not use P-256. 0.10.3 moves to the newer generation of the RustCrypto crates: `aes-gcm` 0.11.1, `blake2` 0.11.0, `ctr` 0.10.1, `ghash` 0.6.0 and `polyval` 0.7.3 replace their older versions, and `snow` takes `chacha20poly1305`, `sha2`, `curve25519-dalek` and `getrandom` at the versions `licketysync-keys` and the libp2p crates already lock; 18 older versions leave `Cargo.lock`, and the browser test crate's lockfile, `curve25519-dalek` 4.1.3 among them; that lockfile gains core's `aead` 0.6.1, `aes` 0.9.4, `chacha20poly1305` 0.11.0, `cipher` 0.5.2, `cpubits` 0.1.1, `inout` 0.2.6, `poly1305` 0.9.1 and `universal-hash` 0.6.1. `inout` moves from 0.2.5 to 0.2.6 in `Cargo.lock` and `fuzz/Cargo.lock` (the browser test crate's lockfile had only 0.1.4, among the 18 that leave), for its fix of a Stacked and Tree Borrows violation in `InOutBufReserved` (GHSA-2943-gp7x-qg39), which was not reachable: nothing built here calls `split_reserved`, and `into_padded_blocks` is compiled only with `inout`'s `block-padding` feature, which no build here can turn on, since no lockfile holds the `block-padding` crate it needs; its unsafe block in `split_reserved` now reads the buffer's pointer fields, so every cargo-geiger line that builds it counts five more unsafe expressions. With 4.1.3 go RUSTSEC-2026-0620's ignore (`.cargo/audit.toml`, removed, and `deny.toml`) and `ci/check-curve25519.sh` and its tests, which guarded that ignore; CI's audit of `fuzz/Cargo.lock` stays. On native targets `snow` now builds on `ring` alone: its `ring-resolver` feature no longer turns on `std`, which compiled `blake2`, `sha2` 0.10 and `getrandom` 0.3 beneath it there, unused. `deny.toml`'s `ctutils` entry admits `aes-gcm`, which now compares its tag with it. Also `pin-project-lite` 0.2.17 to 0.2.19: every release from 0.2.7 to 0.2.18 is yanked (its macro accepted a `PinnedDrop` together with `project_replace`, which breaks the drop guarantee, and a handwritten `Drop` beside a `PinnedDrop` that cfg turns off), so 0.2.19 is the only release `tokio`'s `^0.2.11` can take, and `deny.toml` denies yanked crates; net's cargo-geiger line rises by one unsafe impl and one unsafe trait, 0.2.19's new marker trait `GeneratedDrop` and its impl for `()`. cargo-vet: in both stores the new versions are exempted and the old ones' exemptions go; the root store's notes for `snow`, `pin-project-lite` and `inout` record their diffs, and the notes of the crates `snow` now shares with `licketysync-keys` name its use of them.
 - Dependencies: the nightly audit failed on RUSTSEC-2026-0620: `curve25519-dalek`'s AVX-512 backend can compute a wrong scalar multiplication of an attacker-chosen point, on x86_64 only; 5.1.0 fixes it, no 4.x release does. 5.0.0, beneath `ed25519-dalek` and `x25519-dalek`, selects that backend only when built with its `avx512` cfg or the `avx512ifma` and `avx512vl` target features, and no build here is; it moves to 5.1.0 in all three lockfiles anyway. 4.1.3, beneath `snow` 0.10.0, was built for wasm32 only, where it has no such backend, and leaves with `snow` 0.10.3 (above). CI's deps job now audits `fuzz/Cargo.lock` too. cargo-vet: the 5.0.0 exemptions move to 5.1.0; the root store's note records the diff.
