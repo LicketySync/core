@@ -84,7 +84,7 @@ jobs:
       # install-action checks each download's SHA-256 against its manifest, and
       # `fallback: none` makes a version missing from it fail here instead of
       # going to cargo-binstall (see the note in ci.yml's deps job).
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+      - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
         with:
           tool: cargo-auditable@0.7.8,cargo-cyclonedx@0.5.10
           fallback: none
