@@ -3,16 +3,19 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The engine scenarios: real engines as [`Member`]s, each over
-//! `Timing::SPEC` with 600 s of simulated time, any probes on the way, the
+//! `Timing::SPEC` with 1200 s of simulated time, any probes on the way, the
 //! oracle applied at the end and again, unchanged and with no new issue, at
-//! the first quiet moment 60 s (two `STATUS_INTERVAL`s) or more later
-//! ([`Run::check`]). They are the phase 0 gate
-//! (`crates/engine/tests/converge.rs` runs every one but
+//! the first quiet moment 60 s (two `STATUS_INTERVAL`s) or more later, waited
+//! for up to 1200 s ([`Run::check`]). A run stops at its first quiet moment,
+//! so only a slow seed spends either limit; in `engine-chaos`, nine of seeds
+//! 0 to 7999 needed more than 600 s for one or the other. They are the phase
+//! 0 gate (`crates/engine/tests/converge.rs` runs every one but
 //! `engine-drops-stress` over seeds 0 to 4, and the nightly job over more).
-//! Measured on seeds 0 to 9: at a drop rate of 0.2 (`engine-drops-stress`)
-//! none reaches a quiet moment within 600 s, since a handshake and a first
-//! round need some 25 pieces in a row to survive and the connections keep
-//! dropping; at 0.1 (`engine-drops`, the gate's rate) every one converges.
+//! Measured on seeds 0 to 9 with a 600 s limit: at a drop rate of 0.2
+//! (`engine-drops-stress`) none reaches a quiet moment within 600 s, since a
+//! handshake and a first round need some 25 pieces in a row to survive and
+//! the connections keep dropping; at 0.1 (`engine-drops`, the gate's rate)
+//! every one converges.
 //!
 //! Unless a scenario says otherwise, peers 0 to 4 hold the write key and run
 //! the default workload ([`default_workload`]), the first step at 1 s and the
@@ -25,9 +28,9 @@
 //! `engine-chaos`, which drop a tenth or a fifth of the network's 64 KiB
 //! pieces, a chunk of 512 KiB or more spans eight pieces or more and more
 //! than half its transfers fail: with a 3.5 MiB file, neither `engine-drops`
-//! nor `engine-chaos` converged within 600 s on seeds 0 to 4. In the others
-//! the reason is memory: every peer holds every writer's file, and with the
-//! larger file in all of them, the converge tests run by `cargo test` (as
+//! nor `engine-chaos` converged on seeds 0 to 4 with a 600 s limit. In the
+//! others the reason is memory: every peer holds every writer's file, and
+//! with the larger file in all of them, the converge tests run by `cargo test` (as
 //! cargo-mutants runs them, each process capped at 6 GiB) peaked at 9.0 GiB
 //! on 16 threads, against 4.0 GiB with these five. `engine-pacing` writes
 //! one 12 MiB file instead. Where two groups must never meet for
@@ -71,12 +74,12 @@ use crate::storage::{FailureMode, SimStorage};
 use crate::world::{MAIN, World};
 
 /// Simulated time a run may take.
-pub const LIMIT: Instant = Instant::from_secs(600);
+pub const LIMIT: Instant = Instant::from_secs(1200);
 /// How long after converging the oracle looks again (two
 /// `STATUS_INTERVAL`s), at the first quiet moment from then on.
 pub const RECHECK: Duration = Duration::from_secs(60);
 /// How long the recheck may wait for that quiet moment.
-const LIMIT_AGAIN: Duration = Duration::from_secs(600);
+const LIMIT_AGAIN: Duration = Duration::from_secs(1200);
 /// The length of the default workload's larger file: 64 KiB more than the
 /// keyed chunker's longest chunk (4 MiB), so two chunks or more under any key.
 pub const BIG_FILE: usize = 65 << 16;

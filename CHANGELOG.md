@@ -5,6 +5,17 @@ changed and why.
 
 ## Unreleased
 
+- Simulator: the engine scenarios get 1200 s of simulated time, and the recheck 1200 s to find its
+  quiet moment, up from 600 s each. The nightly long runs failed in `engine-chaos` seed 200: its
+  state had converged, but the five-peer mesh, a tenth of its pieces taking their connection down,
+  kept reconnecting and never had an instant with nothing in flight. Of seeds 0 to 7999, nine failed
+  so: eight not quiet within 600 s, before or after the recheck, and one whose content had
+  converged by about 23 s but whose folders were not up to date at the 600 s instant, one syncing
+  mid-reconnect. All nine pass at 1200 s, and a regression test runs them. This is the harness's
+  budget, not an engine regression: the slow tail is the same before and after the week of engine
+  changes that moved the scenario's random draws (21cdad4 to 287b972; over seeds 0 to 2999, 29
+  seeds waited over 300 s for the recheck's quiet moment at both). A run still stops at its first
+  quiet moment, so only slow seeds take longer.
 - Engine: phase C's loops are bounded, so a call that kept reporting more work can no longer spin a
   handler for ever. `Engine::send` stops after 64 × (connections + 1) × (folders + 1) steps and
   counts an engine bug; the work it left (requests due, rounds owed, subtree pushes, statuses,

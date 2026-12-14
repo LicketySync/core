@@ -164,6 +164,21 @@ fn the_partition_cut_waits_for_a_chunk_kept_for_a_waiting_connection() {
     }
 }
 
+/// The bug: the engine scenarios had 600 s of simulated time, and for the
+/// recheck's quiet moment 600 s more. The nightly long runs failed in
+/// `engine-chaos` seed 200: its state had converged, but the five-peer mesh,
+/// a tenth of its pieces taking their connection down, kept reconnecting and
+/// was never quiet within the limit. These are the nine of seeds 0 to 7999
+/// that failed so: three with no quiet moment within 600 s, five with none
+/// after the recheck, and 5850, whose content had converged by about 23 s,
+/// with a folder still syncing mid-reconnect at 600 s.
+#[test]
+fn a_lossy_mesh_slow_to_quiet_down_converges_within_the_limit() {
+    for seed in [200, 386, 2552, 3619, 4557, 4645, 5287, 5850, 7858] {
+        check("engine-chaos", seed).unwrap_or_else(|e| panic!("{e}"));
+    }
+}
+
 #[test]
 fn a_crash_and_restart_run_twice_in_one_process_replays_exactly() {
     let first = check("engine-crash", 1).unwrap_or_else(|e| panic!("{e}"));
