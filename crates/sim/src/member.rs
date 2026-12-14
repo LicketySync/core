@@ -28,7 +28,7 @@
 //! handler and the counter of each record it wrote, so that a mark that falls
 //! or a counter given twice is seen across crashes.
 
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use core::time::Duration;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -153,6 +153,12 @@ pub struct Member {
     cut: BTreeSet<PeerId>,
     ledger: Rc<RefCell<Ledger>>,
     seen: Seen,
+    /// [`Member::up_to_date`] as last worked out, until a handler reaches
+    /// the engine again: [`Member::note`], which every such handler ends
+    /// with, clears it. The engine changes only in handlers, so the value
+    /// is exact, and a convergence predicate evaluated after every event
+    /// rebuilds only the views of the members an event reached.
+    up_to_date: Cell<Option<bool>>,
 }
 
 impl Member {
@@ -180,6 +186,7 @@ impl Member {
             cut,
             ledger,
             seen: Seen::default(),
+            up_to_date: Cell::new(None),
         }
     }
 
@@ -187,6 +194,29 @@ impl Member {
     #[must_use]
     pub fn engine(&self) -> Option<&Engine> {
         self.engine.as_ref().ok()
+    }
+
+    /// Whether the engine runs and has every folder Up to date with nothing
+    /// lacking.
+    #[must_use]
+    pub fn up_to_date(&self) -> bool {
+        if let Some(known) = self.up_to_date.get() {
+            return known;
+        }
+        let now = self.engine().is_some_and(|e| {
+            e.folder_ids().all(|id| {
+                e.folder(&id)
+                    .is_some_and(|v| v.state == FolderState::UpToDate && v.lacking.is_empty())
+            })
+        });
+        self.up_to_date.set(Some(now));
+        now
+    }
+
+    /// [`Member::up_to_date`] if it is known without building a view.
+    #[must_use]
+    pub fn known_up_to_date(&self) -> Option<bool> {
+        self.up_to_date.get()
     }
 
     /// Whether every step has run.
@@ -211,6 +241,7 @@ impl Member {
     /// Copies what the engine raised or broke since the last call into the
     /// ledger.
     fn note(&mut self) {
+        self.up_to_date.set(None);
         let Ok(engine) = &self.engine else {
             return;
         };

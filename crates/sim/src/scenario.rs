@@ -151,6 +151,7 @@ pub struct Scenario<P> {
     predicate: Predicate<P>,
     keep_last: usize,
     record_all: bool,
+    watch: bool,
     wall_epoch: u64,
     max_events: u64,
 }
@@ -172,6 +173,7 @@ impl<P: Peer> Scenario<P> {
             predicate: Box::new(|_| true),
             keep_last: 64,
             record_all: false,
+            watch: false,
             wall_epoch: DEFAULT_WALL_EPOCH,
             max_events: DEFAULT_MAX_EVENTS,
         }
@@ -238,6 +240,14 @@ impl<P: Peer> Scenario<P> {
         self
     }
 
+    /// Whether to evaluate the predicate after every event until it first
+    /// holds, for [`Sim::first_converged`] (default no).
+    #[must_use]
+    pub const fn watch_first_converged(mut self, yes: bool) -> Self {
+        self.watch = yes;
+        self
+    }
+
     /// The most events a run may process (default [`DEFAULT_MAX_EVENTS`]).
     /// When the budget is spent the run stops where it is and its outcome says
     /// so, counted as not converged, so a peer that keeps the scheduler busy
@@ -265,6 +275,8 @@ impl<P: Peer> Scenario<P> {
             links: Links::default(),
             predicate: self.predicate,
             trace: Trace::new(self.keep_last, self.record_all),
+            watch: self.watch,
+            first_converged: None,
             in_flight: 0,
             pending_faults: 0,
             processed: 0,
@@ -763,6 +775,9 @@ pub struct Sim<P> {
     links: Links,
     predicate: Predicate<P>,
     trace: Trace,
+    /// Whether to look for [`Sim::first_converged`].
+    watch: bool,
+    first_converged: Option<Instant>,
     in_flight: usize,
     pending_faults: usize,
     processed: u64,
@@ -844,6 +859,15 @@ impl<P: Peer> Sim<P> {
     #[must_use]
     pub fn is_converged(&self) -> bool {
         (self.predicate)(self)
+    }
+
+    /// The first instant at which the predicate held after an event, whether
+    /// or not anything was in flight; `None` until then, and always when the
+    /// scenario did not ask to watch for it
+    /// ([`Scenario::watch_first_converged`]).
+    #[must_use]
+    pub const fn first_converged(&self) -> Option<Instant> {
+        self.first_converged
     }
 
     /// Pieces in flight (to arrive, or to take their connection down) and
@@ -949,6 +973,9 @@ impl<P: Peer> Sim<P> {
             }
         }
         self.settle();
+        if self.watch && self.first_converged.is_none() && self.is_converged() {
+            self.first_converged = Some(self.now);
+        }
         true
     }
 

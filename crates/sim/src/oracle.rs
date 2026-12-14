@@ -3,8 +3,9 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! What "converged" means for engine members (the phase 0 gate), as a cheap
-//! predicate the scheduler evaluates whenever nothing is in flight, and as the
-//! full oracle a run applies once at its end.
+//! predicate the scheduler evaluates whenever nothing is in flight (and in an
+//! engine scenario after every event until it first holds), and as the full
+//! oracle a run applies once at its end.
 //!
 //! **The predicate** ([`converged`]) holds when at least one member runs and
 //! every running member has finished its workload, has no staged writes, and
@@ -71,29 +72,27 @@ fn digest(engine: &Engine, folder: &FolderId, heads: bool) -> u64 {
     h.finish()
 }
 
-/// Whether every folder of `engine` is Up to date with nothing lacking.
-fn settled(engine: &Engine) -> bool {
-    engine.folder_ids().all(|id| {
-        engine
-            .folder(&id)
-            .is_some_and(|v| v.state == FolderState::UpToDate && v.lacking.is_empty())
-    })
-}
-
 /// The cheap convergence predicate (module documentation).
 #[must_use]
 pub fn converged(sim: &Sim<Member>) -> bool {
-    let mut any = false;
+    let members: Vec<(PeerId, &Member)> = sim.peers().collect();
+    // The cheap checks first, a member's views only if they all pass: the
+    // simulator may evaluate this after every event.
+    let unready = |(id, m): &(PeerId, &Member)| {
+        m.engine().is_none()
+            || !m.done()
+            || sim.storage(*id).is_none_or(|s| s.staged_len() != 0)
+            || m.known_up_to_date() == Some(false)
+    };
+    if members.is_empty() || members.iter().any(unready) {
+        return false;
+    }
+    if !members.iter().all(|(_, m)| m.up_to_date()) {
+        return false;
+    }
     let mut records: BTreeMap<FolderId, u64> = BTreeMap::new();
     let mut heads: BTreeMap<FolderId, u64> = BTreeMap::new();
-    for (id, m) in sim.peers() {
-        any = true;
-        let Some(e) = m.engine() else {
-            return false;
-        };
-        if !m.done() || sim.storage(id).is_none_or(|s| s.staged_len() != 0) || !settled(e) {
-            return false;
-        }
+    for e in members.iter().filter_map(|(_, m)| m.engine()) {
         for folder in e.folder_ids() {
             let r = digest(e, &folder, false);
             if *records.entry(folder).or_insert(r) != r {
@@ -107,7 +106,7 @@ pub fn converged(sim: &Sim<Member>) -> bool {
             }
         }
     }
-    any
+    true
 }
 
 /// A digest of every running member's final state, records, heads and

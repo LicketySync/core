@@ -5,6 +5,15 @@ changed and why.
 
 ## Unreleased
 
+- Simulator: an engine scenario also fails when its files first match (the convergence predicate
+  holds, whatever is in flight) later than a bound: 240 s, 360 s in `engine-reconnect` and 300 s in
+  `engine-late-joiner`. The 1200 s budget each run has to find a quiet moment let an engine that
+  synced slowly pass as long as it finished in time. Each bound is about three times the latest
+  first match measured (`engine-reconnect` 117 s, `engine-late-joiner` 92 s, `engine-chaos` 73 s);
+  in `engine-partition` and `engine-tree-delete` it is about twice their 116 s, some 125 s past a
+  cut that heals at a fixed 115 s. The predicate is checked after every event until it first holds;
+  each member keeps whether its folders are up to date until an event reaches its engine, which
+  keeps that cheap and makes the nightly engine runs faster than before.
 - Simulator: the engine scenarios get 1200 s of simulated time, and the recheck 1200 s to find its
   quiet moment, up from 600 s each. The nightly long runs failed in `engine-chaos` seed 200: its
   state had converged, but the five-peer mesh, a tenth of its pieces taking their connection down,

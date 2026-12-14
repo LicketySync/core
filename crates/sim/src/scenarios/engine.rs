@@ -17,6 +17,22 @@
 //! the connections keep dropping; at 0.1 (`engine-drops`, the gate's rate)
 //! every one converges.
 //!
+//! So that a slow engine cannot pass on that budget, the files must also
+//! first match (the predicate holds after an event, whatever is in flight)
+//! within a bound: [`MATCH_BY`], 240 s, or 360 s in `engine-reconnect` and
+//! 300 s in `engine-late-joiner`. Over seeds 0 to 999 (`engine-chaos` 0 to
+//! 7999, `engine-late-joiner` 0 to 299) the latest first match, from 0, is
+//! 117 s in `engine-reconnect`, 92 s in `engine-late-joiner` (77 s after its
+//! isolation ends), 116 s in `engine-partition` and `engine-tree-delete`
+//! (1.3 s after their cut heals), 73 s in `engine-chaos` (99 % by 47 s) and
+//! 52 s or less elsewhere. Each bound is about three times its scenario's
+//! latest, but in `engine-partition` and `engine-tree-delete` 240 s is about
+//! twice their 116 s and about 125 s past their cut, which heals at a fixed
+//! 115 s. In `engine-expiry` and three of the watermark runs the files first
+//! match at 3 to 6 s, before a later stop or clock step. The bound covers the
+//! first time the running members' files match; it does not time a member
+//! that restarts or rejoins later and catches up, which `LIMIT` still bounds.
+//!
 //! Unless a scenario says otherwise, peers 0 to 4 hold the write key and run
 //! the default workload ([`default_workload`]), the first step at 1 s and the
 //! rest 300 ms apart. Files are cut by the folder's keyed chunker (`keys.md`
@@ -80,6 +96,9 @@ pub const LIMIT: Instant = Instant::from_secs(1200);
 pub const RECHECK: Duration = Duration::from_secs(60);
 /// How long the recheck may wait for that quiet moment.
 const LIMIT_AGAIN: Duration = Duration::from_secs(1200);
+/// How long the files may take to first match, unless a scenario says
+/// otherwise ([`Run::check`]).
+pub const MATCH_BY: Duration = Duration::from_secs(240);
 /// The length of the default workload's larger file: 64 KiB more than the
 /// keyed chunker's longest chunk (4 MiB), so two chunks or more under any key.
 pub const BIG_FILE: usize = 65 << 16;
@@ -111,6 +130,8 @@ pub struct Run {
     extra: Option<Extra>,
     /// Looks taken on the way, each at its instant, in order.
     probes: Vec<(Instant, Extra)>,
+    /// By when the files must first match.
+    match_by: Duration,
 }
 
 /// What [`Run::check`] found.
@@ -144,8 +165,10 @@ impl Run {
 
     /// Runs to each probe's instant and takes its look, then to quiescence
     /// within [`LIMIT`], applies the oracle and the scenario's own
-    /// expectations, runs [`RECHECK`] longer and checks that nothing changed
-    /// and no issue was raised.
+    /// expectations, checks that the files first matched (the predicate
+    /// held, whatever was in flight) within the scenario's bound
+    /// ([`MATCH_BY`] unless it says otherwise), runs [`RECHECK`] longer and
+    /// checks that nothing changed and no issue was raised.
     pub fn check(&mut self) -> Report {
         let mut probed = None;
         for (at, look) in self.probes.clone() {
@@ -165,7 +188,7 @@ impl Run {
                 .unwrap_or_else(|| "the predicate never held at a quiet moment".to_owned());
             Some(format!("did not converge: {why}"))
         } else {
-            self.verify().err()
+            self.verify().err().or_else(|| self.late_match())
         };
         let failure = failure.or_else(|| {
             let before = (
@@ -206,6 +229,19 @@ impl Run {
         Report {
             outcome,
             digest: oracle::state_digest(&self.sim),
+        }
+    }
+
+    /// Why the files first matched too late, if they did.
+    fn late_match(&self) -> Option<String> {
+        let by = Instant::ZERO.saturating_add(self.match_by);
+        match self.sim.first_converged() {
+            Some(at) if at <= by => None,
+            Some(at) => Some(format!(
+                "the files first matched at {at}, past the {} s bound",
+                self.match_by.as_secs()
+            )),
+            None => Some("the files never matched".to_owned()),
         }
     }
 
@@ -251,6 +287,7 @@ struct Plan {
     expect: Expect,
     extra: Option<Extra>,
     probes: Vec<(Instant, Extra)>,
+    match_by: Duration,
 }
 
 impl Plan {
@@ -271,6 +308,7 @@ impl Plan {
             expect: Expect::default(),
             extra: None,
             probes: Vec::new(),
+            match_by: MATCH_BY,
         }
     }
 
@@ -330,7 +368,9 @@ impl Plan {
             let cut = cuts.get(&id).cloned().unwrap_or_default();
             Member::new(config, id, folder, steps, cut, Rc::clone(&shared))
         };
-        let scenario = Scenario::new(seed, peers, factory).converged_when(oracle::converged);
+        let scenario = Scenario::new(seed, peers, factory)
+            .converged_when(oracle::converged)
+            .watch_first_converged(true);
         Run {
             name,
             sim: scene(scenario).build(),
@@ -339,6 +379,7 @@ impl Plan {
             expect: self.expect,
             extra: self.extra,
             probes: self.probes,
+            match_by: self.match_by,
         }
     }
 }
@@ -375,13 +416,15 @@ fn drops_stress(seed: u64) -> Run {
 }
 
 fn reconnect(seed: u64) -> Run {
-    Plan::new(5, BIG_FILE).build("engine-reconnect", seed, |s| {
-        s.network(
-            NetworkConfig::default()
-                .drops(0.02)
-                .reconnect(Duration::from_secs(2), Duration::from_secs(5)),
-        )
-    })
+    Plan::new(5, BIG_FILE)
+        .match_by(360)
+        .build("engine-reconnect", seed, |s| {
+            s.network(
+                NetworkConfig::default()
+                    .drops(0.02)
+                    .reconnect(Duration::from_secs(2), Duration::from_secs(5)),
+            )
+        })
 }
 
 fn cross_reorder(seed: u64) -> Run {
@@ -499,6 +542,12 @@ fn partition_expect(run: &Run) -> Result<(), String> {
 impl Plan {
     const fn with_extra(mut self, extra: Extra) -> Self {
         self.extra = Some(extra);
+        self
+    }
+
+    /// By when the files must first match, if not [`MATCH_BY`].
+    const fn match_by(mut self, secs: u64) -> Self {
+        self.match_by = Duration::from_secs(secs);
         self
     }
 
@@ -737,7 +786,9 @@ const LATE_FILES: u64 = 90;
 /// 1 s: it comes back with per-peer state, so it catches up through Since
 /// pages of 64 (and reconciliation, which ends each of its rounds).
 fn late_joiner(seed: u64) -> Run {
-    let mut plan = Plan::new(5, SMALL_FILE).with_extra(late_expect);
+    let mut plan = Plan::new(5, SMALL_FILE)
+        .with_extra(late_expect)
+        .match_by(300);
     plan.world = plan.world.holds(p(4), MAIN, Some(Tier::Read));
     plan.tweak = |id, c| {
         if id == p(4) {
@@ -1375,6 +1426,66 @@ mod tests {
         let mut run = partition(29);
         run.sim.run_until(Instant::from_secs(5));
         assert!(p_and_q_on_every_disk(&run).is_err(), "the probe sees one");
+    }
+
+    /// `engine-clean`'s plan with every `STATUS_INTERVAL` (and the idle
+    /// timeout) twelve times as long: a crawling engine, which converges and
+    /// goes quiet well within [`LIMIT`], but whose files first match some
+    /// 360 s in.
+    fn crawling(seed: u64) -> Run {
+        let mut plan = Plan::new(5, SMALL_FILE);
+        plan.tweak = |_, c| {
+            c.timing.status *= 12;
+            c.timing.idle *= 12;
+        };
+        plan.build("engine-crawling", seed, |s| s)
+    }
+
+    #[test]
+    fn a_run_whose_files_first_match_past_its_bound_fails() {
+        for seed in 0..3 {
+            let report = crawling(seed).check();
+            let o = &report.outcome;
+            assert!(
+                o.quiescent && !o.exhausted && o.now < LIMIT,
+                "seed {seed}: {o}"
+            );
+            let why = o.failure.as_deref().unwrap_or("");
+            assert!(
+                why.starts_with("the files first matched at ")
+                    && why.ends_with(", past the 240 s bound"),
+                "seed {seed}: {why:?}"
+            );
+            assert!(clean(seed).check().ok(), "seed {seed}");
+        }
+    }
+
+    /// A member's `up_to_date`, once worked out, is kept until an event
+    /// reaches its engine; the predicate after every event relies on the
+    /// kept value being the one a fresh look gives.
+    #[test]
+    fn a_kept_up_to_date_matches_a_fresh_look_after_every_event() {
+        let fresh = |m: &Member| {
+            m.engine().is_some_and(|e| {
+                e.folder_ids().all(|id| {
+                    e.folder(&id).is_some_and(|v| {
+                        v.state == licketysync_engine::FolderState::UpToDate && v.lacking.is_empty()
+                    })
+                })
+            })
+        };
+        let mut run = drops(0);
+        let mut kept = 0u64;
+        while run.sim.now() < Instant::from_secs(30) && run.sim.step() {
+            for (id, m) in run.sim.peers() {
+                if let Some(known) = m.known_up_to_date() {
+                    kept += 1;
+                    assert_eq!(known, fresh(m), "{id} at {}", run.sim.now());
+                }
+                let _ = m.up_to_date();
+            }
+        }
+        assert!(kept > 1000, "{kept} kept values compared");
     }
 
     /// The chunks the folder's keyed chunker cuts `content` into.
