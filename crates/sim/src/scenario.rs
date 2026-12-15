@@ -139,6 +139,77 @@ pub enum Fault {
     },
 }
 
+/// The end of a fault that kept a member from the others, or a member
+/// coming back: what [`Sim::catch_ups`] times. A clock step, a
+/// [`Fault::Reconnect`] and the network's own reconnection after a drop are
+/// not comebacks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Comeback {
+    /// The peer started again after a crash or a stop.
+    Restart(PeerId),
+    /// The peer's device resumed from sleep while it ran.
+    Resume(PeerId),
+    /// The peer's disk had room again while it ran.
+    DiskFreed(PeerId),
+    /// The peer's commits worked again while it ran.
+    CommitsWork(PeerId),
+    /// A partition that names at least one pair of peers healed, whether or
+    /// not another partition still cuts them: of overlapping cuts, each is
+    /// timed from its own end, the inner one's time including the rest of
+    /// the outer.
+    Healed(Partition),
+}
+
+impl Comeback {
+    /// The peer that came back; `None` for a partition.
+    #[must_use]
+    pub const fn peer(&self) -> Option<PeerId> {
+        match self {
+            Self::Restart(p) | Self::Resume(p) | Self::DiskFreed(p) | Self::CommitsWork(p) => {
+                Some(*p)
+            }
+            Self::Healed(_) => None,
+        }
+    }
+}
+
+impl fmt::Display for Comeback {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Restart(p) => write!(f, "{p} restarted"),
+            Self::Resume(p) => write!(f, "{p} resumed"),
+            Self::DiskFreed(p) => write!(f, "{p}'s disk had room again"),
+            Self::CommitsWork(p) => write!(f, "{p}'s commits worked again"),
+            Self::Healed(cut) => write!(f, "the cut of {cut} healed"),
+        }
+    }
+}
+
+/// A [`Comeback`], when it happened, and the first instant from then on at
+/// which the predicate held, with the peer that came back running, or when
+/// that peer went down again first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatchUp {
+    /// What came back.
+    pub what: Comeback,
+    /// When.
+    pub at: Instant,
+    /// When the predicate first held from then on; `None` until it does.
+    pub matched: Option<Instant>,
+    /// When the peer that came back crashed or stopped before the predicate
+    /// held; its timing ends there, unmatched.
+    pub interrupted: Option<Instant>,
+}
+
+impl CatchUp {
+    /// Whether it still waits for the predicate: neither matched nor cut
+    /// short.
+    #[must_use]
+    pub const fn is_open(&self) -> bool {
+        self.matched.is_none() && self.interrupted.is_none()
+    }
+}
+
 /// Everything a run needs, before it starts.
 pub struct Scenario<P> {
     seed: u64,
@@ -241,7 +312,8 @@ impl<P: Peer> Scenario<P> {
     }
 
     /// Whether to evaluate the predicate after every event until it first
-    /// holds, for [`Sim::first_converged`] (default no).
+    /// holds, for [`Sim::first_converged`], and after every [`Comeback`]
+    /// until it holds again, for [`Sim::catch_ups`] (default no).
     #[must_use]
     pub const fn watch_first_converged(mut self, yes: bool) -> Self {
         self.watch = yes;
@@ -277,6 +349,7 @@ impl<P: Peer> Scenario<P> {
             trace: Trace::new(self.keep_last, self.record_all),
             watch: self.watch,
             first_converged: None,
+            catch_ups: Vec::new(),
             in_flight: 0,
             pending_faults: 0,
             processed: 0,
@@ -775,9 +848,11 @@ pub struct Sim<P> {
     links: Links,
     predicate: Predicate<P>,
     trace: Trace,
-    /// Whether to look for [`Sim::first_converged`].
+    /// Whether to look for [`Sim::first_converged`] and time
+    /// [`Sim::catch_ups`].
     watch: bool,
     first_converged: Option<Instant>,
+    catch_ups: Vec<CatchUp>,
     in_flight: usize,
     pending_faults: usize,
     processed: u64,
@@ -868,6 +943,18 @@ impl<P: Peer> Sim<P> {
     #[must_use]
     pub const fn first_converged(&self) -> Option<Instant> {
         self.first_converged
+    }
+
+    /// Every [`Comeback`] so far, in order, each with the first instant from
+    /// then on at which the predicate held after an event (whatever was in
+    /// flight) while the peer that came back ran. If that peer crashes or
+    /// stops first, the entry keeps the instant it went down instead
+    /// ([`CatchUp::interrupted`]), and its next restart is timed afresh.
+    /// Empty when the scenario did not ask to watch
+    /// ([`Scenario::watch_first_converged`]).
+    #[must_use]
+    pub fn catch_ups(&self) -> &[CatchUp] {
+        &self.catch_ups
     }
 
     /// Pieces in flight (to arrive, or to take their connection down) and
@@ -973,10 +1060,41 @@ impl<P: Peer> Sim<P> {
             }
         }
         self.settle();
-        if self.watch && self.first_converged.is_none() && self.is_converged() {
-            self.first_converged = Some(self.now);
-        }
+        self.watch_predicate();
         true
+    }
+
+    /// After an event: notes [`Sim::first_converged`] and the matches of
+    /// pending [`Sim::catch_ups`], evaluating the predicate only while one
+    /// of them is still open.
+    fn watch_predicate(&mut self) {
+        if !self.watch
+            || (self.first_converged.is_some() && !self.catch_ups.iter().any(CatchUp::is_open))
+            || !self.is_converged()
+        {
+            return;
+        }
+        let now = self.now;
+        self.first_converged.get_or_insert(now);
+        let mut catch_ups = core::mem::take(&mut self.catch_ups);
+        for c in &mut catch_ups {
+            if c.is_open() && c.what.peer().is_none_or(|p| self.is_running(p)) {
+                c.matched = Some(now);
+            }
+        }
+        self.catch_ups = catch_ups;
+    }
+
+    /// Starts timing `what` ([`Sim::catch_ups`]), if the scenario watches.
+    fn came_back(&mut self, what: Comeback) {
+        if self.watch {
+            self.catch_ups.push(CatchUp {
+                what,
+                at: self.now,
+                matched: None,
+                interrupted: None,
+            });
+        }
     }
 
     /// Processes every event up to and including time `at`, then sets the
@@ -1528,7 +1646,12 @@ impl<P: Peer> Sim<P> {
         match fault {
             FaultEvent::Crash(p) => self.take_down(p, false),
             FaultEvent::Stop(p) => self.take_down(p, true),
-            FaultEvent::Restart(p) => self.bring_up(p),
+            FaultEvent::Restart(p) => {
+                if !self.is_running(p) && self.nodes.contains_key(&p) {
+                    self.came_back(Comeback::Restart(p));
+                }
+                self.bring_up(p);
+            }
             FaultEvent::PartitionStart(handle, partition) => {
                 self.partition_start(handle, partition);
             }
@@ -1547,6 +1670,7 @@ impl<P: Peer> Sim<P> {
             }
             FaultEvent::Resume(p) => {
                 if self.nodes.get(&p).is_some_and(|n| n.peer.is_some()) {
+                    self.came_back(Comeback::Resume(p));
                     self.record(Some(p), EventKind::Resume);
                     self.invoke(p, Call::Resumed);
                 }
@@ -1555,6 +1679,9 @@ impl<P: Peer> Sim<P> {
                 if let Some(node) = self.nodes.get_mut(&p) {
                     node.storage.set_full(false);
                     self.record(Some(p), EventKind::DiskFreed);
+                    if self.is_running(p) {
+                        self.came_back(Comeback::DiskFreed(p));
+                    }
                 }
             }
             FaultEvent::CommitsFail(p, mode) => {
@@ -1568,6 +1695,9 @@ impl<P: Peer> Sim<P> {
                 if let Some(node) = self.nodes.get_mut(&p) {
                     node.storage.set_commit_fails(false);
                     self.record(Some(p), EventKind::CommitsWork);
+                    if self.is_running(p) {
+                        self.came_back(Comeback::CommitsWork(p));
+                    }
                 }
             }
             FaultEvent::Reconnect(a, b) => self.connect(a, b),
@@ -1723,6 +1853,12 @@ impl<P: Peer> Sim<P> {
         if graceful {
             self.invoke(p, Call::Stop);
         }
+        let now = self.now;
+        for c in &mut self.catch_ups {
+            if c.is_open() && c.what.peer() == Some(p) {
+                c.interrupted = Some(now);
+            }
+        }
         let others = self.links.open_with(p);
         if let Some(node) = self.nodes.get_mut(&p) {
             node.peer = None;
@@ -1810,6 +1946,9 @@ impl<P: Peer> Sim<P> {
             .into_iter()
             .filter(|(a, b)| partition.cuts(*a, *b))
             .collect();
+        if !healed.is_empty() {
+            self.came_back(Comeback::Healed(partition));
+        }
         for (a, b) in healed {
             self.connect(a, b);
         }

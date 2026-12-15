@@ -29,9 +29,27 @@
 //! latest, but in `engine-partition` and `engine-tree-delete` 240 s is about
 //! twice their 116 s and about 125 s past their cut, which heals at a fixed
 //! 115 s. In `engine-expiry` and three of the watermark runs the files first
-//! match at 3 to 6 s, before a later stop or clock step. The bound covers the
-//! first time the running members' files match; it does not time a member
-//! that restarts or rejoins later and catches up, which `LIMIT` still bounds.
+//! match at 3 to 6 s, before a later stop or clock step.
+//!
+//! That bound covers the first time the running members' files match. Each
+//! member that comes back (restarts after a crash or a stop, or resumes) and
+//! each fault that ends (a cut heals, a disk has room again, commits work
+//! again) is then timed from that instant until the predicate next holds,
+//! with that member running ([`Sim::catch_ups`]): within [`CATCH_UP_BY`],
+//! 240 s. A member that goes down again first must have done so within the
+//! bound. Timing from the comeback, not from the end of every fault active
+//! then, needs no rule for which fault holds which member back, and counts
+//! fault time on purpose: a member restarted inside a cut that lasts past
+//! the bound fails however well its engine does. Of overlapping cuts, each
+//! is timed from its own end. Today only `engine-chaos` restarts a member
+//! while another fault lasts (2 s of a full disk). A clock step, a
+//! [`Fault::Reconnect`] or the network's own reconnection is no comeback,
+//! and a change made after the first match with no later comeback is not
+//! timed: [`LIMIT`] alone bounds those. Over the same seeds the latest
+//! catch-up is 77 s in `engine-late-joiner` (its cut healing; median 47 s),
+//! 67 s in `engine-chaos` (99 % by 40 s), 40 s in the `engine-identical-*`
+//! runs, 34 s in `engine-crash`, 31 s in `engine-clones` and 27 s or less
+//! elsewhere; 240 s is about three times the latest.
 //!
 //! Unless a scenario says otherwise, peers 0 to 4 hold the write key and run
 //! the default workload ([`default_workload`]), the first step at 1 s and the
@@ -99,6 +117,9 @@ const LIMIT_AGAIN: Duration = Duration::from_secs(1200);
 /// How long the files may take to first match, unless a scenario says
 /// otherwise ([`Run::check`]).
 pub const MATCH_BY: Duration = Duration::from_secs(240);
+/// How long the files may take to match again after a member comes back
+/// or a fault ends ([`Sim::catch_ups`]).
+pub const CATCH_UP_BY: Duration = Duration::from_secs(240);
 /// The length of the default workload's larger file: 64 KiB more than the
 /// keyed chunker's longest chunk (4 MiB), so two chunks or more under any key.
 pub const BIG_FILE: usize = 65 << 16;
@@ -167,8 +188,10 @@ impl Run {
     /// within [`LIMIT`], applies the oracle and the scenario's own
     /// expectations, checks that the files first matched (the predicate
     /// held, whatever was in flight) within the scenario's bound
-    /// ([`MATCH_BY`] unless it says otherwise), runs [`RECHECK`] longer and
-    /// checks that nothing changed and no issue was raised.
+    /// ([`MATCH_BY`] unless it says otherwise) and matched again within
+    /// [`CATCH_UP_BY`] of every member coming back and every fault ending
+    /// ([`Sim::catch_ups`]), runs [`RECHECK`] longer and checks that nothing
+    /// changed and no issue was raised.
     pub fn check(&mut self) -> Report {
         let mut probed = None;
         for (at, look) in self.probes.clone() {
@@ -188,7 +211,10 @@ impl Run {
                 .unwrap_or_else(|| "the predicate never held at a quiet moment".to_owned());
             Some(format!("did not converge: {why}"))
         } else {
-            self.verify().err().or_else(|| self.late_match())
+            self.verify()
+                .err()
+                .or_else(|| self.late_match())
+                .or_else(|| self.slow_catch_up())
         };
         let failure = failure.or_else(|| {
             let before = (
@@ -238,11 +264,46 @@ impl Run {
         match self.sim.first_converged() {
             Some(at) if at <= by => None,
             Some(at) => Some(format!(
-                "the files first matched at {at}, past the {} s bound",
+                "the files first matched at {}, past the {} s bound",
+                at_secs(at),
                 self.match_by.as_secs()
             )),
             None => Some("the files never matched".to_owned()),
         }
+    }
+
+    /// Why the files matched too late after a comeback, if they did: the
+    /// first such comeback.
+    fn slow_catch_up(&self) -> Option<String> {
+        self.sim.catch_ups().iter().find_map(|c| {
+            let late = |took: Duration| took > CATCH_UP_BY;
+            let back = format!("{} at {}", c.what, at_secs(c.at));
+            let bound = CATCH_UP_BY.as_secs();
+            match (c.matched, c.interrupted) {
+                (Some(matched), _) => {
+                    let took = matched.saturating_duration_since(c.at);
+                    late(took).then(|| {
+                        format!(
+                            "{back}, and the files matched only {} later, at {}, past the {bound} s bound",
+                            secs(took.as_nanos()),
+                            at_secs(matched)
+                        )
+                    })
+                }
+                (None, Some(down)) => {
+                    let took = down.saturating_duration_since(c.at);
+                    let who = c.what.peer().map_or_else(String::new, |p| format!("{p} "));
+                    late(took).then(|| {
+                        format!(
+                            "{back}, and {who}went down {} later, at {}, before the files matched, past the {bound} s bound",
+                            secs(took.as_nanos()),
+                            at_secs(down)
+                        )
+                    })
+                }
+                (None, None) => Some(format!("{back}, and the files never matched after")),
+            }
+        })
     }
 
     fn verify(&self) -> Result<(), String> {
@@ -276,6 +337,21 @@ impl Run {
             .map(|f| f.heads.iter().map(|h| h.hash).collect())
             .unwrap_or_default()
     }
+}
+
+/// `362.517 s` or `30 s`: seconds, plainly, as the bounds are written.
+fn secs(nanos: u128) -> String {
+    let (whole, frac) = (nanos / 1_000_000_000, nanos % 1_000_000_000);
+    if frac == 0 {
+        return format!("{whole} s");
+    }
+    let frac = format!("{frac:09}");
+    format!("{whole}.{} s", frac.trim_end_matches('0'))
+}
+
+/// [`secs`] of an instant.
+fn at_secs(at: Instant) -> String {
+    secs(u128::from(at.as_nanos()))
 }
 
 /// How a scenario's members are made.
@@ -1460,9 +1536,125 @@ mod tests {
         }
     }
 
+    /// `engine-clean`'s plan with small files, but peer 4 writes nothing,
+    /// is down from the start, and restarts at 60 s into a cut from every
+    /// other peer that lasts until `heals`, and then `more` faults of its
+    /// own. The others' files match within seconds and 4 catches up as soon
+    /// as the cut heals, so the run converges and goes quiet well within
+    /// [`LIMIT`]. The bound counts the cut's time on purpose: a member
+    /// restarted inside a long cut fails however well its engine does.
+    fn slow_comeback(seed: u64, heals: Instant, more: Vec<Fault>) -> Run {
+        let mut plan = Plan::new(5, SMALL_FILE);
+        plan.workloads.remove(&p(4));
+        plan.build("engine-slow-comeback", seed, |s| {
+            let s = s
+                .fault(Fault::Crash {
+                    peer: p(4),
+                    at: Instant::ZERO,
+                })
+                .fault(Fault::Restart {
+                    peer: p(4),
+                    at: BACK,
+                })
+                .fault(Fault::Partition {
+                    partition: Partition::isolate(p(4), [p(0), p(1), p(2), p(3)]),
+                    from: Instant::ZERO,
+                    until: heals,
+                });
+            more.into_iter().fold(s, Scenario::fault)
+        })
+    }
+
+    /// When [`slow_comeback`]'s peer 4 restarts.
+    const BACK: Instant = Instant::from_secs(60);
+
+    /// Checks that the run is otherwise sound (quiet within [`LIMIT`], the
+    /// first match in time) and returns its failure.
+    fn failure_of(mut run: Run, seed: u64) -> String {
+        let report = run.check();
+        let o = &report.outcome;
+        assert!(
+            o.quiescent && !o.exhausted && o.now < LIMIT,
+            "seed {seed}: {o}"
+        );
+        assert!(
+            run.sim
+                .first_converged()
+                .is_some_and(|at| at <= Instant::ZERO.saturating_add(MATCH_BY)),
+            "seed {seed}: the files first matched at {:?}",
+            run.sim.first_converged()
+        );
+        o.failure.clone().unwrap_or_default()
+    }
+
+    #[test]
+    fn a_run_whose_restarted_member_catches_up_past_its_bound_fails() {
+        let heals = BACK.saturating_add(CATCH_UP_BY * 2);
+        for seed in 0..3 {
+            let why = failure_of(slow_comeback(seed, heals, Vec::new()), seed);
+            assert!(
+                why.starts_with("p4 restarted at 60 s, and the files matched only ")
+                    && why.ends_with(&format!(", past the {} s bound", CATCH_UP_BY.as_secs())),
+                "seed {seed}: {why:?}"
+            );
+        }
+        let mut normal = crash(0);
+        assert!(normal.check().ok());
+        let restarts = normal.sim.catch_ups();
+        assert!(
+            restarts.len() == 4 && restarts.iter().all(|c| c.matched.is_some()),
+            "{restarts:?}"
+        );
+    }
+
+    /// The bug: a member taken down dropped its pending catch-ups, so one
+    /// that came back, stayed behind past the bound and then crashed
+    /// escaped it: down at 0, back at 60 s inside a cut until 540 s,
+    /// crashed at 400 s and back at 410 s passed. Its going down 340 s after
+    /// the comeback, unmatched, now fails; one within the bound does not.
+    #[test]
+    fn a_member_that_goes_down_again_past_its_catch_up_bound_fails() {
+        let heals = Instant::from_secs(540);
+        let again = |crash: u64, back: u64| {
+            vec![
+                Fault::Crash {
+                    peer: p(4),
+                    at: Instant::from_secs(crash),
+                },
+                Fault::Restart {
+                    peer: p(4),
+                    at: Instant::from_secs(back),
+                },
+            ]
+        };
+        for seed in 0..3 {
+            let why = failure_of(slow_comeback(seed, heals, again(400, 410)), seed);
+            assert_eq!(
+                why,
+                "p4 restarted at 60 s, and p4 went down 340 s later, at 400 s, \
+                 before the files matched, past the 240 s bound",
+                "seed {seed}"
+            );
+        }
+        let early = Instant::from_secs(200);
+        assert_eq!(
+            failure_of(slow_comeback(0, early, again(100, 110)), 0),
+            "",
+            "down 40 s after the comeback, then caught up within the bound"
+        );
+    }
+
+    #[test]
+    fn seconds_in_a_failure_are_written_as_plainly_as_the_bound() {
+        assert_eq!(secs(362_517_000_000), "362.517 s");
+        assert_eq!(secs(30_000_000_000), "30 s");
+        assert_eq!(secs(1), "0.000000001 s");
+    }
+
     /// A member's `up_to_date`, once worked out, is kept until an event
     /// reaches its engine; the predicate after every event relies on the
-    /// kept value being the one a fresh look gives.
+    /// kept value being the one a fresh look gives. Checked over drops, and
+    /// over a crash, a restart, a cut and a full disk (`engine-chaos`).
     #[test]
     fn a_kept_up_to_date_matches_a_fresh_look_after_every_event() {
         let fresh = |m: &Member| {
@@ -1474,18 +1666,19 @@ mod tests {
                 })
             })
         };
-        let mut run = drops(0);
-        let mut kept = 0u64;
-        while run.sim.now() < Instant::from_secs(30) && run.sim.step() {
-            for (id, m) in run.sim.peers() {
-                if let Some(known) = m.known_up_to_date() {
-                    kept += 1;
-                    assert_eq!(known, fresh(m), "{id} at {}", run.sim.now());
+        for mut run in [drops(0), chaos(0)] {
+            let mut kept = 0u64;
+            while run.sim.now() < Instant::from_secs(30) && run.sim.step() {
+                for (id, m) in run.sim.peers() {
+                    if let Some(known) = m.known_up_to_date() {
+                        kept += 1;
+                        assert_eq!(known, fresh(m), "{}: {id} at {}", run.name, run.sim.now());
+                    }
+                    let _ = m.up_to_date();
                 }
-                let _ = m.up_to_date();
             }
+            assert!(kept > 1000, "{}: {kept} kept values compared", run.name);
         }
-        assert!(kept > 1000, "{kept} kept values compared");
     }
 
     /// The chunks the folder's keyed chunker cuts `content` into.

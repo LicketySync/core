@@ -86,7 +86,7 @@ pub mod trace;
 pub mod world;
 
 pub use network::{NetworkConfig, Partition, Probability};
-pub use scenario::{Fault, NetStats, Outcome, Scenario, Sim};
+pub use scenario::{CatchUp, Comeback, Fault, NetStats, Outcome, Scenario, Sim};
 pub use storage::SimStorage;
 pub use trace::{EventKind, TraceEvent};
 

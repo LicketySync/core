@@ -4,8 +4,9 @@
 
 //! What "converged" means for engine members (the phase 0 gate), as a cheap
 //! predicate the scheduler evaluates whenever nothing is in flight (and in an
-//! engine scenario after every event until it first holds), and as the full
-//! oracle a run applies once at its end.
+//! engine scenario after every event until it first holds, and again after
+//! each member coming back or fault ending until it next holds), and as the
+//! full oracle a run applies once at its end.
 //!
 //! **The predicate** ([`converged`]) holds when at least one member runs and
 //! every running member has finished its workload, has no staged writes, and

@@ -5,6 +5,14 @@ changed and why.
 
 ## Unreleased
 
+- Simulator: an engine scenario also fails when a member that comes back (a restart or a resume) or
+  a fault that ends (a cut healing, a disk with room again, commits working again) is not followed
+  within 240 s by the files matching (with the member that came back running), or the member goes
+  down again later than that without having matched. The bound on the first match let a member that
+  restarted or rejoined later catch up as slowly as the 1200 s budget allowed. Over seeds 0 to 999
+  (`engine-chaos` 0 to 7999, `engine-late-joiner` 0 to 299) the latest catch-up is 77 s
+  (`engine-late-joiner`), 67 s in `engine-chaos` and 40 s or less elsewhere. A failure now gives its
+  times in plain seconds, as the bound is written.
 - Simulator: an engine scenario also fails when its files first match (the convergence predicate
   holds, whatever is in flight) later than a bound: 240 s, 360 s in `engine-reconnect` and 300 s in
   `engine-late-joiner`. The 1200 s budget each run has to find a quiet moment let an engine that

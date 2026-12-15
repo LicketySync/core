@@ -215,7 +215,7 @@ impl Member {
 
     /// [`Member::up_to_date`] if it is known without building a view.
     #[must_use]
-    pub fn known_up_to_date(&self) -> Option<bool> {
+    pub(crate) fn known_up_to_date(&self) -> Option<bool> {
         self.up_to_date.get()
     }
 

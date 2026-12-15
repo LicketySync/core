@@ -36,6 +36,7 @@
 //! `WallClockStep` fault that jumps one peer's wall clock mid-run, are
 //! follow-ups once the engine has something to lose by them.
 
+use core::fmt;
 use core::time::Duration;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -214,6 +215,19 @@ impl Partition {
         x != y
             && ((self.a.contains(&x) && self.b.contains(&y))
                 || (self.a.contains(&y) && self.b.contains(&x)))
+    }
+}
+
+impl fmt::Display for Partition {
+    /// `p0, p1 from p2, p3, p4`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let list = |side: &[PeerId]| {
+            side.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        write!(f, "{} from {}", list(&self.a), list(&self.b))
     }
 }
 

@@ -23,9 +23,12 @@ use licketysync_engine::runtime::{Context, Instant, Peer, PeerId, SendError, Sto
 use licketysync_sim::frame::{Deframer, frame};
 use licketysync_sim::scenario::{DEFAULT_MAX_EVENTS, DEFAULT_WALL_EPOCH};
 use licketysync_sim::scenarios;
+use licketysync_sim::storage::FailureMode;
 use licketysync_sim::toy::{LIMIT, SetUnion, all_hold, total_items};
 use licketysync_sim::trace::DropReason;
-use licketysync_sim::{EventKind, Fault, NetworkConfig, Partition, Scenario, TraceEvent};
+use licketysync_sim::{
+    CatchUp, Comeback, EventKind, Fault, NetworkConfig, Partition, Scenario, TraceEvent,
+};
 
 const PEERS: u32 = 5;
 const ITEMS: u32 = 3;
@@ -1628,4 +1631,141 @@ fn faults_aimed_at_a_peer_that_is_already_down_or_up_are_harmless() {
         .build()
         .run_until_quiescent(LIMIT);
     assert!(o.converged && o.quiescent, "{o}");
+}
+
+/// Three toy peers whose scenario watches the predicate (comebacks timed).
+fn watched(seed: u64) -> Scenario<SetUnion> {
+    Scenario::new(seed, 3, |_| SetUnion::new(ITEMS, TICK))
+        .converged_when(all_hold(total_items(3, ITEMS)))
+        .watch_first_converged(true)
+}
+
+fn at(secs: u64) -> Instant {
+    Instant::from_secs(secs)
+}
+
+/// What came back when, in order.
+fn comebacks(catch_ups: &[CatchUp]) -> Vec<(Comeback, Instant)> {
+    catch_ups.iter().map(|c| (c.what.clone(), c.at)).collect()
+}
+
+#[test]
+fn every_comeback_of_a_running_peer_is_timed_and_no_other() {
+    let mut sim = watched(3)
+        .fault(Fault::Resume { peer: p(0), at: at(2) })
+        .fault(Fault::DiskFull {
+            peer: p(1),
+            from: at(1),
+            until: at(3),
+        })
+        .fault(Fault::CommitsFail {
+            peer: p(2),
+            from: at(1),
+            until: at(4),
+            mode: FailureMode::KeepsStaged,
+        })
+        .fault(Fault::Partition {
+            partition: Partition::isolate(p(0), [p(1)]),
+            from: at(5),
+            until: at(6),
+        })
+        // Names no pair: no cut, so no comeback.
+        .fault(Fault::Partition {
+            partition: Partition::isolate(p(1), [p(1)]),
+            from: at(5),
+            until: at(6),
+        })
+        // While p2 is down: no resume, no disk, no commits come back.
+        .fault(Fault::Crash { peer: p(2), at: at(7) })
+        .fault(Fault::Resume { peer: p(2), at: at(8) })
+        .fault(Fault::DiskFull {
+            peer: p(2),
+            from: at(8),
+            until: at(9),
+        })
+        .fault(Fault::CommitsFail {
+            peer: p(2),
+            from: at(8),
+            until: at(9),
+            mode: FailureMode::KeepsStaged,
+        })
+        // p0 runs: no restart.
+        .fault(Fault::Restart { peer: p(0), at: at(9) })
+        .fault(Fault::Restart { peer: p(2), at: at(10) })
+        .build();
+    let out = sim.run_until_quiescent(LIMIT);
+    assert!(out.converged && out.quiescent, "{out}");
+    assert_eq!(
+        comebacks(sim.catch_ups()),
+        vec![
+            (Comeback::Resume(p(0)), at(2)),
+            (Comeback::DiskFreed(p(1)), at(3)),
+            (Comeback::CommitsWork(p(2)), at(4)),
+            (Comeback::Healed(Partition::isolate(p(0), [p(1)])), at(6)),
+            (Comeback::Restart(p(2)), at(10)),
+        ]
+    );
+    for c in sim.catch_ups() {
+        assert!(
+            c.matched.is_some_and(|m| m >= c.at) && c.interrupted.is_none(),
+            "{c:?}"
+        );
+    }
+    let mut unwatched = toy(3)
+        .fault(Fault::Resume {
+            peer: p(0),
+            at: at(2),
+        })
+        .build();
+    unwatched.run_until_quiescent(LIMIT);
+    assert_eq!(unwatched.catch_ups(), []);
+}
+
+#[test]
+fn a_peer_that_goes_down_before_it_caught_up_keeps_when_it_went_down() {
+    let mut sim = watched(4)
+        .fault(Fault::Crash {
+            peer: p(2),
+            at: Instant::ZERO,
+        })
+        .fault(Fault::Partition {
+            partition: Partition::isolate(p(2), [p(0), p(1)]),
+            from: Instant::ZERO,
+            until: at(30),
+        })
+        .fault(Fault::Restart {
+            peer: p(2),
+            at: at(10),
+        })
+        .fault(Fault::Crash {
+            peer: p(2),
+            at: at(12),
+        })
+        .fault(Fault::Restart {
+            peer: p(2),
+            at: at(14),
+        })
+        .build();
+    let out = sim.run_until_quiescent(LIMIT);
+    assert!(out.converged && out.quiescent, "{out}");
+    let cut = Partition::isolate(p(2), [p(0), p(1)]);
+    assert_eq!(
+        comebacks(sim.catch_ups()),
+        vec![
+            (Comeback::Restart(p(2)), at(10)),
+            (Comeback::Restart(p(2)), at(14)),
+            (Comeback::Healed(cut), at(30)),
+        ]
+    );
+    let ups = sim.catch_ups();
+    assert_eq!(
+        ups.first().map(|c| (c.matched, c.interrupted)),
+        Some((None, Some(at(12))))
+    );
+    for c in ups.iter().skip(1) {
+        assert!(
+            c.interrupted.is_none() && c.matched.is_some_and(|m| m >= at(30)),
+            "{c:?}"
+        );
+    }
 }
