@@ -125,20 +125,20 @@ identifier it publishes with the announcement (the BEP 44 key its address record
 persisted DHT node ID), or by computing every day's hash when they already hold the folder ID; block
 UDP and raw TCP so that a dialer falls back to the WebSocket path, which is classical end to end as
 `libp2p-websocket` ships it (its outer TLS is rustls on `ring`, and the Noise inside is classical;
-`suites.md`, transport), so that a session forced there is open to a future quantum computer up to
-what a sealed peer sees (section 5, the quantum entry); record traffic for a future quantum
-computer; drop, delay, reorder or inject packets; reach the home router's port-mapping service from
-the LAN, which maps only this device's one port for a bounded lease (TM-26); **move a write holder's
-clock** through time sync that is not authenticated (NTP or SNTP, a time server a DHCP server names,
-or a fake cell tower's NITZ), so that the device signs a genuine watermark early, and, a year or
-more ahead, one at the greatest counter it holds, which makes every device forget every deletion in
-the folder at once and undoes the deletions still on their way, bringing deleted files back wherever
-a copy survives and losing none (no guard; TM-40, `protocol.md` §4.4, "A wrong clock, or a faked
-one"); and **delay forgetting** by
-cutting a write holder off and later letting through, together, the deletions it missed, so that it
-holds them young and signs nothing past them for a year, again each time, which costs storage and
-never a file, and matters only where no other write holder signs (`protocol.md` §4.4, "What holds
-forgetting back").
+the outer TLS is made post-quantum, or WebSocket left out, before 1.0, `suites.md`, transport), so
+that a session forced there is open to a future quantum computer up to what a sealed peer sees
+(section 5, the quantum entry); record traffic for a future quantum computer; drop, delay, reorder
+or inject packets; reach the home router's port-mapping service from the LAN, which maps only this
+device's one port for a bounded lease (TM-26); **move a write holder's clock** through time sync
+that is not authenticated (NTP or SNTP, a time server a DHCP server names, or a fake cell tower's
+NITZ), so that the device signs a genuine watermark early, and, a year or more ahead, one at the
+greatest counter it holds, which makes every device forget every deletion in the folder at once and
+undoes the deletions still on their way, bringing deleted files back wherever a copy survives and
+losing none (no guard; TM-40, `protocol.md` §4.4, "A wrong clock, or a faked one"); and **delay
+forgetting** by cutting a write holder off and later letting through, together, the deletions it
+missed, so that it holds them young and signs nothing past them for a year, again each time, which
+costs storage and never a file, and matters only where no other write holder signs (`protocol.md`
+§4.4, "What holds forgetting back").
 
 Cannot: read contents, names, index records, keys or key material; learn the folder ID, a device's
 identity key or any key from the hashes, or link two beacons to one folder or to one device by their
@@ -654,18 +654,19 @@ dropped, on a LAN exactly as over the internet, and no setting turns this off; a
 offers exactly one security protocol (TLS on QUIC and TCP; Noise only inside WebSocket, WebTransport
 and WebRTC), so nothing weaker can be negotiated before authentication either. A relay's or a
 coordinator's circuit (TM-25) carries an end-to-end channel of its own: TLS 1.3 with X25519MLKEM768
-first, as on QUIC and TCP, between two native ends, and Noise only where a browser client is one
-end, since libp2p TLS does not build there; a native dialer offers exactly one of them, so a device
-in the middle that rewrites the negotiation gets a failed handshake, never a weaker one between two
-native ends, and a native listener accepts Noise on a circuit only from phase 6, for browser
-clients (`suites.md` §2.6). What this does not
-stop is stated: an attacker who blocks UDP and raw TCP steers a dialer onto the WebSocket path,
-which is classical end to end as `libp2p-websocket` ships it (its outer TLS is rustls on `ring`; a
-recorded deviation with a phase 2 item, `suites.md`, transport); that path is still encrypted and
-authenticated, and the cost is what section 5's quantum entry lists. Stops passive reading and active
-downgrade of the transport; the lesson of every protocol that kept a fallback. Enforced by `net` (no
-unencrypted listener or dialer exists, one security protocol per transport) and `protocol` (no
-message type is defined outside a session).
+first, as on QUIC and TCP, between two native ends (before 1.0, on every QUIC and TCP connection and
+those circuits, X25519MLKEM768 alone, with no X25519 fallback, `suites.md` §2.6), and Noise only
+where a browser client is one end, since libp2p TLS does not build there; a native dialer offers
+exactly one of them, so a device in the middle that rewrites the negotiation gets a failed
+handshake, never a weaker one between two native ends, and a native listener accepts Noise on a
+circuit only from phase 6, for browser clients (`suites.md` §2.6). What this does not stop is
+stated: an attacker who blocks UDP and raw TCP steers a dialer onto the WebSocket path, which is
+classical end to end as `libp2p-websocket` ships it (its outer TLS is rustls on `ring`; a recorded
+deviation that is closed before 1.0, or WebSocket left out of 1.0, `suites.md`, transport); that
+path is still encrypted and authenticated, and the cost is what section 5's quantum entry lists.
+Stops passive reading and active downgrade of the transport; the lesson of every protocol that kept
+a fallback. Enforced by `net` (no unencrypted listener or dialer exists, one security protocol per
+transport) and `protocol` (no message type is defined outside a session).
 
 **TM-2. Every byte from a peer is untrusted, and length limits are checked before allocation.** Every
 length field is compared against the limit the Hello agreed or the protocol fixes before any buffer
@@ -2559,20 +2560,23 @@ Malware running as the same user reads the files themselves (section 3.12).
 **To a corporate proxy on a locked-down network.** The hostname dialled, timing and volume; the Noise
 handshake runs inside the WebSocket, so a proxy that terminates the outer TLS sees encrypted frames.
 
-**To a future quantum computer with recorded traffic.** The transport's X25519 share where a path used
-Noise or a classical TLS group, and therefore the contents of that transport session: handshake
+**To a future quantum computer with recorded traffic.** The transport's X25519 share where a path
+used Noise or a classical TLS group, and therefore the contents of that transport session: handshake
 identities, Hello contents, folder proofs, record envelopes, chunk ciphertext. That includes every
 WebSocket session, and so any session an attacker forced onto that path by blocking UDP and raw TCP
-(section 3.1): as `libp2p-websocket` ships, its outer TLS is rustls on `ring` and the Noise inside is
-classical, so both layers fall (`suites.md`, transport, records the deviation and the phase 2 change
-that gives the outer TLS the post-quantum group). It also includes a relay's or a coordinator's
-circuit with a browser client at one end, whose end-to-end channel is Noise, classical, so a relay
-that records one could later read in it the folder ID that TM-25 keeps from it today; between two
-native ends a circuit runs TLS 1.3 with X25519MLKEM768 first (TM-1, `suites.md`, transport), whose
-recording a quantum computer does not open. Content, names and structure are encrypted under the
-folder's symmetric keys before transport, and no folder key crosses a transport session in the
-protocol, so the recovered session reveals what a sealed peer sees, less the verification key, and
-nothing more. A quantum computer that can break Ed25519 is a forger, not a reader (TM-33).
+(section 3.1): as `libp2p-websocket` ships, its outer TLS is rustls on `ring` and the Noise inside
+is classical, so both layers fall (`suites.md`, transport, records the deviation and the change
+required before 1.0 that gives the outer TLS the post-quantum group, or leaves WebSocket out of 1.0;
+the Noise inside stays classical, so a proxy that terminates the outer TLS can still record what it
+carries). It also includes a relay's or a coordinator's circuit with a browser client at one end,
+whose end-to-end channel is Noise, classical, so a relay that records one could later read in it the
+folder ID that TM-25 keeps from it today; between two native ends a circuit runs TLS 1.3 with
+X25519MLKEM768 first today, and only that group before 1.0 (TM-1, `suites.md`, transport), whose
+recording a quantum computer does not open once the hybrid is chosen. Content, names and structure
+are encrypted under the folder's symmetric keys before transport, and no folder key crosses a
+transport session in the protocol, so the recovered session reveals what a sealed peer sees, less
+the verification key, and nothing more. A quantum computer that can break Ed25519 is a forger, not a
+reader (TM-33).
 
 ## 6. How to use this document
 

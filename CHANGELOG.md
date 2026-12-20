@@ -5,6 +5,17 @@ changed and why.
 
 ## Unreleased
 
+- Specs: two post-quantum items are required before 1.0 (`suites.md` 2.6). Every QUIC and TCP
+  connection, and the TLS inside every circuit between native ends, uses the hybrid X25519MLKEM768
+  key exchange alone, so a peer that does not support it fails the handshake, through the
+  post-quantum-only option rust-libp2p added in pull request 6854 (expected in `libp2p-tls` 0.8 and
+  `libp2p-quic` 0.15, the libp2p 0.58 series); and the WebSocket path's outer TLS moves to
+  `aws-lc-rs` with X25519MLKEM768, by a reviewed patch to or upstream change in `libp2p-websocket`,
+  or 1.0 ships without WebSocket, the secure WebSocket listener for browsers included. The Noise
+  inside WebSocket and on browser paths stays classical. Until now a native peer accepted classical
+  X25519 from a peer without the hybrid, and an attacker who blocks UDP and TCP could force a dialer
+  onto the classical WebSocket path, whose recording a future quantum computer could read (TM-1,
+  TM-33).
 - Simulator: an engine scenario also fails when a member that comes back (a restart or a resume) or
   a fault that ends (a cut healing, a disk with room again, commits working again) is not followed
   within 240 s by the files matching (with the member that came back running), or the member goes
