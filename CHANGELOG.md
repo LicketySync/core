@@ -5,16 +5,17 @@ changed and why.
 
 ## Unreleased
 
-- Specs: a WebSocket with no TLS around it (`/ws`) is dialed and accepted only when the remote
-  address is local, in TM-22 (b)'s LAN class, written as an IP address and never on the way to a
-  relay or coordinator (`suites.md` 2.6, TM-1); its listener, the reverse-proxy form of the secure
-  WebSocket listener, is off until turned on and binds loopback unless a LAN address is named.
-  Everywhere else a node dials and accepts WebSocket inside TLS. Until now nothing forbade `/ws`, so
-  once the outer TLS is post-quantum (before 1.0) a session could still cross the internet with only
-  the classical Noise layer. Local use stays allowed, a dialer trying TLS first, because requiring
-  TLS on a LAN or behind a local reverse proxy is a burden; such a session is not post-quantum, and
-  local is judged by the last hop's address, which a masquerading port forward, a plain proxy, a VPN
-  or a routed private network can mislead.
+- Specs: every WebSocket runs inside TLS; a plain WebSocket (`/ws`) is never dialed, listened on,
+  accepted or advertised, on a local network or anywhere else (`suites.md` 2.6, TM-1). A listener
+  with neither its own certificate nor Let's Encrypt's serves a self-signed one (P-256 through
+  `rcgen`, made when it starts and never stored), and, with the `libp2p-websocket` change required
+  before 1.0, a native dialer accepts it, since the Noise handshake inside authenticates the peer ID
+  every WebSocket dial names. A device in the middle that ends the outer TLS cannot pose as the peer
+  but can record the classical Noise, so on WebSocket the post-quantum outer TLS stops only passive
+  recording; binding the certificate to the Noise handshake would close that and is not taken.
+  Browsers need WebTransport or a publicly trusted certificate, and a reverse proxy speaks TLS to
+  the listener too. Nothing forbade `/ws` before, and a self-signed certificate makes TLS cheap
+  enough to require everywhere.
 - Specs: two post-quantum items are required before 1.0 (`suites.md` 2.6). Every QUIC and TCP
   connection, and the TLS inside every circuit between native ends, uses the hybrid X25519MLKEM768
   key exchange alone, so a peer that does not support it fails the handshake, through the

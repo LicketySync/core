@@ -125,20 +125,20 @@ identifier it publishes with the announcement (the BEP 44 key its address record
 persisted DHT node ID), or by computing every day's hash when they already hold the folder ID; block
 UDP and raw TCP so that a dialer falls back to the WebSocket path, which is classical end to end as
 `libp2p-websocket` ships it (its outer TLS is rustls on `ring`, and the Noise inside is classical;
-the outer TLS is made post-quantum, or WebSocket left out, before 1.0, `suites.md`, transport), so
-that a session forced there is open to a future quantum computer up to what a sealed peer sees
-(section 5, the quantum entry); record traffic for a future quantum computer; drop, delay, reorder
-or inject packets; reach the home router's port-mapping service from the LAN, which maps only this
-device's one port for a bounded lease (TM-26); **move a write holder's clock** through time sync
-that is not authenticated (NTP or SNTP, a time server a DHCP server names, or a fake cell tower's
-NITZ), so that the device signs a genuine watermark early, and, a year or more ahead, one at the
-greatest counter it holds, which makes every device forget every deletion in the folder at once and
-undoes the deletions still on their way, bringing deleted files back wherever a copy survives and
-losing none (no guard; TM-40, `protocol.md` §4.4, "A wrong clock, or a faked one"); and **delay
-forgetting** by cutting a write holder off and later letting through, together, the deletions it
-missed, so that it holds them young and signs nothing past them for a year, again each time, which
-costs storage and never a file, and matters only where no other write holder signs (`protocol.md`
-§4.4, "What holds forgetting back").
+the outer TLS is made post-quantum, or WebSocket left out, before 1.0, but an attacker who forces
+WebSocket can also end that outer TLS, `suites.md`, transport), so that a session forced there is
+open to a future quantum computer up to what a sealed peer sees (section 5, the quantum entry);
+record traffic for a future quantum computer; drop, delay, reorder or inject packets; reach the home
+router's port-mapping service from the LAN, which maps only this device's one port for a bounded
+lease (TM-26); **move a write holder's clock** through time sync that is not authenticated (NTP or
+SNTP, a time server a DHCP server names, or a fake cell tower's NITZ), so that the device signs a
+genuine watermark early, and, a year or more ahead, one at the greatest counter it holds, which
+makes every device forget every deletion in the folder at once and undoes the deletions still on
+their way, bringing deleted files back wherever a copy survives and losing none (no guard; TM-40,
+`protocol.md` §4.4, "A wrong clock, or a faked one"); and **delay forgetting** by cutting a write
+holder off and later letting through, together, the deletions it missed, so that it holds them young
+and signs nothing past them for a year, again each time, which costs storage and never a file, and
+matters only where no other write holder signs (`protocol.md` §4.4, "What holds forgetting back").
 
 Cannot: read contents, names, index records, keys or key material; learn the folder ID, a device's
 identity key or any key from the hashes, or link two beacons to one folder or to one device by their
@@ -663,18 +663,17 @@ circuit only from phase 6, for browser clients (`suites.md` §2.6). What this do
 stated: an attacker who blocks UDP and raw TCP steers a dialer onto the WebSocket path, which is
 classical end to end as `libp2p-websocket` ships it (its outer TLS is rustls on `ring`; a recorded
 deviation that is closed before 1.0, or WebSocket left out of 1.0, `suites.md`, transport); that
-path is still encrypted and authenticated, and the cost is what section 5's quantum entry lists. A
-WebSocket with no TLS around it (`/ws`) is dialed and accepted only where the remote address is in
-TM-22 (b)'s LAN class, written as an IP address and never to a relay or coordinator; its listener is
-a setting off until turned on (TM-25). A node dials and accepts WebSocket inside TLS everywhere else
-(`suites.md`, transport). Local is judged by the last hop's address only, so a masquerading port
-forward, a local proxy that forwards plain WebSocket without ending TLS, a VPN or a routed private
-network can carry such a session off the person's network, classical (section 5); and an attacker on
-the local network who blocks the TLS WebSocket steers a dialer onto a plain `/ws` the peer offers.
-Stops passive reading and active downgrade of the transport; the lesson of every protocol that kept
-a fallback. Enforced by `net` (no unencrypted listener or dialer exists, Noise at least on every one
-of them, `/ws` only to and from a local address, one security protocol per transport) and `protocol`
-(no message type is defined outside a session).
+path is still encrypted and authenticated, and the cost is what section 5's quantum entry lists.
+Every WebSocket runs inside TLS: a plain WebSocket (`/ws`) is never dialed, listened on, accepted or
+advertised, and a listener with neither its own certificate nor Let's Encrypt's serves a self-signed
+one. With the `libp2p-websocket` change required before 1.0, a native dialer does not check that
+certificate against the web PKI, since the Noise handshake inside checks the peer ID every WebSocket
+dial names; so the attacker who forces WebSocket can also end the outer TLS and, though it cannot
+pose as the peer, record the classical Noise: the post-quantum outer TLS stops only passive
+recording (section 5; `suites.md`, transport). Stops passive reading and active downgrade of the
+transport; the lesson of every protocol that kept a fallback. Enforced by `net` (no unencrypted
+listener or dialer exists, no plain WebSocket, every WebSocket dial naming its peer ID, one security
+protocol per transport) and `protocol` (no message type is defined outside a session).
 
 **TM-2. Every byte from a peer is untrusted, and length limits are checked before allocation.** Every
 length field is compared against the limit the Hello agreed or the protocol fixes before any buffer
@@ -1480,75 +1479,81 @@ on a connection they do not allow the folder is treated as paused (`protocol.md`
 **Every setting starts unconfirmed, and the guided setup asks once.**
 
 - **Four states.** Every connectivity setting, the device's and each folder's alike, is in one of
-four states: **on** or **off**, which override the default; **default**, which follows that
-setting's default, the app always showing whether that default is on or off; and **unconfirmed**,
-not yet confirmed, which acts as off. There are two defaults: a device setting's **recommended
-default**, which is on for the recommended set below and off for every other setting, and a folder
-switch's **device default**, the device's setting for it. Changing a setting makes it on or off, and
-a button resets every setting to default; the settings screen shows each default's value next to
-that button, and on the command line a reset and `settings confirm` each print every setting they
-set and the value it takes, so the person sees what a reset or a confirm turns on, a later or raised
-default among it. A new folder's switches start at default, following the device's, unless the
-person changes them as they make or join the folder; confirming the make or join confirms them, so a
-folder's switch is never unconfirmed itself, though at default it follows a device setting that may
-be. The hole-punch level, which has four levels rather than on and off, is likewise at a level the
-person chose, at default (the fourth level, or the device's), or unconfirmed (acting as never); and
-so is coordinating (below). - **Before the answer.** Until the person answers the guided setup,
-every connectivity setting of the device is unconfirmed, and so acts as off: the six device-wide
-defaults above, the hole-punch level among them, which acts as never; port mapping (TM-26); the
-DHT's server mode; serving as a relay; coordinating; and the browser listeners, WebTransport and the
-secure WebSocket (HTTPS) listener with its certificate, the person's own or Let's Encrypt's, and its
-plain form for a local proxy (`suites.md`, transport). The device then contacts no host (TM-31): it
-sends no beacon, asks the DHT nothing, maps no port, reserves with no relay and dials no peer; and
-it opens no listening socket but the local API's (TM-21) and joins no multicast group. The same
-holds while the settings are unconfirmed after "No", and, once they are confirmed, until a setting
-that needs one of them is on and a folder that uses it starts to sync (below). - **The answer is a
-setting of the device, and is never assumed.** The guided setup asks once, before the device's first
-folder is made or joined; closing it, or closing the graphical settings screen without confirming
-it, is no answer, and the setup asks again; no folder is made or joined until the setup has an
-answer. On the command line (phase 1, whose command names these examples only suggest), every
-setting starts unconfirmed too, and the setup is answered once no shown setting is unconfirmed:
-after a "yes" (`licketysync setup --recommended`, say), which sets every shown setting to default;
-after `licketysync settings confirm`, which confirms the shown defaults; after a reset, which sets
-every setting to default; or once every setting has been set. A "no" prints every setting with its
-default's value and the command that sets it on, off or default, and sets nothing, so alone it is no
-answer, like a closed screen. Until the setup is answered, a command that would make or join a
-folder makes or joins nothing: at a terminal it asks again, and without one, as on a headless
-device, it names the command that answers. The command line reports every setting still unconfirmed,
-with the command that sets it. - **What it suggests.** It explains each setting, what it gives and
-what it shows (section 5), and suggests the **recommended set**: LAN discovery; port mapping
-(TM-26); the DHT in client mode (the spec's one internet-wide discovery, TM-24); direct connections,
-hole punching among them; using public relays; on computers, coordinating punches for the devices of
-this device's own folders only (below); and each folder's hole-punch level at the fourth, through
-any device it knows and any public relay its person turned on. Tor, serving as a relay, the DHT's
-server mode, coordinating for anyone and the browser listeners stay off. - **"Yes" and "No".** "Yes"
-sets every setting the setup showed to default, so each follows its recommended default, and every
-new folder starts from them. "No" opens the settings screen with every setting at default, each
-showing whether its default is on or off; nothing is active until the person confirms the screen,
-every setting staying unconfirmed until then. Either way, one rule holds, however a setting was
-turned on: a service that contacts a host or listens (LAN discovery, port mapping, the DHT, relays
-and coordinating, and the listeners they need) starts only when the first folder that uses it starts
-to sync, and stops when the last such folder is paused or unlinked; and no folder starts to sync
-until the setup has closed and the person has confirmed making or joining it. Before a folder starts
-to sync, the person can turn any of them off: the six switches above for the device or for one
-folder, and port mapping, coordinating, relaying, the DHT's server mode and the browser listeners
-for the device, the only place they are set. - **Settings a later release adds.** The setup shows
-only the settings its release has, and its answer covers only those. A setting that a later release
-adds starts unconfirmed, acting as off, on a device that has already answered. With a graphical app,
-the app asks once about it, explains it and suggests its recommended value; if the person picks
-that, the setting is at default, otherwise on or off as they chose. The command line reports it as
-unconfirmed and suggests the flags that set it. A later release that changes a recommended default
-so that it allows more (off to on, a more open hole-punch level, a wider coordinating value) makes
-that setting unconfirmed, acting as off, on every device that keeps it at default, and the app asks
-once about it, as for a new setting; a change that allows less applies at once, and the release says
-so. - **What it never does, and what it shows.** The recommended set never makes the device a relay,
-a DHT server, or a coordinator for anyone but the devices of its own folders, and on a phone it
-turns no coordinating on. What it shows is section 5's ("What the recommended set shows"): at the
-fourth level, every coordinator a punch uses, a stranger's public relay among them, learns that two
-devices are connecting, when, and their addresses; the up to three coordinators a device keeps
-standing reservations with, strangers' public relays among them, learn its peer ID, its public
-address as it changes, and when it is online; and coordinating for the devices of its own folders
-keeps one residual: it serves no stranger only while its folders' keys stay secret.
+  four states: **on** or **off**, which override the default; **default**, which follows that
+  setting's default, the app always showing whether that default is on or off; and **unconfirmed**,
+  not yet confirmed, which acts as off. There are two defaults: a device setting's **recommended
+  default**, which is on for the recommended set below and off for every other setting, and a
+  folder switch's **device default**, the device's setting for it. Changing a setting makes it on or
+  off, and a button resets every setting to default; the settings screen shows each default's value
+  next to that button, and on the command line a reset and `settings confirm` each print every
+  setting they set and the value it takes, so the person sees what a reset or a confirm turns on, a
+  later or raised default among it. A new folder's switches start at
+  default, following the device's, unless the person changes them as they make or join the folder;
+  confirming the make or join confirms them, so a folder's switch is never unconfirmed itself,
+  though at default it follows a device setting that may be. The hole-punch level, which has four
+  levels rather than on and off, is likewise at a level the person chose, at default (the fourth
+  level, or the device's), or unconfirmed (acting as never); and so is coordinating (below).
+- **Before the answer.** Until the person answers the guided setup, every connectivity setting of
+  the device is unconfirmed, and so acts as off: the six device-wide defaults above, the hole-punch
+  level among them, which acts as never; port mapping (TM-26); the DHT's server mode; serving as a
+  relay; coordinating; and the browser listeners, WebTransport and the secure WebSocket (HTTPS)
+  listener with its certificate, the person's own, Let's Encrypt's or a self-signed one
+  (`suites.md`, transport). The device then contacts no host (TM-31): it sends no beacon, asks the
+  DHT nothing, maps no port, reserves with no relay and dials no peer; and it opens no listening
+  socket but the local API's (TM-21) and joins no multicast group. The same holds while the settings
+  are unconfirmed after "No", and, once they are confirmed, until a setting that needs one of them
+  is on and a folder that uses it starts to sync (below).
+- **The answer is a setting of the device, and is never assumed.** The guided setup asks once,
+  before the device's first folder is made or joined; closing it, or closing the graphical settings
+  screen without confirming it, is no answer, and the setup asks again; no folder is made or joined
+  until the setup has an answer. On the command line (phase 1, whose command names these examples
+  only suggest), every setting starts unconfirmed too, and the setup is answered once no shown
+  setting is unconfirmed: after a "yes" (`licketysync setup --recommended`, say), which sets every
+  shown setting to default; after `licketysync settings confirm`, which confirms the shown defaults;
+  after a reset, which sets every setting to default; or once every setting has been set. A "no"
+  prints every setting with its default's value and the command that sets it on, off or default,
+  and sets nothing, so alone it is no answer, like a closed screen. Until the setup is answered, a
+  command that would make or join a folder makes or joins nothing: at a terminal it asks again, and
+  without one, as on a headless device, it names the command that answers. The command line reports
+  every setting still unconfirmed, with the command that sets it.
+- **What it suggests.** It explains each setting, what it gives and what it shows (section 5), and
+  suggests the **recommended set**: LAN discovery; port mapping (TM-26); the DHT in client mode
+  (the spec's one internet-wide discovery, TM-24); direct connections, hole punching among them;
+  using public relays; on
+  computers, coordinating punches for the devices of this device's own folders only (below); and
+  each folder's hole-punch level at the fourth, through any device it knows and any public relay
+  its person turned on. Tor, serving as a relay, the DHT's server mode, coordinating for anyone and
+  the browser listeners stay off.
+- **"Yes" and "No".** "Yes" sets every setting the setup showed to default, so each follows its
+  recommended default, and every new folder starts from them. "No" opens the settings screen with
+  every setting at default, each showing whether its default is on or off; nothing is active until
+  the person confirms the screen, every setting staying unconfirmed until then. Either way, one
+  rule holds, however a
+  setting was turned on: a service that contacts a host or listens (LAN discovery, port mapping, the
+  DHT, relays and coordinating, and the listeners they need) starts only when the first folder that
+  uses it starts to sync, and stops when the last such folder is paused or unlinked; and no folder
+  starts to sync until the setup has closed and the person has confirmed making or joining it.
+  Before a folder starts to sync, the person can turn any of them off: the six switches above for
+  the device or for one folder, and port mapping, coordinating, relaying, the DHT's server mode and
+  the browser listeners for the device, the only place they are set.
+- **Settings a later release adds.** The setup shows only the settings its release has, and its
+  answer covers only those. A setting that a later release adds starts unconfirmed, acting as off,
+  on a device that has already answered. With a graphical app, the app asks once about it, explains
+  it and suggests its recommended value; if the person picks that, the setting is at default,
+  otherwise on or off as they chose. The command
+  line reports it as unconfirmed and suggests the flags that set it. A later release that changes a
+  recommended default so that it allows more (off to on, a more open hole-punch level, a wider
+  coordinating value) makes that setting unconfirmed, acting as off, on every device that keeps it
+  at default, and the app asks once about it, as for a new setting; a change that allows less
+  applies at once, and the release says so.
+- **What it never does, and what it shows.** The recommended set never makes the device a relay, a
+  DHT server, or a coordinator for anyone but the devices of its own folders, and on a phone it
+  turns no coordinating on. What it shows is section 5's ("What the recommended set shows"): at the
+  fourth level, every coordinator a punch uses, a stranger's public relay among them, learns that
+  two devices are connecting, when, and their addresses; the up to three coordinators a device
+  keeps standing reservations with, strangers' public relays among them, learn its peer ID, its
+  public address as it changes, and when it is online; and coordinating for the devices of its own
+  folders keeps one residual: it serves no stranger only while its folders' keys stay secret.
 
 A relay:
 
@@ -2559,8 +2564,10 @@ its chunks loads from an address the content chooses: BLAKE3, XChaCha20-Poly1305
 constant time. The deflate, zstd and lz4 coders of `keys.md` section 3.2 are table-driven too.
 Malware running as the same user reads the files themselves (section 3.12).
 
-**To a corporate proxy on a locked-down network.** The hostname dialled, timing and volume; the Noise
-handshake runs inside the WebSocket, so a proxy that terminates the outer TLS sees encrypted frames.
+**To a corporate proxy on a locked-down network.** The hostname dialled, timing and volume; the
+Noise handshake runs inside the WebSocket, so a proxy that terminates the outer TLS sees encrypted
+frames, which, from the change required before 1.0, a native dialer lets it do (TM-1) and which it
+can record for a future quantum computer (below).
 
 **To a future quantum computer with recorded traffic.** The transport's X25519 share where a path
 used Noise or a classical TLS group, and therefore the contents of that transport session: handshake
@@ -2569,17 +2576,17 @@ WebSocket session, and so any session an attacker forced onto that path by block
 (section 3.1): as `libp2p-websocket` ships, its outer TLS is rustls on `ring` and the Noise inside
 is classical, so both layers fall (`suites.md`, transport, records the deviation and the change
 required before 1.0 that gives the outer TLS the post-quantum group, or leaves WebSocket out of 1.0;
-the Noise inside stays classical, so a proxy that terminates the outer TLS can still record what it
-carries). A plain local `/ws` session (TM-1) has no outer layer at all, its HTTP upgrade's host and
-path in plain text, and a private address does not confine its path to the person's network. It also
-includes a relay's or a coordinator's circuit with a browser client at one end, whose end-to-end
-channel is Noise, classical, so a relay that records one could later read in it the folder ID that
-TM-25 keeps from it today; between two native ends a circuit runs TLS 1.3 with X25519MLKEM768 first
-today, and only that group before 1.0 (TM-1, `suites.md`, transport), whose recording a quantum
-computer does not open once the hybrid is chosen. Content, names and structure are encrypted under
-the folder's symmetric keys before transport, and no folder key crosses a transport session in the
-protocol, so the recovered session reveals what a sealed peer sees, less the verification key, and
-nothing more. A quantum computer that can break Ed25519 is a forger, not a reader (TM-33).
+the Noise inside stays classical, so a proxy that terminates the outer TLS, or a device in the
+middle that ends it where a native dialer accepts a self-signed certificate (TM-1), can still record
+what it carries). It also includes a relay's or a coordinator's circuit with a browser client at one
+end, whose end-to-end channel is Noise, classical, so a relay that records one could later read in
+it the folder ID that TM-25 keeps from it today; between two native ends a circuit runs TLS 1.3 with
+X25519MLKEM768 first today, and only that group before 1.0 (TM-1, `suites.md`, transport), whose
+recording a quantum computer does not open once the hybrid is chosen. Content, names and structure
+are encrypted under the folder's symmetric keys before transport, and no folder key crosses a
+transport session in the protocol, so the recovered session reveals what a sealed peer sees, less
+the verification key, and nothing more. A quantum computer that can break Ed25519 is a forger, not a
+reader (TM-33).
 
 ## 6. How to use this document
 
