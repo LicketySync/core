@@ -373,9 +373,10 @@ computer up to what a sealed peer sees, as the threat model's quantum entry (its
 upstream change in, `libp2p-websocket` that accepts a provider, so that its outer TLS is built on
 `aws-lc-rs` and offers X25519MLKEM768, a native dialer offering it alone; if neither is ready, 1.0
 ships without the WebSocket transport, the secure WebSocket listener for browsers included)**. The
-Noise inside stays classical even then, so a proxy that terminates the outer TLS, or a recording
-made beyond it, is open to a future quantum computer up to what a sealed peer sees. For the same
-reason the linked-device channel, which carries folder keys, never runs over WebSocket (section
+Noise inside stays classical even then, so what the person's own reverse proxy sees after it ends
+the outer TLS, or a recording made beyond it, is open to a future quantum computer up to what a
+sealed peer sees; any other device that ends the outer TLS is refused (the binding, below). For the
+same reason the linked-device channel, which carries folder keys, never runs over WebSocket (section
 2.1). It also builds with `with_safe_default_protocol_versions()`, so its outer TLS accepts TLS 1.2
 whenever rustls's `tls12` feature is on, and in rustls 0.23 `tls12` is a default feature, on unless
 every crate that depends on rustls disables default features; the change that adds `net` checks
@@ -387,31 +388,61 @@ or anywhere else, and a reverse proxy in front of a listener speaks TLS to it as
 certificate is the person's own, Let's Encrypt's through `rustls-acme` when turned on, or otherwise
 a self-signed one it makes when it starts: ECDSA P-256 through `rcgen` on `aws-lc-rs`, valid at most
 14 days, naming no peer, host or device, its key never stored; like the WebTransport certificate's
-key (section 4.1) it may stay in memory after use, which matters little, since no native dialer
-checks it. A WebSocket dial always names the peer ID it expects, and a native dialer accepts any
-certificate on the outer TLS, a self-signed one included, because the Noise handshake inside
-authenticates the peer by that peer ID; its verifier skips the chain and name checks and still
-verifies the TLS 1.3 CertificateVerify signature through `aws-lc-rs`. A device in the middle that
-ends the outer TLS therefore cannot pose as the peer, but it reads the classical Noise inside:
-against an active attacker, such as one who forces a dialer onto WebSocket by blocking UDP and raw
-TCP, the post-quantum outer TLS required before 1.0 does nothing, and a forced WebSocket session
-stays open to a future quantum computer up to what a sealed peer sees; only passive recording is
-stopped (`threat-model.md` TM-1, section 5). Binding the outer certificate to the Noise handshake
-would close that: the listener reports its certificate's hash in its Noise payload, as
-`libp2p-noise` already does for WebTransport, and the dialer drops a connection whose outer TLS
-another device ended (a re-signing corporate proxy among them). It is an option not taken, as is
-putting the hash in the address like WebTransport's `/certhash`. All of this arrives with the
-`libp2p-websocket` change required before 1.0 above: as it ships, it builds its TLS on `ring` and
-checks a server's certificate against the web PKI, so until then a native dialer reaches only a
-publicly trusted certificate; from that change every WebSocket listener serves TLS 1.3 on
-`aws-lc-rs` with X25519MLKEM768 first. Browsers refuse a self-signed certificate on `wss` unless the
-person accepts it, so a browser client reaches a device through WebTransport with certificate hashes
-or a publicly trusted certificate; the self-signed certificate serves native peers and a reverse
-proxy, which cannot pin it, since it changes at every start, and whose own public TLS this file does
-not govern. With that change, `net`'s tests must refuse a `/ws` dial, listen and advertisement, and
-show a listener with no certificate configured serving a self-signed one that a native dialer
-connects through, refusing a wrong peer ID and a dial that names none, and that a reverse proxy
-reaches over TLS.
+key (section 4.1) it may stay in memory after use, so a reader of that memory could end that
+listener's outer TLS unseen, for at most 14 days. A WebSocket dial always names the peer ID it
+expects, and a native dialer accepts any certificate on the outer TLS, a self-signed one included,
+because the Noise handshake inside authenticates the peer by that peer ID; its verifier skips the
+chain and name checks and still verifies the TLS 1.3 CertificateVerify signature through
+`aws-lc-rs`. All of this arrives with the `libp2p-websocket` change required before 1.0 above: as it
+ships, it builds its TLS on `ring` and checks a server's certificate against the web PKI, so until
+then a native dialer reaches only a publicly trusted certificate; from that change every WebSocket
+listener serves TLS 1.3 on `aws-lc-rs` with X25519MLKEM768 first. Browsers refuse a self-signed
+certificate on `wss` unless the person accepts it, so a browser client reaches a device through
+WebTransport with certificate hashes or a publicly trusted certificate; the self-signed certificate
+serves native peers and a reverse proxy, whose own public TLS this file does not govern.
+
+**The outer certificate is bound to the Noise handshake**, so a device in the middle cannot end a
+native dialer's outer TLS unseen. The listener, the Noise responder, reports in its handshake
+payload's extensions (`webtransport_certhashes`, the field `libp2p-noise` already carries for
+WebTransport, in message 2, encrypted and authenticated by the handshake) the SHA-256 multihash of
+every certificate a dialer may see in front of it: the one it serves and, behind a reverse proxy,
+the proxy's public certificate, which the person gives the listener and which it reads again when it
+changes; it keeps reporting the previous certificate's hash until that certificate expires, so a
+renewal does not break dials, unless the person marks the change as a replacement of a compromised
+certificate, which drops it at once. The native dialer, the initiator, builds the Noise
+configuration for each connection from the certificate that connection's outer TLS presented, never
+one shared across dials, and requires its hash to be among those reported; a dial with no
+certificate hash fails, since `libp2p-noise` skips the check for an empty set. On a mismatch
+`libp2p-noise` fails the handshake (`UnknownWebTransportCerthashes`) as it finishes, after the
+dialer has sent message 3 and before it opens or accepts any stream, and the connection closes. Only
+the listener reports a hash: the outer TLS carries no client certificate, and the dialer's identity
+is proved inside Noise. An attacker that ends the outer TLS and relays to the listener, or a
+corporate proxy that inspects and re-signs it, therefore gets a failed handshake; such a proxy
+cannot carry a native dialer's WebSocket, a cost accepted. What it records is the handshake under
+classical Noise keys, message 3 with the dialer's identity among it, and no Hello, since only the
+dialer opens the sync stream (`protocol.md` section 1), which it never does here; an attacker that
+answers in the listener's place instead reads the dialer's identity at once, as on TLS (section
+3.1), and checking the listener before message 3 would need a change to `libp2p-noise`, not made. So
+between native ends, once the outer TLS is post-quantum, an active attacker, such as one who forces
+a dialer onto WebSocket by blocking UDP and raw TCP, reads no more of the classical Noise, beyond
+the handshake, than a passive one (`threat-model.md` TM-1, section 5). Behind a reverse proxy the
+leg from the proxy to the listener is not bound, since the proxy cannot pin a certificate that
+changes at every start: whoever can end that leg sees the Noise as the proxy does, and it is
+post-quantum only if the proxy offers the hybrid, so that leg should be loopback or a link the
+person controls. Anyone who dials the listener learns the hashes it reports, a proxy's among them,
+which Certificate Transparency logs can tie to the person's domain name. A browser cannot read the
+outer certificate, so a browser dialer does not check the binding and relies on the web PKI; a
+re-signing proxy whose root the browser trusts passes it, and can record that session's classical
+Noise for a future quantum computer. The binding needs nothing new in `libp2p-noise` 0.47; the
+`libp2p-websocket` change gives each connection's upgrade the certificate its dialer saw and the
+listener's hashes, and a hash in the address, like WebTransport's `/certhash`, is not needed. With
+that change, `net`'s tests must refuse a `/ws` dial, listen and advertisement, and show a listener
+with no certificate configured serving a self-signed one that a native dialer connects through,
+refusing a wrong peer ID and a dial that names none; a dialer refusing, before it opens or accepts
+any stream, a connection through a device that ends the outer TLS, and a dial with no certificate
+hash; two concurrent dials, one through such a device, each checked against its own certificate; and
+a dialer reaching a listener through a reverse proxy over TLS when the listener is given the proxy's
+certificate, and refused when it is not.
 
 - **TLS 1.3 only**, through `libp2p-tls` and `libp2p-quic`, which build their rustls 0.23
   configurations on the `aws-lc-rs` provider with rustls's `prefer-post-quantum` feature, so the key
@@ -658,8 +689,8 @@ unaudited post-quantum crates required goes with them.
 | `subtle` | `2` | 2.6.1, 2024-06-24 | none named; small, widely reviewed | Constant-time comparison of secrets and tags: `ConstantTimeEq`, `Choice`, `CtOption` | — |
 | `rustls` | `0.23` | 0.23.47, 2026-12-02 (a QUIC server's provider must include `TLS13_AES_128_GCM_SHA256`, which the suite list keeps) | Cure53 2020 | TLS 1.3 for QUIC and TCP, and from phase 2 inside circuits between native ends, as section 2.6, through `libp2p-tls` and `libp2p-quic`: `aws-lc-rs` provider, `prefer-post-quantum`, and before 1.0 the post-quantum-only option (section 2.6); first-party configurations only through `builder_with_provider` with `aws_lc_rs::default_provider()`; `net` installs that provider as the process default at startup; the `ring` provider only as `libp2p-websocket` ships it | TLS 1.2; the default builders in first-party code; the `ring` provider in first-party code or as the installed default; its HPKE module |
 | `aws-lc-rs` | `1` (1.19.0 in `Cargo.lock`) | 1.19.0, 2026-10-28 (AWS-LC 5.12.0) | AWS-LC's FIPS build is FIPS 140-3 validated | rustls's crypto provider, so the TLS 1.3 handshake on both transports and QUIC's packet protection, Initial keys included, which `quinn-proto` takes from rustls's QUIC API on the configuration's provider; beneath it, `rustls-webpki`'s signature verification. `quinn-proto` links it too, through the `rustls-aws-lc-rs` feature `libp2p-quic` turns on, but calls none of it: `libp2p-quic` also turns on `quinn-proto`'s `ring` feature, which takes precedence, so `quinn-proto`'s own primitives run on `ring` (read 2026-11-03 in `quinn-proto` 0.11.19; the link is why `deny.toml` lists `quinn-proto` as a wrapper). On Windows, AWS-LC's assembly comes as the prebuilt NASM objects that `aws-lc-sys` ships (rustls's `aws_lc_rs` feature turns on `prebuilt-nasm`), assembled by AWS, not here (recorded 2026-11-03; an item before any Windows release: build them with a pinned NASM instead) | Direct calls to any primitive in first-party code |
-| `libp2p-tls`, `libp2p-quic`, `libp2p-noise` | `0.7`, `0.14`, `0.47` (`net` depends on `libp2p-tls` and `libp2p-quic` directly, not through the `libp2p` facade, whose weak `tokio` feature would put DNS, mDNS and UPnP crates in `Cargo.lock`; `libp2p-noise` directly only under the `webtransport` feature, proposed; for review, and from phase 6 for circuits with a browser end) | 0.7.0, 0.14.0, 0.47.0, 2026-09-11 | none named | The transports of section 2.6: `make_client_config` and `make_server_config` as `libp2p-tls` builds them (its `Config` on TCP and, from phase 2, inside circuits between native ends; `libp2p-quic`'s `Config::new` on QUIC), and before 1.0 with the post-quantum-only option (section 2.6); `libp2p-quic` on quinn, with its stateless-reset HMAC key on `ring` from the identity's derived secret; from phase 6, `libp2p-noise` XX inside a circuit with a browser client at one end, a native listener accepting it there beside TLS ("Circuits") | Noise patterns other than XX; Noise on QUIC or TCP; Noise inside a circuit between two native ends, or offered by a native dialer to a native peer, and inside any circuit before phase 6; TLS inside WebSocket, WebTransport or WebRTC; building a node while `SSLKEYLOGFILE` is set (both configurations carry rustls's `KeyLogFile`, which writes session secrets to that file; `net` refuses, TM-6); a 1.0 release whose QUIC, TCP or native-circuit TLS accepts X25519 (without `require_post_quantum(true)`) |
-| `libp2p-websocket` | with `libp2p` `0.57` | 0.46.0, read 2026-10-17 | none named | The WebSocket transport of section 2.6, its outer TLS classical as shipped (rustls on `ring`); after the change section 2.6 requires before 1.0, its outer TLS on `aws-lc-rs`, a dialer verifier that skips the chain and name checks and verifies the TLS 1.3 CertificateVerify signature, and a listener's self-signed certificate through `rcgen` on `aws-lc-rs` (section 2.6) | Any claim that its outer TLS is post-quantum until the change section 2.6 requires before 1.0 lands; the linked-device channel; a 1.0 release with this transport while its outer TLS is classical; a plain WebSocket (`/ws` or `/x-parity-ws`) dialed, listened on, accepted or advertised (section 2.6); that verifier anywhere but a WebSocket's outer TLS |
+| `libp2p-tls`, `libp2p-quic`, `libp2p-noise` | `0.7`, `0.14`, `0.47` (`net` depends on `libp2p-tls` and `libp2p-quic` directly, not through the `libp2p` facade, whose weak `tokio` feature would put DNS, mDNS and UPnP crates in `Cargo.lock`; `libp2p-noise` directly only under the `webtransport` feature, proposed; for review, from phase 6 for circuits with a browser end, and with the WebSocket transport for its certificate binding) | 0.7.0, 0.14.0, 0.47.0, 2026-09-11 | none named | The transports of section 2.6: `make_client_config` and `make_server_config` as `libp2p-tls` builds them (its `Config` on TCP and, from phase 2, inside circuits between native ends; `libp2p-quic`'s `Config::new` on QUIC), and before 1.0 with the post-quantum-only option (section 2.6); `libp2p-quic` on quinn, with its stateless-reset HMAC key on `ring` from the identity's derived secret; from phase 6, `libp2p-noise` XX inside a circuit with a browser client at one end, a native listener accepting it there beside TLS ("Circuits"); `libp2p-noise` XX inside a WebSocket, configured per connection with the outer certificate's hashes (section 2.6) | Noise patterns other than XX; Noise on QUIC or TCP; Noise inside a circuit between two native ends, or offered by a native dialer to a native peer anywhere but inside a WebSocket, and inside any circuit before phase 6; TLS inside WebSocket, WebTransport or WebRTC; building a node while `SSLKEYLOGFILE` is set (both configurations carry rustls's `KeyLogFile`, which writes session secrets to that file; `net` refuses, TM-6); a 1.0 release whose QUIC, TCP or native-circuit TLS accepts X25519 (without `require_post_quantum(true)`) |
+| `libp2p-websocket` | with `libp2p` `0.57` | 0.46.0, read 2026-10-17 | none named | The WebSocket transport of section 2.6, its outer TLS classical as shipped (rustls on `ring`); after the change section 2.6 requires before 1.0, its outer TLS on `aws-lc-rs`, a dialer verifier that skips the chain and name checks and verifies the TLS 1.3 CertificateVerify signature, a listener's self-signed certificate through `rcgen` on `aws-lc-rs`, and the outer certificate's hash bound into the Noise handshake through `libp2p-noise`'s certhash extension (section 2.6) | Any claim that its outer TLS is post-quantum until the change section 2.6 requires before 1.0 lands; the linked-device channel; a 1.0 release with this transport while its outer TLS is classical; a plain WebSocket (`/ws` or `/x-parity-ws`) dialed, listened on, accepted or advertised (section 2.6); that verifier anywhere but a WebSocket's outer TLS, or without the Noise binding |
 | `wtransport` (proposed; for review) | `0.7` (`default-features = false`, features `aws-lc-rs`, `self-signed` and `quinn`, the last only exposing quinn's transport configuration; optional, `net`'s feature `webtransport`, off by default) | 0.7.2, 2026-08-11 | none named; a small project, so TM-8's active-upstream check applies | The device-side WebTransport listener of section 2.6 (spike B): its server endpoint on quinn with `net`'s QUIC windows and stream limit and a rustls `ServerConfig` that `net` builds itself through `builder_with_provider` on `aws_lc_rs::default_provider()` with its groups and suites replaced (TLS 1.3 only, X25519MLKEM768 and X25519 permitted, the dialer's order choosing between them, `libp2p-tls`'s suite order winning, 0-RTT off). In that configuration two pieces of first-party code: a key-exchange group that delegates every call to `aws-lc-rs`'s X25519MLKEM768 or X25519 and records which one rustls chose, computing nothing itself, and a resolver that serves the one certificate and records the groups the `ClientHello` offered. Its `self-signed` builder, `rcgen` 0.14 on `aws-lc-rs`, for the ECDSA P-256 certificate valid at most 14 days; `Certificate::hash`, SHA-256 of the DER through `sha2`, for the certhash; its client and `ServerHashVerification` in tests only. Beneath it `quinn-proto` runs its stateless-reset, token and Retry cryptography on `ring`, `ring`'s role (3) below, since `libp2p-quic`'s `ring` feature unifies with it | Its `ring` and `dangerous-configuration` features; its default TLS configurations (`with_identity` and the client's defaults, which use its own provider choice); `with_no_cert_validation`; `with_native_certs` and its DNS resolver; a certificate valid more than 14 days; first-party key-exchange code that computes anything |
 | `libp2p-webtransport-websys` (browser only; proposed; for review) | `0.6` (wasm32 only, in `browser-tests/webtransport`, a workspace of its own; the published 0.6.0 source vendored with only `wasm-bindgen-futures = "=0.4.58"` relaxed to `0.4.79` until a release without the pin has been out 7 days; `ci/check-vendored.sh` holds the copy to its `SHA256SUMS`) | 0.6.0, 2026-09-11 | none named | The browser half of spike B's test, and phase 6's browser client: the browser's own WebTransport with `serverCertificateHashes` (Chrome's TLS, which this file does not govern) and `libp2p-noise` as initiator with the dialed certhashes. `libp2p-noise` 0.47 does all of Noise's Diffie-Hellman, ephemeral and static, with its own keypair on `x25519-dalek` 3.0.0 (`curve25519-dalek` 5.1.0), there and on native targets; on wasm32 `snow` 0.10.3's RustCrypto resolver supplies ChaChaPoly (`chacha20poly1305` 0.11) and SHA-256 (`sha2` 0.11), and its own X25519, BLAKE2 and AES-GCM (on `curve25519-dalek` 5.1.0, `blake2`, and `aes-gcm` with `ctr` and `aes`) are built into it there only and never selected; `curve25519-dalek` and `aes` themselves also build natively, beneath `keys` and `x25519-dalek`; all `deny.toml`-wrapped. `wasm-bindgen` 0.2.129, `js-sys` and `web-sys` 0.3.106 beneath it | Native builds; changes to the vendored source beyond that one requirement |
 | `tauri` (the app's phone shell only; with it `tauri-utils` 2.10.2 and its `aes-gcm` 0.10.3, and `tauri-codegen` 2.7.4's and `wry` 0.57.1's `sha2` 0.10.9; not suite 1; re-read at each Tauri bump) | `2.12` (app's `mobile/`, Android and iOS only; features `wry`, `isolation` and `custom-protocol`) | 2.12.5, 2026-10-21 | none named | Tauri's protection of IPC inside the app's own process, never the network or the disk: the isolation pattern's AES-256-GCM over a message's arguments from the isolation frame to the shell, which the frame's WebCrypto encrypts with random 96-bit nonces and `aes-gcm` only decrypts, under a key `tauri-utils` draws when the app starts; SHA-256 of the scripts and styles the content security policy lists by hash, the isolation frame's script and style among them, in `tauri-codegen` at build time and in `wry` on Android. Tauri draws that key, its invoke key and the policy's nonces with `getrandom` 0.3.4, not the approved 0.4 line (section 4.3), and panics if it fails. It authenticates the arguments, not the command name: the capability's command list is the boundary (TM-27) | Any first-party use of these primitives or of `getrandom` 0.3; Tauri's `rustls-tls`, `native-tls` and `native-tls-vendored` features (its HTTP client's TLS); anything that protects a folder's data, a key or a connection to a peer |

@@ -119,14 +119,16 @@ that does not speak multistream-select, only its plaintext header and `/tls/1.0.
 caps (`protocol.md` §3.7); learn from those dials that each dialer holds a folder the beacon named,
 without knowing which (the dial is the signal; `keys.md`, discovery hashes); connect to the port a
 device listens on, which its beacons advertise and a port scan finds, and learn its stable libp2p
-peer ID and device key (section 5); see the DHT's daily discovery hash and the addresses announcing
-it, and follow a device across days by its address when that address is stable, by a stable
-identifier it publishes with the announcement (the BEP 44 key its address record is signed with, a
-persisted DHT node ID), or by computing every day's hash when they already hold the folder ID; block
-UDP and raw TCP so that a dialer falls back to the WebSocket path, which is classical end to end as
-`libp2p-websocket` ships it (its outer TLS is rustls on `ring`, and the Noise inside is classical;
-the outer TLS is made post-quantum, or WebSocket left out, before 1.0, but an attacker who forces
-WebSocket can also end that outer TLS, `suites.md`, transport), so that a session forced there is
+peer ID and device key (section 5), and, behind a reverse proxy, the proxy's certificate hash, which
+Certificate Transparency logs tie to the person's domain (`suites.md`, transport); see the DHT's
+daily discovery hash and the addresses announcing it, and follow a device across days by its address
+when that address is stable, by a stable identifier it publishes with the announcement (the BEP 44
+key its address record is signed with, a persisted DHT node ID), or by computing every day's hash
+when they already hold the folder ID; block UDP and raw TCP so that a dialer falls back to the
+WebSocket path, which is classical end to end as `libp2p-websocket` ships it (its outer TLS is
+rustls on `ring`, and the Noise inside is classical; the outer TLS is made post-quantum, or
+WebSocket left out, before 1.0, with its certificate bound to the Noise handshake so that an
+attacker cannot end it unseen, `suites.md`, transport), so that until then a session forced there is
 open to a future quantum computer up to what a sealed peer sees (section 5, the quantum entry);
 record traffic for a future quantum computer; drop, delay, reorder or inject packets; reach the home
 router's port-mapping service from the LAN, which maps only this device's one port for a bounded
@@ -157,19 +159,21 @@ folder key ever travels inside the protocol (TM-33, section 5); link one day's D
 the next without the folder ID, a stable address or a stable published identifier (TM-24);
 impersonate a peer, because peers authenticate by key, not address (TM-32).
 
-What a network observer who answers at an address can also learn: **a
-dialer's libp2p identity**. `net` dials with the peer ID it expects, but `libp2p-tls` builds its
-client configuration without one, so the dialer's TLS client certificate, which carries its
-identity, goes to whichever server answers at the address, and only after the handshake does the
-dialer compare the identity the server proved with the one it expected and close (`WrongPeerId`).
-Whoever can answer at an address a device dials (a spoofed LAN beacon's address, a poisoned DHT
-record) therefore learns the dialing device's stable identity, and, for a LAN discovery dial, that
-it holds a folder the beacon named.
-A phase 1 item: a dial path whose certificate verifier checks the server's identity, against the
-peer ID the dialer expects or, for a LAN discovery dial, which names none, against the beacon's peer
-tag (`protocol.md` §3.7), and fails the handshake before the dialer's certificate is sent, which
-TLS 1.3 sends only once it has verified the server's; `libp2p-tls` takes only an expected peer ID
-and keeps its verifier private, so `net` writes its own.
+What a network observer who answers at an address can also learn: **a dialer's libp2p identity**.
+`net` dials with the peer ID it expects, but `libp2p-tls` builds its client configuration without
+one, so the dialer's TLS client certificate, which carries its identity, goes to whichever server
+answers at the address, and only after the handshake does the dialer compare the identity the server
+proved with the one it expected and close (`WrongPeerId`). Whoever can answer at an address a device
+dials (a spoofed LAN beacon's address, a poisoned DHT record) therefore learns the dialing device's
+stable identity, and, for a LAN discovery dial, that it holds a folder the beacon named. The same
+holds inside a WebSocket: whoever ends its outer TLS and answers the Noise handshake itself reads
+the dialer's identity in message 3 before the dialer finds the peer ID wrong (`suites.md`,
+transport); preventing that needs a change to `libp2p-noise`, not made, and the item below covers
+TLS only. A phase 1 item: a dial path whose certificate verifier checks the server's identity,
+against the peer ID the dialer expects or, for a LAN discovery dial, which names none, against the
+beacon's peer tag (`protocol.md` §3.7), and fails the handshake before the dialer's certificate is
+sent, which TLS 1.3 sends only once it has verified the server's; `libp2p-tls` takes only an
+expected peer ID and keeps its verifier private, so `net` writes its own.
 
 ### 3.2 A peer holding a valid key
 
@@ -668,12 +672,18 @@ Every WebSocket runs inside TLS: a plain WebSocket (`/ws`) is never dialed, list
 advertised, and a listener with neither its own certificate nor Let's Encrypt's serves a self-signed
 one. With the `libp2p-websocket` change required before 1.0, a native dialer does not check that
 certificate against the web PKI, since the Noise handshake inside checks the peer ID every WebSocket
-dial names; so the attacker who forces WebSocket can also end the outer TLS and, though it cannot
-pose as the peer, record the classical Noise: the post-quantum outer TLS stops only passive
-recording (section 5; `suites.md`, transport). Stops passive reading and active downgrade of the
-transport; the lesson of every protocol that kept a fallback. Enforced by `net` (no unencrypted
-listener or dialer exists, no plain WebSocket, every WebSocket dial naming its peer ID, one security
-protocol per transport) and `protocol` (no message type is defined outside a session).
+dial names; instead the listener reports the hashes of the certificates a dialer may see in front of
+it inside the Noise handshake, and a native dialer drops the connection before it opens or accepts
+any stream when the certificate it saw is not among them. So the attacker who forces WebSocket
+cannot end the outer TLS unseen either, and once that TLS is post-quantum it can record only the
+handshake of the classical Noise inside, whose last message carries the dialer's identity; a
+corporate proxy that re-signs TLS fails for a native dialer, though not for a browser that trusts
+its root, and behind a reverse proxy whoever can end the unbound leg from the proxy to the listener
+sees the Noise as the proxy does (section 5; `suites.md`, transport). Stops passive reading and
+active downgrade of the transport; the lesson of every protocol that kept a fallback. Enforced by
+`net` (no unencrypted listener or dialer exists, no plain WebSocket, every WebSocket dial naming its
+peer ID and every native one checking the certificate binding, one security protocol per transport)
+and `protocol` (no message type is defined outside a session).
 
 **TM-2. Every byte from a peer is untrusted, and length limits are checked before allocation.** Every
 length field is compared against the limit the Hello agreed or the protocol fixes before any buffer
@@ -2566,8 +2576,10 @@ Malware running as the same user reads the files themselves (section 3.12).
 
 **To a corporate proxy on a locked-down network.** The hostname dialled, timing and volume; the
 Noise handshake runs inside the WebSocket, so a proxy that terminates the outer TLS sees encrypted
-frames, which, from the change required before 1.0, a native dialer lets it do (TM-1) and which it
-can record for a future quantum computer (below).
+frames; from the change required before 1.0 a native dialer refuses such a proxy, since the
+certificate it presents is not the one the listener reports inside Noise (TM-1), so a native
+dialer's WebSocket does not pass a proxy that re-signs TLS; a browser that trusts the proxy's root
+passes it, and the proxy can record that session's classical Noise for a future quantum computer.
 
 **To a future quantum computer with recorded traffic.** The transport's X25519 share where a path
 used Noise or a classical TLS group, and therefore the contents of that transport session: handshake
@@ -2576,11 +2588,13 @@ WebSocket session, and so any session an attacker forced onto that path by block
 (section 3.1): as `libp2p-websocket` ships, its outer TLS is rustls on `ring` and the Noise inside
 is classical, so both layers fall (`suites.md`, transport, records the deviation and the change
 required before 1.0 that gives the outer TLS the post-quantum group, or leaves WebSocket out of 1.0;
-the Noise inside stays classical, so a proxy that terminates the outer TLS, or a device in the
-middle that ends it where a native dialer accepts a self-signed certificate (TM-1), can still record
-what it carries). It also includes a relay's or a coordinator's circuit with a browser client at one
-end, whose end-to-end channel is Noise, classical, so a relay that records one could later read in
-it the folder ID that TM-25 keeps from it today; between two native ends a circuit runs TLS 1.3 with
+the Noise inside stays classical, but a device in the middle that ends the outer TLS is refused,
+since the certificate is bound to the Noise handshake (TM-1), so after that change what is open to
+it is what the person's own reverse proxy, whoever can end the unbound leg from it to the listener,
+or a re-signing proxy a browser trusts records, and, of any other native session, the handshake). It
+also includes a relay's or a coordinator's circuit with a browser client at one end, whose
+end-to-end channel is Noise, classical, so a relay that records one could later read in it the
+folder ID that TM-25 keeps from it today; between two native ends a circuit runs TLS 1.3 with
 X25519MLKEM768 first today, and only that group before 1.0 (TM-1, `suites.md`, transport), whose
 recording a quantum computer does not open once the hybrid is chosen. Content, names and structure
 are encrypted under the folder's symmetric keys before transport, and no folder key crosses a

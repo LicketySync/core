@@ -10,12 +10,17 @@ changed and why.
   with neither its own certificate nor Let's Encrypt's serves a self-signed one (P-256 through
   `rcgen`, made when it starts and never stored), and, with the `libp2p-websocket` change required
   before 1.0, a native dialer accepts it, since the Noise handshake inside authenticates the peer ID
-  every WebSocket dial names. A device in the middle that ends the outer TLS cannot pose as the peer
-  but can record the classical Noise, so on WebSocket the post-quantum outer TLS stops only passive
-  recording; binding the certificate to the Noise handshake would close that and is not taken.
-  Browsers need WebTransport or a publicly trusted certificate, and a reverse proxy speaks TLS to
-  the listener too. Nothing forbade `/ws` before, and a self-signed certificate makes TLS cheap
-  enough to require everywhere.
+  every WebSocket dial names. The outer certificate is bound to that handshake: the listener reports
+  the hashes of the certificates a dialer may see (its own, and a reverse proxy's when it has one)
+  in `libp2p-noise`'s certhash extension, and a native dialer drops, before it opens or accepts any
+  stream, a connection whose outer TLS another device ended. Without the binding a device in the
+  middle could end the outer TLS and record the classical Noise, so the post-quantum outer TLS would
+  have stopped only passive recording; with it, it holds against an active attacker too, who records
+  at most a failed handshake; behind a reverse proxy the leg from the proxy to the listener is not
+  bound. Proxies that re-sign TLS fail for native dialers, a cost accepted. Browsers need
+  WebTransport or a publicly trusted certificate, and a reverse proxy speaks TLS to the listener
+  too. Nothing forbade `/ws` before, and a self-signed certificate makes TLS cheap enough to require
+  everywhere.
 - Specs: two post-quantum items are required before 1.0 (`suites.md` 2.6). Every QUIC and TCP
   connection, and the TLS inside every circuit between native ends, uses the hybrid X25519MLKEM768
   key exchange alone, so a peer that does not support it fails the handshake, through the
