@@ -2030,19 +2030,21 @@ canonically encoded, which it proves in the same handshake. Stops impersonation,
 connection and probing for folders by connecting. Enforced by `protocol` and `keys`,
 and `engine` for the rounds the reported tier decides.
 
-**TM-33. Content is encrypted under symmetric keys before it leaves a device, and the public-key part
-is stated, not overclaimed.** Contents, names and structure are encrypted under 256-bit keys derived
-from the folder's data key, which never travels inside the protocol (key strings move outside it, and
-between linked devices only over TLS 1.3 with the hybrid X25519MLKEM768 group, `keys.md` §8.3), so
-recorded traffic yields at most what a sealed peer sees, even to a future quantum computer, and no
-party stores a key wrapped for someone else. Signatures are Ed25519 alone: a future quantum
-computer able to break Ed25519 would let anyone who
-holds the folder's verification key (every read and sealed holder), and perhaps anyone who recorded
-signed records, derive the signing key and forge updates; suite agility may add post-quantum
-signatures as a later suite, whose folders are new folders (`suites.md` §5), and where a suite pairs
-two algorithms both must verify. Stops "harvest now, decrypt later" against content and keys; it
-does not stop a future forger, an accepted risk. Enforced by `keys`; the construction is
-`suites.md` section 2.
+**TM-33. Content is encrypted under symmetric keys before it leaves a device, and the public-key
+part is stated, not overclaimed.** Contents, names and structure are encrypted under 256-bit keys
+derived from the folder's data key, which never travels inside the protocol (key strings move
+outside it, and between linked devices only over TLS 1.3 with the hybrid X25519MLKEM768 group,
+`keys.md` §8.3), so recorded traffic yields at most what a sealed peer sees, even to a future
+quantum computer, and no party stores a key wrapped for someone else. Signatures are Ed25519 alone:
+a future quantum computer able to break Ed25519 would let anyone who holds the folder's verification
+key (every read and sealed holder), and perhaps anyone who recorded signed records, derive the
+signing key and forge updates. In 1.0 index records, cleanup records and the DeviceProof are signed
+with ML-DSA-65 alone instead (`suites.md` section 2), which is designed to resist a quantum
+computer, and this item is rewritten with that change; the libp2p identity and DHT keys stay
+Ed25519, so a quantum forger could still pose as a device's libp2p identity on the transport, or
+forge its DHT items (phase 2), though it could not pass that device's DeviceProof. Where a suite
+pairs two algorithms, both must verify. Stops "harvest now, decrypt later" against content and keys.
+Enforced by `keys`; the construction is `suites.md` section 2.
 
 **TM-34. Retired.** Was "Every change is attributable to a key, and to the device its holder
 claims". Nobody records who changed what: a record names only a device ID its signer chooses, used
@@ -2600,7 +2602,8 @@ recording a quantum computer does not open once the hybrid is chosen. Content, n
 are encrypted under the folder's symmetric keys before transport, and no folder key crosses a
 transport session in the protocol, so the recovered session reveals what a sealed peer sees, less
 the verification key, and nothing more. A quantum computer that can break Ed25519 is a forger, not a
-reader (TM-33).
+reader (TM-33); in 1.0 records and the DeviceProof are signed with ML-DSA-65 instead (`suites.md`
+section 2).
 
 ## 6. How to use this document
 

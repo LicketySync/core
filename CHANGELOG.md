@@ -5,6 +5,15 @@ changed and why.
 
 ## Unreleased
 
+- Specs: in 1.0, index records, cleanup records and the handshake's DeviceProof are to be signed
+  with ML-DSA-65 (FIPS 204) alone, with no Ed25519 half, so that a future quantum computer cannot
+  forge updates (TM-33); the libp2p identity and DHT keys stay Ed25519, since libp2p has no
+  post-quantum identity key and BEP 44 fixes Ed25519. ML-DSA-65's 3 309-byte signature and 1
+  952-byte public key make a small file's index record about 3.8 KB instead of about half a
+  kilobyte, and it signs and verifies fast enough on a Raspberry Pi 4. SLH-DSA-128s was rejected for
+  taking about 2.3 s a signature there without batch signing, and a hybrid for keeping a classical
+  half. `suites.md` 1, 2 and 5, `keys.md` 0.1, TM-33 and the threat model's quantum entry note the
+  change; their rewrite, and the code, follow.
 - Specs: every WebSocket runs inside TLS; a plain WebSocket (`/ws`) is never dialed, listened on,
   accepted or advertised, on a local network or anywhere else (`suites.md` 2.6, TM-1). A listener
   with neither its own certificate nor Let's Encrypt's serves a self-signed one (P-256 through

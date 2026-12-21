@@ -70,6 +70,10 @@ where this file still marks one `reserved` or "never used", that is only a readi
 
 ### 0.1 Suite 1 sizes
 
+**Superseded for 1.0; the rewrite is pending.** In 1.0 the record and DeviceProof signatures are
+ML-DSA-65 alone (`suites.md` section 2); until this file is rewritten, its signatures, keys, key
+strings and sizes describe Ed25519, as the code stands.
+
 Suite 1 is the whole set in `suites.md`: Ed25519 signatures, XChaCha20-Poly1305 for data, BLAKE3
 for hashing and key derivation, and Argon2id for passphrases (phase 1, the local key store, §8.2).
 Sizes the keys crate checks on every parse:
@@ -111,9 +115,7 @@ which rejects small-order and non-canonical components, and every public key is 
 0.3 says before it is used.
 
 Deviation from the drafts: there
-is no ML-DSA and no hybrid signature anywhere, neither on records nor in the handshake. A later
-suite may add post-quantum signatures (`suites.md` §5); what holds until then is
-`threat-model.md` TM-33.
+is no hybrid signature anywhere, neither on records nor in the handshake.
 
 ### 0.3 Identity hashes and canonical keys
 

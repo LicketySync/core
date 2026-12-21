@@ -44,10 +44,18 @@ suites.
   all; the app offers to share again, under a current suite, every folder still under the retired
   one.
 - **Where a suite pairs two algorithms, both are required.** A later suite that pairs a classical
-  and a post-quantum algorithm uses both, and both must succeed; there is no mode that accepts one of
-  the two (TM-33). Suite 1 pairs none: its signature is Ed25519 alone.
+  and a post-quantum algorithm uses both, and both must succeed; there is no mode that accepts one
+  of the two (TM-33). Suite 1 pairs none: its signature is Ed25519 alone (section 2's note).
 
 ## 2. Suite 1
+
+**Superseded for 1.0; the rewrite is pending.** In 1.0, index records, cleanup records and the
+handshake's DeviceProof are signed with ML-DSA-65 (FIPS 204) alone, with no Ed25519 half; the libp2p
+identity and DHT keys stay Ed25519, since libp2p has no post-quantum identity key and BEP 44 fixes
+Ed25519. The plan's Decisions say why and what follows. Until this section, the label registry and
+vectors, `keys.md`, `protocol.md`'s sizes and checks, and the threat model's costs and TM-33 are
+rewritten, they describe Ed25519, as the code stands; whether that redefines suite 1 or starts
+another is part of the rewrite.
 
 Suite 1 is Ed25519 for signatures, XChaCha20-Poly1305 for data, BLAKE3 for hashing and key
 derivation, AES-128 for where chunks end, Argon2id for passphrases (phase 1, the local key store),
@@ -116,10 +124,9 @@ handshake proofs). Every signature in suite 1 is Ed25519 alone.
 - **Signing is deterministic.** Ed25519 needs no randomness and the same key and body always give
   the same signature, so test vectors reproduce through the production signing path; a record is
   identified by the hash of its body, never of its signature.
-- **Removed.** ML-DSA-65, the hybrid signature that required both halves, the grant's
+- **Removed.** The hybrid signature that required both halves, the grant's
   proof-of-possession signature and key IDs; the write tier's folder-proof
-  signature and the Folder record's signature. What a future quantum computer could forge is TM-33;
-  post-quantum signatures would come as a later suite (section 5).
+  signature and the Folder record's signature. What a future quantum computer could forge is TM-33.
 
 ### 2.3 Data encryption: XChaCha20-Poly1305
 
@@ -868,7 +875,7 @@ them is named after the primitive or label (`fn vector_derive_key_folder_data_ke
 
 ## 5. Suite 2 (placeholder)
 
-Suite 2 does not exist. It will when post-quantum signatures are added, when a flaw is found in
+Suite 2 does not exist. It will when a flaw is found in
 Ed25519, XChaCha20-Poly1305 or BLAKE3, or when a preference for AES-256-GCM on hardware with AES
 instructions is judged worth a second cipher. A folder never moves between suites: a folder under
 suite 2 is a new folder, made by unlinking and sharing again (`keys.md`, making, unlinking and
