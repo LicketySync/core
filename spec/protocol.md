@@ -654,8 +654,7 @@ stands for the source and passes every check below. Phase 4 must set the SRV hos
 an API may otherwise take from the device's name; check that the platform responders send TTL 255
 and that Android's `NsdServiceInfo` takes binary TXT values on the versions phase 4 supports, before
 this TXT format is final for phones; and say what replaces the hop-limit and destination checks
-there, which such an API does not report. Phase 3 confirms that Windows reports the received IPv4
-TTL.
+there, which such an API does not report.
 
 **The listener.** Steps 1 to 4 run on every datagram, each a bounded decode, linear in its at most
 9 000 bytes, and a lookup per beacon; the buckets of steps 5 and 6 bound all that follows. Dropping

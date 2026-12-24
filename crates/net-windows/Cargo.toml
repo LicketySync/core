@@ -1,0 +1,53 @@
+[package]
+name = "licketysync-net-windows"
+description = "The Windows calls beneath licketysync-net's LAN discovery: what an adapter is, changes of the links and addresses, where a datagram came from and leaves by, and the route to an address. The platform-FFI crate for them (TM-7)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+# The native calls std, tokio and socket2 have no safe form of: IP Helper's
+# adapters, changes and routes, Winsock's control messages, and the time the
+# device slept. Declarations only. Already in Cargo.lock, beneath polling (net).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101.0", features = [
+  "Win32_Foundation",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_NetworkManagement_Ndis",
+  "Win32_Networking_WinSock",
+  "Win32_System_IO",
+  "Win32_System_WindowsProgramming",
+] }
+
+# The tests' sockets with an option set before they are bound.
+[target.'cfg(windows)'.dev-dependencies]
+socket2 = "0.6.7"
+
+# The workspace's lints (the root Cargo.toml), but for unsafe_code, which this
+# crate alone may use (threat-model.md TM-7): each block says why it is sound,
+# and does one thing. Cargo cannot override one inherited lint, so all are
+# written out.
+[lints.rust]
+unsafe_code = "deny" # allowed on `sys`, the one module that calls Windows
+unsafe_op_in_unsafe_fn = "deny"
+dead_code = "deny"
+unused = { level = "deny", priority = -1 }
+unreachable_pub = "warn"
+missing_docs = "warn"
+unused_crate_dependencies = "warn"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "warn"
+todo = "deny"
+dbg_macro = "deny"
+print_stdout = "warn"
+print_stderr = "warn"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"

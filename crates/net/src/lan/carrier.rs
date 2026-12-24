@@ -5,10 +5,9 @@
 //! The broadcast carrier's sockets (`protocol.md` 3.7, "Broadcast carrier").
 //!
 //! [`Carrier`] is what the service sends and receives with; [`System`] opens
-//! the operating system's, on Linux only. Elsewhere it answers
+//! the operating system's, on Linux and Windows. Elsewhere it answers
 //! [`io::ErrorKind::Unsupported`]: the listener requires each datagram's IP
-//! TTL, which no binding this crate may use reports on macOS, and Windows'
-//! interfaces are not told apart yet ([`crate::interfaces::System`]).
+//! TTL, which no binding this crate may use reports on macOS.
 
 use std::io;
 use std::net::IpAddr;
@@ -18,6 +17,10 @@ use licketysync_protocol::lan::Broadcast;
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(any(target_os = "linux", windows))]
+mod sockets;
+#[cfg(windows)]
+mod windows;
 
 /// Where one datagram came from and went to; its payload is in the caller's
 /// buffer.
@@ -74,12 +77,12 @@ pub trait OpenCarrier: Send {
 pub struct System;
 
 impl OpenCarrier for System {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     fn open(&mut self) -> io::Result<Box<dyn Carrier>> {
-        Ok(Box::new(linux::Sockets::open()?))
+        Ok(Box::new(sockets::Sockets::open()?))
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     fn open(&mut self) -> io::Result<Box<dyn Carrier>> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,

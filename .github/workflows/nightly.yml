@@ -147,7 +147,7 @@ jobs:
       - run: cargo +nightly-2026-12-02 careful test --workspace
 
   miri:
-    name: Miri (FFI crates only, when they exist)
+    name: Miri (FFI crates only)
     runs-on: ubuntu-latest
     env:
       RUSTUP_TOOLCHAIN: nightly-2026-12-02
@@ -159,7 +159,10 @@ jobs:
         with:
           toolchain: nightly-2026-12-02
           components: miri
-      - run: echo "No FFI crate yet; Miri runs on crates that opt out of forbid(unsafe_code)."
+      # The crates that opt out of forbid(unsafe_code), TM-7: their plain code,
+      # then, as Windows' build, the tests that call nothing of Windows.
+      - run: cargo +nightly-2026-12-02 miri test -p licketysync-net-windows
+      - run: cargo +nightly-2026-12-02 miri test -p licketysync-net-windows --target x86_64-pc-windows-msvc -- callback both_ways
 
   sim-long:
     name: simulator, long seeded runs

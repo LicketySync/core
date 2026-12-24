@@ -29,7 +29,9 @@
 #    must be a .rs file git lists, and any other must be a directory with a
 #    Cargo.toml git lists. Needs Python 3.11 or later (tomllib).
 # 5. The community Rust rules (p/rust, fetched from Semgrep's registry), in a
-#    scan of their own, where nosemgrep comments still silence them.
+#    scan of their own, where nosemgrep comments still silence them. Without
+#    the one that flags every use of unsafe: the project rules allow the word
+#    only in the platform-FFI crates, whose lints want a reason at each use.
 # Every check runs, then the script exits 1 if any failed.
 # Usage: ci/semgrep-scan.sh [--project-only] [repo-root]. --project-only leaves
 # out step 5, which needs the network (the tests use that). Needs semgrep, git
@@ -198,7 +200,8 @@ fi
 
 if [ "$community" = 1 ]; then
   echo "== semgrep scan: the community Rust rules"
-  semgrep scan "${flags[@]}" --config p/rust "${excludes[@]}" --error || failed=1
+  semgrep scan "${flags[@]}" --config p/rust "${excludes[@]}" --error \
+    --exclude-rule rust.lang.security.unsafe-usage.unsafe-usage || failed=1
 fi
 if [ "$failed" != 0 ]; then
   echo "== ci/semgrep-scan.sh failed"

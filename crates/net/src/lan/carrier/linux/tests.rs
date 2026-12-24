@@ -40,14 +40,3 @@ fn a_datagram_is_described_only_in_full() {
         assert_eq!(described(source, info, ttl, 105), None, "without {missing}");
     }
 }
-
-#[tokio::test]
-async fn only_the_sending_socket_may_broadcast_and_it_sends_ttl_255() {
-    let sender = sender().unwrap();
-    assert!(sender.broadcast().unwrap());
-    assert_eq!(sender.ttl().unwrap(), 255);
-    let receiver = receiver(0).unwrap();
-    assert!(!receiver.broadcast().unwrap());
-    // Every program on the machine hears the beacons: another socket binds.
-    super::receiver(receiver.local_addr().unwrap().port()).unwrap();
-}

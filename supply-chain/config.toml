@@ -1017,7 +1017,7 @@ notes = "Phase 0 exemption (licketysync-net, spike B, feature webtransport; for 
 [[exemptions.socket2]]
 version = "0.6.7"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): socket options beneath tokio, libp2p-tcp, libp2p-quic and quinn; rust-lang; 0.6.7 read in the weekly refresh of 2026-12-24 (its diff from 0.6.5: a msg_name pointer now derived from a mutable one, Unix path length fixes, IUCV addresses, minimum-TTL options, exclusive address use on Windows, QNX cfgs). Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): socket options beneath tokio, libp2p-tcp, libp2p-quic and quinn, and used directly by licketysync-net and the tests of licketysync-net-windows on Windows; rust-lang; 0.6.7 read in the weekly refresh of 2026-12-24 (its diff from 0.6.5: a msg_name pointer now derived from a mutable one, Unix path length fixes, IUCV addresses, minimum-TTL options, exclusive address use on Windows, QNX cfgs). Not covered by the imported audits at this version."
 
 [[exemptions.spki]]
 version = "0.8.1"
@@ -1262,7 +1262,7 @@ notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microso
 [[exemptions.windows-sys]]
 version = "0.101.0"
 criteria = "safe-to-deploy"
-notes = "Phase 1 exemption (licketysync-net): Windows bindings (microsoft/windows-rs) beneath polling (Windows only); kennykerr, whom the Mozilla set trusts; generated declarations, not read. Not covered by the imported audits at this version."
+notes = "Phase 1 exemption (licketysync-net): Windows bindings (microsoft/windows-rs) beneath polling, and used directly by licketysync-net-windows for LAN discovery (Windows only); kennykerr, whom the Mozilla set trusts; generated declarations, of which only the ones licketysync-net-windows calls were read. Not covered by the imported audits at this version."
 
 [[exemptions.windows-targets]]
 version = "0.52.6"

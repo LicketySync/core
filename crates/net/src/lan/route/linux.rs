@@ -17,8 +17,7 @@ use rtnetlink::packet_route::route::{
     RouteAddress, RouteAttribute, RouteFlags, RouteMessage, RouteType,
 };
 
-use super::{Query, Refused};
-use crate::admission::mask;
+use super::{Entry, Query, Refused};
 
 /// The attributes, and their values, that netlink-packet-route has no names
 /// for: `RTA_IP_PROTO` and `RTA_DPORT` of `linux/rtnetlink.h`, and the two IP
@@ -76,38 +75,31 @@ fn request(query: &Query) -> RouteMessage {
 
 /// Whether `route`, a table's entry, is the interface's own prefix.
 fn judge(query: &Query, route: &RouteMessage) -> Result<(), Refused> {
-    let (mut interface, mut prefix) = (None, None);
+    let (mut interface, mut address, mut gateway) = (None, None, false);
     for attribute in &route.attributes {
         match attribute {
             RouteAttribute::Oif(index) => interface = Some(*index),
             RouteAttribute::Destination(RouteAddress::Inet(ip)) => {
-                prefix = Some(IpAddr::V4(*ip));
+                address = Some(IpAddr::V4(*ip));
             }
             RouteAttribute::Destination(RouteAddress::Inet6(ip)) => {
-                prefix = Some(IpAddr::V6(*ip));
+                address = Some(IpAddr::V6(*ip));
             }
             RouteAttribute::MultiPath(_) => return Err(Refused::OtherInterface),
             RouteAttribute::Gateway(_)
             | RouteAttribute::Via(_)
             | RouteAttribute::Encap(_)
-            | RouteAttribute::EncapType(_) => return Err(Refused::Gateway),
+            | RouteAttribute::EncapType(_) => gateway = true,
             _ => {}
         }
     }
-    if interface != Some(query.interface) {
-        return Err(Refused::OtherInterface);
-    }
-    let len = route.header.destination_prefix_length;
-    let own = route.header.kind == RouteType::Unicast
-        && query
-            .held
-            .iter()
-            .any(|held| held.prefix_len == len && Some(mask(held.ip, len)) == prefix);
-    if own {
-        Ok(())
-    } else {
-        Err(Refused::NotOwnPrefix)
-    }
+    let address = address.filter(|_| route.header.kind == RouteType::Unicast);
+    let entry = Entry {
+        interface,
+        gateway,
+        prefix: address.map(|address| (address, route.header.destination_prefix_length)),
+    };
+    super::judge(query, &entry)
 }
 
 #[cfg(test)]

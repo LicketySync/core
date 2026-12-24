@@ -9,8 +9,8 @@
 //! A link that goes down and up may come up on another network that uses the
 //! same addresses, which no reading of addresses shows. An event says so as it
 //! happens; the count, asked for with every reading, says so where events were
-//! merged or lost. [`System`] is Linux's, over netlink; elsewhere there is
-//! none yet, nor a carrier that needs it.
+//! merged or lost. [`System`] is Linux's, over netlink, and Windows', which
+//! needs no counts; elsewhere there is none yet, nor a carrier that needs it.
 
 use core::task::{Context, Poll};
 use core::time::Duration;
@@ -19,6 +19,13 @@ use std::io;
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(target_os = "linux")]
+use linux as os;
+#[cfg(windows)]
+use windows as os;
 
 /// What [`Links`] saw.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,7 +43,8 @@ pub enum Seen {
 
 /// The system's reports on its links; dropping it ends them.
 pub trait Links: Send {
-    /// Asks for the counts; an earlier question not answered yet is dropped.
+    /// Asks for the counts; an earlier question not answered yet is dropped. A
+    /// system that loses no event has none, and never answers.
     fn ask(&mut self);
 
     /// What was seen next.
@@ -61,22 +69,23 @@ pub trait OpenLinks: Send {
 pub struct System;
 
 impl OpenLinks for System {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     fn open(&mut self) -> io::Result<Box<dyn Links>> {
-        Ok(Box::new(linux::Reports::open()?))
+        Ok(Box::new(os::Reports::open()?))
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     fn open(&mut self) -> io::Result<Box<dyn Links>> {
         Err(io::ErrorKind::Unsupported.into())
     }
 }
 
 /// How long the device has slept since it started: on Linux what the boot time
-/// counts and the monotonic time does not, elsewhere zero.
+/// counts and the monotonic time does not, on Windows the time since the start
+/// less the time awake, elsewhere zero.
 pub(super) fn asleep() -> Duration {
-    #[cfg(target_os = "linux")]
-    return linux::asleep();
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(any(target_os = "linux", windows))]
+    return os::asleep();
+    #[cfg(not(any(target_os = "linux", windows)))]
     Duration::ZERO
 }

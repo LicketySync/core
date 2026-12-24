@@ -797,14 +797,16 @@ tokens, folder keys and the key store's passphrase included, passes through `hyp
 which is not wiped, and through its client's buffers in the command line (`suites.md` 4.1).
 
 **TM-7. No `unsafe` outside the platform-FFI crates.** The workspace lint `unsafe_code = "forbid"`
-applies everywhere; a platform-FFI crate opts out explicitly, is covered by Miri nightly and exports
-no macro. The crates are on edition 2024, where an extern block needs `unsafe`, as do
+applies everywhere; a platform-FFI crate opts out explicitly, gives a reason at each use (clippy,
+in the gate and CI, for its own system) and exports no macro; Miri runs nightly what of it needs no
+system, and the system calls themselves rest on review and on the tests run on that system. The
+crates are on edition 2024, where an extern block needs `unsafe`, as do
 `std::env::set_var` and `remove_var`, so the lint refuses them in a crate's own code as it refuses
 `no_mangle`, `export_name`, `link_section` and `global_asm`. The lint sees a crate's own code and
 macros, but not what a macro defined in another crate expands into it (on edition 2021 or earlier,
 such a macro writes an extern block and those attributes, and calls `set_var` and `remove_var`,
 without `unsafe`), and cargo-geiger counts no macro body. So Semgrep rules in `.semgrep/` ban by
-spelling, each but for the crates its allow-list names, which only a reviewed change extends: in
+spelling, each but for the files its allow-list names, which only a reviewed change extends: in
 every file rustc reads for a workspace crate (under `crates/`, every `.rs` file, every `Cargo.toml`,
 the root's `clippy.toml`, the fuzz seeds; `ci/scope.py`), the words of the constructs the lint
 forbids (`unsafe`, `no_mangle`, `export_name`, `link_section`, `global_asm`) as text (but for the
@@ -1189,20 +1191,25 @@ first reading of the interfaces, a home network's global IPv6 addresses are publ
 /64's 4 slots. What is on-link is what the link's router and DHCP server say, so a hostile one can
 make any prefix the LAN. An established connection keeps the class and source it was admitted with
 when the prefixes change, so for its lifetime a host can hold past the per-source count. Which
-interfaces are beacon interfaces is read only in part: on Windows the adapter type is not read, so
-every adapter but loopback, PPP and tunnel ones counts as none (a Wintun adapter, WireGuard's or Tailscale's, would
-otherwise pass for a LAN); elsewhere whether a link can multicast is not read, so a cellular link
-that cannot (Android's `rmnet_data*`, Linux's raw-IP `wwan*`) counts as one. The first must close
-before any beacon goes out on Windows, the second before mDNS does (the broadcast carrier needs a
-broadcast address, which such a link has not). On Linux `net`'s LAN discovery reads the interfaces
-as soon as the kernel reports a link or address change, and every 3 s; it takes a link reported down,
-one whose count of carrier changes grew since the last reading, and after a sleep (the boot time ran
-ahead of the monotonic time by 1 s or more) every link, as gone down and come up, which draws a round,
-forgets what was heard there, drops the beacons not read yet and ends the dials that run there. What
-remains: a network that changes beneath a link whose carrier stays, behind a switch say, is seen
-only by its addresses; and where the kernel's reports fail, a change of address is seen up to 3 s
-late, and a link that bounced only once the reports work again, by its count, or not at all if that
-was never read. No other system has this yet, nor sends beacons, which wait for it.
+interfaces are beacon interfaces is read only in part: whether a link can multicast is not read, so a
+cellular link that cannot (Android's `rmnet_data*`, Linux's raw-IP `wwan*`) counts as one. That must
+close before mDNS goes out (the broadcast carrier needs a broadcast address, which such a link has
+not). On Windows only Ethernet and Wi-Fi adapters count, by their type, frames and access, so a
+VPN's Wintun adapter and mobile broadband do not; a VPN that presents an Ethernet adapter does, as
+`protocol.md` §3.7 says. On Linux and Windows `net`'s LAN discovery reads the interfaces as soon as
+the system reports a link or address change, and every 3 s; it takes a link reported down, one that
+came and went since the last reading (Linux: its count of carrier changes grew; Windows: its IPv4 or
+link-local address is being checked for a duplicate, as after each link-up, or as when the link is
+given another IPv4 address), and after a sleep (the time asleep grew by 1 s or more, or the service
+took no turn for 10 s, as on a Windows laptop whose standby is not counted as sleep) every link, as
+gone down and come up, which draws a round, forgets what was heard there, drops the beacons not read
+yet and ends the dials that run there. What remains: a network that changes beneath a link whose
+carrier stays, behind a switch say, is seen only by its addresses; where the system's reports fail,
+a change of address is seen up to 3 s late, and a link that bounced only once the reports work
+again, by its count, or not at all if that was never read or on Windows, which has none; and a
+Windows link that bounces with the check for duplicates turned off is seen only if its report is
+looked at while it is down; and where a standby counts as no sleep, one shorter than 10 s is not
+seen as one. No other system has this yet, nor sends beacons, which wait for it.
 **Required before 1.0**; phase 1 item "pending lockout": what remains is a QUIC
 connection refused before TLS and its source validated, once `net`'s own QUIC transport accepts
 lazily and sends Retry ((a)), a lockout test on QUIC, and the daemon reading the interfaces at
@@ -2081,11 +2088,14 @@ never the limited broadcast 255.255.255.255; and, by its dials, only on-link add
 source or, where that is link-local, on-link addresses its mDNS response named, each only when the
 system's route to it, looked up at the moment of the dial with the dial socket's own selectors
 (source address and, where the platform has them, mark or user) so that policy routing counts, is
-the beacon interface's own prefix with no gateway; phase 1's transports cannot bind one dial to one
-interface, which comes with `net`'s own QUIC transport and TCP dial. Port mapping (TM-26) contacts
-the default gateway, whose address the system reports and no string holds, and SSDP's multicast
-address, 239.255.255.250, which the list will carry once phase 2 adds port mapping, and on IPv6
-ff02::c, noted here rather than listed, since the list holds only hostnames and IPv4 addresses; the
+the beacon interface's own prefix with no gateway (on Windows a VPN that redirects connections in a
+filter driver does not show in the routing table, so the check passes and the dial may leave through
+the VPN; the peer's identity is still checked before any stream opens, TM-32); phase 1's transports
+cannot bind one dial to one interface, which comes with `net`'s own QUIC transport and TCP dial.
+Port mapping (TM-26) contacts the default gateway, whose address the system reports and no string
+holds, and SSDP's multicast address, 239.255.255.250, which the list will carry once phase 2 adds
+port mapping, and on IPv6 ff02::c, noted here rather than listed, since the list holds only
+hostnames and IPv4 addresses; the
 DHT's first nodes to ask join the list with the DHT, in phase 2. `ci/no-hostnames.sh` checks
 hostnames and IPv4 addresses in one-line string literals in the `.rs` files under `crates/` against
 the list; it catches accidents, not adversaries, and states its limits (names under six top-level

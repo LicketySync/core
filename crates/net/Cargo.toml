@@ -63,6 +63,13 @@ libp2p-memory-connection-limits = "0.6.0"
 nix = { version = "0.30.1", default-features = false, features = ["net", "time", "uio"] }
 rtnetlink = { version = "0.20.0", default-features = false, features = ["tokio_socket"] }
 
+# LAN discovery on Windows (`lan`, `interfaces`): the calls no crate has a safe
+# form of, and a socket with address reuse. socket2 is already beneath tokio,
+# at this version.
+[target.'cfg(windows)'.dependencies]
+licketysync-net-windows = { path = "../net-windows" }
+socket2 = "0.6.7"
+
 [features]
 default = []
 webtransport = ["dep:wtransport", "dep:libp2p-noise", "dep:multistream-select"]

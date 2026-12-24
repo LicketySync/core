@@ -38,16 +38,39 @@ changed and why.
     that it checks what the GUI's builds read too, and refuses names that depend on rustc's own
     process (TM-7). `deny.toml` lets a build-time macro of Leptos use SHA-256, and `xxhash-rust` its
     Boost licence.
+- Net: LAN discovery works on Windows too (`protocol.md` 3.7; TM-22, TM-31): the same service, dials and
+  carrier as on Linux, over Windows' own interfaces, changes, control messages and routes.
+  - The calls no crate has a safe form of are in a new crate, `licketysync-net-windows`, which may hold
+    code the compiler does not check (TM-7). What Windows' numbers and bytes mean is read by plain
+    code, tested on every platform. The gate and CI run clippy on that crate as Windows builds it, and
+    Miri runs nightly what of it calls nothing of Windows. The community Semgrep rule against every use
+    of unsafe code is off: the project's own rule bans the word in every other file.
+  - Only Ethernet and Wi-Fi adapters, virtual ones included, are a LAN. `if-addrs` could not tell a VPN's
+    Wintun adapter from one, so until now no Windows adapter counted, for admission's LAN prefixes
+    either. Mobile broadband that presents itself as Ethernet is refused by what carries it.
+  - Windows calls at every change of an interface or an address, and each call looks at once whether the
+    link is down. It keeps no count of a link's changes as Linux does; a link that bounced shows by its
+    address being checked for a duplicate again.
+  - The service also takes 10 s without a turn of its own for a sleep, on every system: a Windows laptop
+    in Modern Standby stands still without a sleep being counted, and may wake on another network.
+  - Windows reports ICMP messages, which anyone on the network can forge, as errors of the receiving
+    socket. They are counted as unreadable datagrams, so that they do not close the sockets (TM-22).
+  - Windows is asked for a random source port for each datagram sent, since by itself it may count up,
+    which would link the device's beacons.
+  - A route bound to a source address of the other family is refused: Windows would ignore the source.
+  - Windows reports the received IPv4 TTL that the listener requires.
+  - `examples/lan.rs` runs on Windows. Dependencies: `windows-sys` 0.101 and `socket2` 0.6, both already
+    in the lockfile, become direct on Windows.
 - Net: LAN discovery's network side (`protocol.md` 3.7), in a new `lan` module: a device announces its
-  folders on the local network by broadcast, hears the others and dials them. Linux only for now; the
-  daemon does not use it yet.
+  folders on the local network by broadcast, hears the others and dials them. The daemon does not use
+  it yet.
   - The broadcast carrier: one socket only receives, on the beacon port with address reuse, and gives
     each datagram's interface, source, destination and TTL. Each datagram sent leaves by a socket of its
     own, the only kind with `SO_BROADCAST`, out of the interface it is told, from that interface's
     address, with TTL 255: one socket kept for sending would show one source port on every network and
     link the device's beacons. A datagram cut short, or without one of the four, is dropped. On macOS no
     binding without unsafe code of our own reports the TTL the listener requires, so opening the carrier
-    there, as on Windows, is an "unsupported" error.
+    there is an "unsupported" error.
   - The service follows its folders (TM-25): with none no socket is open and nothing is read, and a dial
     whose last folder goes ends at once, and no event delivered after names it. Once 64 datagrams came
     within 10 ms it reads none for 10 ms, so a flood leaves the node its time (TM-22). A failure is

@@ -38,9 +38,8 @@ pub enum Kind {
     Loopback,
     /// A point-to-point link: a tunnel or most VPNs.
     PointToPoint,
-    /// A link whose kind the system source cannot tell (on Windows, every
-    /// adapter but loopback and the PPP and tunnel adapters, which are
-    /// [`Kind::PointToPoint`]: see [`System`]); never a beacon interface.
+    /// A link not known to be a LAN (on Windows, an adapter that is neither
+    /// Ethernet nor Wi-Fi: see [`System`]); never a beacon interface.
     Unknown,
     /// Any other link, a LAN if it can broadcast or multicast.
     Link {
@@ -125,12 +124,14 @@ pub trait Interfaces {
 ///
 /// What it cannot tell, and what follows:
 /// - On Windows it calls an adapter point-to-point only when its type is PPP
-///   or tunnel, so a Wintun adapter (a VPN adapter of a virtual type)
-///   would pass for a LAN, and it gives every IPv4 address a broadcast
-///   address. Until the adapter type is read, every other Windows adapter
-///   (not loopback, PPP or tunnel, which are [`Kind::Loopback`] and
-///   [`Kind::PointToPoint`]) is [`Kind::Unknown`], never a beacon
-///   interface; this must be closed before a carrier uses this module.
+///   or tunnel, so a Wintun adapter (a VPN adapter of a virtual type) would
+///   pass for a LAN, and it gives every IPv4 address a broadcast address. So
+///   each adapter's type is read there too, and only Ethernet and Wi-Fi
+///   adapters are a [`Kind::Link`]; any other that is not loopback, PPP or
+///   tunnel is [`Kind::Unknown`].
+///   It lists only addresses in use there, so one still being checked for a
+///   duplicate, as each is after its link comes up, is a change of address
+///   once it can be sent from.
 /// - On Linux and macOS, the broadcast address comes only with
 ///   `IFF_BROADCAST`, but whether an interface can multicast is not
 ///   reported, so every link that is neither loopback nor point-to-point is
@@ -146,6 +147,7 @@ pub struct System;
 
 impl Interfaces for System {
     fn list(&mut self) -> io::Result<Vec<Interface>> {
+        let mut known = BTreeMap::new();
         Ok(group(if_addrs::get_if_addrs()?.into_iter().filter_map(
             |entry| {
                 let index = entry.index?;
@@ -167,7 +169,7 @@ impl Interfaces for System {
                 };
                 Some(Entry {
                     index,
-                    kind_known: !cfg!(windows),
+                    kind_known: *known.entry(index).or_insert_with(|| kind_known(index)),
                     up: entry.is_oper_up(),
                     loopback: entry.is_loopback(),
                     point_to_point: entry.is_p2p(),
@@ -177,6 +179,18 @@ impl Interfaces for System {
             },
         )))
     }
+}
+
+/// Whether the interface `index`, unless its flags say loopback or
+/// point-to-point, is a link like any other.
+#[cfg(windows)]
+fn kind_known(index: u32) -> bool {
+    licketysync_net_windows::adapter(index).is_ok_and(|adapter| adapter.is_ethernet_segment())
+}
+
+#[cfg(not(windows))]
+const fn kind_known(_index: u32) -> bool {
+    true
 }
 
 /// One address of one interface, as the system lists it.
@@ -750,9 +764,7 @@ mod tests {
 
     /// The system's own list reads (in a network namespace whose loopback is
     /// down too), and no loopback, point-to-point or unknown interface in it
-    /// is a beacon interface; on Windows every adapter is loopback,
-    /// point-to-point (PPP and tunnel adapters: Teredo, 6to4, IP-HTTPS) or of
-    /// unknown kind.
+    /// is a beacon interface.
     #[test]
     fn the_system_list_reads() {
         let interfaces = System.list().unwrap();
@@ -760,15 +772,21 @@ mod tests {
             if !matches!(interface.kind, Kind::Link { .. }) {
                 assert!(!interface.is_beacon_interface(), "{interface:?}");
             }
-            if cfg!(windows) {
-                assert!(
-                    matches!(
-                        interface.kind,
-                        Kind::Loopback | Kind::PointToPoint | Kind::Unknown
-                    ),
-                    "{interface:?}"
-                );
-            }
+        }
+    }
+
+    /// On Windows a link is one exactly when its adapter is on an Ethernet
+    /// segment, asked of the system by itself.
+    #[cfg(windows)]
+    #[test]
+    fn windows_links_are_the_ethernet_segments() {
+        let interfaces = System.list().unwrap();
+        let mut kinds = interfaces.iter().map(|i| i.kind);
+        assert!(kinds.any(|kind| kind == Kind::Loopback), "{interfaces:?}");
+        for interface in &interfaces {
+            let adapter = licketysync_net_windows::adapter(interface.index).unwrap();
+            let link = matches!(interface.kind, Kind::Link { .. });
+            assert_eq!(link, adapter.is_ethernet_segment(), "{interface:?}");
         }
     }
 }

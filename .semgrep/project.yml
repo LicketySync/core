@@ -300,9 +300,10 @@ rules:
         - "/.[Cc][Ll][Ii][Pp][Pp][Yy].[Tt][Oo][Mm][Ll]"
         - "/fuzz/seeds/**"
         - "/.semgrep/tests/**"
-      # The platform-FFI crates, each "/crates/<name>/**", added by a reviewed
-      # change. Miri covers them nightly, and none exports a macro. None yet.
-      exclude: []
+      # The platform-FFI crates' files that call the system, added by a reviewed
+      # change. Clippy wants a reason at each use, Miri covers what needs no
+      # system nightly, and none exports a macro.
+      exclude: ["/crates/net-windows/src/sys.rs", "/crates/net-windows/src/sys/tests.rs"]
     # But for the content security policy's keyword, quotes included, which
     # lets the web GUI's page compile its WebAssembly (local-api.md 3.3). It
     # cannot be code: since edition 2021 a name with a quote right after it
@@ -315,12 +316,12 @@ rules:
   # a crate on edition 2021 or earlier writes it without unsafe. A macro can
   # take the keyword as a token where it passes (m!(extern fn)) and emit a
   # block with it, so the keyword extern itself is banned in the word rule's
-  # scope, extern crate and extern "C" fn included; no workspace crate uses
-  # either. A keyword cannot be assembled from tokens, so the ban by spelling
-  # is whole. Left out: the one file of the vendored wasm-bindgen crate of
+  # scope, extern crate and extern "C" fn included; no other file of a
+  # workspace crate uses either. A keyword cannot be assembled from tokens, so
+  # the ban by spelling is whole. Left out: the one file of the vendored wasm-bindgen crate of
   # browser-tests that holds extern blocks, which no build that ships compiles
   # (ci/check-dep-info.sh fails a workspace crate that reads anything in that
-  # tree), and the platform-FFI crates of the word rule's list.
+  # tree), and the platform-FFI file whose functions Windows calls back.
   - id: extern_keyword-only-in-ffi-crates
     languages: [regex]
     severity: ERROR
@@ -340,9 +341,9 @@ rules:
         - "/fuzz/seeds/**"
         - "/.semgrep/tests/**"
       # The vendored crate's one file with extern blocks (ci/scope.py keeps
-      # every crate from reading its tree), and the platform-FFI crates as in
-      # the word rule's list (none yet), each "/crates/<name>/**".
-      exclude: ["/browser-tests/webtransport/vendor/libp2p-webtransport-websys-0.6.0/src/bindings.rs"]
+      # every crate from reading its tree), and the platform-FFI files that
+      # give the system a function to call back.
+      exclude: ["/browser-tests/webtransport/vendor/libp2p-webtransport-websys-0.6.0/src/bindings.rs", "/crates/net-windows/src/sys.rs"]
     pattern-regex: '\bextern\b'
   # TM-7: include! and the path attribute compile in another file, of any name
   # and from anywhere, beyond the reach of the rule above. So both are banned

@@ -1473,6 +1473,7 @@ dependencies = [
  "libp2p-tls",
  "licketysync-engine",
  "licketysync-keys",
+ "licketysync-net-windows",
  "licketysync-protocol",
  "memory-stats",
  "multistream-select",
@@ -1480,9 +1481,18 @@ dependencies = [
  "rtnetlink",
  "rustls",
  "serde_json",
+ "socket2",
  "tokio",
  "wtransport",
  "yamux",
+]
+
+[[package]]
+name = "licketysync-net-windows"
+version = "0.0.1"
+dependencies = [
+ "socket2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

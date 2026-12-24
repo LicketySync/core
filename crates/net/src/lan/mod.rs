@@ -87,6 +87,10 @@ const SETTLE: Duration = Duration::from_millis(100);
 /// How far the time asleep has to grow to count as a sleep, more than two
 /// readings of the clocks are ever apart.
 const SLEPT: Duration = Duration::from_secs(1);
+/// How long the service has to go without a turn, which it takes at every
+/// reading, for the device to have slept: on Windows' Modern Standby its
+/// programs stand still without a sleep being counted.
+const STOOD_STILL: Duration = Duration::from_secs(10);
 /// The datagrams read within a [`REST`] before one.
 pub const MAX_PER_WAKE: usize = 64;
 /// How long nothing is read after [`MAX_PER_WAKE`] datagrams came as fast.
@@ -163,6 +167,8 @@ pub struct Behaviour {
     counts: BTreeMap<u32, u32>,
     /// The time asleep, as last taken into account.
     asleep: Option<Duration>,
+    /// When the service took its last turn.
+    turn_at: Option<Duration>,
     /// The datagrams read since `window`, over at most a [`REST`].
     read: usize,
     window: Duration,
@@ -214,6 +220,7 @@ impl Behaviour {
             links_at: Duration::ZERO,
             counts: BTreeMap::new(),
             asleep: None,
+            turn_at: None,
             read: 0,
             window: Duration::ZERO,
             rest_until: Duration::ZERO,
@@ -391,6 +398,7 @@ impl Behaviour {
         self.links_at = Duration::ZERO;
         self.read_at = Duration::ZERO;
         self.asleep = None;
+        self.turn_at = None;
         self.all_down(now);
         self.new_prefixes |= self.prefixes.take().is_some();
         self.report(Event::Stopped);
@@ -424,7 +432,9 @@ impl Behaviour {
     fn notice_sleep(&mut self, now: Now) {
         let asleep = (self.parts.asleep)();
         let before = *self.asleep.get_or_insert(asleep);
-        if asleep.saturating_sub(before) >= SLEPT {
+        let turn_at = self.turn_at.replace(now.monotonic);
+        let still = turn_at.map(|at| now.monotonic.saturating_sub(at));
+        if asleep.saturating_sub(before) >= SLEPT || still >= Some(STOOD_STILL) {
             self.asleep = Some(asleep);
             self.stale = true;
             self.all_down(now);

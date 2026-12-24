@@ -262,6 +262,7 @@ async fn tm_31_a_link_that_bounced_unseen_by_the_readings_is_a_new_one() {
         ("an event", true),
         ("its count", true),
         ("a sleep", true),
+        ("a standstill", true),
         ("the same count", false),
         ("a pause too short for a sleep", false),
         ("another link's event", false),
@@ -288,6 +289,7 @@ async fn tm_31_a_link_that_bounced_unseen_by_the_readings_is_a_new_one() {
             "another link's event" => fake.reports(down(LAN + 1)),
             "its count" => fake.world(|w| w.counts = [(LAN, 5)].into()),
             "a sleep" => fake.world(|w| w.asleep = SLEPT),
+            "a standstill" => tokio::time::advance(STOOD_STILL).await,
             "the same count" => {}
             _ => fake.world(|w| w.asleep = SLEPT / 2),
         }

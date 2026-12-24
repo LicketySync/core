@@ -16,7 +16,7 @@
 //! has connected and exchanged bytes, 1 after N seconds (120 unless given)
 //! without, or at once when it cannot start, as when another program holds the
 //! sync port, and 2 for a wrong command line. A firewall must let in the sync
-//! port and the beacon port (`BEACON_PORT`, UDP). Linux only, for now.
+//! port and the beacon port (`BEACON_PORT`, UDP). On Linux and Windows.
 
 #![allow(
     clippy::print_stdout,

@@ -7,8 +7,8 @@
 //! interface, by that interface's own prefix and through no gateway.
 //!
 //! [`System`] asks Linux's routing tables, policy rules included, over
-//! netlink. Elsewhere, and whenever the question cannot be answered, the
-//! answer is a refusal.
+//! netlink, and Windows' by its IP Helper. Elsewhere, and whenever the question
+//! cannot be answered, the answer is a refusal.
 
 use core::fmt;
 use std::net::IpAddr;
@@ -16,10 +16,19 @@ use std::net::IpAddr;
 use futures::future::BoxFuture;
 use licketysync_protocol::lan::Transport;
 
+#[cfg(any(target_os = "linux", windows))]
+use crate::admission::mask;
 use crate::interfaces::Address;
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(target_os = "linux")]
+use linux as os;
+#[cfg(windows)]
+use windows as os;
 
 /// A dial about to be made.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,6 +81,36 @@ impl fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
+/// What the rule looks at in the routing table's entry for a dial.
+#[cfg(any(target_os = "linux", windows))]
+struct Entry {
+    /// The one interface it leaves by.
+    interface: Option<u32>,
+    /// Whether it goes through a gateway or a tunnel.
+    gateway: bool,
+    /// The prefix it is for, its address and length, when it leads to
+    /// neighbours.
+    prefix: Option<(IpAddr, u8)>,
+}
+
+/// Whether `entry` is the interface's own prefix.
+#[cfg(any(target_os = "linux", windows))]
+fn judge(query: &Query, entry: &Entry) -> Result<(), Refused> {
+    if entry.gateway {
+        return Err(Refused::Gateway);
+    }
+    if entry.interface != Some(query.interface) {
+        return Err(Refused::OtherInterface);
+    }
+    let mut held = query.held.iter();
+    let own = |held: &Address| (mask(held.ip, held.prefix_len), held.prefix_len);
+    if held.any(|held| Some(own(held)) == entry.prefix) {
+        Ok(())
+    } else {
+        Err(Refused::NotOwnPrefix)
+    }
+}
+
 /// What looks routes up.
 pub trait Routes: Send {
     /// Whether the dial `query` describes may be made; polled inside a Tokio
@@ -84,13 +123,68 @@ pub trait Routes: Send {
 pub struct System;
 
 impl Routes for System {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     fn check(&mut self, query: Query) -> BoxFuture<'static, Result<(), Refused>> {
-        Box::pin(linux::check(query))
+        Box::pin(os::check(query))
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     fn check(&mut self, _query: Query) -> BoxFuture<'static, Result<(), Refused>> {
         Box::pin(core::future::ready(Err(Refused::Unsupported)))
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", windows)))]
+mod tests {
+    use std::net::Ipv4Addr;
+
+    use licketysync_protocol::limits::SYNC_PORT;
+
+    use super::*;
+
+    #[test]
+    fn only_the_interfaces_own_prefix_without_a_gateway_passes() {
+        let prefix: IpAddr = Ipv4Addr::new(192, 168, 1, 0).into();
+        let query = Query {
+            interface: 2,
+            held: vec![Address {
+                ip: Ipv4Addr::new(192, 168, 1, 7).into(),
+                prefix_len: 24,
+            }],
+            source: None,
+            address: Ipv4Addr::new(192, 168, 1, 9).into(),
+            transport: Transport::Quic,
+            port: SYNC_PORT,
+        };
+        for (interface, gateway, prefix, answer) in [
+            (Some(2), false, Some((prefix, 24)), Ok(())),
+            (Some(2), true, Some((prefix, 24)), Err(Refused::Gateway)),
+            (
+                Some(3),
+                false,
+                Some((prefix, 24)),
+                Err(Refused::OtherInterface),
+            ),
+            (
+                None,
+                false,
+                Some((prefix, 24)),
+                Err(Refused::OtherInterface),
+            ),
+            (
+                Some(2),
+                false,
+                Some((prefix, 25)),
+                Err(Refused::NotOwnPrefix),
+            ),
+            (Some(2), false, None, Err(Refused::NotOwnPrefix)),
+        ] {
+            let entry = Entry {
+                interface,
+                gateway,
+                prefix,
+            };
+            assert_eq!(judge(&query, &entry), answer);
+        }
     }
 }
