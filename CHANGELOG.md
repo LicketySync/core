@@ -124,6 +124,10 @@ changed and why.
   - Two fuzz targets (TM-3), `lan_beacon` (the decoders) and `lan_discovery` (datagrams, interface and
     clock changes and dials in any order), and the vectors of `protocol.md` 8 item 16 for the codec.
   - Not here: the mDNS carrier's messages and answers.
+- CI: a case of `ci/test-mutants.sh` hung on a loaded machine until its outer timeout, and failed: the
+  budget's SIGINT could reach the stand-in for cargo-mutants before it had trapped it, and bash
+  dropped the signal. The stand-in now notes an early SIGINT and acts on it once it blocks; a new
+  case, where the budget always ends first, covers it.
 - CI: until 1.0, CI on `main` runs once a day instead of on every push, since many pushes a day would
   each start the whole set of jobs. `ci.yml` runs at 01:23 UTC, before the nightly, and `codeql.yml`
   at 02:41, in place of its weekly run; both also run by hand and on pull requests. The cost: a break

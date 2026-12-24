@@ -110,6 +110,14 @@ printf 'rustc 1.99.1 (stand-in)\nhost: %s\n' "${FAKE_HOST:-x86_64-unknown-linux-
 EOF
 cat > "$tmp/bin/cargo" << 'EOF'
 #!/usr/bin/env bash
+# The budget's SIGINT can come before the stand-in blocks (FAKE_HANG, below), on
+# a busy machine: note it, to act on it there. Untrapped, bash drops one that
+# comes while a command runs that does not end by it, and then blocks until the
+# outer timeout; trapped, bash still loses one rarely, as a command ends. The
+# signal goes to the whole process group, so what it can kill here (mkdir, grep,
+# ls) runs again, and python3 ignores it.
+early=
+[ -z "${FAKE_HANG:-}" ] || trap 'early=1' INT
 printf '%s\n' "$*" >> args
 printf '%s\n' "${RUSTC_WRAPPER-unset}" >> wrapper
 # Whether cargo-mutants 27.1.0 caps the lints (src/main.rs, src/options.rs,
@@ -139,7 +147,7 @@ if [ -n "$named" ] && [ ! -f "$file" ]; then
 elif [ -n "$file" ] && [ -e "$file" ]; then
   # Config's fields (src/config.rs) and those serde reads of the Common it
   # flattens (src/options.rs), in cargo-mutants 27.1.0.
-  in_file=$(python3 -I -c '
+  in_file=$(trap '' INT; python3 -I -c '
 import sys, tomllib
 known = {
     "additional_cargo_args", "additional_cargo_test_args", "all_features",
@@ -180,7 +188,7 @@ var=${host^^}
 var=CARGO_TARGET_${var//[-.]/_}_RUNNER
 runner=${!var-}
 env | grep -E '^CARGO_TARGET_[A-Z0-9_]+_RUNNER=' > runner
-mkdir -p mutants.out/log
+until mkdir -p mutants.out/log; do :; done
 printf '%b' "${FAKE_CAUGHT:-}" > mutants.out/caught.txt
 printf '%b' "${FAKE_MISSED:-}" > mutants.out/missed.txt
 printf '%b' "${FAKE_TIMEOUT:-}" > mutants.out/timeout.txt
@@ -209,18 +217,24 @@ if [ -n "${FAKE_BASELINE:-}" ]; then
     'BEGIN { t = b * m; if (t > int(t)) t = int(t) + 1; if (t < f) t = f; print "INFO Auto-set test timeout to " t "s" }'
 fi
 if [ -n "${FAKE_HANG:-}" ]; then
+  # FAKE_LATE: the budget ends before the stand-in blocks.
+  if [ -n "${FAKE_LATE:-}" ]; then
+    tail -f /dev/null &
+    until [ -n "$early" ]; do wait "$!" || true; done
+    kill "$!"
+  fi
   # What it inherited: the signals ignored and blocked, and the descriptors
   # open, read by grep and ls (bash's own status would show its own traps);
   # 3 is ls's own, open on /proc/self/fd.
-  grep -E '^Sig(Blk|Ign):' /proc/self/status > inherited
-  ls /proc/self/fd >> inherited
+  until { grep -E '^Sig(Blk|Ign):' /proc/self/status && ls /proc/self/fd; } > inherited; do :; done
   # Block until a signal comes; record SIGINT and stop as cargo-mutants does,
   # its child ended first (its status recorded). bash cannot trap a signal
   # that was ignored when it started, while cargo-mutants handles SIGINT
   # whatever it inherited, so as_ci starts each case with no signal ignored.
-  trap 'echo INT > signal; kill "$pid" 2> /dev/null; wait "$pid"; echo "$?" > child; exit 130' INT
   tail -f /dev/null &
   pid=$!
+  trap 'echo INT > signal; kill "$pid" 2> /dev/null; wait "$pid"; echo "$?" > child; exit 130' INT
+  [ -z "$early" ] || kill -INT $$
   # Say where it blocks, on the fifo FAKE_READY names (the stop tests below).
   [ -z "${FAKE_READY:-}" ] || echo "$PWD" > "$FAKE_READY"
   wait "$pid"
@@ -600,6 +614,11 @@ case_ "the budget runs out before any mutant is tested" 1 2/16 1s \
   "== cargo-mutants shard 2/16: 0 caught, 0 missed, 0 timed out, 0 unviable
 ::error title=cargo-mutants shard 2/16::stopped after 1s before any mutant was tested: the unmutated tree's build and tests, which have no time limit but this budget, took it all, or all but what the first mutant used (mutants.out/log/)" \
   FAKE_HANG=1
+# On a loaded machine that case hung until the outer timeout: SIGINT came
+# before the stand-in had trapped it, and was lost.
+case_ "the budget runs out before cargo-mutants has started its work" 1 2/16 1s \
+  "== cargo-mutants shard 2/16: 0 caught, 0 missed, 0 timed out, 0 unviable" \
+  FAKE_HANG=1 FAKE_LATE=1
 case_ "a module where the tests run cannot replace Python's own (python3 -I)" 0 8/16 180m \
   "== cargo-mutants shard 8/16: 1 caught, 0 missed, 0 timed out, 0 unviable
 == 1 of the caught were stopped by a cap (memory or file size)" \
