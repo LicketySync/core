@@ -43,7 +43,7 @@ pub trait Subject {
     fn answer(&mut self, files: &mut Self::Files) -> Option<(Ticket, Outcome)>;
 
     /// What the disk says unasked, all it has to say by now: how the folder
-    /// stands, temporary files kept, and reports.
+    /// stands, and reports.
     fn news(&mut self, files: &mut Self::Files) -> Vec<DiskEvent>;
 
     /// The system refuses to let the file at `path` be read, or no longer
@@ -323,20 +323,10 @@ fn fill<T: Subject>(b: &mut Bench<'_, T>) -> Verdict {
         bytes: bytes.to_vec(),
     };
     let incomplete = Outcome::Cannot(Refusal::Incomplete);
-    let stored = |offset, len| Action::ReadTemp {
-        temp: TEMP,
-        offset,
-        len,
-    };
-    same("no temp", &b.get(stored(0, 1))?, &incomplete)?;
     same("no temp", &b.get(place("a", Old::Absent, 0))?, &incomplete)?;
     // In any order, and again.
     for (offset, bytes) in [(2, b"cd"), (0, b"xx"), (0, b"ab")] {
         same("fill", &b.get(part(offset, bytes))?, &Outcome::Done(None))?;
-    }
-    for (offset, len, want) in [(0, 9, &b"abcd"[..]), (1, 2, b"bc"), (4, 1, b"")] {
-        let got = b.get(stored(offset, len))?;
-        same("what it holds", &got, &Outcome::Bytes(want.to_vec()))?;
     }
     let short = b.get(place("a", Old::Absent, 5))?;
     same("another size", &short, &incomplete)?;
@@ -508,22 +498,9 @@ fn restart<T: Subject>(b: &mut Bench<'_, T>) -> Verdict {
     same("an answer to the last instance", &b.answer()?, &None)?;
     same("the stamp", &b.found("a")?.stamp, &stamp)?;
     b.holds("a", Some(b"one"))?;
-    // A temporary file the disk does not name is gone.
-    let kept = b.news()?.into_iter().find_map(|e| match e {
-        DiskEvent::Kept { temp, size, .. } if temp == TEMP => Some(size),
-        _ => None,
-    });
-    let got = b.get(Action::ReadTemp {
-        temp: TEMP,
-        offset: 0,
-        len: 100,
-    })?;
-    let left = match got {
-        Outcome::Bytes(bytes) => Some(bytes.len() as u64),
-        Outcome::Cannot(Refusal::Incomplete) => None,
-        other => return Err(format!("read temp: {other:?}")),
-    };
-    same("the temporary file of the last instance", &left, &kept)
+    let gone = b.get(place("b", Old::Absent, 3))?;
+    let incomplete = Outcome::Cannot(Refusal::Incomplete);
+    same("a temporary file of the last instance", &gone, &incomplete)
 }
 
 /// What was beneath a directory that gave way to a link is not known to be

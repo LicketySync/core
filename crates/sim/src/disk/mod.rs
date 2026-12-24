@@ -202,10 +202,7 @@ fn about(request: &Request) -> Option<(At, bool)> {
         Action::Place { path, .. } | Action::Archive { path, .. } | Action::Remove { path, .. } => {
             (path, true)
         }
-        Action::Fill { .. }
-        | Action::Drop { .. }
-        | Action::ReadTemp { .. }
-        | Action::Rescan { .. } => return None,
+        Action::Fill { .. } | Action::Drop { .. } | Action::Rescan { .. } => return None,
     };
     Some(((request.folder, path.clone()), changing))
 }
@@ -836,12 +833,6 @@ impl SimDisk {
                 }
                 Outcome::Done(None)
             }
-            Action::ReadTemp { temp, offset, len } => {
-                let bytes = self.live.temps.get(&(folder, temp));
-                bytes.map_or(Outcome::Cannot(Refusal::Incomplete), |b| {
-                    Outcome::Bytes(part(b, offset, len))
-                })
-            }
             Action::Read {
                 path,
                 stamp,
@@ -1152,11 +1143,7 @@ mod tests {
         let news = files.news();
         news.into_iter()
             .filter_map(|n| match n {
-                News::Folder(folder, trouble) => Some(DiskEvent::Folder {
-                    folder,
-                    trouble,
-                    stamps_hold: true,
-                }),
+                News::Folder(folder, trouble) => Some(DiskEvent::Folder { folder, trouble }),
                 News::Path(at) => files.report(&at).map(|seen| DiskEvent::Report {
                     seen,
                     folder: at.0,

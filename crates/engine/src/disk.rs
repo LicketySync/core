@@ -17,9 +17,8 @@
 //!
 //! Reports, how a folder stands, [`Action::Look`], [`Action::Read`] and
 //! [`Action::Rescan`]: a change a person makes on the disk becomes a record
-//! (`crate::local`). It keeps no stamp over a restart, compares no
-//! [`FileId`] and takes up no temporary file that was kept, which may go at
-//! the next start. The versions that arrive from
+//! (`crate::local`). It keeps no stamp over a restart and compares no
+//! [`FileId`]. The versions that arrive from
 //! peers are not placed through it yet: [`Action::Fill`], [`Action::Place`],
 //! [`Action::Archive`] and [`Action::Remove`] are what `crate::sync::disk`
 //! will ask for, and until then a folder's bases say what is on the simulated
@@ -42,8 +41,8 @@
 //! again within the grain of its times and keep them, so the disk answers for
 //! one only once that has passed ([`Delay::Busy`]). A stamp stays the same over
 //! restarts, reboots and remounts as far as the file system allows, so it
-//! holds no device number, which does not; when stamps of before do not
-//! compare, the disk says so ([`DiskEvent::Folder`]).
+//! holds no device number, which does not; where it cannot, the file gets a
+//! stamp it never had.
 //!
 //! A [`FileId`] says which file it is, whatever its name and its state: the
 //! same one at a new path, with the same size and time, is the file that left
@@ -122,9 +121,7 @@
 //!    the first scan reports.
 //! 10. **Temporary files** ([`Action::Fill`]) are never reported as paths,
 //!     are named by the record they are for, and go once placed and when
-//!     dropped ([`Action::Drop`]). Whether one outlives the process is the
-//!     disk's to say: those it kept it names after the start
-//!     ([`DiskEvent::Kept`]), and any other is gone.
+//!     dropped ([`Action::Drop`]), or with the process at the latest.
 //! 11. **Reports are hints.** One says what was at a path when the disk
 //!     looked; the file may differ since. After each start the disk reports
 //!     every path there is, and every path it ever reported that is gone: what
@@ -304,17 +301,6 @@ pub enum Action {
         /// At most [`MAX_READ`] bytes.
         bytes: Vec<u8>,
     },
-    /// At most `len` bytes of the temporary file of `temp` from `offset`, to
-    /// check what one that was kept holds ([`DiskEvent::Kept`]):
-    /// [`Outcome::Bytes`], or [`Refusal::Incomplete`] if there is none.
-    ReadTemp {
-        /// The record the file is for.
-        temp: RecordHash,
-        /// Where to start.
-        offset: u64,
-        /// How many, at most [`MAX_READ`].
-        len: u32,
-    },
     /// Removes the temporary file of `temp`, if there is one: nothing will be
     /// placed from it. [`Outcome::Done`] with no stamp.
     Drop {
@@ -367,7 +353,6 @@ impl Action {
             Self::Look { .. } => "look",
             Self::Read { .. } => "read",
             Self::Fill { .. } => "fill",
-            Self::ReadTemp { .. } => "read temp",
             Self::Drop { .. } => "drop",
             Self::Place { .. } => "place",
             Self::Archive { .. } => "archive",
@@ -414,8 +399,6 @@ pub enum Refusal {
     /// The file system can put no file in place without the risk of replacing
     /// another (TM-35).
     NoSafeMove,
-    /// The path is on another file system than its folder.
-    OtherFileSystem,
 }
 
 /// Why the same request may succeed later.
@@ -505,19 +488,6 @@ pub enum DiskEvent {
         folder: FolderId,
         /// What is wrong with it, if anything is.
         trouble: Option<Trouble>,
-        /// Whether the stamps of before this start still name the states they
-        /// named.
-        stamps_hold: bool,
-    },
-    /// A temporary file outlived the last instance (item 10). What it holds is
-    /// not known to be what was filled: a crash may have cut it short.
-    Kept {
-        /// The folder.
-        folder: FolderId,
-        /// The record the file is for.
-        temp: RecordHash,
-        /// Its bytes.
-        size: u64,
     },
 }
 
@@ -535,21 +505,10 @@ impl fmt::Debug for DiskEvent {
                 .field("path", &"[path]")
                 .field("seen", seen)
                 .finish(),
-            Self::Folder {
-                folder,
-                trouble,
-                stamps_hold,
-            } => f
+            Self::Folder { folder, trouble } => f
                 .debug_struct("Folder")
                 .field("folder", folder)
                 .field("trouble", trouble)
-                .field("stamps_hold", stamps_hold)
-                .finish(),
-            Self::Kept { folder, temp, size } => f
-                .debug_struct("Kept")
-                .field("folder", folder)
-                .field("temp", temp)
-                .field("size", size)
                 .finish(),
         }
     }
@@ -593,14 +552,6 @@ mod tests {
                 "fill",
             ),
             (Action::Drop { temp }, "drop"),
-            (
-                Action::ReadTemp {
-                    temp,
-                    offset: 0,
-                    len: 1,
-                },
-                "read temp",
-            ),
             (Action::Rescan { from: path() }, "rescan"),
             (
                 Action::Place {
@@ -649,15 +600,8 @@ mod tests {
         let gone = DiskEvent::Folder {
             folder: FOLDER,
             trouble: Some(Trouble::Gone),
-            stamps_hold: true,
         };
         assert!(format!("{gone:?}").contains("Gone"));
-        let kept = DiskEvent::Kept {
-            folder: FOLDER,
-            temp,
-            size: 77,
-        };
-        assert!(format!("{kept:?}").contains("77"));
         for (outcome, want) in [
             (Outcome::Bytes(bytes), "Bytes([6 bytes])"),
             (Outcome::Seen(Seen::Absent), "Seen(Absent)"),

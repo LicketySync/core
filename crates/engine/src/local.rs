@@ -281,9 +281,7 @@ impl Engine {
                 };
                 self.local_answer(cx, folder, what, outcome)
             }
-            DiskEvent::Folder {
-                folder, trouble, ..
-            } => {
+            DiskEvent::Folder { folder, trouble } => {
                 if self.folders.contains_key(&folder) {
                     self.local.pending(folder).gone = trouble == Some(Trouble::Gone);
                     if let Some(trouble) = trouble {
@@ -292,8 +290,6 @@ impl Engine {
                 }
                 None
             }
-            // Nothing takes up a kept temporary file yet.
-            DiskEvent::Kept { .. } => None,
         };
         self.next_local(cx);
         change
@@ -1207,7 +1203,6 @@ mod tests {
             let event = DiskEvent::Folder {
                 folder: folder(),
                 trouble,
-                stamps_hold: true,
             };
             assert_eq!(net.with(0, |e, cx| e.disk_event(cx, event)), None);
         };
@@ -1224,15 +1219,9 @@ mod tests {
         assert_eq!(answer(&mut net, Outcome::Seen(file_of(b"two", 2))), None);
         assert!(answer(&mut net, Outcome::Bytes(b"two".to_vec())).is_some());
         assert!(idle(&net));
-        // What cannot be written can still be read; a kept file is no path.
+        // What cannot be written can still be read.
         stands(&mut net, Some(Trouble::ReadOnly));
         assert!(save(&mut net, "a", b"three", 3).unwrap().result.is_ok());
-        let kept = DiskEvent::Kept {
-            folder: folder(),
-            temp: RecordHash([1; 32]),
-            size: 1,
-        };
-        assert_eq!(net.with(0, |e, cx| e.disk_event(cx, kept)), None);
         assert!(idle(&net));
     }
 

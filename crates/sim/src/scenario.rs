@@ -1847,11 +1847,7 @@ impl<P: Peer> Sim<P> {
         for item in news {
             match item {
                 News::Folder(folder, trouble) => {
-                    let event = DiskEvent::Folder {
-                        folder,
-                        trouble,
-                        stamps_hold: true,
-                    };
+                    let event = DiskEvent::Folder { folder, trouble };
                     self.invoke(id, Call::Disk(event));
                 }
                 News::Path(at) => self.schedule_report(id, instance, at, None),
