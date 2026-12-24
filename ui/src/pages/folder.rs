@@ -7,14 +7,16 @@
 use leptos::prelude::*;
 use licketysync_api::ErrorCode;
 use licketysync_api::event::Changed;
-use licketysync_api::folders::{Brake, Confirm, ConsequenceKind, FolderDetail, FolderRef, Tier};
+use licketysync_api::folders::{
+    Brake, Confirm, ConsequenceKind, FolderDetail, FolderRef, FolderState, Tier,
+};
 use licketysync_api::limits::MAX_ARCHIVE_DAYS;
 use licketysync_api::peers::{FolderPeer, HeldBy, PathStatus, Reason, WaitingFiles, WaitingTotal};
 use licketysync_api::route::{
     ChangeFolder, GetFolder, ListFolderPeers, ListWaiting, Query, UnlinkFolder,
 };
 use licketysync_api::settings::SettingState;
-use licketysync_api::texts::{ARCHIVE_NAME, BRAKE_NAME, KEEP_OUT};
+use licketysync_api::texts::{ARCHIVE_NAME, BRAKE_NAME, KEEP_OUT, KEY_GONE};
 
 use crate::app::{App, Doing, Feed, all};
 use crate::draft::{Edit, FolderDraft};
@@ -105,11 +107,21 @@ fn Standing(detail: Feed<FolderDetail>) -> impl IntoView {
         let mood = state(&folder).mood;
         let tier = folder.tier;
         let id = advanced().then_some(folder_id);
+        let key_gone = folder.state == FolderState::Problem && folder.issue.is_none();
         view! {
             <section class="card standing" aria-label="How it stands">
                 <Zippy mood/>
                 <div class="folder-text">
                     <StateLine folder=folder.clone()/>
+                    {key_gone
+                        .then(|| {
+                            view! {
+                                <p>{KEY_GONE}</p>
+                                <p>
+                                    <a href=View::Join.href()>"Join it again"</a>
+                                </p>
+                            }
+                        })}
                     <Facts folder/>
                     <dl class="about">
                         <dt>"Place"</dt>

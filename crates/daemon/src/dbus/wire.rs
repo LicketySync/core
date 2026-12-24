@@ -55,6 +55,11 @@ impl Writer {
         self.put(&value.to_le_bytes());
     }
 
+    pub(crate) fn u64(&mut self, value: u64) {
+        self.align(8);
+        self.put(&value.to_le_bytes());
+    }
+
     fn len(&mut self, len: usize) {
         // One too long does not fit the buffer either.
         self.u32(u32::try_from(len).unwrap_or(u32::MAX));

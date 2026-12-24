@@ -25,7 +25,7 @@ use crate::service::{Answer, check_revision};
 /// otherwise.
 const ARCHIVE_DAYS: u32 = 30;
 /// The longest name of a device or a folder, in characters.
-const MAX_NAME: usize = 64;
+pub(crate) const MAX_NAME: usize = 64;
 
 /// The settings as they are kept. What an older release did not write yet is
 /// at its default.

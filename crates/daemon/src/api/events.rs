@@ -82,6 +82,16 @@ impl Changes {
         })
     }
 
+    /// What `act` marks.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn during(&self, act: impl FnOnce()) -> Vec<(Changed, Option<FolderRef>)> {
+        let clock = crate::clock::testing::ManualClock::new();
+        let stream = self.open(&clock, Listener::Browser);
+        act();
+        let marks = stream.map(|stream| lock(&stream.stream.state).marks.keys().copied().collect());
+        marks.unwrap_or_default()
+    }
+
     /// Ends every stream.
     pub(super) fn end_all(&self) {
         for stream in lock(&self.0).open.values() {

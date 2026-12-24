@@ -32,6 +32,8 @@
 //! nothing here panics on one, and what the policy admits is fuzzed against
 //! `check_path` (`fuzz/fuzz_targets/disk_names.rs`, TM-3).
 
+#[cfg(unix)]
+pub mod listing;
 pub mod name;
 // Linux's /proc, for the watch budget; procfs.rs says why it is apart.
 #[cfg(any(target_os = "linux", target_os = "android"))]

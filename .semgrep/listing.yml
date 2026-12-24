@@ -1,0 +1,34 @@
+# A project Semgrep rule on crates/fs/src/listing.rs alone, apart from
+# project.yml's since its text matches would flag most of their cases; its own
+# are in ci/test-semgrep-scan.sh.
+rules:
+  # listing.rs opens any directory the person names, so what it may do with
+  # the disk is a fixed list: rustix's calls that open a directory and look at
+  # what is in it. Refused as text, comments included: std::fs and what else
+  # reaches the disk in std, in its tests too, which change their disk
+  # through the resolver tests' helpers; any other item of rustix::fs; a
+  # grouped, renamed or globbed way to either; a type's other name; a
+  # re-export; what follows a link or leaves the directory; and the flags that
+  # write or make.
+  - id: listing-only-reads-names
+    languages: [regex]
+    severity: ERROR
+    message: >-
+      listing.rs lists names and changes nothing (TM-4): it is exempt from
+      disk_by_path-only-in-resolver for that alone. Reach anything else
+      through the resolver.
+    paths:
+      include: ["/crates/fs/src/listing.rs"]
+    pattern-either:
+      - pattern-regex: '\brustix::(?!fs::|path::Arg\b|process::geteuid\b|io::Errno::NOENT\b)'
+      - pattern-regex: '\brustix::fs::(?!(?:openat|statat|fstat|accessat|CWD)\b|\{Access, AtFlags, Dir, DirEntry, FileType, Mode, OFlags\};)'
+      - pattern-regex: '\bstd::(?:\{|r#|net\b|process\b|fs\b|\*|os::(?!fd::|unix::ffi::))'
+      - pattern-regex: '\buse\s+(?:::)?(?:std|rustix)(?:::(?:os|os::unix))?\s*(?:;|\bas\b)'
+      - pattern-regex: '\buse\s+(?:::)?\{'
+      - pattern-regex: '\bextern\s+crate\b'
+      - pattern-regex: '\btype\s+\w+(?:\s*<[^=]*>)?\s*=(?!\s*io::Result)'
+      - pattern-regex: '<\s*(?:\w+\s*::\s*)*(?:OFlags|Path|PathBuf|Dir)\s*(?:>|\bas\b)\s*(?:::)?'
+      - pattern-regex: '\b(?:Path|PathBuf)\s*::\s*(?:r#)?(?:exists|try_exists|is_file|is_dir|is_symlink|metadata|symlink_metadata|read_dir|read_link|canonicalize)\b'
+      - pattern-regex: '\.\s*(?:r#)?(?:chdir|exists|try_exists|is_file|is_dir|is_symlink|metadata|symlink_metadata|read_dir|read_link|canonicalize)\b'
+      - pattern-regex: '\bpub(?:\([^)]*\))?\s+use\b'
+      - pattern-regex: '\bOFlags::(?!(?:RDONLY|DIRECTORY|NOFOLLOW|CLOEXEC)\b)'

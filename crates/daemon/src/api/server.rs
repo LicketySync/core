@@ -409,7 +409,6 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "test code")]
 
     use tokio::io::AsyncWriteExt;
-    use tokio::net::TcpStream;
 
     use super::super::owner::linux::ProcNet;
     use super::*;
@@ -418,7 +417,12 @@ mod tests {
     async fn tm_21_a_reset_connection_is_not_taken_for_the_next_from_its_port() {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let address = listener.local_addr().unwrap();
-        let mut first = TcpStream::connect(address).await.unwrap();
+        // An address no other test connects from: one could take the port in
+        // between.
+        let socket = TcpSocket::new_v4().unwrap();
+        let here = Ipv4Addr::new(127, 0, 0, 2);
+        socket.bind((here, 0).into()).unwrap();
+        let mut first = socket.connect(address).await.unwrap();
         let from = first.local_addr().unwrap();
         first.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
         first.set_zero_linger().unwrap();

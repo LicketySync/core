@@ -52,6 +52,10 @@ pub const KEEP_OUT: &str = "A key cannot be taken back. To keep someone out from
     scratch, and their old copy goes only when you unlink it there. The other person keeps the \
     old folder, its key and every file they already have.";
 
+/// Shown for a folder that is a `problem` without an issue (section 7.3).
+pub const KEY_GONE: &str = "This folder's key is no longer on this device, so the folder cannot \
+    sync. Its files are still there. To bring it back, join the folder again with its key.";
+
 /// Shown with a write key's 24 words, after its [`Tier::key_warning`] (TM-39).
 pub const WORDS_WARNING: &str = "These 24 words look like the recovery phrase of a \
     cryptocurrency wallet, but they are the write key of this one folder. Keep them just as \

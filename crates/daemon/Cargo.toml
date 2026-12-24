@@ -38,9 +38,13 @@ zeroize = "1"
 # The service itself, which runs on Unix alone so far.
 # Folder keys, the device seed, and the key store's cryptography.
 licketysync-keys = { path = "../keys" }
+# The names in a directory the person is choosing.
+licketysync-fs = { path = "../fs" }
 # One form for a passphrase however it was typed (keys.md 8.2); fs has it for
 # names already.
 unicode-normalization = "0.1.26"
+# Folder keys are compared in constant time (suites.md 4.2).
+subtle = "2"
 # The local API's types, routes, limits and errors (spec/local-api.md).
 licketysync-api = { path = "../api" }
 # What the backends keep.

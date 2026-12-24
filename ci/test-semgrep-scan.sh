@@ -151,6 +151,7 @@ o=other_files-only-as-data
 d=disk_by_path-only-in-resolver
 r=resolver_re-exports-only-its-own-types
 p=procfs-reads-only-under-proc
+l=listing-only-reads-names
 
 # A clean tree.
 tree "$tmp/clean"
@@ -229,7 +230,7 @@ printf 'The word %s, outside the scope.\n' "$word" > "$t/docs/notes.md"
 read='pub fn r(p: &std::path::Path) -> bool { std::fs::read(p).is_ok() }'
 mkdir -p "$t/crates/fs/src/resolver" "$t/crates/fs/tests" "$t/crates/engine/src" "$t/crates/net/src"
 for f in fs/src/scan.rs fs/src/resolvers.rs fs/tests/disk.rs engine/src/disk.rs fs/src/resolver.rs \
-  fs/src/resolver/unix.rs net/src/disk.rs; do
+  fs/src/resolver/unix.rs fs/src/listings.rs net/src/disk.rs; do
   printf '%s\n' "$read" > "$t/crates/$f"
 done
 # A re-export from a resolver file: flagged there; its own types are not.
@@ -252,6 +253,31 @@ printf '%s\n' 'pub fn a() -> bool { std::fs::read("/etc/passwd").is_ok() }' \
   'pub fn c() -> bool { std::fs::read("/proc/sys/fs/inotify/max_user_watches").is_ok() }' \
   > "$t/crates/fs/src/procfs.rs"
 printf '%s\n' "$read" > "$t/crates/fs/src/procfs/tests.rs"
+# The listing of a directory to choose: left out of the disk rule, held to the
+# calls that read names.
+printf '%s\n' 'pub use std::fs as way;' \
+  'pub fn c(p: &str) -> bool { std::fs::remove_dir_all(p).is_ok() }' \
+  'pub fn d(p: &str) -> bool { rustix::fs::unlink(p).is_ok() }' \
+  'use rustix::fs::{Access, AtFlags, Dir, DirEntry, FileType, Mode, OFlags};' \
+  'pub fn a() -> OFlags { OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC }' \
+  'pub fn b(p: &str) -> bool { rustix::fs::openat(rustix::fs::CWD, p, a(), Mode::empty()).is_ok() }' \
+  'use rustix::fs as r;' \
+  'use std::{fs as s};' \
+  'use rustix::{fs as t};' \
+  'pub fn e() -> OFlags { OFlags::CREATE }' \
+  'pub fn f(p: &str) -> bool { std::os::unix::fs::symlink(p, p).is_ok() }' \
+  'use std as u;' \
+  'pub(crate) use rustix::fs::Dir as Way;' \
+  'use std::*;' \
+  'use {rustix as rx, std::io as sio};' \
+  'type F = OFlags;' \
+  'pub fn g() -> OFlags { <OFlags>::CREATE }' \
+  'pub fn h(d: &Dir) -> bool { d.chdir().is_ok() }' \
+  'pub fn i(p: &std::path::Path) -> bool { p.metadata().is_ok() }' \
+  'pub fn j(p: &std::path::Path) -> bool { std::path::Path::read_dir(p).is_ok() }' \
+  'pub fn k(p: &str) -> bool { std::fs::rename(disk.at("x"), p).is_ok() }' \
+  'extern crate std as v;' \
+  > "$t/crates/fs/src/listing.rs"
 printf 'pub const ETC: &str = "/etc";\n' > "$t/crates/fs/src/paths.rs"
 launch "$t"
 
@@ -393,6 +419,15 @@ has "$(flag $d crates/fs/tests/disk.rs:1)" "a read by a path in fs's tests"
 has "$(flag $d crates/engine/src/disk.rs:1)" "a read by a path in engine"
 lacks "crates/fs/src/resolver.rs" "a read by a path in the resolver, left out"
 lacks "crates/fs/src/resolver/unix.rs" "a read by a path beneath the resolver, left out"
+lacks "== finding: $d at crates/fs/src/listing.rs" "the listing of a directory to choose, left out of the disk rule"
+for line in 4 5 6; do
+  lacks "$(flag $l "crates/fs/src/listing.rs:$line")" "a call the listing may make, line $line"
+done
+for line in 1 2 3 $(seq 7 22); do
+  has "$(flag $l "crates/fs/src/listing.rs:$line")" "another way to the disk in the listing, line $line"
+done
+lacks "== finding: $l at crates/fs/src/listings.rs" "a file only named like the listing, not this rule's"
+has "$(flag $d crates/fs/src/listings.rs:1)" "a read by a path in fs, in a file only named like the listing"
 lacks "crates/net/src/disk.rs" "a read by a path in another crate, out of scope"
 lacks "== finding: $d at crates/fs/src/procfs" "a read by a path in the /proc reader and its tests, left out"
 has "$(flag $p crates/fs/src/procfs.rs:1)" "a path outside /proc in the /proc reader"

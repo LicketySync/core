@@ -142,13 +142,17 @@ rules:
       # reader of Linux's /proc for the inotify watch budget (procfs.rs and
       # its tests), which reads no folder's disk: its
       # paths are /proc and what it builds there from fixed text and decimal
-      # numbers, and procfs-reads-only-under-proc keeps them so.
+      # numbers, and procfs-reads-only-under-proc keeps them so. And the
+      # listing of a directory the person looks at while choosing where a
+      # folder goes (listing.rs), before any folder is there;
+      # listing-only-reads-names (listing.yml) keeps it to that.
       exclude:
         - "/crates/fs/src/resolver.rs"
         - "/crates/fs/src/resolver/**"
         - "/crates/fs-windows/src/sys/tests.rs"
         - "/crates/fs/src/procfs.rs"
         - "/crates/fs/src/procfs/**"
+        - "/crates/fs/src/listing.rs"
     pattern-either:
       - patterns:
           - pattern-either:

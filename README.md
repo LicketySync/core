@@ -38,12 +38,12 @@ Licensed under the Mozilla Public License 2.0.
 | `licketysync-protocol` | The wire protocol `/licketysync/sync/1`: framing and a bounded decoder for every message, the handshake and folder proof, index records and version vectors, the index exchange and chunk rules, and the sans-IO state machine of one connection |
 | `licketysync-index` | One folder's index: the latest versions of each path, tree deletes and cleanups, expiry by a signed watermark, set digests and serving, every record verified before it is held and again at open |
 | `licketysync-engine` | The sync engine on runtime traits (time, timers, transport, storage, randomness): a connection per peer and an index per folder, chunks, writes, conflicts, issues and status; runs in the simulator, not yet on a real disk or network |
-| `licketysync-fs` | A folder's disk: the name policy for Linux, macOS and Windows, the one resolver beneath a folder's root, which never follows a symbolic link, the scan, and the writer that places, archives and recovers files (Linux and macOS; on Windows not yet); not yet used by the engine |
+| `licketysync-fs` | A folder's disk: the name policy for Linux, macOS and Windows, the one resolver beneath a folder's root, which never follows a symbolic link, the scan, and the writer that places, archives and recovers files (Linux and macOS; on Windows not yet); not yet used by the engine; and the listing of directories to choose a folder's place from |
 | `licketysync-fs-windows` | The Windows calls beneath that resolver: opening one name in a directory held open, and who may use a file; with `unsafe` code of its own |
 | `licketysync-net` | Networking on rust-libp2p: QUIC and TCP on TLS 1.3 with X25519MLKEM768, the device's libp2p identity, connection, stream and memory limits, the protocol's byte stream, and LAN discovery by broadcast (Linux and Windows); not yet wired to the engine |
 | `licketysync-net-windows` | The Windows calls beneath that discovery: what an adapter is, changes of the links, where a datagram came from, and the route to an address; with `unsafe` code of its own |
 | `licketysync-api` | The local API's types, route table, limits, error and issue codes, `openapi.json` and the words people read, shared by the service, the command line and the web GUI |
-| `licketysync-daemon` | The service; today the device's store (the engine's storage on SQLite) and the local API's server on Linux and macOS, which keeps the settings but cannot add a folder yet |
+| `licketysync-daemon` | The service; today the device's store (the engine's storage on SQLite) and the local API's server on Linux and macOS, which makes, joins and unlinks folders with their real keys but syncs nothing yet |
 | `licketysync-cli` | The `licketysync` command: folders, keys, devices, settings and issues through the local API, and `licketysync serve`, which runs the service |
 | `licketysync-sim` | Deterministic multi-peer simulator: seeded clock, network and storage with fault injection, and the engine's gate scenarios with the oracle that checks they converge |
 | `licketysync-decrypt` | Placeholder: the offline decrypt and verify tool |
@@ -55,7 +55,9 @@ look at it with made-up folders:
     cargo run -p licketysync-daemon --features stand-in --example stand_in -- \
       --data-dir "$(mktemp -d)" --page ui/dist
 
-and open the link it prints. `ui/tests/browser.mjs` says how to run the tests
+and open the link it prints. With `--real` after them, the page makes, joins
+and unlinks real folders below `$HOME`, which sync nothing yet, apart from your
+keyring. `ui/tests/browser.mjs` says how to run the tests
 that need Chrome.
 
 ## Status

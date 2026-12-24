@@ -51,12 +51,15 @@ use crate::keystore::tests::FakePlatform;
 use crate::keystore::{KeyStore, NoPlatformKeys, PlatformKeys};
 use crate::page::{Page, PageFile};
 use crate::places::Places;
-use crate::registry::{LOOK_AGAIN, Record, Registry};
+use crate::prompt::testing::FakePrompt;
+use crate::prompt::{Guard, NoPrompt, Outcome, Prompt};
+use crate::registry::{self, LOOK_AGAIN, Record, Registry};
 use crate::run::{RunDir, check_run_dir, socket_path, token_path};
 use crate::serve::ServeError;
 use crate::service::{Backend, Confirming, check_room, random_secret};
 use crate::settings::FolderBook;
 use crate::stand_in::{PASSPHRASE, Scene, StandIn};
+use crate::syncing::NotSyncing;
 
 /// A directory that goes away with the test.
 pub(crate) struct TestDir(pub(crate) PathBuf);
@@ -143,6 +146,14 @@ impl Rig {
         Self::around(dir, |_, changes, dir| Arc::new(registry(dir, changes)))
     }
 
+    /// The same, with a prompt that does as it is told.
+    fn asking(prompt: &FakePrompt) -> Self {
+        let prompt = prompt.clone();
+        Self::around(TestDir::new(), |clock, changes, dir| {
+            Arc::new(registry_with(dir, changes, NoPlatformKeys, prompt, clock))
+        })
+    }
+
     fn around(
         dir: TestDir,
         backend: impl FnOnce(&ManualClock, &Changes, &Path) -> Arc<dyn Backend>,
@@ -214,14 +225,16 @@ impl Rig {
 }
 
 pub(crate) fn registry(dir: &Path, changes: &Changes) -> Registry {
-    registry_with(dir, changes, NoPlatformKeys, &ManualClock::new())
+    registry_with(dir, changes, NoPlatformKeys, NoPrompt, &ManualClock::new())
 }
 
-/// One whose key store has the help of `platform`.
+/// One whose key store has the help of `platform`, and whose write keys are
+/// behind `prompt`.
 fn registry_with(
     dir: &Path,
     changes: &Changes,
     platform: impl PlatformKeys,
+    prompt: impl Prompt,
     clock: &ManualClock,
 ) -> Registry {
     let home = dir.join("home");
@@ -235,16 +248,40 @@ fn registry_with(
     data.recursive(true).mode(0o700);
     data.create(dir.join("data")).unwrap();
     let random = Arc::new(CountingRandom::default());
-    let keys = KeyStore::open(&dir.join("data"), Box::new(platform), random).unwrap();
-    Registry::open(
-        &dir.join("data"),
-        "tower".to_owned(),
+    let keys = KeyStore::open(&dir.join("data"), Box::new(platform), random.clone()).unwrap();
+    let parts = registry::Parts {
+        changes: changes.clone(),
+        computer: "tower".to_owned(),
         places,
         keys,
-        changes.clone(),
-        Arc::new(clock.clone()),
-    )
-    .unwrap()
+        clock: Arc::new(clock.clone()),
+        guard: Guard::new(Box::new(prompt), Arc::new(clock.clone())),
+        random,
+        syncing: Box::new(NotSyncing),
+    };
+    Registry::open(&dir.join("data"), parts).unwrap()
+}
+
+/// Sets the key store's passphrase to `p`, which makes the store.
+async fn make_key_store(client: &mut Client) {
+    let set = "/api/v1/key-store/passphrase";
+    client.post(set, json!({ "new": "p" })).await.ok::<Value>();
+}
+
+/// Asks for a folder. If it can be made, it is unlinked again.
+async fn try_folder(client: &mut Client, ask: Value) -> Option<ErrorCode> {
+    let got = client.post("/api/v1/folders", ask).await;
+    if got.status != 200 {
+        let code = got.error().code;
+        // Nothing is asked about a place that is refused.
+        return (code != ErrorCode::ConfirmNeeded).then_some(code);
+    }
+    let added: Value = got.ok();
+    let unlink = format!("/api/v1/folders/{}/unlink", added["ref"]);
+    let error = client.post(&unlink, json!({})).await.error();
+    let confirm = json!({ "confirm": error.details.confirm });
+    client.post(&unlink, confirm).await.ok::<Value>();
+    None
 }
 
 struct Tab {
@@ -1133,6 +1170,7 @@ async fn every_change_of_the_service_is_told() {
         path: dir.0.join("home/Photos"),
         folder_id: "id".to_owned(),
         tier: Tier::Read,
+        addresses: Vec::new(),
         book: FolderBook::new("Photos", None).unwrap(),
     };
     first.insert(FolderRef::new(77).unwrap(), record).unwrap();
@@ -1580,6 +1618,132 @@ async fn tm_21_nothing_secret_in_logs() {
     ] {
         assert!(!log.contains(secret), "{secret} in {log}");
     }
+}
+
+/// A session with a real folder and all its keys, over every route.
+#[tokio::test]
+async fn tm_39_no_other_answer_has_a_real_folders_key() {
+    let prompt = FakePrompt::new(Some(Outcome::Passed));
+    let rig = Rig::asking(&prompt);
+    let mut client = rig.private().await;
+    answer_setup(&mut client).await;
+    make_key_store(&mut client).await;
+    let place = rig.dir.0.join("home/Zanzibar");
+    std::fs::create_dir_all(&place).unwrap();
+    let ask = json!({ "path": place });
+    let added: Value = client.post("/api/v1/folders", ask.clone()).await.ok();
+    let one = format!("/api/v1/folders/{}", added["ref"]);
+    let folder: Value = client.get(&one).await.ok();
+
+    let mut page = rig.page().await.client().await;
+    let mut keys = Vec::new();
+    for (tier, form) in [
+        ("write", "string"),
+        ("write", "words"),
+        ("write", "link"),
+        ("read", "string"),
+        ("read", "link"),
+        ("sealed", "string"),
+        ("sealed", "link"),
+    ] {
+        let ask = json!({ "tier": tier, "form": form });
+        let shown: Value = page.post(&format!("{one}/show-key"), ask).await.ok();
+        keys.push(shown["key"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(prompt.asked(), 3);
+
+    let mut answers = Vec::new();
+    for route in ROUTES {
+        // What ends the session or the folder comes last, by itself.
+        if route.stream
+            || route.name == ShowFolderKey::ROUTE.name
+            || route.method.as_str() == "DELETE"
+        {
+            continue;
+        }
+        let path = route.pattern.replace("{ref}", &added["ref"].to_string());
+        let path = path
+            .replace("{setting}", "lan-discovery")
+            .replace("{id}", "1")
+            .replace("{action}", "retry");
+        let body = match route.method.as_str() {
+            "GET" => None,
+            _ if path.ends_with("/inspect") || path.ends_with("/raise") => {
+                Some(json!({ "key": keys[0] }))
+            }
+            _ if path.ends_with("/folders") => Some(json!({ "path": place, "key": keys[0] })),
+            _ if path.ends_with("/directories") => Some(json!({ "path": rig.dir.0 })),
+            _ => Some(json!({})),
+        };
+        for client in [&mut client, &mut page] {
+            let got = client.ask(route.method.as_str(), &path, body.clone()).await;
+            answers.push(format!("{path}: {}", String::from_utf8_lossy(&got.body)));
+        }
+    }
+    assert!(
+        answers
+            .iter()
+            .any(|answer| answer.contains("folder-exists"))
+    );
+    for key in &keys {
+        for answer in &answers {
+            assert!(!answer.contains(key.as_str()), "{key} in {answer}");
+        }
+    }
+
+    // Nor does the log say any of it (TM-21).
+    let lines = rig.log.0.lock().unwrap();
+    let log: Vec<_> = lines.iter().map(ToString::to_string).collect();
+    let log = log.join("\n");
+    assert!(log.contains("show-key 200"), "{log}");
+    let id = folder["folder_id"].as_str().unwrap();
+    let number = added["ref"].to_string();
+    for secret in keys
+        .iter()
+        .map(String::as_str)
+        .chain(["Zanzibar", id, &number])
+    {
+        assert!(!log.contains(secret), "{secret} in {log}");
+    }
+}
+
+#[tokio::test]
+async fn tm_39_a_prompt_ends_with_its_connection() {
+    let prompt = FakePrompt::new(None);
+    let rig = Rig::asking(&prompt);
+    let mut client = rig.private().await;
+    answer_setup(&mut client).await;
+    make_key_store(&mut client).await;
+    let place = rig.dir.0.join("home/Photos");
+    std::fs::create_dir_all(&place).unwrap();
+    let ask = json!({ "path": place });
+    let added: Value = client.post("/api/v1/folders", ask).await.ok();
+    let show = format!("/api/v1/folders/{}/show-key", added["ref"]);
+    let ask = json!({ "tier": "write", "form": "string" });
+
+    let mut leaves = rig.private().await;
+    tokio::select! {
+        got = leaves.post(&show, ask.clone()) => panic!("{got:?}"),
+        () = async {
+            while prompt.asked() == 0 {
+                tokio::task::yield_now().await;
+            }
+        } => {}
+    }
+    client
+        .post(&show, ask.clone())
+        .await
+        .is(409, ErrorCode::PromptOpen);
+    drop(leaves);
+    // Nothing but the connection's end can end this prompt.
+    let after = loop {
+        let code = client.post(&show, ask.clone()).await.error().code;
+        if code != ErrorCode::PromptOpen {
+            break code;
+        }
+    };
+    assert_eq!(after, ErrorCode::TooMany);
+    assert_eq!(prompt.asked(), 1);
 }
 
 #[tokio::test]
@@ -2144,10 +2308,11 @@ async fn tm_21_browser_folder_places() {
     answer_setup(&mut private).await;
     let mut page = rig.page().await.client().await;
     let base = dir.to_str().unwrap();
-    // What each listener says; `NotSupported` is where making one begins.
-    let fine = ErrorCode::NotSupported;
-    let only_cli = ErrorCode::NeedsCommandLine;
-    let bad = ErrorCode::BadPath;
+    make_key_store(&mut private).await;
+    // What each listener says.
+    let fine = None;
+    let only_cli = Some(ErrorCode::NeedsCommandLine);
+    let bad = Some(ErrorCode::BadPath);
     for (place, create, by_browser, by_cli) in [
         ("home/Photos", false, fine, fine),
         ("home/Photos/2026", false, fine, fine),
@@ -2179,11 +2344,15 @@ async fn tm_21_browser_folder_places() {
         ("data/new", true, bad, bad),
         ("", false, bad, bad),
     ] {
-        let ask = json!({ "path": format!("{base}/{place}"), "create": create });
-        let got = page.post("/api/v1/folders", ask.clone()).await;
-        assert_eq!(got.error().code, by_browser, "{place} from a browser");
-        let got = private.post("/api/v1/folders", ask).await;
-        assert_eq!(got.error().code, by_cli, "{place} from the command line");
+        let path = format!("{base}/{place}");
+        let ask = json!({ "path": path, "create": create });
+        let got = try_folder(&mut page, ask.clone()).await;
+        assert_eq!(got, by_browser, "{place} from a browser");
+        let got = try_folder(&mut private, ask).await;
+        assert_eq!(got, by_cli, "{place} from the command line");
+        if create && fine == by_cli {
+            std::fs::remove_dir(&path).unwrap();
+        }
     }
 }
 
@@ -2208,7 +2377,9 @@ fn tm_21_browser_folder_places_settings_outside_the_home_directory() {
         let config = Some(base.join(config));
         let places = Places::new(base.join("service"), Some(base.join("home")), config);
         let answer = places.check(&base.join(place), true, browser, []);
-        answer.map_err(|error| error.code)
+        answer
+            .map(|chosen| chosen.path().to_owned())
+            .map_err(|error| error.code)
     };
     for (config, place, fits) in [
         // It, in it, around it, beside it.
@@ -2289,29 +2460,21 @@ async fn a_passphrase_makes_the_key_store_and_unlocks_it_after_each_start() {
     let got = client.post(set, json!({ "new": "q" })).await;
     got.is(403, ErrorCode::WrongPassphrase);
 
+    answer_setup(&mut client).await;
+    let photos = rig.dir.0.join("home/Photos");
+    std::fs::create_dir_all(&photos).unwrap();
+    let ask = json!({ "path": photos });
+    let added: Value = client.post("/api/v1/folders", ask).await.ok();
+    let one = format!("/api/v1/folders/{}", added["ref"]);
+
     rig.stop().await;
     let dir = std::mem::replace(&mut rig.dir, TestDir::new());
     drop((rig, client));
-    let photos = dir.0.join("home/Photos");
-    std::fs::create_dir_all(&photos).unwrap();
-    let rig = Rig::around(dir, |_, changes, dir| {
-        let registry = registry(dir, changes);
-        let record = Record {
-            path: photos,
-            folder_id: "id".to_owned(),
-            tier: Tier::Read,
-            book: FolderBook::new("Photos", None).unwrap(),
-        };
-        registry
-            .insert(FolderRef::new(77).unwrap(), record)
-            .unwrap();
-        Arc::new(registry)
-    });
+    let rig = Rig::real_in(dir);
     let mut client = rig.private().await;
     let service: Value = client.get("/api/v1/service").await.ok();
     assert_eq!(service["key_store"], "locked");
-    let one = "/api/v1/folders/77";
-    let folder: Value = client.get(one).await.ok();
+    let folder: Value = client.get(&one).await.ok();
     assert_eq!(folder["folder"]["state"], "locked");
     let got = client.post(unlock, json!({ "passphrase": "q" })).await;
     got.is(403, ErrorCode::WrongPassphrase);
@@ -2322,7 +2485,7 @@ async fn a_passphrase_makes_the_key_store_and_unlocks_it_after_each_start() {
     let service: Value = client.get("/api/v1/service").await.ok();
     assert_eq!(service["key_store"], "open");
     assert_eq!(service["device_id"], device);
-    let folder: Value = client.get(one).await.ok();
+    let folder: Value = client.get(&one).await.ok();
     assert_eq!(folder["folder"]["state"], "waiting-for-peers");
 }
 
@@ -2350,7 +2513,7 @@ async fn a_keyring_that_opens_later_is_noticed_and_said() {
     let platform = FakePlatform::default();
     platform.set(|items| items.locked = true);
     let (changes, clock) = (Changes::new(), ManualClock::new());
-    let registry = registry_with(&dir.0, &changes, platform.clone(), &clock);
+    let registry = registry_with(&dir.0, &changes, platform.clone(), NoPrompt, &clock);
     let state = || {
         let service = registry.service().unwrap();
         (service.key_store, service.key_store_lock)
@@ -2376,7 +2539,7 @@ async fn a_change_of_the_key_store_is_said_also_with_an_error() {
     let dir = TestDir::new();
     let platform = FakePlatform::default();
     let (changes, clock) = (Changes::new(), ManualClock::new());
-    let registry = registry_with(&dir.0, &changes, platform.clone(), &clock);
+    let registry = registry_with(&dir.0, &changes, platform.clone(), NoPrompt, &clock);
     platform.set(|items| items.locked = true);
     let stream = changes.open(&clock, Listener::Private).unwrap();
     let request = SetPassphrase {
@@ -2404,6 +2567,7 @@ async fn settings_and_folders_outlive_the_service() {
         path: photos.clone(),
         folder_id: "id".to_owned(),
         tier: Tier::Read,
+        addresses: Vec::new(),
         book: FolderBook::new("Photos", None).unwrap(),
     };
     first.insert(number, record).unwrap();

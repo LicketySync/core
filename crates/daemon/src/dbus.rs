@@ -30,6 +30,12 @@ pub(crate) use wire::{Reader, Writer};
 
 /// The bus's own name and interface.
 const BUS: &str = "org.freedesktop.DBus";
+/// The system bus, never one the environment names: polkit must be the
+/// system's.
+const SYSTEM_BUS: &str = "/run/dbus/system_bus_socket";
+
+/// How often a wait for the person looks whether anybody still waits.
+const LOOK: Duration = Duration::from_millis(250);
 
 const CALL: u8 = 1;
 const REPLY: u8 = 2;
@@ -49,7 +55,9 @@ const SIGNATURE: usize = 8;
 /// Why a call has no answer.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum BusError {
-    /// There is no bus, or it ended the connection.
+    /// No bus is there.
+    NoBus,
+    /// The connection failed or ended.
     Gone,
     /// The deadline has passed.
     TooLate,
@@ -74,6 +82,8 @@ impl From<io::Error> for BusError {
     fn from(e: io::Error) -> Self {
         match e.kind() {
             io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => Self::TooLate,
+            // Only connecting says these.
+            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => Self::NoBus,
             _ => Self::Gone,
         }
     }
@@ -169,6 +179,13 @@ impl Bus {
         Self::session_of(rustix::process::geteuid(), address, time)
     }
 
+    /// Connects to the system bus.
+    pub(crate) fn system(time: Duration) -> Result<Self> {
+        let deadline = Instant::now() + time;
+        let address = SocketAddrUnix::new(SYSTEM_BUS).map_err(io::Error::from)?;
+        Self::start(connect(&address, deadline)?, deadline)
+    }
+
     fn session_of(user: Uid, address: &str, time: Duration) -> Result<Self> {
         let deadline = Instant::now() + time;
         let mut addresses = address.split(';').filter_map(read_address);
@@ -245,10 +262,45 @@ impl Bus {
         Ok(())
     }
 
+    /// A message's first byte, waited for only while it is `wanted`.
+    fn begin(&mut self, wanted: &dyn Fn() -> bool) -> Result<u8> {
+        let mut first = [0];
+        loop {
+            if !wanted() {
+                return Err(BusError::TooLate);
+            }
+            let got = in_time(self.deadline, |left| {
+                self.stream.set_read_timeout(Some(left.min(LOOK)))?;
+                match self.stream.read(&mut first) {
+                    // Nothing yet: time to look again.
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        Ok(None)
+                    }
+                    read => read.map(Some),
+                }
+            })?;
+            match got {
+                None => {}
+                Some(0) => return Err(BusError::Gone),
+                Some(_) => {
+                    let [byte] = first;
+                    return Ok(byte);
+                }
+            }
+        }
+    }
+
     /// The next message, whatever it is.
-    fn next(&mut self) -> Result<Message> {
+    fn next(&mut self, wanted: &dyn Fn() -> bool) -> Result<Message> {
         let mut start = [0; 16];
-        self.receive(&mut start)?;
+        let (first, rest) = start.split_at_mut(1);
+        first.fill(self.begin(wanted)?);
+        self.receive(rest)?;
         let [order, kind, _, version, ..] = start;
         let mut reader = Reader::new(&start);
         reader.u32()?;
@@ -284,27 +336,48 @@ impl Bus {
         signature: &str,
         arguments: impl FnOnce(&mut Writer),
     ) -> Result<Message> {
-        self.call_seeing(target, member, signature, arguments, |_| {})
+        self.call_while(target, member, signature, arguments, &|| true)
     }
 
-    /// The same, showing `see` whatever comes before the reply.
-    fn call_seeing(
+    /// The same, which gives up once the reply is not `wanted` any more.
+    pub(crate) fn call_while(
         &mut self,
         target: Target<'_>,
         member: &str,
         signature: &str,
         arguments: impl FnOnce(&mut Writer),
-        mut see: impl FnMut(Message),
+        wanted: &dyn Fn() -> bool,
     ) -> Result<Message> {
+        self.start_call(target, member, signature, arguments)?;
+        self.finish_call(target, wanted, |_| {})
+    }
+
+    fn start_call(
+        &mut self,
+        target: Target<'_>,
+        member: &str,
+        signature: &str,
+        arguments: impl FnOnce(&mut Writer),
+    ) -> Result<()> {
         self.serial = self.serial.checked_add(1).ok_or(BusError::Malformed)?;
         let mut body = Writer::new();
         arguments(&mut body);
         let body = body.finish()?;
         let head = head(self.serial, target, member, signature, body.len())?;
         self.send(&head)?;
-        self.send(&body)?;
+        self.send(&body)
+    }
+
+    /// Waits for the reply to the last call, showing `see` whatever comes
+    /// before it.
+    fn finish_call(
+        &mut self,
+        target: Target<'_>,
+        wanted: &dyn Fn() -> bool,
+        mut see: impl FnMut(Message),
+    ) -> Result<Message> {
         loop {
-            let message = self.next()?;
+            let message = self.next(wanted)?;
             let answers = message.reply_to == Some(self.serial);
             let from_target = message.has(SENDER, target.name);
             match message.kind {
@@ -378,7 +451,8 @@ impl Bus {
             format!("type='signal',sender='{name}',interface='{interface}',member='{signal}'");
         self.ask_bus("AddMatch", "s", |w| w.text(&rule))?;
         let mut came = None;
-        self.call_seeing(target, member, signature, arguments, |message| {
+        self.start_call(target, member, signature, arguments)?;
+        self.finish_call(target, &|| true, |message| {
             if message.is_from(target, signal) {
                 came = Some(message);
             }
@@ -387,7 +461,7 @@ impl Bus {
             if let Some(message) = came {
                 return Ok(message);
             }
-            came = Some(self.next()?).filter(|message| message.is_from(target, signal));
+            came = Some(self.next(&|| true)?).filter(|message| message.is_from(target, signal));
         }
     }
 }

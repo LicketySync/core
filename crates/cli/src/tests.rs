@@ -611,6 +611,15 @@ async fn a_folder_is_shown_with_everything() {
     ] {
         assert!(out.contains(part), "{part} in {out}");
     }
+    assert!(!out.contains("join the folder"));
+
+    // Its key is gone, which no issue tells.
+    let mut gone = detail(7, "/home/me/Photos");
+    gone.folder.state = FolderState::Problem;
+    let fake = with_folder().on("GET /folders/7", json!(gone));
+    let ran = run(&fake, Lines::default(), &["folder", "show", "Photos"]).await;
+    let out = ran.console.out().replace('\n', " ");
+    assert!(out.contains("join the folder again with its key"), "{out}");
 }
 
 #[tokio::test]
@@ -902,8 +911,11 @@ async fn joining_asks_for_no_key_that_could_not_be_used() {
 #[cfg(unix)]
 #[tokio::test]
 async fn joining_with_a_higher_key_offers_it_to_the_folder_already_here() {
-    let inspected =
-        |held: &str| json!({ "tier": "read", "addresses": false, "ref": 7, "held": held });
+    // An empty `held` stands for none.
+    let inspected = |held: &str| {
+        let held = Some(held).filter(|held| !held.is_empty());
+        json!({ "tier": "read", "addresses": false, "ref": 7, "held": held })
+    };
     let raise = "POST /folders/7/raise";
     let fake = |held| {
         Fake::default()
@@ -923,6 +935,14 @@ async fn joining_with_a_higher_key_offers_it_to_the_folder_already_here() {
         assert_eq!(higher.bodies(raise).len(), 0);
         assert_eq!(higher.bodies("POST /folders").len(), 0);
     }
+    // The folder is here without any key.
+    let gone = fake("");
+    let ran = run(&gone, Lines::typing(&[KEY, "yes"]), &["join", "/data/x"]).await;
+    assert_eq!(ran.code(), 0);
+    let notes = ran.console.notes().replace('\n', " ");
+    assert!(notes.contains("the folder's key is gone"), "{notes}");
+    assert_eq!(gone.bodies(raise), [json!({ "key": KEY })]);
+
     for held in ["read", "write"] {
         let same = fake(held);
         let ran = run(&same, Lines::typing(&[KEY]), &["join", "/data/x"]).await;

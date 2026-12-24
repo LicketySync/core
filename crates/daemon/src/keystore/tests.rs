@@ -218,7 +218,7 @@ fn a_locked_platform_locks_the_store_and_asks_the_person_only_when_they_act() {
     assert_eq!(store.state(), KeyStoreState::Locked);
     assert_eq!(store.lock(), Some(KeyStoreLock::Keyring));
     assert_eq!(store.device_id(), None);
-    let error = store.ready().unwrap_err();
+    let error = store.ready(Asking::Not).unwrap_err();
     assert!(matches!(error, KeyStoreError::PlatformLocked));
     assert_eq!(platform.asked(), 0);
 
@@ -263,7 +263,10 @@ fn a_platform_that_is_ready_later_serves_without_a_restart() {
     // It is there, so no passphrase is needed.
     assert_eq!(store.state(), KeyStoreState::Locked);
     assert_eq!(store.lock(), Some(KeyStoreLock::Keyring));
-    assert_eq!(code(store.ready().unwrap_err()), ErrorCode::KeyStoreLocked);
+    assert_eq!(
+        code(store.ready(Asking::Not).unwrap_err()),
+        ErrorCode::KeyStoreLocked
+    );
     store.look_again();
     assert_eq!(store.state(), KeyStoreState::Locked);
     platform.set(|items| items.locked = false);

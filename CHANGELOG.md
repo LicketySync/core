@@ -5,6 +5,41 @@ changed and why.
 
 ## Unreleased
 
+- Daemon: folders are made, joined, raised, inspected and unlinked with their real keys
+  (`local-api.md` §7.3; TM-6, TM-42), from the command line and the web GUI. Nothing syncs yet, so a
+  folder waits for peers, and the files in its directory are counted but not read or changed.
+  - The directory is held open from the check on, and a missing one is made inside the one that was
+    checked, so a path that is swapped meanwhile is refused.
+  - Directories that already hold files are confirmed first, in words that say what becomes of the
+    files for that key.
+  - An unlinked folder's key is erased before the folder goes, so no crash leaves the key of a folder
+    that is gone. A new folder's key is kept before the folder is listed: a crash there can leave a
+    key without a folder, never the other way round. A folder whose key is missing all the same says
+    so, and joining it again gives it its key back.
+  - A read or sealed key without the folder's verification key is kept waiting, with the addresses of
+    its link. What will sync the folders is told of every open one through one trait.
+  - The list of folders is not locked while a disk is read: a network disk that no longer answers would
+    have stopped every other request.
+  - A higher key that does not hold the one here is refused. A folder's ID can be put beside any data
+    key, and such a key would have taken the good one's place.
+  - To try it by hand: the `stand_in` example takes `--real`, which puts the real service behind the
+    page, away from the person's keyring.
+- Daemon: a folder's key can be shown, as a string, words or a link (`local-api.md` §5; TM-39). A
+  write key gives full control of the folder, so a program that can only reach the API must not get one.
+  - The service asks the person itself, on Linux through polkit, and looks the key up only after they
+    agreed. Each prompt serves one request, there is one at a time, it ends with its connection or
+    session, and the next waits after a refusal.
+  - A polkit that would allow it without asking, would remember the password or does not know the
+    action counts as no prompt. The key store's passphrase then stands in, from the command line only.
+    One that does not answer refuses, so that slowing it down does not lead to the passphrase.
+  - `packaging/linux/` has the action file that the package installs.
+- Daemon, fs: `POST /directories` lists the places a folder can go (`local-api.md` §7.3; TM-4). The
+  listing is one file of `fs` beside the resolver, as no folder is there yet: it reads names only,
+  follows no link among the entries and stops at a limit, and a Semgrep rule holds it to that. Each
+  place that cannot be chosen says why, by the check that adding a folder makes. It starts at the home
+  directory, the mounted disks and the whole computer, without waiting for network disks. A browser
+  can list neither hidden directories nor where settings are kept, and nobody the service's own: the
+  directory is judged by the descriptor the names are read from.
 - Daemon: a missing data directory was made before anything looked at the directory it was made in
   (TM-21). Where another user could write there, they could put a directory of their own in its place,
   and the service's socket and token with it. The service now makes it as the store makes its own,
@@ -201,8 +236,8 @@ changed and why.
     files of a cloud provider such as OneDrive look there is not settled: one that Windows shows as such
     is skipped, never read as deleted.
 - Daemon: the service's local API server (`spec/local-api.md`; TM-4, TM-21, TM-25, TM-39), on Linux with
-  both listeners and on macOS with the private one. Settings and the first-run setup are kept; adding a
-  folder, keys and everything that needs a running engine still answer `not-supported`.
+  both listeners and on macOS with the private one. Settings and the first-run setup are kept;
+  everything that needs a running engine still answers `not-supported`.
   - The private listener is a Unix socket in `run/`, a directory only the person can enter, held by a
     lock; it takes only connections whose process runs as the same user.
   - The browser listener opens at a random loopback address while there is a session or an unused

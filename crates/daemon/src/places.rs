@@ -10,10 +10,12 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Component, Path, PathBuf};
 
 use licketysync_api::error::{ApiError, ErrorCode};
-use licketysync_api::folders::FolderRef;
+use licketysync_api::folders::{DirectoryRefusal, FolderRef};
+use licketysync_fs::listing::Listing;
 
 use crate::service::Answer;
 
@@ -27,7 +29,7 @@ pub struct Places {
     home: Option<PathBuf>,
     /// Where programs keep settings.
     settings: Vec<PathBuf>,
-    /// Holds a check up at its start: once met, it waits to be met again.
+    /// Holds up a look at the disk: once met, it waits to be met again.
     #[cfg(test)]
     pub(crate) pause: Option<std::sync::Arc<std::sync::Barrier>>,
 }
@@ -66,44 +68,224 @@ impl Places {
         create: bool,
         browser: bool,
         folders: impl IntoIterator<Item = (FolderRef, &'a Path)>,
-    ) -> Answer<PathBuf> {
+    ) -> Answer<Chosen> {
+        let (place, dir) = Place::chosen(path, create).map_err(|_| ErrorCode::BadPath)?;
+        self.rules(browser, folders)?.judge(&place)?;
+        Ok(Chosen {
+            path: place.real,
+            dir,
+            missing: place.missing.into_iter().next(),
+            made: false,
+        })
+    }
+
+    /// The rules as the disk is now, to judge any number of places by.
+    ///
+    /// # Errors
+    /// `store-failed` when the service's own directory cannot be found.
+    pub(crate) fn rules<'a>(
+        &self,
+        browser: bool,
+        folders: impl IntoIterator<Item = (FolderRef, &'a Path)>,
+    ) -> Answer<Rules> {
         #[cfg(test)]
         if let Some(pause) = &self.pause {
             pause.wait();
             pause.wait();
         }
-        let place = Place::chosen(path, create).map_err(|_| ErrorCode::BadPath)?;
-        let data = Place::find(&self.data_dir).map_err(|_| ErrorCode::StoreFailed)?;
-        if place.touches(&data) {
+        Ok(Rules {
+            data: Place::find(&self.data_dir).map_err(|_| ErrorCode::StoreFailed)?,
+            private: match browser.then(|| self.private()) {
+                None => Private::Anything,
+                Some(Ok((home, settings))) => Private::KeepOut { home, settings },
+                Some(Err(_)) => Private::Unknown,
+            },
+            roots: folders
+                .into_iter()
+                .filter_map(|(number, root)| Some((number, Place::find(root).ok()?)))
+                .collect(),
+        })
+    }
+
+    /// The home directory and those with settings; an error when one of them
+    /// cannot be found out.
+    fn private(&self) -> io::Result<(Place, Vec<Place>)> {
+        let home = self.home.as_deref().ok_or(io::ErrorKind::NotFound)?;
+        let settings = self.settings.iter().map(|dir| Place::find(dir));
+        Ok((Place::find(home)?, settings.collect::<io::Result<_>>()?))
+    }
+
+    /// The person's home directory, without links: a home that is one itself
+    /// could be neither listed nor chosen by that name.
+    pub(crate) fn home(&self) -> Option<PathBuf> {
+        let home = self.home.as_deref()?;
+        Some(Place::find(home).map_or_else(|_| home.to_owned(), |place| place.real))
+    }
+}
+
+/// A place for a folder that was checked, held so that the directory used is
+/// the one checked, whatever the path leads to by then.
+#[derive(Debug)]
+pub struct Chosen {
+    path: PathBuf,
+    /// The directory, or the one it is to be made in.
+    dir: Dir,
+    /// Its name while it is to be made.
+    missing: Option<OsString>,
+    made: bool,
+}
+
+impl Chosen {
+    /// Its path, without links.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Opens the directory to read it; `None` when it is to be made.
+    ///
+    /// # Errors
+    /// `bad-path` when it cannot be read or another one is there now.
+    pub(crate) fn open(&self) -> Answer<Option<Listing>> {
+        if self.missing.is_some() {
+            return Ok(None);
+        }
+        let open = || {
+            let dir = Listing::open(&self.path)?;
+            let same = Dir::of(dir.as_fd())?.id()? == self.dir.id()?;
+            Ok::<_, io::Error>(same.then_some(dir))
+        };
+        let dir = open().map_err(|_| ErrorCode::BadPath)?;
+        dir.map(Some).ok_or_else(|| ErrorCode::BadPath.into())
+    }
+
+    /// Makes the directory if it is to be made, in the very one that was
+    /// checked, and makes sure that the path still leads there.
+    ///
+    /// # Errors
+    /// `bad-path` when it does not, or something came in its place.
+    pub(crate) fn make(&mut self) -> Answer<()> {
+        if let Some(name) = &self.missing {
+            // As any program makes one: less what the person's umask takes.
+            let mode = rustix::fs::Mode::from_raw_mode(0o777);
+            rustix::fs::mkdirat(&self.dir.0, name, mode).map_err(|_| ErrorCode::BadPath)?;
+            self.made = true;
+        }
+        let stays = self.dir.real_path().is_ok_and(|mut real| {
+            real.extend(&self.missing);
+            real == self.path
+        });
+        if stays {
+            return Ok(());
+        }
+        self.unmake();
+        Err(ErrorCode::BadPath.into())
+    }
+
+    /// Removes the directory again if [`Chosen::make`] made it and it is
+    /// empty.
+    pub(crate) fn unmake(&self) {
+        if let Some(name) = self.missing.as_ref().filter(|_| self.made) {
+            let _ = rustix::fs::unlinkat(&self.dir.0, name, rustix::fs::AtFlags::REMOVEDIR);
+        }
+    }
+}
+
+/// [`Places`], looked up.
+pub(crate) struct Rules {
+    data: Place,
+    private: Private,
+    roots: Vec<(FolderRef, Place)>,
+}
+
+/// What to keep whoever chooses from.
+enum Private {
+    /// The command line chooses any place.
+    Anything,
+    /// A browser: not the home directory, nor where settings are.
+    KeepOut { home: Place, settings: Vec<Place> },
+    /// Where those are cannot be told, so a browser chooses no place.
+    Unknown,
+}
+
+impl Rules {
+    /// Why the directory at `path` cannot be a folder's, if it cannot.
+    pub(crate) fn refusal(&self, path: &Path) -> Option<DirectoryRefusal> {
+        let place = plain(path)
+            .ok_or_else(|| io::ErrorKind::InvalidInput.into())
+            .and_then(|path| Place::at(&Dir::glance(&path)?, Vec::new()));
+        let Ok(place) = place else {
+            return Some(DirectoryRefusal::CannotOpen);
+        };
+        Some(match self.judge(&place).err()?.code {
+            ErrorCode::PathInUse => DirectoryRefusal::InUse,
+            ErrorCode::NeedsCommandLine => DirectoryRefusal::NeedsCommandLine,
+            // The one thing left that `judge` refuses.
+            _ => DirectoryRefusal::OwnData,
+        })
+    }
+
+    /// Judges whether a directory's names may be listed, by the directory
+    /// itself, held open. A browser gets none from where it can choose no
+    /// place at any depth; the home directory and those above it are the way
+    /// to the others.
+    ///
+    /// # Errors
+    /// `bad-path` in the service's own directory, or when it cannot be told
+    /// where this one is; for a browser `needs-command-line`.
+    pub(crate) fn check_listing(&self, dir: BorrowedFd<'_>) -> Answer<()> {
+        let place = Dir::of(dir).and_then(|dir| Place::at(&dir, Vec::new()));
+        let place = place.map_err(|_| ErrorCode::BadPath)?;
+        if place.lies_in(&self.data) {
             return Err(ErrorCode::BadPath.into());
         }
-        if browser && !self.is_for_browsers(&place).unwrap_or(false) {
+        let fits = match &self.private {
+            Private::Anything => true,
+            Private::KeepOut { settings, .. } => {
+                !place.is_hidden() && !settings.iter().any(|dir| place.lies_in(dir))
+            }
+            Private::Unknown => false,
+        };
+        if fits {
+            Ok(())
+        } else {
+            Err(ErrorCode::NeedsCommandLine.into())
+        }
+    }
+
+    fn judge(&self, place: &Place) -> Answer<()> {
+        if place.touches(&self.data) {
+            return Err(ErrorCode::BadPath.into());
+        }
+        let fits = match &self.private {
+            Private::Anything => true,
+            Private::KeepOut { home, settings } => {
+                !place.is_hidden()
+                    && !home.lies_in(place)
+                    && !settings.iter().any(|dir| place.touches(dir))
+            }
+            Private::Unknown => false,
+        };
+        if !fits {
             return Err(ErrorCode::NeedsCommandLine.into());
         }
-        for (number, root) in folders {
-            if Place::find(root).is_ok_and(|root| root.is(&place)) {
+        for (number, root) in &self.roots {
+            if root.is(place) {
                 let mut error = ApiError::new(ErrorCode::PathInUse);
-                error.details.r#ref = Some(number);
+                error.details.r#ref = Some(*number);
                 return Err(error);
             }
         }
-        Ok(place.real)
+        Ok(())
     }
+}
 
-    /// Whether a browser may choose a place; an error, which is no, when one
-    /// of the directories to keep it from cannot be found out.
-    fn is_for_browsers(&self, place: &Place) -> io::Result<bool> {
-        let home = self.home.as_deref().ok_or(io::ErrorKind::NotFound)?;
-        if place.is_hidden() || Place::find(home)?.lies_in(place) {
-            return Ok(false);
-        }
-        for dir in &self.settings {
-            if place.touches(&Place::find(dir)?) {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
+/// A path a person gave, if it is absolute and leads where it reads, which a
+/// `..` after a link does not. Without a slash at its end, after which the
+/// system follows a link.
+pub(crate) fn plain(path: &Path) -> Option<PathBuf> {
+    let plain = |part: Component<'_>| matches!(part, Component::RootDir | Component::Normal(_));
+    (path.is_absolute() && path.components().all(plain)).then(|| path.components().collect())
 }
 
 /// Where a path leads, links followed: a directory that is there, and the
@@ -120,22 +302,20 @@ struct Place {
 impl Place {
     /// The place a person chose for a folder: a directory, or with `create` a
     /// missing one in a directory. Its own last part may not be a link.
-    fn chosen(path: &Path, create: bool) -> io::Result<Self> {
-        // A `..` after a link leads elsewhere than it reads.
-        let plain = |part: Component<'_>| matches!(part, Component::RootDir | Component::Normal(_));
-        if !path.is_absolute() || !path.components().all(plain) {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        match Dir::open(path, false) {
-            Ok(dir) => Self::at(&dir, Vec::new()),
+    /// Answers it with the directory that is there, held open.
+    fn chosen(path: &Path, create: bool) -> io::Result<(Self, Dir)> {
+        let path = plain(path).ok_or(io::ErrorKind::InvalidInput)?;
+        let (dir, missing) = match Dir::open(&path, false) {
+            Ok(dir) => (dir, Vec::new()),
             Err(e) if e.kind() == io::ErrorKind::NotFound && create => {
                 let (Some(above), Some(name)) = (path.parent(), path.file_name()) else {
                     return Err(e);
                 };
-                Self::at(&Dir::open(above, true)?, vec![name.to_owned()])
+                (Dir::open(above, true)?, vec![name.to_owned()])
             }
-            Err(e) => Err(e),
-        }
+            Err(e) => return Err(e),
+        };
+        Ok((Self::at(&dir, missing)?, dir))
     }
 
     /// The place of a directory that may be missing, with any number of those
@@ -216,6 +396,7 @@ impl Place {
 type Id = (u64, u64);
 
 /// A directory, held open so that it stays the one that is looked at.
+#[derive(Debug)]
 struct Dir(std::os::fd::OwnedFd);
 
 impl Dir {
@@ -229,6 +410,29 @@ impl Dir {
             flags,
             rustix::fs::Mode::empty(),
         )?))
+    }
+
+    /// Opens a directory that is no link, only to tell which it is. On Linux
+    /// this mounts nothing where the system mounts disks as they are opened;
+    /// asking for a directory (`O_DIRECTORY`) would.
+    fn glance(path: &Path) -> io::Result<Self> {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            use rustix::fs::{FileType, Mode, OFlags};
+            let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let dir = Self(rustix::fs::open(path, flags, Mode::empty())?);
+            match FileType::from_raw_mode(rustix::fs::fstat(&dir.0)?.st_mode) {
+                FileType::Directory => Ok(dir),
+                _ => Err(io::ErrorKind::NotADirectory.into()),
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        Self::open(path, false)
+    }
+
+    /// A directory that is open already.
+    fn of(dir: BorrowedFd<'_>) -> io::Result<Self> {
+        Ok(Self(dir.try_clone_to_owned()?))
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -290,7 +494,7 @@ impl Dir {
         let path = PathBuf::from(std::ffi::OsString::from_vec(path));
         // One that is gone by now, or out of reach, has no path from the
         // root; the kernel says so in words.
-        if Self::open(&path, false)?.id()? != self.id()? {
+        if Self::glance(&path)?.id()? != self.id()? {
             return Err(io::ErrorKind::NotFound.into());
         }
         Ok(path)

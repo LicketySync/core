@@ -949,6 +949,9 @@ keeps here a second copy of `folder_vk`, which is public, beside the one in the 
   (§1.3, replaced by the lower key); unlinking also removes the copy of `folder_vk` here. The file is
   written anew without it; what an SSD, a snapshot or a backup keeps of old files is out of its
   reach, and still encrypted.
+- A new folder's key is stored before the folder is listed. If the device stops between the two, or
+  the disk then takes no more writes, the key stays without a folder. Nothing uses it, and joining
+  the folder again replaces it.
 - **Old copies still open** with the store key or passphrase of their time. Whoever can write the
   data directory can put one back, and an unlinked or lowered key returns with it. No file can
   prevent that. After a leaked passphrase the remedy is to share the folders again (TM-42).

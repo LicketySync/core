@@ -5,14 +5,14 @@
 //! Folders and their keys (`spec/local-api.md` sections 5 and 7.3).
 
 use licketysync_api::folders::{
-    AddFolder as AddFolderRequest, Confirm, Folder, KeyForm, KeyInput, ShowKey, Tier,
+    AddFolder as AddFolderRequest, Confirm, Folder, FolderState, KeyForm, KeyInput, ShowKey, Tier,
 };
 use licketysync_api::route::{
     AddFolder, ChangePassphrase, GetFolder, GetService, InspectKey, PauseFolder, RaiseFolder,
     ResumeFolder, ShowFolderKey, UnlinkFolder, UnlockKeys,
 };
 use licketysync_api::service::{KeyStoreLock, KeyStoreState, SetPassphrase, UnlockKeyStore};
-use licketysync_api::texts::{ARCHIVE_NAME, BRAKE_NAME, WORDS_WARNING};
+use licketysync_api::texts::{ARCHIVE_NAME, BRAKE_NAME, KEY_GONE, WORDS_WARNING};
 use licketysync_api::{Empty, ErrorCode, Secret};
 use zeroize::Zeroizing;
 
@@ -141,7 +141,11 @@ impl<D: Dial, C: Console> App<D, C> {
             .into_iter()
             .map(|(name, value)| vec![format!("{name}:"), value])
             .collect();
-        self.show_table(&rows)
+        self.show_table(&rows)?;
+        if folder.state == FolderState::Problem && folder.issue.is_none() {
+            return self.say(KEY_GONE);
+        }
+        Ok(())
     }
 
     /// `folder pause`.
@@ -266,18 +270,22 @@ impl<D: Dial, C: Console> App<D, C> {
             inspected.tier.name(),
             inspected.tier.label()
         ))?;
-        let (Some(folder), Some(held)) = (inspected.r#ref, inspected.held) else {
+        let Some(folder) = inspected.r#ref else {
             return Ok(false);
         };
-        if !allows_more(inspected.tier, held) {
+        let here = match inspected.held {
             // The service says that the folder is here already.
-            return Ok(false);
-        }
-        self.console.note(&format!(
-            "Its folder is on this device already, with a key that allows less. {}: {}.",
-            held.name(),
-            held.label()
-        ))?;
+            Some(held) if !allows_more(inspected.tier, held) => return Ok(false),
+            Some(held) => format!(
+                "Its folder is on this device already, with a key that allows less. {}: {}.",
+                held.name(),
+                held.label()
+            ),
+            None => {
+                "Its folder is on this device already, but the folder's key is gone.".to_owned()
+            }
+        };
+        self.console.note(&here)?;
         if !self.yes {
             if !self.console.can_ask() {
                 return Err(Failure::said(

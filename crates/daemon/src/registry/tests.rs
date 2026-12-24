@@ -1,0 +1,1134 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Making, joining, raising and unlinking folders, with the key store on a
+//! made-up platform and every directory temporary.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::needless_pass_by_value,
+    reason = "test code"
+)]
+
+use std::collections::hash_map::RandomState;
+use std::sync::Barrier;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use licketysync_api::Secret;
+use licketysync_api::folders::{ConsequenceKind, DirectoryRefusal};
+use licketysync_api::limits::PROMPT_PAUSE;
+use licketysync_api::route::Listener;
+use licketysync_api::settings::{SettingChange, SettingState};
+use licketysync_engine::runtime::Entry;
+use licketysync_keys::{Suite, Tier as KeyTier, WriteSecret};
+
+use super::*;
+use crate::api::tests::{TestDir, registry};
+use crate::clock::testing::{CountingRandom, ManualClock};
+use crate::keystore::tests::FakePlatform;
+use crate::keystore::{NoPlatformKeys, PlatformKeys};
+use crate::prompt::Outcome;
+use crate::prompt::testing::FakePrompt;
+
+/// What a sync part was told last: each folder's number, its key's tier,
+/// whether it has its verification key, whether it is paused, and its
+/// addresses.
+type Told = Arc<Mutex<Option<Vec<(FolderRef, KeyTier, bool, bool, Vec<String>)>>>>;
+
+#[derive(Clone, Default)]
+struct Recorder(Told);
+
+impl Syncing for Recorder {
+    fn open(&self, open: OpenFolders) {
+        let folders = open.folders.into_iter().map(|folder| {
+            assert!(folder.path.is_absolute());
+            let verifies = folder.key.verifier().is_some();
+            let tier = folder.key.tier();
+            (
+                folder.number,
+                tier,
+                verifies,
+                folder.paused,
+                folder.addresses,
+            )
+        });
+        *self.0.lock().unwrap() = Some(folders.collect());
+    }
+}
+
+struct Rig {
+    dir: TestDir,
+    platform: FakePlatform,
+    random: Arc<CountingRandom>,
+    told: Told,
+    prompt: FakePrompt,
+    clock: ManualClock,
+    state: RandomState,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let dir = TestDir::new();
+        for name in ["data", "home/Photos", "home/Music"] {
+            std::fs::create_dir_all(dir.0.join(name)).unwrap();
+        }
+        let own = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+        std::fs::set_permissions(dir.0.join("data"), own).unwrap();
+        Self {
+            dir,
+            platform: FakePlatform::default(),
+            random: Arc::default(),
+            told: Told::default(),
+            prompt: FakePrompt::new(Some(Outcome::NoPrompt)),
+            clock: ManualClock::new(),
+            state: RandomState::new(),
+        }
+    }
+
+    /// The registry as at a start, with the setup answered.
+    fn open(&self) -> Registry {
+        self.open_with(self.platform.clone())
+    }
+
+    fn open_with(&self, platform: impl PlatformKeys) -> Registry {
+        let data = self.dir.0.join("data");
+        let random = self.random.clone();
+        let keys = KeyStore::open(&data, Box::new(platform), random.clone()).unwrap();
+        let home = Some(self.dir.0.join("home"));
+        let parts = Parts {
+            clock: Arc::new(self.clock.clone()),
+            changes: Changes::new(),
+            computer: "tower".to_owned(),
+            places: Places::new(data.clone(), home, None),
+            keys,
+            random,
+            syncing: Box::new(Recorder(self.told.clone())),
+            guard: Guard::new(Box::new(self.prompt.clone()), Arc::new(self.clock.clone())),
+        };
+        let registry = Registry::open(&data, parts).unwrap();
+        let settings = registry.settings().unwrap();
+        if !settings.setup.answered {
+            let all = HAS.iter().map(|id| SettingChange {
+                id: *id,
+                state: SettingState::Default,
+            });
+            let change = ChangeSettings {
+                revision: settings.revision,
+                connectivity: Some(all.collect()),
+                device_name: None,
+                archive_days: None,
+                advanced: None,
+            };
+            registry.apply_settings(&change).unwrap();
+        }
+        registry
+    }
+
+    fn path(&self, name: &str) -> String {
+        self.dir.0.join("home").join(name).display().to_string()
+    }
+
+    fn ask(&self, name: &str, key: Option<&str>) -> AddFolder {
+        AddFolder {
+            path: self.path(name),
+            name: None,
+            create: None,
+            key: key.map(|key| Secret::new(key.to_owned())),
+            switches: None,
+            confirm: None,
+        }
+    }
+
+    fn confirming(&self, given: Option<String>) -> Confirming {
+        Confirming::new(&self.state, "POST", "/test", b"", given)
+    }
+
+    fn add(&self, registry: &Registry, request: &AddFolder) -> Answer<FolderRef> {
+        let caller = Caller::new(Listener::Private, None);
+        let added = registry.add_folder(request, &caller, &self.confirming(None))?;
+        Ok(added.r#ref)
+    }
+
+    fn unlink(&self, registry: &Registry, folder: FolderRef) -> Answer<Done> {
+        let asked = registry.unlink(folder, &self.confirming(None)).unwrap_err();
+        assert_eq!(asked.code, ErrorCode::ConfirmNeeded);
+        registry.unlink(folder, &self.confirming(asked.details.confirm))
+    }
+
+    fn told(&self) -> Vec<(FolderRef, KeyTier, bool, bool, Vec<String>)> {
+        self.told.lock().unwrap().clone().unwrap()
+    }
+}
+
+/// A folder's key as a string.
+fn key(byte: u8, tier: KeyTier) -> String {
+    let secret = WriteSecret::from_bytes([byte; 32]);
+    let key = FolderKey::from(WriteKey::from_secret(Suite::ONE, secret).unwrap());
+    key.lowered(tier).unwrap().to_key_string().to_string()
+}
+
+fn input(key: &str) -> KeyInput {
+    KeyInput {
+        key: Secret::new(key.to_owned()),
+    }
+}
+
+fn code<T>(answer: Answer<T>) -> Option<ErrorCode> {
+    answer.err().map(|error| error.code)
+}
+
+#[test]
+fn a_folder_that_is_made_has_a_key_of_its_own_and_outlives_the_service() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    let photos = rig.add(&registry, &rig.ask("Photos", None)).unwrap();
+    let music = rig.add(&registry, &rig.ask("Music", None)).unwrap();
+    assert_ne!(photos, music);
+    let detail = registry.folder(photos).unwrap();
+    assert_eq!(detail.folder.name, "Photos");
+    assert_eq!(detail.folder.tier, Tier::Write);
+    assert_eq!(detail.folder.state, FolderState::WaitingForPeers);
+    assert_eq!(detail.path, rig.path("Photos"));
+    assert_ne!(detail.folder_id, registry.folder(music).unwrap().folder_id);
+    assert_eq!(rig.told().len(), 2);
+    drop(registry);
+
+    *rig.told.lock().unwrap() = None;
+    let registry = rig.open();
+    let again = registry.folder(photos).unwrap();
+    assert_eq!(again.folder_id, detail.folder_id);
+    assert_eq!(again.folder.state, FolderState::WaitingForPeers);
+    // What syncs hears of both from the start.
+    let told = rig.told();
+    assert_eq!(told.len(), 2);
+    assert!(
+        told.iter()
+            .all(|(_, tier, verifies, ..)| *tier == KeyTier::Write && *verifies)
+    );
+    // Nothing was put into the person's directory.
+    assert_eq!(std::fs::read_dir(rig.path("Photos")).unwrap().count(), 0);
+}
+
+#[test]
+fn a_key_that_still_lacks_its_verification_key_is_kept_waiting() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    let link = format!(
+        "https://licketysync.app/join#k={}&a=/ip4/192.0.2.7/udp/1/quic-v1",
+        key(1, KeyTier::Read)
+    );
+    let photos = rig.add(&registry, &rig.ask("Photos", Some(&link))).unwrap();
+    let folder = registry.folder(photos).unwrap().folder;
+    assert_eq!(folder.tier, Tier::Read);
+    assert_eq!(folder.state, FolderState::WaitingForPeers);
+    let address = vec!["/ip4/192.0.2.7/udp/1/quic-v1".to_owned()];
+    let expected = (photos, KeyTier::Read, false, false, address);
+    assert_eq!(rig.told(), std::slice::from_ref(&expected));
+    drop(registry);
+    drop(rig.open());
+    assert_eq!(rig.told(), [expected]);
+}
+
+#[test]
+fn a_folder_that_is_here_is_not_joined_twice() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    let sealed = key(1, KeyTier::Sealed);
+    let photos = rig.add(&registry, &rig.ask("Photos", Some(&sealed)));
+    let photos = photos.unwrap();
+    // By any of its keys.
+    for tier in KeyTier::ALL {
+        let again = rig.add(&registry, &rig.ask("Music", Some(&key(1, tier))));
+        let error = again.unwrap_err();
+        assert_eq!(error.code, ErrorCode::FolderExists);
+        assert_eq!(error.details.r#ref, Some(photos));
+    }
+    let same_place = rig.add(&registry, &rig.ask("Photos", Some(&key(2, KeyTier::Read))));
+    assert_eq!(code(same_place), Some(ErrorCode::PathInUse));
+    assert_eq!(registry.folders(None).unwrap().items.len(), 1);
+}
+
+#[test]
+fn files_already_there_are_confirmed_first_and_left_as_they_are() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    std::fs::create_dir(rig.path("Photos/2026")).unwrap();
+    for name in ["Photos/a", "Photos/2026/b"] {
+        std::fs::write(rig.path(name), name).unwrap();
+    }
+    let caller = Caller::new(Listener::Browser, None);
+    let write = key(1, KeyTier::Write);
+    let sealed = key(1, KeyTier::Sealed);
+    for (key, kind) in [
+        (None, ConsequenceKind::FilesShared),
+        (Some(write.as_str()), ConsequenceKind::FilesMerged),
+        (Some(sealed.as_str()), ConsequenceKind::FilesIgnored),
+    ] {
+        let request = rig.ask("Photos", key);
+        let error = rig.add(&registry, &request).unwrap_err();
+        assert_eq!(error.code, ErrorCode::ConfirmNeeded);
+        let consequences = error.details.consequences.unwrap();
+        assert_eq!(consequences.len(), 1);
+        assert_eq!(
+            (consequences[0].kind, consequences[0].files),
+            (kind, Some(2))
+        );
+        assert_eq!(registry.folders(None).unwrap().items, []);
+        let confirming = rig.confirming(error.details.confirm);
+        let added = registry.add_folder(&request, &caller, &confirming).unwrap();
+        for name in ["Photos/a", "Photos/2026/b"] {
+            assert_eq!(std::fs::read_to_string(rig.path(name)).unwrap(), name);
+        }
+        rig.unlink(&registry, added.r#ref).unwrap();
+    }
+}
+
+#[test]
+fn a_missing_directory_is_made_only_when_asked_and_goes_if_the_rest_fails() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    let mut request = rig.ask("New", None);
+    assert_eq!(code(rig.add(&registry, &request)), Some(ErrorCode::BadPath));
+    assert!(!Path::new(&request.path).exists());
+    request.create = Some(true);
+    // The key store's new file cannot be written.
+    let blocked = rig.dir.0.join("data/keys.new");
+    std::fs::create_dir(&blocked).unwrap();
+    assert_eq!(
+        code(rig.add(&registry, &request)),
+        Some(ErrorCode::StoreFailed)
+    );
+    assert!(!Path::new(&request.path).exists());
+    assert_eq!(registry.folders(None).unwrap().items, []);
+    std::fs::remove_dir(&blocked).unwrap();
+    rig.add(&registry, &request).unwrap();
+    assert!(Path::new(&request.path).is_dir());
+}
+
+/// What was checked is what is used, whatever the path leads to by then.
+#[test]
+fn a_directory_that_is_swapped_after_the_check_is_refused() {
+    let rig = Rig::new();
+    let home = rig.dir.0.join("home");
+    let places = Places::new(rig.dir.0.join("data"), Some(home.clone()), None);
+    let check = |name: &str| places.check(&home.join(name), true, false, []).unwrap();
+    let swap = |name: &str, aside: &str| {
+        std::fs::rename(home.join(name), home.join(aside)).unwrap();
+        std::fs::create_dir(home.join(name)).unwrap();
+    };
+    let mut photos = check("Photos");
+    assert!(photos.open().unwrap().is_some());
+    photos.make().unwrap();
+    swap("Photos", "Old");
+    assert_eq!(code(photos.open()), Some(ErrorCode::BadPath));
+    assert_eq!(code(photos.make()), Some(ErrorCode::BadPath));
+
+    // The directory a new one is made in.
+    let mut new = check("Music/New");
+    assert!(new.open().unwrap().is_none());
+    swap("Music", "Aside");
+    assert_eq!(code(new.make()), Some(ErrorCode::BadPath));
+    assert!(!home.join("Music/New").exists());
+    assert!(!home.join("Aside/New").exists());
+
+    // Something that came in the new one's place stays.
+    let mut new = check("Music/New");
+    std::fs::create_dir(home.join("Music/New")).unwrap();
+    assert_eq!(code(new.make()), Some(ErrorCode::BadPath));
+    new.unmake();
+    assert!(home.join("Music/New").exists());
+}
+
+#[test]
+fn tm_21_directories_are_listed_for_whoever_asks() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    std::fs::create_dir(rig.path(".ssh")).unwrap();
+    rig.add(&registry, &rig.ask("Photos", None)).unwrap();
+    let list = |path: Option<String>, listener| {
+        let caller = Caller::new(listener, None);
+        registry.directories(&ListDirectories { path }, &caller)
+    };
+    let hidden = |listener| code(list(Some(rig.path(".ssh")), listener));
+    assert_eq!(hidden(Listener::Browser), Some(ErrorCode::NeedsCommandLine));
+    assert_eq!(hidden(Listener::Private), None);
+    for listener in [Listener::Browser, Listener::Private] {
+        let home = list(Some(rig.path("")), listener).unwrap();
+        let refused = |name: &str| {
+            let mut entries = home.entries.iter();
+            entries.find(|entry| entry.name == name).unwrap().refused
+        };
+        assert_eq!(refused("Photos"), Some(DirectoryRefusal::InUse));
+        assert_eq!(refused("Music"), None);
+        // Without a path, where to start.
+        let start = list(None, listener).unwrap();
+        assert_eq!(start.path, None);
+        assert_eq!(start.entries.last().unwrap().path, "/");
+        let home = rig.dir.0.join("home");
+        assert_eq!(Some(start.entries[0].path.as_str()), home.to_str());
+    }
+}
+
+/// Two requests passed their checks before either was done.
+#[test]
+fn of_two_requests_for_one_place_or_folder_the_first_counts() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    let home = rig.dir.0.join("home");
+    let choose = |name: &str| {
+        let places = &registry.parts.places;
+        places.check(&home.join(name), false, false, []).unwrap()
+    };
+    let (mut first, mut second, mut music) = (choose("Photos"), choose("Photos"), choose("Music"));
+    let insert = |chosen: &mut Chosen, byte| {
+        let key = FolderKey::from_key_string(&key(byte, KeyTier::Write)).unwrap();
+        let book = FolderBook::new("Photos", None).unwrap();
+        registry.insert_chosen(chosen, key, Vec::new(), book)
+    };
+    let photos = insert(&mut first, 1).unwrap();
+    assert_eq!(code(insert(&mut second, 2)), Some(ErrorCode::PathInUse));
+    assert_eq!(code(insert(&mut music, 1)), Some(ErrorCode::FolderExists));
+    let folder = registry.folder(photos).unwrap().folder;
+    assert_eq!(folder.state, FolderState::WaitingForPeers);
+    assert_eq!(rig.told().len(), 1);
+}
+
+/// The second of two requests that make the same directory.
+#[test]
+fn a_request_that_comes_too_late_leaves_the_first_ones_directory() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    let path = PathBuf::from(rig.path("New"));
+    let check = || registry.parts.places.check(&path, true, false, []).unwrap();
+    let (mut first, mut second) = (check(), check());
+    for (chosen, expected) in [
+        (&mut first, None),
+        (&mut second, Some(ErrorCode::PathInUse)),
+    ] {
+        let key = registry.make_key().unwrap();
+        let book = FolderBook::new("New", None).unwrap();
+        let inserted = registry.insert_chosen(chosen, key, Vec::new(), book);
+        assert_eq!(code(inserted), expected);
+        assert!(path.is_dir());
+    }
+}
+
+/// The folder's own ID with another folder's data key, which anybody who
+/// knows the ID can write down.
+#[test]
+fn a_higher_key_that_does_not_hold_the_one_here_is_refused() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    let ask = rig.ask("Photos", Some(&key(1, KeyTier::Sealed)));
+    let photos = rig.add(&registry, &ask).unwrap();
+    let read = |byte| FolderKey::from_key_string(&key(byte, KeyTier::Read)).unwrap();
+    let (one, two) = (read(1).payload(), read(2).payload());
+    let mut mixed = one.to_vec();
+    let at = mixed.len() - 32;
+    mixed[at..].copy_from_slice(&two[at..]);
+    let mixed = FolderKey::from_payload(KeyTier::Read, &mixed).unwrap();
+    let raised = registry.raise(photos, &input(&mixed.to_key_string()));
+    assert_eq!(code(raised), Some(ErrorCode::BadKey));
+    assert_eq!(rig.told()[0].1, KeyTier::Sealed);
+    registry
+        .raise(photos, &input(&key(1, KeyTier::Read)))
+        .unwrap();
+}
+
+/// Whoever comes first after the keyring was unlocked opens the key store.
+#[test]
+fn a_key_store_that_a_request_opens_is_told_to_everybody() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    let photos = rig.add(&registry, &rig.ask("Photos", None)).unwrap();
+    let music = rig.add(&registry, &rig.ask("Music", None)).unwrap();
+    drop(registry);
+    let caller = Caller::new(Listener::Private, None);
+    let read = show(Tier::Read, KeyForm::String);
+    for unlinks in [false, true] {
+        *rig.told.lock().unwrap() = None;
+        rig.platform.set(|items| items.locked = true);
+        let registry = rig.open();
+        // From here on the keyring is left alone for a while.
+        registry.folders(None).unwrap();
+        assert!(rig.told.lock().unwrap().is_none());
+        rig.platform.set(|items| items.locked = false);
+        let changed = registry.parts.changes.during(|| {
+            if unlinks {
+                rig.unlink(&registry, photos).unwrap();
+            } else {
+                registry.show_key(photos, &read, &caller).unwrap();
+            }
+        });
+        assert_eq!(rig.told().len(), if unlinks { 1 } else { 2 });
+        assert!(changed.contains(&(Changed::Service, None)));
+        assert!(changed.contains(&(Changed::Folder, Some(music))));
+    }
+}
+
+/// Each step that fails takes back the ones before it.
+#[test]
+fn a_full_disk_leaves_every_folder_and_key_as_they_were() {
+    let rig = Rig::new();
+    let mut registry = rig.open();
+    let ask = rig.ask("Photos", Some(&key(1, KeyTier::Sealed)));
+    let photos = rig.add(&registry, &ask).unwrap();
+    let full = Arc::new(AtomicBool::new(false));
+    let other = SqliteStorage::open(&rig.dir.0.join("data/other.db")).unwrap();
+    registry.state.get_mut().unwrap().store = Box::new(Failing(other, full.clone()));
+    let failed = Some(ErrorCode::StoreFailed);
+
+    full.store(true, Ordering::Relaxed);
+    let raised = registry.raise(photos, &input(&key(1, KeyTier::Write)));
+    assert_eq!(code(raised), failed);
+    let folder = registry.folder(photos).unwrap().folder;
+    assert_eq!(folder.state, FolderState::WaitingForPeers);
+    assert_eq!(folder.tier, Tier::Sealed);
+
+    full.store(true, Ordering::Relaxed);
+    let mut new = rig.ask("New", Some(&key(2, KeyTier::Write)));
+    new.create = Some(true);
+    assert_eq!(code(rig.add(&registry, &new)), failed);
+    assert!(!Path::new(&new.path).exists());
+    let id = FolderKey::from_key_string(&key(2, KeyTier::Write)).unwrap();
+    let kept = registry.parts.keys.with_key(&id.folder_id(), |_| ());
+    assert_eq!(kept.unwrap(), None);
+
+    // Its key is gone by then, which the folder says.
+    full.store(true, Ordering::Relaxed);
+    assert_eq!(code(rig.unlink(&registry, photos)), failed);
+    let folder = registry.folder(photos).unwrap().folder;
+    assert_eq!(folder.state, FolderState::Problem);
+    rig.unlink(&registry, photos).unwrap();
+}
+
+/// A key that the disk may lose again: a change that is taken back does not
+/// say that it was made, and an unlinked folder's says that the key may stay.
+#[test]
+fn tm_6_a_key_file_that_may_not_last_is_never_called_done() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    let ask = rig.ask("Photos", Some(&key(1, KeyTier::Sealed)));
+    let photos = rig.add(&registry, &ask).unwrap();
+    let held = |byte| {
+        let id = FolderKey::from_key_string(&key(byte, KeyTier::Write)).unwrap();
+        let held = registry
+            .parts
+            .keys
+            .with_key(&id.folder_id(), FolderKey::tier);
+        held.unwrap()
+    };
+    registry.parts.keys.lose_writes();
+    let taken_back = |error: ApiError| {
+        assert_eq!(error.code, ErrorCode::StoreFailed);
+        assert!(!error.message.contains("is made"), "{error}");
+    };
+
+    taken_back(
+        rig.add(&registry, &rig.ask("Music", Some(&key(2, KeyTier::Write))))
+            .unwrap_err(),
+    );
+    assert_eq!(held(2), None);
+    assert_eq!(registry.folders(None).unwrap().items.len(), 1);
+
+    let raised = registry.raise(photos, &input(&key(1, KeyTier::Write)));
+    taken_back(raised.unwrap_err());
+    assert_eq!(held(1), Some(KeyTier::Sealed));
+    assert_eq!(registry.folder(photos).unwrap().folder.tier, Tier::Sealed);
+
+    let error = rig.unlink(&registry, photos).unwrap_err();
+    assert_eq!(error.code, ErrorCode::StoreFailed);
+    assert!(error.message.contains("is made"), "{error}");
+    assert_eq!(held(1), None);
+    assert_eq!(registry.folders(None).unwrap().items, []);
+}
+
+/// What a raised folder keeps, gets and tells.
+#[test]
+fn a_raised_folder_has_the_new_links_addresses_and_tier() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    let ask = rig.ask("Photos", Some(&key(1, KeyTier::Sealed)));
+    let photos = rig.add(&registry, &ask).unwrap();
+    let address = "/ip4/192.0.2.7/udp/1/quic-v1";
+    let link = format!(
+        "https://licketysync.app/join#k={}&a={address}",
+        key(1, KeyTier::Read)
+    );
+    let changed = registry.parts.changes.during(|| {
+        registry.raise(photos, &input(&link)).unwrap();
+    });
+    assert!(changed.contains(&(Changed::Folder, Some(photos))));
+    assert_eq!(rig.told()[0].4, [address]);
+    // A key without addresses leaves those there are.
+    let write = input(&key(1, KeyTier::Write));
+    registry.raise(photos, &write).unwrap();
+    assert_eq!(rig.told()[0].4, [address]);
+    drop(registry);
+    // While the key store is locked, the folder's own record tells the tier.
+    rig.platform.set(|items| items.locked = true);
+    let folder = rig.open().folder(photos).unwrap().folder;
+    assert_eq!(
+        (folder.state, folder.tier),
+        (FolderState::Locked, Tier::Write)
+    );
+}
+
+#[test]
+fn an_added_folder_is_told_and_may_lie_in_another() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    std::fs::create_dir(rig.path("Photos/2026")).unwrap();
+    let changed = registry.parts.changes.during(|| {
+        rig.add(&registry, &rig.ask("Photos", None)).unwrap();
+    });
+    assert!(changed.contains(&(Changed::Folders, None)));
+    rig.add(&registry, &rig.ask("Photos/2026", None)).unwrap();
+    assert_eq!(rig.told().len(), 2);
+}
+
+#[test]
+fn a_directory_that_holds_what_cannot_be_counted_is_confirmed_too() {
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let rig = Rig::new();
+    let registry = rig.open();
+    let closed = PathBuf::from(rig.path("Photos/closed"));
+    std::fs::create_dir(&closed).unwrap();
+    let mode = |mode| {
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+        std::fs::set_permissions(&closed, mode).unwrap();
+    };
+    mode(0);
+    let added = rig.add(&registry, &rig.ask("Photos", None));
+    mode(0o700);
+    assert_eq!(code(added), Some(ErrorCode::ConfirmNeeded));
+}
+
+#[test]
+fn a_locked_keyring_asks_the_person_who_adds_a_folder() {
+    let rig = Rig::new();
+    rig.platform.set(|items| {
+        items.locked = true;
+        items.yields = true;
+    });
+    let registry = rig.open();
+    registry.folders(None).unwrap();
+    assert_eq!(rig.platform.asked(), 0);
+    rig.add(&registry, &rig.ask("Photos", None)).unwrap();
+    assert_eq!(rig.platform.asked(), 1);
+}
+
+#[test]
+fn a_higher_key_raises_a_folder_and_no_other_does() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    let ask = rig.ask("Photos", Some(&key(1, KeyTier::Sealed)));
+    let photos = rig.add(&registry, &ask).unwrap();
+    for wrong in [key(1, KeyTier::Sealed), key(2, KeyTier::Write)] {
+        let raised = registry.raise(photos, &input(&wrong));
+        assert_eq!(code(raised), Some(ErrorCode::KeyNotHigher));
+    }
+    let raised = registry.raise(photos, &input("nonsense"));
+    assert_eq!(code(raised), Some(ErrorCode::BadKey));
+    for (tier, shown) in [(KeyTier::Read, Tier::Read), (KeyTier::Write, Tier::Write)] {
+        registry.raise(photos, &input(&key(1, tier))).unwrap();
+        assert_eq!(registry.folder(photos).unwrap().folder.tier, shown);
+        assert_eq!(rig.told()[0].1, tier);
+    }
+    let lower = registry.raise(photos, &input(&key(1, KeyTier::Read)));
+    assert_eq!(code(lower), Some(ErrorCode::KeyNotHigher));
+    drop(registry);
+    assert_eq!(rig.open().folder(photos).unwrap().folder.tier, Tier::Write);
+}
+
+#[test]
+fn a_raised_key_keeps_the_verification_key_it_has_learned() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    let ask = rig.ask("Photos", Some(&key(1, KeyTier::Sealed)));
+    let photos = rig.add(&registry, &ask).unwrap();
+    let write = FolderKey::from_key_string(&key(1, KeyTier::Write)).unwrap();
+    let mut learned = FolderKey::from_key_string(&key(1, KeyTier::Sealed)).unwrap();
+    let vk = write.verifier().unwrap().verifying_key();
+    learned.learn_verifying_key(vk).unwrap();
+    registry.parts.keys.keep(learned).unwrap();
+    registry
+        .raise(photos, &input(&key(1, KeyTier::Read)))
+        .unwrap();
+    let (_, tier, verifies, ..) = rig.told()[0].clone();
+    assert_eq!((tier, verifies), (KeyTier::Read, true));
+}
+
+#[test]
+fn an_unlinked_folder_leaves_its_files_and_no_key() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    let photos = rig.add(&registry, &rig.ask("Photos", None)).unwrap();
+    std::fs::write(rig.path("Photos/a"), "a").unwrap();
+    let id = read_folder_id(&registry.folder(photos).unwrap().folder_id).unwrap();
+    rig.unlink(&registry, photos).unwrap();
+    assert_eq!(registry.parts.keys.with_key(&id, |_| ()).unwrap(), None);
+    assert_eq!(code(registry.folder(photos)), Some(ErrorCode::NotFound));
+    assert_eq!(rig.told(), []);
+    assert!(Path::new(&rig.path("Photos/a")).exists());
+}
+
+/// A crash between the key's end and the folder's, or a key store put back
+/// from an older copy.
+#[test]
+fn a_folder_whose_key_is_gone_says_so_and_takes_its_key_again() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    let ask = rig.ask("Photos", Some(&key(1, KeyTier::Write)));
+    let photos = rig.add(&registry, &ask).unwrap();
+    let id = read_folder_id(&registry.folder(photos).unwrap().folder_id).unwrap();
+    registry.parts.keys.erase(&id).unwrap();
+    let state = |registry: &Registry| registry.folder(photos).unwrap().folder.state;
+    assert_eq!(state(&registry), FolderState::Problem);
+    registry
+        .raise(photos, &input(&key(1, KeyTier::Read)))
+        .unwrap();
+    assert_eq!(state(&registry), FolderState::WaitingForPeers);
+    registry.parts.keys.erase(&id).unwrap();
+    rig.unlink(&registry, photos).unwrap();
+}
+
+#[test]
+fn a_locked_key_store_locks_every_folder_until_it_is_unlocked() {
+    let rig = Rig::new();
+    let registry = rig.open_with(NoPlatformKeys);
+    let ask = rig.ask("Photos", Some(&key(1, KeyTier::Read)));
+    let missing = Some(ErrorCode::KeyStoreMissing);
+    assert_eq!(code(rig.add(&registry, &ask)), missing);
+    let passphrase = || Secret::new("mine".to_owned());
+    let set = SetPassphrase {
+        old: None,
+        new: passphrase(),
+    };
+    registry.change_passphrase(&set).unwrap();
+    let photos = rig.add(&registry, &ask).unwrap();
+    registry.pause(photos).unwrap();
+    assert!(rig.told()[0].3);
+    drop(registry);
+
+    *rig.told.lock().unwrap() = None;
+    let registry = rig.open_with(NoPlatformKeys);
+    let folder = registry.folder(photos).unwrap().folder;
+    assert_eq!((folder.state, folder.by), (FolderState::Locked, None));
+    assert_eq!(folder.tier, Tier::Read);
+    let locked = Some(ErrorCode::KeyStoreLocked);
+    assert_eq!(code(rig.add(&registry, &rig.ask("Music", None))), locked);
+    assert_eq!(
+        code(registry.raise(photos, &input(&key(1, KeyTier::Write)))),
+        locked
+    );
+    assert_eq!(code(rig.unlink(&registry, photos)), locked);
+    assert!(rig.told.lock().unwrap().is_none());
+    // What a key is needs no key store.
+    let held = registry
+        .inspect_key(&input(&key(1, KeyTier::Write)))
+        .unwrap();
+    assert_eq!((held.r#ref, held.held), (Some(photos), Some(Tier::Read)));
+
+    let unlock = UnlockKeyStore {
+        passphrase: Some(passphrase()),
+    };
+    registry.unlock_keys(&unlock).unwrap();
+    let folder = registry.folder(photos).unwrap().folder;
+    assert_eq!(folder.state, FolderState::Paused);
+    assert_eq!(rig.told().len(), 1);
+}
+
+#[test]
+fn an_inspected_key_is_not_kept() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    let link = format!(
+        "https://licketysync.app/join#k={}&a=/ip4/192.0.2.7/udp/1/quic-v1",
+        key(1, KeyTier::Read)
+    );
+    let inspected = registry.inspect_key(&input(&link)).unwrap();
+    assert_eq!((inspected.tier, inspected.addresses), (Tier::Read, true));
+    assert_eq!((inspected.r#ref, inspected.held), (None, None));
+    let id = FolderKey::from_key_string(&key(1, KeyTier::Read))
+        .unwrap()
+        .folder_id();
+    assert_eq!(registry.parts.keys.with_key(&id, |_| ()).unwrap(), None);
+}
+
+#[test]
+fn the_name_of_a_directory_becomes_the_folders_and_fits() {
+    let long = "x".repeat(100);
+    for (path, name) in [
+        ("/home/me/Photos", "Photos"),
+        ("/home/me/two\nlines", "twolines"),
+        ("/", "/"),
+        (long.as_str(), &long[..MAX_NAME]),
+    ] {
+        assert_eq!(name_of(Path::new(path)), name);
+        FolderBook::new(&name_of(Path::new(path)), None).unwrap();
+    }
+}
+
+fn show(tier: Tier, form: KeyForm) -> ShowKey {
+    ShowKey {
+        tier,
+        form,
+        addresses: None,
+        passphrase: None,
+    }
+}
+
+fn with_passphrase(text: &str) -> ShowKey {
+    ShowKey {
+        passphrase: Some(Secret::new(text.to_owned())),
+        ..show(Tier::Write, KeyForm::String)
+    }
+}
+
+#[test]
+fn a_key_is_shown_in_every_form_and_tier_it_has() {
+    let rig = Rig::new();
+    rig.prompt.set(Some(Outcome::Passed));
+    let registry = rig.open();
+    let ask = rig.ask("Photos", Some(&key(1, KeyTier::Write)));
+    let photos = rig.add(&registry, &ask).unwrap();
+    let caller = Caller::new(Listener::Private, None);
+    for (tier, of) in [
+        (Tier::Write, KeyTier::Write),
+        (Tier::Read, KeyTier::Read),
+        (Tier::Sealed, KeyTier::Sealed),
+    ] {
+        for form in [KeyForm::String, KeyForm::Words, KeyForm::Link] {
+            let shown = registry.show_key(photos, &show(tier, form), &caller);
+            if form == KeyForm::Words && tier != Tier::Write {
+                assert_eq!(code(shown), Some(ErrorCode::BadRequest));
+                continue;
+            }
+            // Whoever is given it gets that folder and no more than the tier.
+            let shown = read_key(&shown.unwrap().key).unwrap().key;
+            assert_eq!(shown.to_key_string().as_str(), key(1, of));
+        }
+    }
+    // Only the write key asks the person.
+    assert_eq!(rig.prompt.asked(), 3);
+    for (tier, form) in [(Tier::Other, KeyForm::String), (Tier::Read, KeyForm::Other)] {
+        let shown = registry.show_key(photos, &show(tier, form), &caller);
+        assert_eq!(code(shown), Some(ErrorCode::BadRequest));
+    }
+    let mut link = show(Tier::Read, KeyForm::Link);
+    link.addresses = Some(true);
+    let shown = registry.show_key(photos, &link, &caller);
+    assert_eq!(code(shown), Some(ErrorCode::NotSupported));
+}
+
+#[test]
+fn a_key_this_device_lacks_is_not_shown_and_asks_nobody() {
+    let rig = Rig::new();
+    rig.prompt.set(Some(Outcome::Passed));
+    let registry = rig.open();
+    let ask = rig.ask("Photos", Some(&key(1, KeyTier::Sealed)));
+    let photos = rig.add(&registry, &ask).unwrap();
+    let caller = Caller::new(Listener::Private, None);
+    for tier in [Tier::Write, Tier::Read] {
+        let shown = registry.show_key(photos, &show(tier, KeyForm::String), &caller);
+        assert_eq!(code(shown), Some(ErrorCode::KeyNotHeld));
+    }
+    let shown = registry.show_key(photos, &show(Tier::Sealed, KeyForm::String), &caller);
+    assert_eq!(shown.unwrap().key.expose(), key(1, KeyTier::Sealed));
+    assert_eq!(rig.prompt.asked(), 0);
+}
+
+#[test]
+fn tm_39_write_key_needs_the_prompt() {
+    let rig = Rig::new();
+    rig.prompt.set(Some(Outcome::Refused));
+    let registry = rig.open();
+    let photos = rig.add(&registry, &rig.ask("Photos", None)).unwrap();
+    let caller = Caller::new(Listener::Private, None);
+    let ask = show(Tier::Write, KeyForm::String);
+    let try_it = || code(registry.show_key(photos, &ask, &caller));
+    assert!(registry.service().unwrap().prompt);
+
+    // Refused, or not answered in time. The next must wait, also when it
+    // would be answered.
+    assert_eq!(try_it(), Some(ErrorCode::PromptRefused));
+    rig.prompt.set(Some(Outcome::Passed));
+    assert_eq!(try_it(), Some(ErrorCode::TooMany));
+    assert_eq!(rig.prompt.asked(), 1);
+    let last = Duration::from_millis(1);
+    rig.clock.advance(PROMPT_PAUSE.checked_sub(last).unwrap());
+    assert_eq!(try_it(), Some(ErrorCode::TooMany));
+    rig.clock.advance(last);
+    assert_eq!(try_it(), None);
+    assert_eq!(rig.prompt.asked(), 2);
+
+    // A success serves one request.
+    rig.prompt.set(Some(Outcome::Refused));
+    assert_eq!(try_it(), Some(ErrorCode::PromptRefused));
+    assert_eq!(rig.prompt.asked(), 3);
+    rig.clock.advance(PROMPT_PAUSE);
+
+    // Whoever asked has gone.
+    rig.prompt.set(Some(Outcome::Passed));
+    let gone = Caller::new(Listener::Private, None);
+    gone.leave();
+    let shown = registry.show_key(photos, &ask, &gone);
+    assert_eq!(code(shown), Some(ErrorCode::PromptRefused));
+
+    // A passphrase does not stand in for a prompt that is there.
+    // Nor is the person asked in vain.
+    let asked = rig.prompt.asked();
+    let shown = registry.show_key(photos, &with_passphrase("mine"), &caller);
+    assert_eq!(code(shown), Some(ErrorCode::BadRequest));
+    assert_eq!(rig.prompt.asked(), asked);
+
+    // A system that would let it pass without asking has no prompt.
+    rig.prompt.set(Some(Outcome::NoPrompt));
+    assert_eq!(try_it(), Some(ErrorCode::NeedsProtection));
+    assert!(!registry.service().unwrap().prompt);
+    // Without the package, installing it is the better way.
+    rig.prompt.set(Some(Outcome::NotInstalled));
+    let error = registry.show_key(photos, &ask, &caller).unwrap_err();
+    assert_eq!(error, ApiError::needs_package());
+}
+
+#[test]
+fn tm_39_there_is_one_prompt_at_a_time() {
+    let rig = Rig::new();
+    rig.prompt.set(None);
+    let registry = rig.open();
+    let photos = rig.add(&registry, &rig.ask("Photos", None)).unwrap();
+    let first = Caller::new(Listener::Private, None);
+    let ask = show(Tier::Write, KeyForm::String);
+    std::thread::scope(|scope| {
+        let waits = scope.spawn(|| code(registry.show_key(photos, &ask, &first)));
+        while rig.prompt.asked() == 0 {
+            std::thread::yield_now();
+        }
+        let second = Caller::new(Listener::Private, None);
+        let shown = registry.show_key(photos, &ask, &second);
+        assert_eq!(code(shown), Some(ErrorCode::PromptOpen));
+        // Everything else goes on meanwhile.
+        registry.folder(photos).unwrap();
+        first.leave();
+        assert_eq!(waits.join().unwrap(), Some(ErrorCode::PromptRefused));
+    });
+}
+
+/// Signing out counts while the person is asked, and after they agreed.
+#[test]
+fn tm_39_a_prompt_ends_with_its_session() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    let photos = rig.add(&registry, &rig.ask("Photos", None)).unwrap();
+    let ask = show(Tier::Write, KeyForm::String);
+    let signed_out = Arc::new(AtomicBool::new(false));
+    let page = Caller::new(Listener::Browser, Some(signed_out.clone()));
+    // This one ends only when nobody waits.
+    rig.prompt.set(None);
+    std::thread::scope(|scope| {
+        let waits = scope.spawn(|| code(registry.show_key(photos, &ask, &page)));
+        while rig.prompt.asked() == 0 {
+            std::thread::yield_now();
+        }
+        signed_out.store(true, Ordering::SeqCst);
+        assert_eq!(waits.join().unwrap(), Some(ErrorCode::PromptRefused));
+    });
+    rig.clock.advance(PROMPT_PAUSE);
+    // The person agreed, for somebody who is signed out by then.
+    rig.prompt.set(Some(Outcome::Passed));
+    let shown = registry.show_key(photos, &ask, &page);
+    assert_eq!(rig.prompt.asked(), 2);
+    assert_eq!(code(shown), Some(ErrorCode::PromptRefused));
+}
+
+#[test]
+fn tm_39_a_passphrase_stands_in_where_there_is_no_prompt() {
+    let rig = Rig::new();
+    let registry = rig.open_with(NoPlatformKeys);
+    let set = SetPassphrase {
+        old: None,
+        new: Secret::new("mine".to_owned()),
+    };
+    registry.change_passphrase(&set).unwrap();
+    let ask = rig.ask("Photos", Some(&key(1, KeyTier::Write)));
+    let photos = rig.add(&registry, &ask).unwrap();
+    let caller = Caller::new(Listener::Private, None);
+    for none in [Outcome::NoPrompt, Outcome::NotInstalled] {
+        rig.prompt.set(Some(none));
+        let shown = registry.show_key(photos, &with_passphrase("mine"), &caller);
+        assert_eq!(shown.unwrap().key.expose(), key(1, KeyTier::Write));
+        for wrong in [with_passphrase("yours"), show(Tier::Write, KeyForm::Words)] {
+            let shown = registry.show_key(photos, &wrong, &caller);
+            assert_eq!(code(shown), Some(ErrorCode::WrongPassphrase));
+        }
+        // A browser has none to give, and is sent to the command line.
+        let page = Caller::new(Listener::Browser, None);
+        let error = registry
+            .show_key(photos, &show(Tier::Write, KeyForm::Words), &page)
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::NeedsCommandLine);
+        assert_eq!(
+            error.details.command.as_deref(),
+            Some("licketysync key show")
+        );
+    }
+}
+
+fn number(n: u64) -> FolderRef {
+    FolderRef::new(n).unwrap()
+}
+
+fn record(name: &str) -> Record {
+    Record {
+        path: PathBuf::from("/nowhere").join(name),
+        folder_id: "id".to_owned(),
+        tier: Tier::Read,
+        addresses: Vec::new(),
+        book: FolderBook::new(name, None).unwrap(),
+    }
+}
+
+/// A store whose next commit fails when told to.
+struct Failing(SqliteStorage, Arc<AtomicBool>);
+
+impl Storage for Failing {
+    fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
+        self.0.get(key)
+    }
+
+    fn scan(&self, prefix: &[u8]) -> Result<Vec<Entry>, StorageError> {
+        self.0.scan(prefix)
+    }
+
+    fn put(&mut self, key: &[u8], value: &[u8]) -> Result<(), StorageError> {
+        self.0.put(key, value)
+    }
+
+    fn delete(&mut self, key: &[u8]) -> Result<(), StorageError> {
+        self.0.delete(key)
+    }
+
+    fn commit(&mut self) -> Result<(), StorageError> {
+        if self.1.swap(false, Ordering::Relaxed) {
+            return Err(StorageError::Full);
+        }
+        self.0.commit()
+    }
+
+    fn rollback(&mut self) {
+        self.0.rollback();
+    }
+}
+
+#[test]
+fn a_change_that_cannot_be_kept_changes_nothing() {
+    let dir = TestDir::new();
+    drop(registry(&dir.0, &Changes::new()));
+    let open = || SqliteStorage::open(&dir.0.join("data").join(STORE)).unwrap();
+    let full = Arc::new(AtomicBool::new(false));
+    let mut state = State::load(Box::new(Failing(open(), full.clone()))).unwrap();
+    let one = |n, record| BTreeMap::from([(number(n), record)]);
+    state.keep(None, one(1, Some(record("One")))).unwrap();
+
+    for change in [one(1, None), one(2, Some(record("Two")))] {
+        full.store(true, Ordering::Relaxed);
+        let error = state.keep(None, change).unwrap_err();
+        assert_eq!(error.code, ErrorCode::StoreFailed);
+        assert_eq!(state.folders, BTreeMap::from([(number(1), record("One"))]));
+    }
+    // The next commit takes nothing along that failed before.
+    state.keep(None, one(3, Some(record("Three")))).unwrap();
+    drop(state);
+    let state = State::load(Box::new(open())).unwrap();
+    let kept: Vec<_> = state.folders.keys().map(|n| n.get()).collect();
+    assert_eq!(kept, [1, 3]);
+}
+
+/// What this release writes, and the least an older one could have.
+#[test]
+fn a_store_of_an_older_release_still_reads() {
+    let dir = TestDir::new();
+    drop(registry(&dir.0, &Changes::new()));
+    let path = dir.0.join("data").join(STORE);
+    let mut store = SqliteStorage::open(&path).unwrap();
+    let book = br#"{"revision":4,"answered":true,"connectivity":{"lan-discovery":"default"},
+        "device_name":"Attic","archive_days":7,"advanced":true}"#;
+    store.put(SETTINGS, book).unwrap();
+    let folder = br#"{"path":"/a","folder_id":"id","tier":"write","book":{"name":"A",
+        "paused":true,"revision":2,"switches":{"lan-discovery":"off"},
+        "brake":{"on":false,"percent":10,"files":20},"archive_days":3}}"#;
+    store.put(&folder_key(number(1)), folder).unwrap();
+    let least = br#"{"path":"/b","folder_id":"id","tier":"read","book":{"name":"B"}}"#;
+    store.put(&folder_key(number(2)), least).unwrap();
+    store.commit().unwrap();
+
+    let state = State::load(Box::new(store)).unwrap();
+    let view = state.settings.view(HAS, "tower");
+    assert!(view.setup.answered && view.advanced.value);
+    assert_eq!(view.archive_days.value, 7);
+    assert_eq!(view.device_name.value, "Attic");
+    let first = &state.folders.get(&number(1)).unwrap().book;
+    assert_eq!((first.name.as_str(), first.paused), ("A", true));
+    let second = &state.folders.get(&number(2)).unwrap().book;
+    assert_eq!(*second, FolderBook::new("B", None).unwrap());
+
+    let mut store = state.store;
+    store.put(SETTINGS, br#"{"answered":true}"#).unwrap();
+    store.commit().unwrap();
+    let state = State::load(store).unwrap();
+    assert!(state.settings.is_answered());
+    let default = Book::default().view(HAS, "tower");
+    let view = state.settings.view(HAS, "tower");
+    assert_eq!(view.connectivity, default.connectivity);
+    assert_eq!(view.archive_days, default.archive_days);
+
+    // What cannot be read is no reason to start afresh.
+    let mut store = state.store;
+    store.put(SETTINGS, b"7").unwrap();
+    assert!(matches!(State::load(store), Err(RegistryError::Unreadable)));
+}
+
+/// A folder on a disk that no longer answers.
+#[test]
+fn a_dead_disk_does_not_stop_other_requests() {
+    let dir = TestDir::new();
+    std::fs::create_dir(dir.0.join("home")).unwrap();
+    let mut registry = registry(&dir.0, &Changes::new());
+    let pause = Arc::new(Barrier::new(2));
+    registry.parts.places.pause = Some(pause.clone());
+    let connectivity: Vec<_> = HAS
+        .iter()
+        .map(|id| serde_json::json!({ "id": id, "state": "default" }))
+        .collect();
+    let change = serde_json::json!({ "revision": 1, "connectivity": connectivity });
+    let change = serde_json::from_str(&change.to_string()).unwrap();
+    registry.apply_settings(&change).unwrap();
+    let add = serde_json::json!({ "path": dir.0.join("home/New"), "create": true });
+    let add: AddFolder = serde_json::from_str(&add.to_string()).unwrap();
+    let caller = Caller::new(Listener::Private, None);
+    let confirming = Confirming::new(&RandomState::new(), "POST", "", b"", None);
+    std::thread::scope(|scope| {
+        let adding = scope.spawn(|| registry.add_folder(&add, &caller, &confirming));
+        pause.wait();
+        // The disk is being asked now.
+        let is_free = registry.state.try_lock().is_ok();
+        pause.wait();
+        assert!(is_free);
+        assert!(adding.join().unwrap().is_err());
+
+        let ask = ListDirectories { path: None };
+        let (registry, caller) = (&registry, &caller);
+        let listing = scope.spawn(move || registry.directories(&ask, caller));
+        pause.wait();
+        let is_free = registry.state.try_lock().is_ok();
+        pause.wait();
+        assert!(is_free);
+        listing.join().unwrap().unwrap();
+    });
+}

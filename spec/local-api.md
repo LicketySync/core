@@ -156,12 +156,22 @@ The page loads nothing from any other host.
 ### 3.5 What this does not stop
 
 - A program running as the person can use the API as the person does, except to show a write key
-  (§5), and can read what the person can read (`threat-model.md` §3.12).
+  (§5), and can read what the person can read (`threat-model.md` §3.12). While the key store has no
+  passphrase it gets round that too, if it can take the prompt away, for instance by ending the
+  program that shows it: it sets a passphrase and gives that (TM-39).
 - A browser extension allowed to read the page, or script injected into it, holds the session, and
   can share, read and change files, not only look (TM-21). §7.3 keeps the browser listener from the
   usual directories of settings and keys; others that hold programs or scripts, such as `~/bin` or a
   source tree, stay within reach. So does a directory with a plain name that a hidden link leads to,
-  such as `~/dotfiles/ssh` behind `~/.ssh`.
+  such as `~/dotfiles/ssh` behind `~/.ssh`. It can also read the names of directories and links
+  wherever the person can and §7.3 does not refuse, hidden ones in a listed directory included, and
+  which places are folders; and tell by the answer whether a directory it is refused exists.
+- Looking at a directory waits for its disk. A network disk that no longer answers holds the
+  requests that touch it, each in one of its listener's places (§9), and any that choose or list a
+  place while a folder lies on it; one that stops answering just as a folder is added there also
+  holds every folder added, raised or unlinked after it. Other requests go on. Where the system
+  mounts disks as they are opened (autofs), asking for a path there makes the system contact the
+  computer the path names (TM-25).
 - After the service stops, another user's program can take the address and answer a reload of an old
   tab with a page that looks like this one. It gets no working token, but could ask for a folder
   key, as the real page does when joining.
@@ -246,7 +256,8 @@ system's prompt, during this request:
 - The service itself asks and holds the key until the prompt succeeds; no client can report a
   success. On Linux it first checks without interaction: a polkit that would allow the action
   without asking, has no agent to ask with, or does not know the action (which comes with the
-  installed package, so a build run without it has none) counts as no prompt.
+  installed package, so a build run without it has none) counts as no prompt, as does a computer
+  without polkit. One that does not answer, or fails otherwise, refuses the request.
 - One prompt at a time for the device. It ends after a time limit, or when the request's connection
   or session ends, and after a refusal the next must wait. A success serves that one request. The
   prompt says that LicketySync will show a folder's write key, which gives full control of it.
@@ -347,12 +358,17 @@ say the same.
 
 - **State** is one of `up-to-date`, `syncing`, `checking`, `paused`, `waiting-for-peers`, `locked`
   (§5) and `problem`. `by` says whether the `person` or an `issue` paused it, and `issue` names the
-  issue behind a pause or a problem.
+  issue behind a pause or a problem. A folder whose key is not in the key store is a `problem`
+  without one; `raise` takes any key of that folder then. Otherwise the key must hold the one that is
+  here: a read key's folder ID proves nothing of its data key (`keys.md` §1.3), and one that does
+  not is `bad-key`.
 - **Making** takes `path`, `name`, `create` (make the directory if it is missing) and any switches
   changed from default. **Joining** adds `key`: a key string, 24 words or a link. Confirming is
   needed only when the directory already holds files; the consequences say how many, and what
-  happens to them (`keys.md` §7.2). A folder already here answers `folder-exists`, and with a higher
-  key the client offers `raise`.
+  happens to them (`keys.md` §7.2); where there are too many to count, the words say at least how
+  many, and no number is given. A folder already here answers `folder-exists`, and with a higher
+  key the client offers `raise`. A key without a folder in the key store, as after the list of folders
+  was put back from an older copy, gives way to the one given.
 - **Where a folder may be.** `path` is absolute, and its last component is a directory, not a link;
   links before it are followed (`/home` is one on some systems). Directories are compared by file
   ID, not by name. Another folder's root is `path-in-use`; a folder may lie inside another, which
@@ -363,12 +379,18 @@ say the same.
   holds or lies in one where programs keep the person's settings: `$XDG_CONFIG_HOME`, `~/.config`,
   `~/Library` or `~/AppData`. Those hold keys, and files that run at sign-in (§3.5). They are looked
   up as the `path` is, links followed, also when they are not there yet; when one cannot be, a
-  browser chooses no place.
+  browser chooses and lists no place.
 - **`POST /directories`** reads through a listing of its own in `fs`, not the resolver, which makes
   a hidden directory in what it opens and stops at mounted disks (TM-4). It opens the directory
   asked for, creates and changes nothing, follows no link among the entries, and returns names only;
   an entry that cannot be chosen says why. A directory with too many entries is cut short and says
-  so.
+  so. Without a path it answers the home directory, links followed, the disks that Linux says are
+  mounted, and `/`, below which the disks of macOS are, in `/Volumes`; what the system mounts for
+  itself is left out, and a network disk is listed without a look at it. The service's data
+  directory and what lies in it are `bad-path`. A browser is answered `needs-command-line` for a
+  hidden directory, one where settings are kept, and what lies in either; the home directory and
+  those above it are listed, as the way to the others. The directory is judged as it was opened for
+  the listing.
 - **On Windows**, `POST /directories` and `POST /folders` answer `not-supported` until `fs` can open
   a folder there.
 
@@ -480,13 +502,16 @@ Named after the rule they show, with a fake clock and randomness:
 - `tm_21_missing_data_directory`: made with mode 0700; where others can write, unless it is sticky,
   nothing is made and the error names the directory at fault, as it does a link or file in the way.
 - `tm_21_browser_folder_places`: §7.3's refusals, on the browser listener only, also through a link.
+- `tm_21_a_browser_lists_nothing_where_it_can_choose_nothing`: §7.3's refusals for a listing, also
+  through a link, and the home directory and all above it listed.
 - `tm_21_headers`: every response, errors included, has §3.3's and no `Access-Control-*`.
 - `tm_21_nothing_secret_in_logs`: no code, token, proof key, folder key, path or folder ID from a full
   session is logged.
 - `tm_39_write_key_needs_the_prompt`: refused, timed out, already authorised, connection gone and a
   second request after a success all return no key.
-- `tm_39_no_passphrase_from_a_browser`; `tm_39_only_show_key_returns_a_key`: no other route's answer
-  holds one.
+- `tm_39_a_polkit_that_does_not_answer_is_still_a_prompt`: nor does the passphrase stand in then.
+- `tm_39_no_passphrase_from_a_browser`; `tm_39_only_show_key_returns_a_key` and
+  `tm_39_no_other_answer_has_a_real_folders_key`: no other route's answer holds one.
 - `tm_25_no_answer_makes_no_folder` and the rest of TM-25's, through this API.
 - `confirm` used for another folder, body or route; a brake list that grows before it is confirmed;
   a stale `revision`; an unknown request field; a list that changes between pages; a second stream

@@ -157,6 +157,7 @@ fn Here(folder: FolderRef, key: Secret, is: InspectedKey) -> impl IntoView {
             })
             .flatten()
     };
+    let gone = is.held.is_none();
     // Where what is held is not known, the service decides.
     let higher = is.held.is_none_or(|held| !tiers(held).contains(&is.tier));
     let raise = move |()| {
@@ -184,7 +185,11 @@ fn Here(folder: FolderRef, key: Secret, is: InspectedKey) -> impl IntoView {
                             .map(|held| {
                                 format!("This device now has the {}. ", held.name().to_lowercase())
                             })}
-                        "This key allows more. Your files stay as they are."
+                        {if gone {
+                            "But its key is no longer on this device. This key brings it back. "
+                        } else {
+                            "This key allows more. "
+                        }} "Your files stay as they are."
                     </p>
                     <FailureNote failure=Signal::derive(move || doing.failure())/>
                     <div class="form-actions">

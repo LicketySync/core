@@ -123,6 +123,29 @@ fn message(
 pub(crate) fn bus_with(
     time: Duration,
     user: u32,
+    answer: impl FnMut(&Call) -> Vec<Vec<u8>> + Send + 'static,
+) -> Result<Bus> {
+    bus_that(
+        time,
+        move |call, started| as_bus(call, user, started),
+        answer,
+    )
+}
+
+/// A bus where nobody has any name, and which refuses to start a service with
+/// this error.
+pub(crate) fn bus_without(time: Duration, error: &'static str) -> Result<Bus> {
+    let as_bus = move |call: &Call, _| match call.member() {
+        "GetNameOwner" => call.error(BUS, "org.freedesktop.DBus.Error.NameHasNoOwner"),
+        "StartServiceByName" => call.error(BUS, error),
+        _ => as_bus(call, 0, false),
+    };
+    bus_that(time, as_bus, |_| Vec::new())
+}
+
+fn bus_that(
+    time: Duration,
+    mut as_bus: impl FnMut(&Call, bool) -> Vec<u8> + Send + 'static,
     mut answer: impl FnMut(&Call) -> Vec<Vec<u8>> + Send + 'static,
 ) -> Result<Bus> {
     let (ours, theirs) = UnixStream::pair().unwrap();
@@ -134,7 +157,7 @@ pub(crate) fn bus_with(
         };
         let _ = sign_in(&mut end);
         let (mut started, mut listens) = (false, false);
-        while let Ok(message) = end.next() {
+        while let Ok(message) = end.next(&|| true) {
             end.serial += 1;
             let call = Call {
                 message,
@@ -143,7 +166,7 @@ pub(crate) fn bus_with(
             let messages = if call.message.has(TARGET, BUS) {
                 started |= call.member() == "StartServiceByName";
                 listens |= call.member() == "AddMatch";
-                vec![as_bus(&call, user, started)]
+                vec![as_bus(&call, started)]
             } else {
                 answer(&call)
             };
@@ -375,6 +398,19 @@ fn a_deadline_that_has_passed_ends_a_call() {
 }
 
 #[test]
+fn a_reply_nobody_waits_for_any_more_is_given_up() {
+    let mut bus = bus_with(LONG, 1, |_| Vec::new()).unwrap();
+    let looks = std::cell::Cell::new(0);
+    let wanted = || {
+        looks.set(looks.get() + 1);
+        looks.get() < 3
+    };
+    let given_up = bus.call_while(TARGET_OF_TESTS, "Ask", "", |_| {}, &wanted);
+    assert_eq!(given_up.err(), Some(BusError::TooLate));
+    assert_eq!(looks.get(), 3);
+}
+
+#[test]
 fn an_end_that_goes_or_refuses_is_no_bus() {
     let (ours, theirs) = UnixStream::pair().unwrap();
     drop(theirs);
@@ -433,7 +469,7 @@ fn next_of(bytes: &[u8]) -> Result<Message> {
         deadline: Instant::now() + LONG,
         serial: 0,
     };
-    let message = bus.next();
+    let message = bus.next(&|| true);
     drop(bus);
     sent.join().unwrap();
     message

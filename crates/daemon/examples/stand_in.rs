@@ -4,7 +4,10 @@
 
 //! The service with a made-up backend, and a link to sign in with:
 //! `cargo run -p licketysync-daemon --features stand-in --example stand_in --
-//! --data-dir DIR [--page DIR] [--fresh | --locked]`.
+//! --data-dir DIR [--page DIR] [--fresh | --locked | --real]`. With `--real`
+//! the real backend stands behind the API, with real folders below `$HOME`, but
+//! neither the person's keyring nor the system's prompt: its key store has the
+//! passphrase this prints.
 
 #![allow(clippy::print_stdout, clippy::print_stderr, unused_crate_dependencies)]
 
@@ -22,6 +25,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut page = Page::default();
     let mut fresh = false;
     let mut locked = false;
+    let mut real = false;
     // nosemgrep: rust.lang.security.args.args
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -30,15 +34,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--page" => page = Page::read(&PathBuf::from(args.next().unwrap_or_default()))?,
             "--fresh" => fresh = true,
             "--locked" => locked = true,
+            "--real" => real = true,
             other => return Err(format!("unknown option {other}").into()),
         }
     }
     let mut options = ServeOptions::new(data_dir.ok_or("--data-dir DIR is needed")?);
     options.page = page;
-    options.stand_in = true;
+    options.stand_in = !real;
+    options.system_keys = !real;
     options.fresh = fresh;
     options.locked = locked;
-    if locked {
+    if locked || real {
         println!("passphrase: {}", licketysync_daemon::stand_in::PASSPHRASE);
     }
 
@@ -48,25 +54,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let token = run::token_path(&options.data_dir);
     println!("socket: {}\ntoken:  {}", socket.display(), token.display());
     std::thread::spawn(move || {
-        // Until the service listens.
-        let mut stream = loop {
-            match UnixStream::connect(&socket) {
-                Ok(stream) => break stream,
-                Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
-            }
-        };
-        let ask = || -> Result<(), Box<dyn std::error::Error>> {
+        let post = |path: &str, body: &str| -> Result<String, Box<dyn std::error::Error>> {
+            // Until the service listens.
+            let mut stream = loop {
+                match UnixStream::connect(&socket) {
+                    Ok(stream) => break stream,
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+                }
+            };
             write!(
                 stream,
-                "POST /api/v1/sign-in-codes HTTP/1.1\r\nhost: licketysync\r\n\
+                "POST /api/v1/{path} HTTP/1.1\r\nhost: licketysync\r\n\
                  authorization: Bearer {}\r\ncontent-type: application/json\r\n\
-                 connection: close\r\ncontent-length: 2\r\n\r\n{{}}",
-                std::fs::read_to_string(&token)?
+                 connection: close\r\ncontent-length: {}\r\n\r\n{body}",
+                std::fs::read_to_string(&token)?,
+                body.len()
             )?;
             let mut answer = String::new();
             stream.read_to_string(&mut answer)?;
             let (_, body) = answer.split_once("\r\n\r\n").ok_or("no answer")?;
-            let code: licketysync_api::session::SignInCode = serde_json::from_str(body)?;
+            Ok(body.to_owned())
+        };
+        let ask = || -> Result<(), Box<dyn std::error::Error>> {
+            if real {
+                let passphrase = licketysync_daemon::stand_in::PASSPHRASE;
+                // Refused, and so left as it is, in a directory used before.
+                post(
+                    "key-store/passphrase",
+                    &format!("{{\"new\":\"{passphrase}\"}}"),
+                )?;
+            }
+            let code = post("sign-in-codes", "{}")?;
+            let code: licketysync_api::session::SignInCode = serde_json::from_str(&code)?;
             println!("open within a minute: {}", code.link().expose());
             Ok(())
         };

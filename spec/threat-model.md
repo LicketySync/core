@@ -736,9 +736,10 @@ does not see a bind mount of the root's own file system; on Windows junctions an
 points are refused like symlinks); the symlink-then-directory sequence (a
 peer sends a symlink, then a directory of the same name, then a file beneath it) is a committed
 test. One listing in `fs` is not the resolver's: the names of a directory's subdirectories, shown to
-the person who is choosing where a folder goes (`local-api.md` §7.3). It is read-only, before any
-folder exists there, follows no link among the entries, may cross mounts, and takes its path from
-the person, never from a peer. Stops path traversal and symlink escape through a second code path
+the person who is choosing where a folder goes, and how many files the one chosen holds
+(`local-api.md` §7.3). It is read-only and reads no contents, before any folder exists there, follows
+no link among the entries, may cross mounts for the names, and takes its path from the person, never
+from a peer. Stops path traversal and symlink escape through a second code path
 (Syncthing 2016 traversal; CVE-2017-1000420 in versioning). Enforced by `fs`, whose resolver (`Root`
 and `Dir`) is that function, and by `engine`, which has no access to the disk.
 `.semgrep/project.yml` forbids `std::fs::canonicalize` and `read_link` throughout the workspace, the
@@ -757,14 +758,17 @@ the same calls inside a macro's arguments and with raw identifiers.
 their own types. On Windows the resolver's calls are in `fs-windows`, whose functions take a handle
 and one name, refuse a name that could be a path or a stream of a file, and take no path; a held
 directory that is turned into a junction in place leads nowhere. There, whatever is found in a
-hidden directory that others could once use must be checked again when it is used. One other file of
+hidden directory that others could once use must be checked again when it is used. A second file of
 `fs` reads by a path: `procfs.rs` (and its tests), which reads Linux's `/proc` for the watch budget
 and no folder's disk; `procfs-reads-only-under-proc` refuses any absolute path in it but `/proc` and
 what lies beneath. The resolver's `inotify.rs` places a watch by the path `/proc/self/fd/<n>` of a
-directory the resolver holds open, so a watch is never placed through a link. Left to review, with
-TM-8: a macro that builds such a call from parts; a dependency, or another crate, that opens a path
-or re-exports one of those modules; `Path`'s functions called through a type alias or a re-export
-the rule cannot see; and a function of `std` outside those modules that takes a path.
+directory the resolver holds open, so a watch is never placed through a link. The listing above is
+the third, `listing.rs`; `listing-only-reads-names` refuses any call in it but those that open a
+directory and look at what is in it, and any re-export. Left to review, with TM-8: a macro that
+builds such a call from parts; a dependency, or another crate, that opens a path or re-exports one
+of those modules; `Path`'s functions called through a type alias or a re-export the rule cannot see;
+a function of `std` outside those modules that takes a path; and in `listing.rs`, a flag that writes
+reached through a trait or by negating another.
 
 **TM-5. Cryptography comes only from `suites.md`.** No primitive, combiner, key derivation, padding
 scheme or random generator whose output reaches a key, a nonce, an identifier or any byte a peer
@@ -2305,11 +2309,13 @@ hunts for wallet phrases on disks and clipboards will take them too, so the app 
 wherever it shows them, as one folder's write key, to be kept as secret as a wallet phrase and typed
 nowhere else. Stops a local process or page with a token, or an agent, obtaining a write key, and a
 log reader obtaining any. Residuals: a process or page with a token can get read and sealed keys
-without the person; on a device with neither prompt nor passphrase, a process with the command
-line's token can set a passphrase and then use it to get a write key; and a program running as the
+without the person; on a device whose key store has no passphrase, a process with the command line's
+token that finds no prompt, or can take it away, for instance by ending the program that shows it,
+can set a passphrase and then use it to get a write key; the prompt cannot say which program asked,
+so one that asks just before the person does can get their answer; and a program running as the
 person can ask an unlocked platform keystore for the store key, or listen for it on Linux's session
-bus, and open the key store's file itself (section 3.12; `keys.md` §8.2). Enforced by `daemon`, `cli`,
-`app`.
+bus, and open the key store's file itself (section 3.12; `keys.md` §8.2). Enforced by `daemon`,
+`cli`, `app`.
 
 **TM-40. Versions are ordered by version vectors, never by wall clocks; deletions are forgotten only
 by a signed watermark; and no record or peer is refused for its clock.** No ordering decision and no

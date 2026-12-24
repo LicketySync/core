@@ -29,7 +29,8 @@ pub struct ServeOptions {
     /// The web page's files.
     pub page: Page,
     /// Whether the system's own store of passwords may keep the key to the
-    /// folder keys. Tests turn it off, so that none touches the person's.
+    /// folder keys, and its prompt ask before a write key is shown. Tests
+    /// turn it off, so that none touches the person's or asks them.
     pub system_keys: bool,
     /// The line it says on standard error once it takes connections.
     pub running: String,
@@ -175,10 +176,12 @@ mod unix {
     use crate::clock::{SystemClock, SystemRandom};
     use crate::keystore::{KeyStore, NoPlatformKeys, PlatformKeys};
     use crate::places::Places;
-    use crate::registry::Registry;
+    use crate::prompt::{Guard, NoPrompt, Prompt};
+    use crate::registry::{self, Registry};
     use crate::run::RunDir;
     use crate::service::{Backend, random_secret};
     use crate::signals::HeldSignals;
+    use crate::syncing::NotSyncing;
 
     impl From<rustix::io::Errno> for ServeError {
         fn from(e: rustix::io::Errno) -> Self {
@@ -264,16 +267,18 @@ mod unix {
         let platform = platform_keys(options);
         let keys = KeyStore::open(&options.data_dir, platform, Arc::new(SystemRandom))
             .map_err(|e| ServeError::Keys(options.data_dir.clone(), e.to_string()))?;
-        let data_dir = &options.data_dir;
-        let registry = Registry::open(
-            data_dir,
-            computer(),
+        let parts = registry::Parts {
+            changes: changes.clone(),
+            computer: computer(),
             places,
             keys,
-            changes.clone(),
-            Arc::new(SystemClock),
-        )
-        .map_err(|e| ServeError::Store(e.to_string()))?;
+            clock: Arc::new(SystemClock),
+            random: Arc::new(SystemRandom),
+            syncing: Box::new(NotSyncing),
+            guard: Guard::new(prompt(options), Arc::new(SystemClock)),
+        };
+        let registry = Registry::open(&options.data_dir, parts)
+            .map_err(|e| ServeError::Store(e.to_string()))?;
         Ok(Arc::new(registry))
     }
 
@@ -289,6 +294,16 @@ mod unix {
         }
         let _ = options.system_keys;
         Box::new(NoPlatformKeys)
+    }
+
+    /// The system's prompt, which this crate's tests never open either.
+    fn prompt(options: &ServeOptions) -> Box<dyn Prompt> {
+        #[cfg(target_os = "linux")]
+        if options.system_keys && !cfg!(test) {
+            return Box::new(crate::polkit::Polkit::default());
+        }
+        let _ = options.system_keys;
+        Box::new(NoPrompt)
     }
 
     /// Where the person's session bus is.

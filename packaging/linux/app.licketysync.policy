@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD polkit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/software/polkit/policyconfig-1.dtd">
+<!-- The question before LicketySync shows a folder's write key (threat-model.md TM-39). The package
+     puts this file in /usr/share/polkit-1/actions. auth_self asks for the person's own password each
+     time; with auth_self_keep, or yes, LicketySync takes it as no question at all. -->
+<policyconfig>
+  <vendor>LicketySync</vendor>
+  <vendor_url>https://licketysync.com</vendor_url>
+  <action id="app.licketysync.show-write-key">
+    <description>Show a folder's write key</description>
+    <message>LicketySync will show a folder's write key, which gives full control of the folder. Type your password if it was you who asked for it.</message>
+    <defaults>
+      <allow_any>auth_self</allow_any>
+      <allow_inactive>auth_self</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

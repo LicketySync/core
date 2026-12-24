@@ -34,6 +34,7 @@ use crate::api::Changes;
 use crate::clock::Clock;
 use crate::service::{Answer, Backend, Caller, Confirming, check_room, page};
 use crate::settings::{Book, FolderBook, turns_on, unlinks};
+use crate::sharing::files_there;
 
 /// What the stand-in starts with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -724,27 +725,8 @@ impl Backend for StandIn {
             0
         };
         if files > 0 {
-            let kind = if request.key.is_some() {
-                ConsequenceKind::of_joining(tier)
-            } else {
-                ConsequenceKind::FilesShared
-            };
-            let what = match kind {
-                ConsequenceKind::FilesMerged => "are merged with the folder's",
-                ConsequenceKind::FilesKept => {
-                    "stay this device's own where they differ from the folder's"
-                }
-                ConsequenceKind::FilesIgnored => "stay, and are left alone",
-                _ => "become the folder's",
-            };
-            let consequence = Consequence {
-                kind,
-                message: format!("The {files} files already there {what}."),
-                r#ref: None,
-                setting: None,
-                files: Some(files),
-            };
-            confirming.require(vec![consequence], 0)?;
+            let joining = request.key.is_some().then_some(tier);
+            confirming.require(vec![files_there(joining, files, false)], 0)?;
         }
         state.next += 1;
         let number = folder_ref(state.next.min(MAX_NUMBER))?;

@@ -16,12 +16,18 @@ pub mod api;
 pub mod clock;
 #[cfg(target_os = "linux")]
 mod dbus;
+#[cfg(unix)]
+mod directories;
 pub mod hyper_io;
 #[cfg(unix)]
 pub mod keystore;
 pub mod page;
 #[cfg(unix)]
 pub mod places;
+#[cfg(target_os = "linux")]
+pub mod polkit;
+#[cfg(unix)]
+pub mod prompt;
 #[cfg(unix)]
 pub mod registry;
 pub mod run;
@@ -31,10 +37,14 @@ pub mod service;
 #[cfg(unix)]
 pub mod settings;
 #[cfg(unix)]
+mod sharing;
+#[cfg(unix)]
 pub mod signals;
 #[cfg(all(unix, any(test, feature = "stand-in")))]
 pub mod stand_in;
 pub mod store;
+#[cfg(unix)]
+pub mod syncing;
 
 pub use serve::{ServeError, ServeOptions, serve};
 

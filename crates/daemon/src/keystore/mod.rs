@@ -298,6 +298,13 @@ impl KeyStore {
         Self::open_at(Files::new(data_dir), platform, random)
     }
 
+    /// Makes every write from now on one that may not last.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn lose_writes(&self) {
+        let unsure = &self.files.unsure;
+        unsure.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     fn open_at(
         files: Files,
         platform: Box<dyn PlatformKeys>,
@@ -314,7 +321,7 @@ impl KeyStore {
             turn: Mutex::default(),
             state: Mutex::new(state),
         };
-        match store.ready() {
+        match store.ready(Asking::Not) {
             Ok(())
             | Err(
                 KeyStoreError::Missing
@@ -365,15 +372,24 @@ impl KeyStore {
         }
     }
 
-    /// Opens the store, or makes it, if that takes nothing from the person:
-    /// the platform's keystore may have become ready since the last look.
+    /// What this device proves itself with, while the store is open.
+    pub fn device_seed(&self) -> Option<DeviceSeed> {
+        match &*hold(&self.state) {
+            State::Open(open) => Some(DeviceSeed::from_bytes(*open.contents.seed)),
+            State::Missing { .. } | State::Locked(_) => None,
+        }
+    }
+
+    /// Opens the store, or makes it, if it takes no passphrase: the platform's
+    /// keystore may have become ready since the last look, or let the person
+    /// be asked.
     ///
     /// # Errors
     /// `Missing`, `Locked`, `PlatformLocked` or `PlatformLost` when it does
     /// take something.
-    pub fn ready(&self) -> Result<()> {
+    pub fn ready(&self, asking: Asking) -> Result<()> {
         let _turn = hold(&self.turn);
-        self.ready_in_turn(Asking::Not)
+        self.ready_in_turn(asking)
     }
 
     /// The same, but only if the platform's keystore could make a difference

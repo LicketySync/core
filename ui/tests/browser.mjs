@@ -8,6 +8,8 @@
 //   cargo build -p licketysync-daemon --features stand-in --example stand_in
 //   STAND_IN=target/debug/examples/stand_in node --test ui/tests/browser.mjs
 import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { chrome, standIn } from "./chrome.mjs";
 
@@ -552,4 +554,54 @@ test("nothing is wider than a small phone", async (t) => {
         .map((e) => e.className || e.tagName).slice(0, 5)`);
     assert.deepEqual(wide, [], view);
   }
+});
+
+test("a real folder is made, shared, unlinked and joined with its key", async (t) => {
+  const { service, page } = await signedIn(t, "--real");
+  const photos = join(service.home, "Photos");
+  mkdirSync(photos);
+  writeFileSync(join(photos, "a.txt"), "a");
+  await page.click("Answer it");
+  await page.click("Yes, use the recommended settings");
+  await page.says("No folders yet");
+  const add = async (view, path) => {
+    await page.run(`location.hash = "${view}"`);
+    if (view === "#/join") {
+      await page.until(`document.querySelector("textarea")`, "the field");
+      await page.fill("Link, key or 24 words", key);
+      await page.click("Continue");
+    }
+    await page.until(`document.querySelector("input[type=text]")`, "the place");
+    await page.fill(view === "#/join" ? "Where should it go on this device?" : "Which folder?", path);
+    await page.click(view === "#/join" ? "Join" : "Add folder");
+  };
+  let key;
+  // The file already there is confirmed first.
+  await add("#/add", photos);
+  await page.says("There is 1 file in this directory already.");
+  await page.run(`document.querySelector("dialog .button-primary").click()`);
+  await page.until(`document.querySelector(".tier")`, "the keys");
+  const tier = (name) => page.run(`[...document.querySelectorAll(".tier")]
+    .find((t) => t.innerText.includes("${name}")).click()`);
+  // No prompt here, and a browser takes no passphrase.
+  await tier("Write key");
+  await page.click("Show the key");
+  await page.says("licketysync key show");
+  await tier("Read key");
+  await page.click("Show the key");
+  await page.until(`document.querySelector(".key-text")?.innerText`, "the key");
+  key = await page.run(`return document.querySelector(".key-text").innerText`);
+  // On its own page, where nothing is an error though nothing syncs yet.
+  await page.click("Back to the folder");
+  await page.says("Waiting for another device");
+  await page.says(photos);
+  await page.click("Unlink folder");
+  await page.until(`document.querySelector("dialog[open]")`, "the question");
+  await page.run(`[...document.querySelectorAll("dialog button")].at(-1).click()`);
+  await page.says("No folders yet");
+  await add("#/join", join(service.home, "New"));
+  await page.says("Waiting for another device");
+  await page.says("Can read");
+  // Answers such as "confirm first" are failed requests to the browser alone.
+  assert.deepEqual(page.problems.filter((p) => !p.startsWith("Failed to load resource")), []);
 });

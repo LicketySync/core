@@ -152,9 +152,11 @@ export async function chrome() {
 // gives its sign-in link.
 export async function standIn(...options) {
   const data = mkdtempSync(join(tmpdir(), "licketysync-stand-in-"));
+  // Where `--real` has folders, apart from the service's own directory.
+  const home = mkdtempSync(join(tmpdir(), "licketysync-home-"));
   const page = new URL("../dist", import.meta.url).pathname;
   const service = spawn(process.env.STAND_IN, ["--data-dir", data, "--page", page, ...options], {
-    stdio: ["ignore", "pipe", "inherit"],
+    stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, HOME: home, XDG_CONFIG_HOME: "" },
   });
   let text = "";
   const link = await new Promise((found, failed) => {
@@ -166,7 +168,7 @@ export async function standIn(...options) {
     service.on("exit", () => failed(new Error(`The stand-in stopped: ${text}`)));
   });
   return {
-    link,
+    link, home,
     // Another link, as `licketysync open` would get one.
     async newLink() {
       const place = (name) => text.match(new RegExp(`^${name}: +(.+)$`, "m"))[1];
@@ -194,7 +196,7 @@ export async function standIn(...options) {
       service.kill("SIGCONT");
       service.kill();
       await gone;
-      rmSync(data, { recursive: true, force: true });
+      for (const made of [data, home]) rmSync(made, { recursive: true, force: true });
     },
   };
 }
