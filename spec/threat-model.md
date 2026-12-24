@@ -2037,7 +2037,7 @@ and broadcast addresses, which count as hosts, are contacted only while it is on
 answer the device contacts nothing. LAN discovery (`protocol.md` §3.7) contacts the mDNS group
 224.0.0.251 on port 5353, which the list carries from the change that adds the mDNS carrier, and
 ff02::fb on IPv6, noted here rather than listed; each interface's directed IPv4 broadcast address on
-`BEACON_PORT` (23831), computed from the interface's address and prefix so that no string holds it,
+`BEACON_PORT` (17963), computed from the interface's address and prefix so that no string holds it,
 never the limited broadcast 255.255.255.255; and, by its dials, only on-link addresses: a beacon's
 source or, where that is link-local, on-link addresses its mDNS response named, each only when the
 system's route to it, looked up at the moment of the dial with the dial socket's own selectors
@@ -2466,8 +2466,8 @@ names nor that key cannot link two beacons to one folder or to one device by the
 the device's clock, and one who knows the device's identity key (anyone who has connected to it or
 that it dialed) can tell its beacons; over mDNS, an instance name and a host name drawn at random
 for each interface and drawn again on each network; and, by replaying a captured beacon to listeners
-that did not hear it, for up to 11 minutes after its making (about 6 where the clocks agree,
-`protocol.md` §3.7), which devices dial it and so hold a folder the beacon named, without knowing
+that did not hear it, for up to 11 minutes after its making (about 6 where the clocks agree;
+any time, once the listener's clock is set back; `protocol.md` §3.7), which devices dial it and so hold a folder the beacon named, without knowing
 which: the dial is the signal, a residual leak (`keys.md`, discovery hashes). **To anyone who knows
 a folder ID**, besides: which address announces the folder, which device too with a known identity
 key, and the announcer's clock to the minute; and, by forging a beacon that names the folder, every

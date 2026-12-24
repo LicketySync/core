@@ -32,9 +32,11 @@
 //!   (Since, the Check and the passes of reconciliation), the cursors and the
 //!   counting of pushes, the round owed, pages and pushes, the deadlines,
 //!   chunks and their backoff and passes, Status (sections 3 to 5).
+//! - [`lan`]: LAN discovery: the beacon, when it is sent, what a device takes
+//!   from the beacons it hears and whom it dials (3.7, TM-22).
 //! - [`rules`]: the section 5 table as [`Cause`] to [`Outcome`] (TM-10).
-//! - [`limits`] and [`features`]: every constant, defined here once, and the
-//!   feature grammar.
+//! - [`limits`] and [`features`]: every constant of the messages and of section
+//!   5, defined here once, and the feature grammar.
 //!
 //! What the index and the engine keep: records, the set digests and their
 //! cache, per-peer state, heads, bases and the conflict copies, stale-copy
@@ -51,6 +53,7 @@ pub mod exchange;
 pub mod features;
 pub mod frame;
 pub mod hello;
+pub mod lan;
 pub mod limits;
 pub mod messages;
 pub mod parse;

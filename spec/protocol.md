@@ -583,22 +583,25 @@ network or broadcast address. Nothing else is on-link, on any other interface.
 
 **Rounds.** A device sends a round on each beacon interface when the service starts, when the
 interface's link comes up (its carrier, so that joining another Wi-Fi network counts even with no
-change of address), when its addresses change, when the folders it announces change, and otherwise
-every `BEACON_INTERVAL` ± 20 %. Each interface draws its own randomness, through the runtime's
-randomness trait: that interval, and a delay of 0 to 2 s before a round an event triggers, so that
-the rounds of two interfaces do not line up in time. A round is one beacon for each 64 announced
-folders or part of 64, each under a fresh salt, each sent by both carriers of the interface. Every
-beacon on an interface goes at least 6 s after the one before, triggered rounds included, so that
-the mDNS carrier updates its TXT record at most ten times in any minute (RFC 6762 §8.4) and a
-listener's per-source bucket (below) passes them all; from 257 announced folders (5 beacons a round)
-a round can outlast the interval, which then stretches.
+change of address), when its addresses change, when the folders it announces or the ports it listens
+on change, when the device resumes from sleep (which counts as each link going down and coming up),
+and otherwise every `BEACON_INTERVAL` ± 20 %. Each interface draws its own randomness, through the
+runtime's randomness trait: that interval, and a delay of 0 to 2 s before a round an event triggers,
+so that the rounds of two interfaces do not line up in time. A round is one beacon for each 64
+announced folders or part of 64, each under a fresh salt, each sent by both carriers of the
+interface. Every beacon on an interface goes at least 6 s after the one before, triggered rounds
+included, so that the mDNS carrier updates its TXT record at most ten times in any minute (RFC 6762
+§8.4) and a listener's per-source bucket (below) passes them all; from 257 announced folders (5
+beacons a round) a round can outlast the interval, which then stretches.
 
 **Broadcast carrier** (IPv4; desktops). The beacon's bytes in one UDP datagram to the interface's
 directed broadcast address, computed from its IPv4 address and prefix (none on a /31 or /32, and
 never 255.255.255.255), port `BEACON_PORT`, IP TTL 255, from a socket that sends nothing else and is
-the only one with SO_BROADCAST (no socket a punch uses has it, `threat-model.md` TM-25). The
-listener's socket on `BEACON_PORT` uses address reuse, so that every process on the machine hears
-the beacons.
+the only one with SO_BROADCAST (no socket a punch uses has it, `threat-model.md` TM-25). An
+interface with several IPv4 prefixes sends the beacon once to each distinct broadcast address, from
+an address of that prefix; a listener that holds more than one of the prefixes takes the first and
+drops the others as replays, since they come from other addresses. The listener's socket on
+`BEACON_PORT` uses address reuse, so that every process on the machine hears the beacons.
 
 **mDNS carrier** (DNS-SD over multicast DNS, RFC 6762 and RFC 6763; IPv4 and IPv6). On each beacon
 interface the device joins 224.0.0.251 and ff02::fb on port 5353, which it shares by address reuse
@@ -671,6 +674,7 @@ minutes off among the causes when no LAN peer is found.
 2. **Source.** The source address is on-link for that interface, and the IP TTL or hop limit is 255
    (RFC 6762 §11), which every desktop system reports and the listener requires: a beacon from
    beyond the link has passed a router. So no beacon makes the device contact a host off its link.
+   A datagram from one of the device's own addresses, as its own broadcasts are, is counted apart.
 3. **Form.** A broadcast datagram decodes as a beacon (`keys.md` §2.2). Of an mDNS response the
    listener reads only the Answer and Additional sections, names of at most 255 bytes whose
    compression pointers point backwards, at most 16 for a name and 256 for the message; each TXT
@@ -687,7 +691,10 @@ minutes off among the causes when no LAN peer is found.
    most four addresses; at most 21 184 beacons (what step 6 lets through in 11 minutes), the oldest
    forgotten first. A remembered salt is dropped: as a copy when the beacon came from, or names as a
    dial address, an address remembered with it (the same beacon by another carrier, over IPv4 and
-   IPv6, or a query's answer); otherwise as a replay.
+   IPv6, or a query's answer); otherwise as a replay. Salts are forgotten by monotonic time, so a
+   wall clock set back can make an older beacon match again, however old. It then causes at most a
+   proof on an open connection or a dial, under the caps and the tag check below, which shows the
+   replayer what any replay's dial does ("What remains").
 5. **Per source.** A token bucket for each source address: 1 beacon per 5 s, a burst of 3; a table
    of 512 addresses, the least recently seen evicted.
 6. **In all.** One token bucket: 32 beacons a second, a burst of 64.
@@ -697,7 +704,9 @@ minutes off among the causes when no LAN peer is found.
    `p`. Of the folders step 8 finds for such a peer, one open on an on-link direct connection with
    it needs nothing; one for which no FolderProof has crossed such a connection, in either
    direction, and that 3.5 step 2 allows there, is proven there while that connection is below its
-   proof and folder caps; any other makes the peer a candidate like any other.
+   proof and folder caps; any other makes the peer a candidate like any other. The caps are judged
+   as they stand when the beacon arrives: folders that no longer fit once others are proven wait for
+   a later beacon, which finds the caps reached.
 8. **Folders.** For each folder with LAN discovery on and each minute `m` within 5 of the listener's
    own (11 minutes), `lan_id(salt, folder_id, peer_tag, m)` is looked up among the beacon's IDs. The
    folders found, with the beacon's salt, peer tag and ports, make its source a **candidate**.
@@ -735,9 +744,11 @@ beacon, decides whether a folder opens (`threat-model.md` TM-32). An address who
 fails to connect, matches no tag or opens no folder is not dialed by discovery again for 30 s,
 doubled after each such dial up to 10 min, in a table of 256 addresses, the least recently used
 evicted; a dial that opens a folder clears its address, and a change of the device's own addresses
-clears them all. A device keeps a peer's address for later dials only once a folder has opened on a
-connection to it, so a beacon alone never adds one. Until the dial checks the tag inside the TLS
-handshake, before its own certificate goes (`threat-model.md` §3.1, a phase 1 item), that
+clears them all. A link that goes down drops the candidates heard on it and ends the dials that run
+on it, so that no address heard on one network is dialed on the next, once the change is seen
+(`threat-model.md` TM-22). A device keeps a peer's address for later dials only once a folder has
+opened on a connection to it, so a beacon alone never adds one. Until the dial checks the tag inside
+the TLS handshake, before its own certificate goes (`threat-model.md` §3.1, a phase 1 item), that
 certificate, and with it the dialer's libp2p identity, reaches whoever answers.
 
 **Which folders open.** A side cannot tell a connection that a LAN discovery dial made from another
@@ -768,6 +779,11 @@ carries no beacons) a folder may open only if its direct-connections switch is o
 - A beacon that matches, replayed or forged with an honest device's address as its source, fails the
   tag check at that device and keeps listeners from dialing it for 30 s, and, repeated, for up to 10
   minutes at a time: a targeted denial of LAN discovery of that device.
+- Whoever knows a folder ID can take a listener's dials and stall them, each holding one of the four
+  slots for up to 60 s (10 s for each transport, then `HELLO_TIMEOUT` and `PROOF_TIMEOUT`), so that
+  from four on-link addresses it holds them all for that long, and from more for longer; whoever can
+  only replay beacons holds one for up to 20 s with each beacon the listener has not heard. Either
+  denies LAN discovery alone.
 - Whoever holds a folder ID can forge beacons that name it, from its own address with its own peer
   tag and any ports, and every device that holds the folder with LAN discovery on dials it and sends
   its certificate, Hello and FolderProofs, which only a key holder opens (`keys.md` §2.2).
@@ -3389,8 +3405,8 @@ not the only way to build it.
 | Default `max_requests_in_flight` | 64 |
 | `MAX_REQUESTS_IN_FLIGHT` (the largest `max_requests_in_flight` a Hello may advertise; larger is treated as this, 2, 4.6) | 1 024 |
 | `MAX_CHUNK_PLAINTEXT` | 4 MiB |
-| `SYNC_PORT` (the port a device listens on for sync over QUIC and TCP unless it is taken, `keys.md` §2.2) | 23830 |
-| `BEACON_PORT` (the UDP port of LAN discovery's broadcast carrier, 3.7) | 23831 |
+| `SYNC_PORT` (the port a device listens on for sync over QUIC and TCP unless it is taken, `keys.md` §2.2; `1-SYNC` on a phone keypad) | 17962 |
+| `BEACON_PORT` (the UDP port of LAN discovery's broadcast carrier, 3.7) | 17963 |
 | `BEACON_INTERVAL` (between rounds of beacons on an interface, ± 20 %, 3.7) | 30 s |
 
 The drafts' `KEY_RESYNC_INTERVAL`, `MAX_HELD_GRANTS_PER_CONNECTION`, `MAX_WRITERS_PER_FOLDER`,

@@ -2,7 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Every size, count and interval `protocol.md` fixes, in one place. Every
+//! Every size, count and interval of `protocol.md` section 5's table and of its
+//! messages, in one place; the caps of LAN discovery's own tables (3.7) are
+//! beside them in [`crate::lan`]. Every
 //! peer-controlled length or count is checked against one of these before the
 //! bytes behind it are allocated (TM-2), and every per-connection table is
 //! bounded by one of them (`protocol.md` section 5, "Limits are per
@@ -268,6 +270,17 @@ pub const WATERMARK_INTERVAL: Duration = Duration::from_secs(86_400);
 /// leaves the poll to the implementation).
 pub const SEND_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
+// Section 3.7: LAN discovery.
+
+/// `SYNC_PORT`: the port a device listens on for sync, over QUIC and TCP,
+/// unless it is taken. `1-SYNC` on a phone keypad.
+pub const SYNC_PORT: u16 = 17_962;
+/// `BEACON_PORT`: the UDP port of LAN discovery's broadcast carrier.
+pub const BEACON_PORT: u16 = 17_963;
+/// `BEACON_INTERVAL`: the time between rounds of beacons on an interface,
+/// ± 20 %.
+pub const BEACON_INTERVAL: Duration = Duration::from_secs(30);
+
 // The bounds nest as the spec sizes them, checked when the crate compiles.
 const _: () = assert!(PRE_HELLO_LIMIT < MIN_MESSAGE_SIZE);
 const _: () = assert!(MIN_MESSAGE_SIZE <= DEFAULT_MESSAGE_SIZE);
@@ -341,5 +354,8 @@ mod tests {
         assert_eq!(MAX_CHUNK_BUSY_BACKOFF.as_secs(), 64);
         assert_eq!(DEFAULT_REQUESTS_IN_FLIGHT, 64);
         assert_eq!(MAX_REQUESTS_IN_FLIGHT, 1_024);
+        assert_eq!(SYNC_PORT, 17_962);
+        assert_eq!(BEACON_PORT, 17_963);
+        assert_eq!(BEACON_INTERVAL.as_secs(), 30);
     }
 }

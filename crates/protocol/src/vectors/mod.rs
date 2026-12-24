@@ -37,6 +37,7 @@ mod exchange;
 mod frames;
 mod handshake;
 mod index_record;
+mod lan;
 mod status;
 
 use core::time::Duration;

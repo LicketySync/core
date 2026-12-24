@@ -165,3 +165,17 @@ path = "fuzz_targets/disk_names.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "lan_beacon"
+path = "fuzz_targets/lan_beacon.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lan_discovery"
+path = "fuzz_targets/lan_discovery.rs"
+test = false
+doc = false
+bench = false

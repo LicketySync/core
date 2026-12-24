@@ -65,6 +65,32 @@ changed and why.
   Two comments in the protocol crate were wrong: which rows of `protocol.md` section 5 `Cause` leaves
   out (three; its module named two), and that a draft's vector may be in any order (it is always
   ascending).
+- Protocol: LAN discovery's logic, without sockets (`protocol.md` 3.7), in a new `lan` module; `net`
+  does not use it yet. `lan::Discovery` is told the clocks, the interfaces, the folders with LAN
+  discovery on and each datagram, and says which beacons to send, which addresses to dial and which
+  folders to prove.
+  - The beacon has one encoding and a decoder that refuses every other, as the broadcast carrier's
+    datagram and as the strings of a DNS TXT record.
+  - Each interface draws its own rounds: one within 2 s of an event, then every 24 to 36 s, never two
+    beacons within 6 s, each under a fresh salt. A link that goes down and up keeps that spacing, and
+    repeated events on a link that stays up do not put off the start of a round, though each starts
+    one of more than 64 folders over.
+  - The listener runs its eight steps in the spec's order (TM-22): only a broadcast on a beacon
+    interface, from an on-link address, with hop limit 255, is decoded; copies and replays are
+    dropped by salt for 11 minutes; one source gets 3 beacons and then one every 5 s, all sources
+    together 64 and then 32 a second. Drops are counted by reason, for `licketysync doctor`, the
+    device's own broadcasts, which it hears too, apart from strangers'.
+  - Only on-link addresses are dialed (TM-31): 4 at once, 16 a minute, each after up to a second, QUIC
+    before TCP. A dial proves only the folders of beacons whose tag matches the peer's authenticated
+    identity (TM-32); one that opens nothing leaves its address alone for 30 s, doubling to 10
+    minutes. A link that goes down takes its candidates with it, since it may come up on another
+    network that uses the same addresses.
+  - The default ports change, before anything uses them: `SYNC_PORT` from 23830 to 17962 (`1-SYNC` on a
+    phone keypad) and `BEACON_PORT` from 23831 to 17963. Few people ever have to type or remember
+    them, so round and patterned numbers are left to programs whose users do.
+  - Two fuzz targets (TM-3), `lan_beacon` (the decoders) and `lan_discovery` (datagrams, interface and
+    clock changes and dials in any order), and the vectors of `protocol.md` 8 item 16 for the codec.
+  - Not here: the mDNS carrier's messages and answers.
 - CI: until 1.0, CI on `main` runs once a day instead of on every push, since many pushes a day would
   each start the whole set of jobs. `ci.yml` runs at 01:23 UTC, before the nightly, and `codeql.yml`
   at 02:41, in place of its weekly run; both also run by hand and on pull requests. The cost: a break

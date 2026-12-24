@@ -294,7 +294,7 @@ beacon   = "lsb" || u8(1) || salt || peer_tag || be16(quic_port) || be16(tcp_por
   networks one salt would tie together. The two carriers of one interface send the same beacon.
 - `quic_port` and `tcp_port` are the ports the device listens on for sync over QUIC (UDP) and TCP,
   `0` for a transport it does not listen on, never both. Every device listens on one fixed default
-  port, `SYNC_PORT` = 23830, for both, so that the ports say nothing about a device; only when that
+  port, `SYNC_PORT` = 17962, for both, so that the ports say nothing about a device; only when that
   port is taken does it listen on one the system assigns, which its beacons then carry. `lan_id`
   does not cover the ports, so a replayer picks the port its replay's dials go to; a phase 1 item is
   that it covers both, which stops a replayer choosing the ports, though not the replay, nor a
@@ -332,7 +332,8 @@ Anyone can capture a beacon and send it again. A listener checks the peer's auth
 against the peer tag before anything else on the connection, so a replay cannot steer its sync to
 another device, and drops a salt it has heard from another address, so a replay works only where the
 original went unheard, on another network or at a listener that missed it, while the hashes match:
-up to 11 minutes after the beacon was made, about 6 where the clocks agree (`protocol.md` §3.7).
+up to 11 minutes after the beacon was made, about 6 where the clocks agree, unless
+the listener's clock is set back (`protocol.md` §3.7).
 There the dials that follow tell the replayer that each dialer holds a folder the beacon named,
 though not which: the dial is the signal, a residual leak (`threat-model.md` §5).
 
