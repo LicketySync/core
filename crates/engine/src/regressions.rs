@@ -21,6 +21,7 @@ use licketysync_keys::{CipherHash, DeviceId, FolderId, RecordHash};
 use licketysync_protocol::connection::Timing;
 use licketysync_protocol::frame::{Frame, FrameKind, MessageType};
 use licketysync_protocol::limits::MAX_PATH_BYTES;
+use licketysync_protocol::record::Kind;
 
 use crate::config::EngineConfig;
 use crate::inspect::Place;
@@ -2186,4 +2187,150 @@ fn a_version_of_this_devices_whose_content_no_device_has_keeps_its_writes_refuse
     net.with(1, |e, cx| e.delete(cx, f, "z.txt", 2)).unwrap();
     net.advance(Duration::from_secs(5));
     refused(&mut net, "after another device's delete");
+}
+
+/// Reports a file of `len` bytes at `path` on node 0's disk.
+fn found_on_disk(net: &mut Net, path: &str, len: usize) -> Option<crate::LocalChange> {
+    let found = crate::disk::Found {
+        kind: Kind::File,
+        size: len as u64,
+        mtime_ns: 7,
+        mode: None,
+        stamp: crate::disk::Stamp([1; crate::disk::STAMP_LEN]),
+        id: None,
+    };
+    let event = crate::disk::DiskEvent::Report {
+        folder: folder(),
+        path: path.to_owned(),
+        seen: crate::disk::Seen::Here(found),
+    };
+    net.with(0, |e, cx| e.disk_event(cx, event))
+}
+
+/// Answers node 0's read with `bytes`.
+fn hand_over(net: &mut Net, bytes: &[u8]) -> Option<crate::LocalChange> {
+    let (ticket, request) = net.nodes[0].cx.asked.pop_front().unwrap();
+    assert!(matches!(request.action, crate::disk::Action::Read { .. }));
+    let event = crate::disk::DiskEvent::Answer {
+        ticket,
+        outcome: crate::disk::Outcome::Bytes(bytes.to_vec()),
+    };
+    net.with(0, |e, cx| e.disk_event(cx, event))
+}
+
+#[test]
+fn a_forged_version_of_this_devices_makes_it_look_at_no_file_again_and_again() {
+    // The bug: a head under this device's ID whose content never came refused
+    // even a file that had not changed, and each such path was looked at every
+    // five seconds for ever, one record of a write holder's a path (TM-22,
+    // TM-40).
+    let (other, a) = crafted_file(
+        "t.txt",
+        DeviceId([0x55; 32]),
+        PLANTED + 1,
+        1 << 30,
+        b"first",
+    );
+    let (own, b) = crafted_file("t.txt", device_of(0), PLANTED + 2, 0, b"one");
+    let mut net = Net::new(vec![key_config(0), key_config(1)]);
+    let records = [other, own];
+    plant_files(&mut net, 0, &records, core::slice::from_ref(&a));
+    plant_files(&mut net, 1, &records, &[a, b]);
+    // The file as it is: no record, no refusal, nothing left to do.
+    assert_eq!(found_on_disk(&mut net, "t.txt", 5), None);
+    assert_eq!(hand_over(&mut net, b"first"), None);
+    assert!(!net.nodes[0].engine.local_changes_pending());
+    // One the person changed waits, and asks for nothing meanwhile.
+    assert_eq!(found_on_disk(&mut net, "t.txt", 4), None);
+    let refused = hand_over(&mut net, b"mine").unwrap();
+    assert_eq!(refused.result, Err(WriteFailure::OwnVersionNotOnDisk));
+    net.advance(Duration::from_secs(600));
+    assert!(net.nodes[0].cx.asked.is_empty(), "no polling");
+    assert!(net.nodes[0].engine.local_changes_pending());
+    // Its content comes after all, and the change is taken up at once.
+    net.connect(0, 1);
+    net.advance(Duration::from_secs(70));
+    let asked: Vec<&str> = net.nodes[0]
+        .cx
+        .asked
+        .iter()
+        .map(|(_, r)| r.action.name())
+        .collect();
+    assert_eq!(asked, ["look"]);
+}
+
+#[test]
+fn an_unchanged_file_is_not_sealed_and_its_stored_chunks_are_not_read() {
+    // The bug: every start sealed each file and read its stored chunks back;
+    // one found changed at rest was reported and then left as it was.
+    let mut net = Net::new(vec![key_config(0)]);
+    let content = [5u8; 900];
+    let r = write(&mut net, 0, "a.bin", &content).unwrap();
+    let chunk = first_chunk(&net, 0, r);
+    net.nodes[0].cx.storage.flip(&chunk_key(&folder(), &chunk));
+    assert_eq!(found_on_disk(&mut net, "a.bin", content.len()), None);
+    assert_eq!(hand_over(&mut net, &content), None);
+    assert!(!named_changed_at_rest(&net, 0, chunk));
+    // A record that names the chunk finds it changed and stores it again.
+    assert_eq!(found_on_disk(&mut net, "b.bin", content.len()), None);
+    let written = hand_over(&mut net, &content).unwrap().result.unwrap();
+    assert!(named_changed_at_rest(&net, 0, chunk));
+    let n = &net.nodes[0];
+    let read = n.engine.read_file(&n.cx.storage, &folder(), &written);
+    assert_eq!(read.unwrap(), content);
+}
+
+#[test]
+fn more_changes_that_wait_for_this_devices_own_versions_than_are_kept_are_all_written() {
+    // The bug: every such path was kept, however many a peer's forged records
+    // made wait (TM-22), and all were checked again at every change.
+    let paths = ["t0", "t1", "t2", "t3"];
+    assert!(paths.len() > crate::local::MAX_BLOCKED);
+    let mut net = Net::new(vec![key_config(0), key_config(1)]);
+    let (mut records, mut here, mut there) = (Vec::new(), Vec::new(), Vec::new());
+    for (n, path) in (0u64..).zip(paths) {
+        let of = |s: &str| format!("{s} of {path}").into_bytes();
+        let other = DeviceId([0x55; 32]);
+        let (r, c) = crafted_file(path, other, PLANTED + 10 * n, 1 << 30, &of("first"));
+        let (own, d) = crafted_file(path, device_of(0), PLANTED + 10 * n + 1, 0, &of("own"));
+        records.extend([r, own]);
+        here.push(c.clone());
+        there.extend([c, d]);
+    }
+    plant_files(&mut net, 0, &records, &here);
+    plant_files(&mut net, 1, &records, &there);
+    for path in paths {
+        assert_eq!(found_on_disk(&mut net, path, 4), None);
+        let refused = hand_over(&mut net, b"mine").unwrap();
+        assert_eq!(refused.result, Err(WriteFailure::OwnVersionNotOnDisk));
+    }
+    net.advance(Duration::from_secs(600));
+    assert!(net.nodes[0].cx.asked.is_empty(), "no polling, no rescan");
+    net.connect(0, 1);
+    net.advance(Duration::from_secs(70));
+    let mut written = std::collections::BTreeSet::new();
+    while let Some((ticket, request)) = net.nodes[0].cx.asked.pop_front() {
+        let found = crate::disk::Found {
+            kind: Kind::File,
+            size: 4,
+            mtime_ns: 7,
+            mode: None,
+            stamp: crate::disk::Stamp([1; crate::disk::STAMP_LEN]),
+            id: None,
+        };
+        let outcome = match request.action {
+            crate::disk::Action::Look { .. } => {
+                crate::disk::Outcome::Seen(crate::disk::Seen::Here(found))
+            }
+            crate::disk::Action::Read { .. } => crate::disk::Outcome::Bytes(b"mine".to_vec()),
+            _ => crate::disk::Outcome::Done(None),
+        };
+        let event = crate::disk::DiskEvent::Answer { ticket, outcome };
+        if let Some(change) = net.with(0, |e, cx| e.disk_event(cx, event)) {
+            assert!(change.result.is_ok());
+            written.insert(change.path);
+        }
+    }
+    assert!(written.iter().eq(paths.iter()), "{written:?}");
+    assert!(!net.nodes[0].engine.local_changes_pending());
 }

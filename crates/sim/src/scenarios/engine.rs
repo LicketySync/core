@@ -95,14 +95,18 @@ use core::time::Duration;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use licketysync_engine::disk::{Seen, Trouble};
 use licketysync_engine::inspect::{HeadView, Place};
 use licketysync_engine::runtime::{Instant, PeerId};
 use licketysync_engine::{EngineConfig, IssueKind};
 use licketysync_keys::{FolderId, RecordHash, Signing, Tier};
+use licketysync_protocol::record::Kind;
 
+use crate::disk::{DiskFault, Edit};
 use crate::member::{Action, Ledger, Member, Step, content, default_workload};
 use crate::network::{NetworkConfig, Partition};
 use crate::oracle::{self, Expect};
+use crate::rng::SimRng;
 use crate::scenario::{Fault, Outcome, Scenario, Sim};
 use crate::storage::{FailureMode, SimStorage};
 use crate::world::{MAIN, World};
@@ -1387,11 +1391,363 @@ fn expiry_expect(run: &Run) -> Result<(), String> {
     Ok(())
 }
 
+/// Three peers' files edited by hand ([`Fault::Edit`]), each peer only its own
+/// paths, since a peer's versions are not placed on another's files yet. The
+/// engine reads every change through the simulated disk: peer 0 crashes while
+/// it reads and is edited while it is down, peer 1's files fail for two
+/// seconds, first every request and then for want of permission, and peer 2
+/// loses power, its whole folder for two seconds, and power again. Nobody syncs
+/// anything, so that only what the engine read survives a power cut; peer 0 has
+/// one while a save of its own may not have been read. Each replaces a directory by a link, which deletes nothing on any
+/// device, moves another away and back, which deletes nothing in the end though
+/// the engine may look while it is away, and saves one file a hundred times in
+/// half a second, so that it changes while it is read.
+fn disk_edits(seed: u64) -> Run {
+    let mut plan = Plan::quiet(3).with_extra(disk_edits_expect);
+    plan.expect.files = &[
+        IssueKind::DiskRefused,
+        IssueKind::DiskTrouble(Trouble::Gone),
+    ];
+    let folder = plan.world.folder_id(MAIN).unwrap_or(FolderId([0; 32]));
+    plan.build("engine-disk-edits", seed, |s| {
+        let ms = |n| Instant::ZERO.saturating_add(Duration::from_millis(n));
+        let s = hand_edits().into_iter().fold(s, |s, (peer, at, edit)| {
+            s.fault(Fault::Edit {
+                peer: p(peer),
+                at: ms(at),
+                folder,
+                edit,
+            })
+        });
+        s.fault(Fault::Crash {
+            peer: p(0),
+            at: ms(4500),
+        })
+        .fault(Fault::Restart {
+            peer: p(0),
+            at: ms(7000),
+        })
+        .fault(Fault::FilesFail {
+            peer: p(1),
+            from: ms(1150),
+            until: ms(3150),
+            fault: DiskFault::Io,
+        })
+        .fault(Fault::FilesFail {
+            peer: p(1),
+            from: ms(10_500),
+            until: ms(12_900),
+            fault: DiskFault::Denied,
+        })
+        .fault(Fault::PowerCut {
+            peer: p(2),
+            at: ms(8300),
+        })
+        .fault(Fault::Restart {
+            peer: p(2),
+            at: ms(8900),
+        })
+        .fault(Fault::FilesFail {
+            peer: p(2),
+            from: ms(11_000),
+            until: ms(13_000),
+            fault: DiskFault::Gone,
+        })
+        .fault(Fault::PowerCut {
+            peer: p(2),
+            at: ms(18_000),
+        })
+        .fault(Fault::Restart {
+            peer: p(2),
+            at: ms(19_000),
+        })
+        .fault(Fault::PowerCut {
+            peer: p(0),
+            at: ms(20_900),
+        })
+        .fault(Fault::Restart {
+            peer: p(0),
+            at: ms(21_500),
+        })
+    })
+}
+
+/// The edits of [`disk_edits`]: which peer's files, when in milliseconds, and
+/// what.
+fn hand_edits() -> Vec<(u64, u64, Edit)> {
+    let write = |path: String, peer, step, len| Edit::Write {
+        path,
+        content: content(peer, step, len),
+    };
+    let mut edits = Vec::new();
+    for n in 0..3 {
+        let path = |name: &str| format!("p{n}/{name}");
+        let rename_to = |from, to| Edit::Rename {
+            from: path(from),
+            to: path(to),
+        };
+        edits.extend([
+            (n, 1000, write(path("small"), n, 1, 100)),
+            (n, 1100, write(path("sub/big"), n, 2, BIG_FILE)),
+            (n, 1200, write(path("sub/empty"), n, 3, 0)),
+            (n, 1300, Edit::Mkdir { path: path("dir") }),
+            (n, 1400, Edit::Link { path: path("link") }),
+            (n, 1500, write(path("small"), n, 4, 100)),
+            (n, 1600, write(path("linked/a"), n, 10, 100)),
+            (
+                n,
+                9500,
+                Edit::Link {
+                    path: path("linked"),
+                },
+            ),
+            (n, 4000, rename_to("sub", "moved")),
+            (n, 4100, write(path("late"), n, 5, 200)),
+            (
+                n,
+                6000,
+                Edit::Delete {
+                    path: path("small"),
+                },
+            ),
+            (n, 9000, write(path("late"), n, 6, 300)),
+            (n, 14_000, rename_to("moved", "away")),
+            (n, 14_700, rename_to("away", "moved")),
+        ]);
+        // Saved faster than it is reported and read.
+        edits.extend((0..100).map(|k| {
+            let at = 2400 + 5 * k;
+            (n, at, write(path("busy"), n, 100 + k, SMALL_FILE))
+        }));
+    }
+    edits.extend([
+        (0, 5500, write("p0/down".to_owned(), 0, 7, SMALL_FILE)),
+        (
+            0,
+            5600,
+            Edit::Delete {
+                path: "p0/dir".to_owned(),
+            },
+        ),
+        (1, 10_600, write("p1/denied".to_owned(), 1, 8, 50)),
+        (1, 13_000, write("p1/denied".to_owned(), 1, 9, 50)),
+        (0, 20_000, write("p0/race".to_owned(), 0, 13, 500)),
+        (2, 15_000, write("p2/late".to_owned(), 2, 11, 400)),
+        (
+            2,
+            15_000,
+            write("p2/unsynced".to_owned(), 2, 12, SMALL_FILE),
+        ),
+        (
+            2,
+            15_000,
+            Edit::Delete {
+                path: "p2/dir".to_owned(),
+            },
+        ),
+    ]);
+    edits
+}
+
+/// Every file and directory on a peer's own files is, byte for byte, what
+/// every peer's engine holds at that path, and the engines hold nothing else
+/// but what was beneath a directory replaced by a link.
+fn disk_edits_expect(run: &Run) -> Result<(), String> {
+    for want in [
+        (p(1), IssueKind::DiskRefused),
+        (p(2), IssueKind::DiskTrouble(Trouble::Gone)),
+    ] {
+        let issues = &run.ledger.borrow().issues;
+        if !issues
+            .iter()
+            .any(|(peer, i)| (*peer, &i.kind) == (want.0, &want.1))
+        {
+            return Err(format!("{} did not say {:?}", want.0, want.1));
+        }
+    }
+    let mut want = on_disks(run)?;
+    for n in 0..3 {
+        let dir = format!("p{n}/linked");
+        want.insert(format!("{dir}/a"), Some(content(n, 10, 100)));
+        want.insert(dir, None);
+    }
+    // Of each peer: itself, linked, linked/a, moved, moved/big, moved/empty, late, busy and, of
+    // peer 1, dir; and the three files of one peer alone. The save that raced
+    // the power cut may be there or not.
+    let raced = usize::from(want.contains_key("p0/race"));
+    if want.len() != 3 * 8 + 1 + 3 + raced {
+        return Err(format!("the files are {:?}", want.keys()));
+    }
+    // A power cut takes back nothing that was read.
+    if want.get("p2/late") != Some(&Some(content(2, 11, 400))) {
+        return Err("the power cut put an old version back".to_owned());
+    }
+    for peer in run.world.ids() {
+        same_files(peer, &held(run, peer)?, &want)?;
+    }
+    Ok(())
+}
+
+/// What each path holds: a file's bytes, or `None` for a directory.
+type Files = BTreeMap<String, Option<Vec<u8>>>;
+
+/// The files and directories on the peers' own files.
+fn on_disks(run: &Run) -> Result<Files, String> {
+    let mut files = Files::new();
+    for peer in run.world.ids() {
+        let disk = run.sim.disk(peer).ok_or("no disk")?;
+        for at in disk.paths() {
+            if matches!(disk.look(at), Seen::Here(_)) {
+                files.insert(at.1.clone(), disk.content(at).map(<[u8]>::to_vec));
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// The files and directories `peer`'s engine holds, none of them in conflict.
+fn held(run: &Run, peer: PeerId) -> Result<Files, String> {
+    let folder = run.folder();
+    let engine = run.sim.peer(peer).and_then(Member::engine);
+    let (Some(engine), Some(store)) = (engine, run.sim.storage(peer)) else {
+        return Err(format!("{peer} is down"));
+    };
+    let mut files = Files::new();
+    for file in engine.files(&folder) {
+        let [head] = file.heads.as_slice() else {
+            return Err(format!("{peer}: {} is a conflict", file.path));
+        };
+        if head.tombstone {
+            continue;
+        }
+        let bytes = (head.kind == Kind::File)
+            .then(|| engine.read_file(store, &folder, &head.hash))
+            .transpose()
+            .map_err(|e| format!("{peer}: {}: {e:?}", file.path))?;
+        files.insert(file.path, bytes);
+    }
+    Ok(files)
+}
+
+/// Whether `peer`'s engine holds what the disks do.
+fn same_files(peer: PeerId, have: &Files, want: &Files) -> Result<(), String> {
+    let paths: BTreeSet<&String> = have.keys().chain(want.keys()).collect();
+    let differ: Vec<_> = paths
+        .into_iter()
+        .filter(|p| have.get(*p) != want.get(*p))
+        .collect();
+    if differ.is_empty() {
+        return Ok(());
+    }
+    Err(format!("{peer} and the files differ at {differ:?}"))
+}
+
+/// Sixty random edits to each of three peers' own few paths within nine
+/// seconds, so that they fall on one another and on the engine's reads: a path
+/// is saved, deleted, renamed, made a directory and made again before the
+/// first of it is written down. Meanwhile peer 0 crashes, peer 1's files fail
+/// for three seconds, and peer 2's are refused for as long and lose power.
+fn disk_random(seed: u64) -> Run {
+    random_edits("engine-disk-random", seed, false)
+}
+
+/// [`disk_random`], where an edit may also put a link at a path.
+fn disk_random_links(seed: u64) -> Run {
+    random_edits("engine-disk-random-links", seed, true)
+}
+
+fn random_edits(name: &'static str, seed: u64, links: bool) -> Run {
+    const NAMES: [&str; 7] = ["a", "a/x", "a/y", "a/x/q", "b", "b/x", "c"];
+    const SIZES: [usize; 4] = [0, 50, 50, 5000];
+    let mut plan = Plan::quiet(3).with_extra(random_edits_expect);
+    plan.expect.files = &[IssueKind::DiskRefused];
+    let folder = plan.world.folder_id(MAIN).unwrap_or(FolderId([0; 32]));
+    // Apart from the run's own draws from the seed.
+    let mut rng = SimRng::from_seed(seed ^ 0xd15c);
+    let mut pick = |n: usize| usize::try_from(rng.below(n as u64)).unwrap_or(0);
+    let ms = |n: usize| Instant::ZERO.saturating_add(Duration::from_millis(n as u64));
+    plan.build(name, seed, |mut s| {
+        for n in 0..3 {
+            for step in 0..60 {
+                let at = ms(1000 + pick(9000));
+                let mut path = || {
+                    let name = NAMES.get(pick(NAMES.len())).unwrap_or(&"a");
+                    format!("p{n}/{name}")
+                };
+                let (path, to) = (path(), path());
+                let edit = match pick(if links { 13 } else { 11 }) {
+                    0..=4 => Edit::Write {
+                        path,
+                        content: content(n, step, *SIZES.get(pick(SIZES.len())).unwrap_or(&0)),
+                    },
+                    5 | 6 => Edit::Mkdir { path },
+                    7 | 8 => Edit::Delete { path },
+                    9 | 10 => Edit::Rename { from: path, to },
+                    _ => Edit::Link { path },
+                };
+                s = s.fault(Fault::Edit {
+                    peer: p(n),
+                    at,
+                    folder,
+                    edit,
+                });
+            }
+        }
+        for (peer, fault) in [(1, DiskFault::Io), (2, DiskFault::Denied)] {
+            s = s.fault(Fault::FilesFail {
+                peer: p(peer),
+                from: ms(3000),
+                until: ms(6000),
+                fault,
+            });
+        }
+        let cut = 6500 + pick(2000);
+        s.fault(Fault::Crash {
+            peer: p(0),
+            at: ms(3000 + pick(4000)),
+        })
+        .fault(Fault::Restart {
+            peer: p(0),
+            at: ms(8000),
+        })
+        .fault(Fault::PowerCut {
+            peer: p(2),
+            at: ms(cut),
+        })
+        .fault(Fault::Restart {
+            peer: p(2),
+            at: ms(cut + 700),
+        })
+    })
+}
+
+/// Every file and directory on a peer's own files is, byte for byte, what
+/// every peer's engine holds at that path, and the engines hold nothing else
+/// but what a link hides.
+fn random_edits_expect(run: &Run) -> Result<(), String> {
+    let folder = run.folder();
+    let want = on_disks(run)?;
+    for peer in run.world.ids() {
+        let mut have = held(run, peer)?;
+        have.retain(|path, _| {
+            let at = (folder, path.clone());
+            let mut disks = run
+                .world
+                .ids()
+                .into_iter()
+                .filter_map(|id| run.sim.disk(id));
+            !disks.any(|d| matches!(d.look(&at), Seen::Foreign | Seen::Unseen))
+        });
+        same_files(peer, &have, &want)?;
+    }
+    Ok(())
+}
+
 /// What builds one engine scenario's run for a seed.
 pub type Builder = fn(u64) -> Run;
 
 /// Every engine scenario's name and builder.
-pub const ALL: [(&str, Builder); 31] = [
+pub const ALL: [(&str, Builder); 34] = [
     ("engine-clean", clean),
     ("engine-drops", drops),
     ("engine-drops-stress", drops_stress),
@@ -1411,6 +1767,9 @@ pub const ALL: [(&str, Builder); 31] = [
     ("engine-tree-delete", tree_delete),
     ("engine-sealed-cleanup", sealed_cleanup),
     ("engine-expiry", expiry),
+    ("engine-disk-edits", disk_edits),
+    ("engine-disk-random", disk_random),
+    ("engine-disk-random-links", disk_random_links),
     ("engine-watermark-offline", watermark::offline),
     ("engine-watermark-late", watermark::late),
     ("engine-watermark-two", watermark::two),

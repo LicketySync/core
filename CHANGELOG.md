@@ -279,6 +279,42 @@ changed and why.
     netlink instead).
   - cargo-geiger: the daemon's count rises by one function, 133 expressions and six methods, all in
     `rusqlite`; `net`'s by 21 expressions, all in `if-addrs` (reading the hardware address).
+- Engine, simulator: the engine reads a folder's files through a disk interface (`engine::disk`), so a
+  change made by hand on a disk becomes a record. The versions peers send are not placed through it
+  yet, so nothing may run the engine on a person's folder.
+  - A path counts as deleted only when it is known to be gone. Replacing a folder by a link to another
+    drive deletes nothing on any device: what lies beneath the link cannot be seen, which is an answer
+    of its own. With the whole folder gone or unmounted nothing is said of its paths, and the engine
+    asks for nothing until it is back.
+  - A change is durable on the disk before it is written down, or a power cut just after a save could
+    take the file back and have the next start delete it, or put its old content back, on every device.
+  - The engine still does no I/O and waits for none: the answers, what a scan found and how a folder
+    stands arrive through a new handler, `Peer::on_disk`. A request that changes a path names the
+    state expected there and the disk checks it as part of the change, so a file saved in between is
+    never replaced. A file and an empty directory change places in one step. A placed file whose record
+    has no mode keeps that of the file it replaces, so a private file stays private. The interface
+    names no system's types.
+  - Each folder has one request outstanding and the device four, so a drive that hangs holds up no
+    other folder; after a minute it raises an issue. A folder's paths take turns, so a file saved
+    without end holds up no other, and at most 65 536 wait, the rest being asked for again.
+  - A file is read by version, in pieces of at most 4 MiB; one that changes meanwhile is looked at again
+    within 5 seconds. A deletion, a directory or an empty file is looked at again before it is written
+    down, since a report can be older than what is there. Content the folder holds already writes no
+    record, and is told by its hashes before anything is encrypted or refused: a forged version under
+    this device's ID, whose content never comes, makes the device look at no file again and again.
+  - A file over 256 MiB is refused before it is read, since it is held whole until it is written down;
+    cutting it as it arrives will lift that. New issues say that something is not synced: a file the
+    disk refuses, a file too large, a disk that does not answer, and a folder that is gone, not
+    private, read-only or on a file system that can place no file safely. No mode is recorded yet.
+  - Every simulated peer has files of its own, which take each change in single steps: an edit, a
+    failure, a crash or a power cut that loses unsynced writes can fall between any two. A suite of
+    checks (`sim::disk::conformance`) holds for this disk and will for the real one. The new scenario
+    `engine-disk-edits` edits three peers' files through a crash, failing files, a power cut and a
+    folder gone for a while, and ends with every file on every engine, byte for byte;
+    `engine-disk-random` and `engine-disk-random-links` do so with random edits.
+  - What the disk reports is measured against what the engine was last told, by a report or by an
+    answer. Against the last report alone, a file deleted, made again, looked at and deleted again
+    stayed on every other device, as did what a link had hidden and was gone when the link went.
 - Dependencies, CI: the weekly stay-current refresh of 2026-12-24: the crates, actions and tools below
   move to their newest release published before 2026-12-17; what is held back or left is listed.
   - `rustls` 0.23.49 (2026-12-11), and `net`'s floor with it, changes who picks the key exchange. The

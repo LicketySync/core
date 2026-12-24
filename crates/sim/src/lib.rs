@@ -55,8 +55,11 @@
 //! are events like any other: a partition cuts links for a window and closes
 //! the connections across them, a crash drops a peer's memory and timers, a
 //! restart builds a fresh peer over the surviving storage, a full disk makes
-//! writes fail until it is freed. A [`trace::Trace`] records every event; its
-//! FNV-1a hash is the run's fingerprint and its last events are the failure
+//! writes fail until it is freed. Each peer also has its files, a
+//! [`disk::SimDisk`]: a person edits them ([`Fault::Edit`]), the peer reads them
+//! through the engine's `Disk`, one step at a time, and a power cut loses what
+//! was not synced. The versions peers send are not placed there yet. A
+//! [`trace::Trace`] records every event; its FNV-1a hash is the run's fingerprint and its last events are the failure
 //! report, printed with the seed so that a failing run can be replayed exactly.
 //! [`NetStats`] counts what the network did, for tests that must show a run
 //! exercised what it claims to. A run that spends its event budget stops and is
@@ -73,6 +76,7 @@
 
 pub mod cli;
 pub mod contract;
+pub mod disk;
 pub mod frame;
 pub mod member;
 pub mod network;
@@ -85,6 +89,7 @@ pub mod toy;
 pub mod trace;
 pub mod world;
 
+pub use disk::SimDisk;
 pub use network::{NetworkConfig, Partition, Probability};
 pub use scenario::{CatchUp, Comeback, Fault, NetStats, Outcome, Scenario, Sim};
 pub use storage::SimStorage;

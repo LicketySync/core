@@ -10,11 +10,14 @@ use core::fmt;
 use core::time::Duration;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 
+use licketysync_engine::disk::{DiskEvent, Request, Seen, Ticket};
 use licketysync_engine::runtime::{
-    Clock, Context, Entry, Instant, MAX_CHUNK, Peer, PeerChannel, PeerId, Randomness, SendError,
-    Storage, StorageError, TimerId, Timers, Transport,
+    Clock, Context, Disk, Entry, Instant, MAX_CHUNK, Peer, PeerChannel, PeerId, Randomness,
+    SendError, Storage, StorageError, TimerId, Timers, Transport,
 };
+use licketysync_keys::FolderId;
 
+use crate::disk::{At, DiskFault, Edit, News, SimDisk};
 use crate::network::{Links, NetworkConfig, Partition, Piece, Probability, Stream};
 use crate::rng::SimRng;
 use crate::storage::{FailureMode, SimStorage};
@@ -45,6 +48,13 @@ pub const STOP_FLUSH: Duration = Duration::from_secs(1);
 /// The chance a cut takes all it can (up to `MAX_CHUNK`) as one piece rather
 /// than a shorter one of seeded length.
 const WHOLE_PIECE: Probability = Probability::from_per_million(500_000);
+
+/// How long one step of the files takes.
+const DISK_STEP: (Duration, Duration) = (Duration::from_micros(10), Duration::from_millis(5));
+
+/// How long after a change the disk looks at it, and again until that report
+/// arrives: a watcher's delay, long enough for reports to overtake each other.
+const REPORT: (Duration, Duration) = (Duration::from_millis(1), Duration::from_secs(1));
 
 /// A fault the scenario injects at a simulation time. Every time here is
 /// unskewed simulation time, not any peer's view of its clock; a window whose
@@ -132,6 +142,41 @@ pub enum Fault {
     /// the peer runs. Its clocks do not move for it: a sleep with time
     /// passing is a `ClockStep` too.
     Resume {
+        /// Which peer.
+        peer: PeerId,
+        /// When.
+        at: Instant,
+    },
+    /// A person edits the peer's files ([`SimDisk::edit`]) at `at`, whether
+    /// or not the peer runs. A running peer hears a report of each path
+    /// touched within two seconds, and one that starts a report of every path.
+    Edit {
+        /// Which peer.
+        peer: PeerId,
+        /// When.
+        at: Instant,
+        /// The folder.
+        folder: FolderId,
+        /// The edit.
+        edit: Edit,
+    },
+    /// The peer's files fail as `fault` says from `from` until `until` (its
+    /// store, which [`Fault::DiskFull`] fills, does not).
+    FilesFail {
+        /// Which peer.
+        peer: PeerId,
+        /// When they start to fail.
+        from: Instant,
+        /// When they work again: a running peer then hears of every path that
+        /// was refused, and of every path if they were gone.
+        until: Instant,
+        /// How they fail.
+        fault: DiskFault,
+    },
+    /// The power fails: as a `Crash`, and the files lose what was not synced
+    /// ([`SimDisk::cut_power`]); the store loses only staged writes. It
+    /// reaches the files of a peer that is down too.
+    PowerCut {
         /// Which peer.
         peer: PeerId,
         /// When.
@@ -375,6 +420,9 @@ impl<P: Peer> Scenario<P> {
                     timers: BTreeMap::new(),
                     heard: BTreeSet::new(),
                     origin: Instant::ZERO,
+                    disk: SimDisk::new(),
+                    instance: 0,
+                    stepping: BTreeSet::new(),
                 },
             );
         }
@@ -417,6 +465,13 @@ struct Node<P> {
     /// clock reads the time since, plus the skew, so no `Instant` survives a
     /// restart.
     origin: Instant,
+    /// The peer's files.
+    disk: SimDisk,
+    /// Counts the starts, so that what was on its way to an instance that
+    /// ended is dropped.
+    instance: u64,
+    /// The folders whose files' next step is scheduled.
+    stepping: BTreeSet<FolderId>,
 }
 
 /// A notice owed to `to` that its connection to `about` ended, with the bytes
@@ -548,6 +603,20 @@ enum Event {
         id: TimerId,
         generation: u64,
     },
+    /// The next step of the peer's files in a folder.
+    DiskStep {
+        peer: PeerId,
+        instance: u64,
+        folder: FolderId,
+    },
+    /// The peer's disk looks at a path, to report it (`None`), or the report
+    /// of what it saw arrives, which may have changed since.
+    Report {
+        peer: PeerId,
+        instance: u64,
+        at: At,
+        seen: Option<Seen>,
+    },
     Fault(FaultEvent),
 }
 
@@ -564,6 +633,10 @@ enum FaultEvent {
     ClockStep(PeerId, u64),
     /// From a `Fault::Resume`.
     Resume(PeerId),
+    Edit(PeerId, FolderId, Edit),
+    FilesFail(PeerId, DiskFault),
+    FilesWork(PeerId),
+    PowerCut(PeerId),
     /// From a `Fault::Reconnect`.
     Reconnect(PeerId, PeerId),
     /// The network's own reconnection after a drop, carrying the epoch the
@@ -613,11 +686,11 @@ enum Effect {
     Close(PeerId),
     SetTimer { id: TimerId, at: Instant },
     CancelTimer(TimerId),
+    Ask(Ticket, Request),
     Trace(EventKind),
 }
 
 /// A handler call.
-#[derive(Clone, Copy)]
 enum Call<'a> {
     Start,
     Message(PeerId, &'a [u8]),
@@ -625,6 +698,7 @@ enum Call<'a> {
     Connected(PeerId),
     Disconnected(PeerId),
     Resumed,
+    Disk(DiskEvent),
     Stop,
 }
 
@@ -768,9 +842,19 @@ impl Randomness for SimContext<'_> {
     }
 }
 
+impl Disk for SimContext<'_> {
+    fn ask(&mut self, ticket: Ticket, request: Request) {
+        self.fx.list.push(Effect::Ask(ticket, request));
+    }
+}
+
 impl Context for SimContext<'_> {
     fn storage(&mut self) -> &mut dyn Storage {
         &mut self.fx
+    }
+
+    fn disk(&mut self) -> &mut dyn Disk {
+        self
     }
 }
 
@@ -916,6 +1000,12 @@ impl<P: Peer> Sim<P> {
         self.nodes.get(&id).map(|n| &n.storage)
     }
 
+    /// The files of `id`, running or not.
+    #[must_use]
+    pub fn disk(&self, id: PeerId) -> Option<&SimDisk> {
+        self.nodes.get(&id).map(|n| &n.disk)
+    }
+
     /// Whether `id` is running.
     #[must_use]
     pub fn is_running(&self, id: PeerId) -> bool {
@@ -963,8 +1053,9 @@ impl<P: Peer> Sim<P> {
         &self.catch_ups
     }
 
-    /// Pieces in flight (to arrive, or to take their connection down) and
-    /// streams with writes not yet cut.
+    /// Pieces in flight (to arrive, or to take their connection down),
+    /// streams with writes not yet cut, and steps and reports of a peer's
+    /// files still to come.
     #[must_use]
     pub const fn in_flight(&self) -> usize {
         self.in_flight
@@ -1060,6 +1151,23 @@ impl<P: Peer> Sim<P> {
                 id,
                 generation,
             } => self.fire_timer(peer, id, generation),
+            Event::DiskStep {
+                peer,
+                instance,
+                folder,
+            } => {
+                self.in_flight = self.in_flight.saturating_sub(1);
+                self.disk_step(peer, instance, folder);
+            }
+            Event::Report {
+                peer,
+                instance,
+                at,
+                seen,
+            } => {
+                self.in_flight = self.in_flight.saturating_sub(1);
+                self.deliver_report(peer, instance, at, seen);
+            }
             Event::Fault(fault) => {
                 self.pending_faults = self.pending_faults.saturating_sub(1);
                 self.apply_fault(fault);
@@ -1221,6 +1329,25 @@ impl<P: Peer> Sim<P> {
                 self.schedule_fault_event(at, FaultEvent::ClockStep(peer, secs));
             }
             Fault::Resume { peer, at } => self.schedule_fault_event(at, FaultEvent::Resume(peer)),
+            Fault::Edit {
+                peer,
+                at,
+                folder,
+                edit,
+            } => self.schedule_fault_event(at, FaultEvent::Edit(peer, folder, edit)),
+            Fault::FilesFail {
+                peer,
+                from,
+                until,
+                fault,
+            } => {
+                let (from, until) = window(from, until);
+                self.schedule_fault_event(from, FaultEvent::FilesFail(peer, fault));
+                self.schedule_fault_event(until, FaultEvent::FilesWork(peer));
+            }
+            Fault::PowerCut { peer, at } => {
+                self.schedule_fault_event(at, FaultEvent::PowerCut(peer));
+            }
         }
     }
 
@@ -1274,6 +1401,7 @@ impl<P: Peer> Sim<P> {
             Call::Connected(q) => peer.on_connected(&mut cx, q),
             Call::Disconnected(q) => peer.on_disconnected(&mut cx, q),
             Call::Resumed => peer.on_resumed(&mut cx),
+            Call::Disk(event) => peer.on_disk(&mut cx, event),
             Call::Stop => peer.on_stop(&mut cx),
         }
         cx.fx.list
@@ -1320,6 +1448,13 @@ impl<P: Peer> Sim<P> {
                     node.timers.remove(&timer);
                 }
                 self.record(Some(id), EventKind::TimerCancelled(timer));
+            }
+            Effect::Ask(ticket, request) => {
+                self.record(Some(id), EventKind::DiskAsk(request.action.name()));
+                if let Some(node) = self.nodes.get_mut(&id) {
+                    node.disk.ask(ticket, request);
+                }
+                self.drive_disk(id);
             }
             Effect::Trace(kind) => self.record(Some(id), kind),
         }
@@ -1648,6 +1783,124 @@ impl<P: Peer> Sim<P> {
         self.invoke(peer, Call::Timer(id));
     }
 
+    /// `id`'s wall clock in nanoseconds, for the times of its files.
+    fn wall_ns(&self, id: PeerId) -> i64 {
+        let secs = self.wall_time(id).unwrap_or(0);
+        let ns = u128::from(secs) * 1_000_000_000 + u128::from(self.now.as_nanos() % 1_000_000_000);
+        i64::try_from(ns).unwrap_or(i64::MAX)
+    }
+
+    /// Schedules the next step of `id`'s files in each folder that has one to
+    /// do.
+    fn drive_disk(&mut self, id: PeerId) {
+        let Some(node) = self.nodes.get_mut(&id) else {
+            return;
+        };
+        let instance = node.instance;
+        let busy: Vec<FolderId> = node.disk.busy().collect();
+        for folder in busy {
+            let Some(node) = self.nodes.get_mut(&id) else {
+                return;
+            };
+            if !node.stepping.insert(folder) {
+                continue;
+            }
+            let after = self.rng.duration_between(DISK_STEP.0, DISK_STEP.1);
+            self.in_flight = self.in_flight.saturating_add(1);
+            let event = Event::DiskStep {
+                peer: id,
+                instance,
+                folder,
+            };
+            self.schedule(self.now.saturating_add(after), event);
+        }
+    }
+
+    fn disk_step(&mut self, peer: PeerId, instance: u64, folder: FolderId) {
+        let now_ns = self.wall_ns(peer);
+        let Some(node) = self.nodes.get_mut(&peer) else {
+            return;
+        };
+        if node.peer.is_none() || node.instance != instance {
+            return;
+        }
+        node.stepping.remove(&folder);
+        if let Some((ticket, outcome)) = node.disk.step(folder, now_ns) {
+            self.record(Some(peer), EventKind::DiskAnswer(format!("{outcome:?}")));
+            self.invoke(peer, Call::Disk(DiskEvent::Answer { ticket, outcome }));
+            self.tell(peer);
+        }
+        self.drive_disk(peer);
+    }
+
+    /// Brings `id` what its disk has to say unasked: how a folder stands at
+    /// once, and each path by a report. One that is down hears nothing; its
+    /// next start reports every path.
+    fn tell(&mut self, id: PeerId) {
+        let Some(node) = self.nodes.get_mut(&id) else {
+            return;
+        };
+        let (news, instance) = (node.disk.news(), node.instance);
+        if node.peer.is_none() {
+            return;
+        }
+        for item in news {
+            match item {
+                News::Folder(folder, trouble) => {
+                    let event = DiskEvent::Folder {
+                        folder,
+                        trouble,
+                        stamps_hold: true,
+                    };
+                    self.invoke(id, Call::Disk(event));
+                }
+                News::Path(at) => self.schedule_report(id, instance, at, None),
+            }
+        }
+    }
+
+    fn schedule_report(&mut self, peer: PeerId, instance: u64, at: At, seen: Option<Seen>) {
+        let after = self.rng.duration_between(REPORT.0, REPORT.1);
+        self.in_flight = self.in_flight.saturating_add(1);
+        let event = Event::Report {
+            peer,
+            instance,
+            at,
+            seen,
+        };
+        self.schedule(self.now.saturating_add(after), event);
+    }
+
+    fn deliver_report(&mut self, peer: PeerId, instance: u64, at: At, seen: Option<Seen>) {
+        let Some(node) = self.nodes.get_mut(&peer) else {
+            return;
+        };
+        if node.peer.is_none() || node.instance != instance || node.disk.is_gone() {
+            // Gone, everything is reported once it is back.
+            return;
+        }
+        let Some(seen) = seen else {
+            if let Some(seen) = node.disk.report(&at) {
+                self.schedule_report(peer, instance, at, Some(seen));
+            }
+            return;
+        };
+        let (folder, path) = at;
+        self.record(Some(peer), EventKind::DiskReport(path.clone()));
+        let event = DiskEvent::Report { folder, path, seen };
+        self.invoke(peer, Call::Disk(event));
+    }
+
+    fn edit_files(&mut self, id: PeerId, folder: FolderId, edit: Edit) {
+        let now_ns = self.wall_ns(id);
+        let Some(node) = self.nodes.get_mut(&id) else {
+            return;
+        };
+        node.disk.edit(folder, edit, now_ns);
+        self.record(Some(id), EventKind::Edited);
+        self.tell(id);
+    }
+
     fn apply_fault(&mut self, fault: FaultEvent) {
         match fault {
             FaultEvent::Crash(p) => self.take_down(p, false),
@@ -1706,6 +1959,28 @@ impl<P: Peer> Sim<P> {
                     }
                 }
             }
+            FaultEvent::Edit(p, folder, edit) => self.edit_files(p, folder, edit),
+            FaultEvent::FilesFail(p, fault) => {
+                if let Some(node) = self.nodes.get_mut(&p) {
+                    node.disk.set_fault(Some(fault));
+                    self.record(Some(p), EventKind::FilesFail);
+                    self.tell(p);
+                }
+            }
+            FaultEvent::FilesWork(p) => {
+                if let Some(node) = self.nodes.get_mut(&p) {
+                    node.disk.set_fault(None);
+                    self.record(Some(p), EventKind::FilesWork);
+                    self.tell(p);
+                }
+            }
+            FaultEvent::PowerCut(p) => {
+                self.take_down(p, false);
+                if let Some(node) = self.nodes.get_mut(&p) {
+                    node.disk.cut_power(&mut self.rng);
+                    self.record(Some(p), EventKind::PowerCut);
+                }
+            }
             FaultEvent::Reconnect(a, b) => self.connect(a, b),
             FaultEvent::NetReconnect(a, b, epoch) => {
                 if self.links.epoch(a, b) == epoch {
@@ -1729,8 +2004,12 @@ impl<P: Peer> Sim<P> {
         }
         node.peer = Some((self.factory)(id));
         node.origin = self.now;
+        node.instance += 1;
+        node.stepping.clear();
+        node.disk.recover();
         self.record(Some(id), EventKind::Start);
         self.invoke(id, Call::Start);
+        self.tell(id);
     }
 
     /// Opens a connection between `a` and `b` if both run, no partition cuts
@@ -1871,6 +2150,7 @@ impl<P: Peer> Sim<P> {
             node.heard.clear();
             node.timers.clear();
             node.storage.crash();
+            node.disk.crash();
         }
         self.record(
             Some(p),

@@ -7,14 +7,15 @@
 //!
 //! Design. The engine never performs I/O and never reads a clock of its own. A
 //! runtime (the daemon in production, `licketysync-sim` in tests) owns the
-//! clocks, the network and the disk and calls the engine through the seven
+//! clocks, the network and the disk and calls the engine through the eight
 //! handlers of [`Peer`]: started, a message arrived, a timer fired, a peer
-//! connected or disconnected, the device resumed from sleep, stopping. Each handler receives a [`Context`]
+//! connected or disconnected, the disk answered or reported, the device
+//! resumed from sleep, stopping. Each handler receives a [`Context`]
 //! through which the peer reads the current [`Instant`] and the device's wall
-//! clock, sends bytes, arms or cancels a timer, reads and writes its [`Storage`]
-//! and draws randomness; it never holds a reference to the context between
-//! calls. Everything the engine does is thus a function of the sequence of calls
-//! it receives, which is what lets the simulator replay a run from its seed
+//! clock, sends bytes, arms or cancels a timer, reads and writes its
+//! [`Storage`], asks the [`Disk`] for a folder's files and draws randomness; it
+//! never holds a reference to the context between calls. Everything the engine
+//! does is thus a function of the sequence of calls it receives, which is what lets the simulator replay a run from its seed
 //! alone (plan, Tests: "time and network go through traits"). Storage has
 //! transaction semantics on purpose: writes are staged and become durable only
 //! at [`Storage::commit`], so a crash mid-write is a precise, testable event
@@ -32,6 +33,8 @@ use core::fmt;
 use core::time::Duration;
 
 pub use licketysync_protocol::channel::{Channel, PeerChannel};
+
+pub use crate::disk::{Disk, DiskEvent};
 
 /// A point on the runtime's monotonic clock, in nanoseconds since the clock
 /// started. It is not wall time: it says how much time has passed, never the
@@ -444,9 +447,13 @@ pub trait Randomness {
 pub trait Context: Clock + Timers + Transport + Randomness {
     /// This peer's persistent store.
     fn storage(&mut self) -> &mut dyn Storage;
+
+    /// The folders' files (`crate::disk`): asked here, answered in a later
+    /// [`Peer::on_disk`].
+    fn disk(&mut self) -> &mut dyn Disk;
 }
 
-/// An engine instance as the runtime drives it. All seven handlers run to
+/// An engine instance as the runtime drives it. All eight handlers run to
 /// completion before the next begins; none performs I/O except through `cx`.
 ///
 /// For any one [`PeerId`], [`Peer::on_connected`] and
@@ -510,6 +517,11 @@ pub trait Peer {
     /// [`Peer::on_connected`] for it, which starts a new stream.
     fn on_disconnected(&mut self, cx: &mut dyn Context, peer: PeerId);
 
+    /// The disk answered a request this instance made, or reports what a scan
+    /// found (`crate::disk`). A peer that asks nothing of the disk does
+    /// nothing, the default.
+    fn on_disk(&mut self, _cx: &mut dyn Context, _event: DiskEvent) {}
+
     /// The process is stopping cleanly. Commit what should survive. A crash
     /// does not call this; that is the difference between the two. It is the
     /// last call this instance gets. What it sends (a `Close(SHUTDOWN)`
@@ -524,6 +536,7 @@ pub trait Peer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::disk::{Action, Request, Ticket};
     use std::collections::BTreeMap;
 
     #[test]
@@ -633,6 +646,7 @@ mod tests {
         timers: BTreeMap<TimerId, Instant>,
         store: Store,
         connected: Vec<PeerId>,
+        asked: Vec<(Ticket, Request)>,
     }
 
     #[derive(Default)]
@@ -739,9 +753,17 @@ mod tests {
             buf.fill(0x5a);
         }
     }
+    impl Disk for Recorder {
+        fn ask(&mut self, ticket: Ticket, request: Request) {
+            self.asked.push((ticket, request));
+        }
+    }
     impl Context for Recorder {
         fn storage(&mut self) -> &mut dyn Storage {
             &mut self.store
+        }
+        fn disk(&mut self) -> &mut dyn Disk {
+            self
         }
     }
 
@@ -854,6 +876,20 @@ mod tests {
             cx.store.get(b"ticks").ok().flatten(),
             Some(1u64.to_le_bytes().to_vec())
         );
+
+        let request = Request {
+            folder: licketysync_keys::FolderId([1; 32]),
+            action: Action::Look { path: "a".into() },
+        };
+        let dyn_cx: &mut dyn Context = &mut cx;
+        dyn_cx.disk().ask(Ticket(4), request.clone());
+        assert_eq!(cx.asked, vec![(Ticket(4), request)]);
+        let answer = DiskEvent::Answer {
+            ticket: Ticket(4),
+            outcome: crate::disk::Outcome::Done(None),
+        };
+        peer.on_disk(&mut cx, answer);
+        assert_eq!(cx.asked.len(), 1, "a peer with no use for it does nothing");
 
         cx.timers.insert(TimerId::new(99), Instant::ZERO);
         peer.on_disconnected(&mut cx, p1);

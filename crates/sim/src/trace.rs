@@ -148,6 +148,20 @@ pub enum EventKind {
     CommitsFail,
     /// The peer's commits succeed again.
     CommitsWork,
+    /// A person edited the peer's files.
+    Edited,
+    /// The peer's files fail from now on.
+    FilesFail,
+    /// The peer's files work again.
+    FilesWork,
+    /// The power failed: the peer's files lost what was not synced.
+    PowerCut,
+    /// The peer asked this of its files.
+    DiskAsk(&'static str),
+    /// The files answered this, bytes left out.
+    DiskAnswer(String),
+    /// The disk reported this path.
+    DiskReport(String),
 }
 
 /// One event of the run.
@@ -201,6 +215,13 @@ impl fmt::Display for TraceEvent {
             EventKind::Resume => f.write_str("resumes from sleep"),
             EventKind::CommitsFail => f.write_str("commits fail"),
             EventKind::CommitsWork => f.write_str("commits work"),
+            EventKind::Edited => f.write_str("files edited"),
+            EventKind::FilesFail => f.write_str("files fail"),
+            EventKind::FilesWork => f.write_str("files work"),
+            EventKind::PowerCut => f.write_str("power cut"),
+            EventKind::DiskAsk(what) => write!(f, "asks the disk to {what}"),
+            EventKind::DiskAnswer(what) => write!(f, "disk answers {what}"),
+            EventKind::DiskReport(path) => write!(f, "disk reports {path}"),
         }
     }
 }
@@ -333,6 +354,22 @@ impl TraceEvent {
             EventKind::Resume => h.write(&[24]),
             EventKind::CommitsFail => h.write(&[25]),
             EventKind::CommitsWork => h.write(&[26]),
+            EventKind::Edited => h.write(&[27]),
+            EventKind::FilesFail => h.write(&[28]),
+            EventKind::FilesWork => h.write(&[29]),
+            EventKind::PowerCut => h.write(&[30]),
+            EventKind::DiskAsk(what) => {
+                h.write(&[31]);
+                h.write_bytes(what.as_bytes());
+            }
+            EventKind::DiskAnswer(what) => {
+                h.write(&[32]);
+                h.write_bytes(what.as_bytes());
+            }
+            EventKind::DiskReport(path) => {
+                h.write(&[33]);
+                h.write_bytes(path.as_bytes());
+            }
         }
     }
 }
@@ -538,6 +575,13 @@ mod tests {
             EventKind::DiskFull,
             EventKind::DiskFreed,
             EventKind::ClockStep(86_400),
+            EventKind::Edited,
+            EventKind::FilesFail,
+            EventKind::FilesWork,
+            EventKind::PowerCut,
+            EventKind::DiskAsk("look"),
+            EventKind::DiskAnswer("look".into()),
+            EventKind::DiskReport("look".into()),
             EventKind::Resume,
             EventKind::CommitsFail,
             EventKind::CommitsWork,

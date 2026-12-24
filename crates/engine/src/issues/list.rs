@@ -42,8 +42,10 @@ use crate::issues::bump;
 
 /// How many local kinds one folder can raise: a store failure for each of
 /// its two causes, Misconfigured, Unreadable, the open report, a local chunk
-/// corrupt, its own counter ahead, the open limit and its counter exhausted.
-const LOCAL_KINDS: usize = 9;
+/// corrupt, its own counter ahead, the open limit, its counter exhausted, a
+/// file the disk refuses, a file too large, a disk that does not answer and
+/// the four troubles of the folder on it.
+const LOCAL_KINDS: usize = 16;
 
 /// The most local and folder-health entries the list holds: one per local
 /// kind for each of the most folders a config holds.
@@ -109,7 +111,11 @@ impl Issue {
             | IssueKind::Unreadable
             | IssueKind::LocalChunkCorrupt
             | IssueKind::OpenLimit
-            | IssueKind::CounterExhausted => IssueClass::Local,
+            | IssueKind::CounterExhausted
+            | IssueKind::DiskRefused
+            | IssueKind::FileTooLarge
+            | IssueKind::DiskStalled
+            | IssueKind::DiskTrouble(_) => IssueClass::Local,
         }
     }
 
@@ -245,6 +251,7 @@ impl Issues {
 #[allow(clippy::unwrap_used, reason = "test code")]
 mod tests {
     use super::*;
+    use crate::disk::Trouble;
     use crate::issues::StoreFailureCause;
     use crate::runtime::PeerId;
     use licketysync_keys::{CipherHash, DeviceId, FolderId, RecordHash};
@@ -489,6 +496,13 @@ mod tests {
             IssueKind::OwnCounterAhead,
             IssueKind::OpenLimit,
             IssueKind::CounterExhausted,
+            IssueKind::DiskRefused,
+            IssueKind::FileTooLarge,
+            IssueKind::DiskStalled,
+            IssueKind::DiskTrouble(Trouble::Gone),
+            IssueKind::DiskTrouble(Trouble::NotPrivate),
+            IssueKind::DiskTrouble(Trouble::ReadOnly),
+            IssueKind::DiskTrouble(Trouble::NoSafeMove),
         ];
         assert_eq!(kinds.len(), LOCAL_KINDS);
         let folders: Vec<FolderId> = core::iter::once(FolderId([1; 32]))

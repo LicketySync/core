@@ -40,7 +40,8 @@ use crate::conn::Conn;
 use crate::folder::FolderState;
 use crate::inflight::{InFlight, patience};
 use crate::issues::{Counters, Issue, IssueKind, Issues, Subject, bump};
-use crate::runtime::{Context, Instant, Peer, PeerChannel, PeerId, TimerId};
+use crate::local::Local;
+use crate::runtime::{Context, DiskEvent, Instant, Peer, PeerChannel, PeerId, TimerId};
 use crate::timers::{Purpose, TimerTable};
 use crate::work::{Carried, Work, pop};
 
@@ -79,6 +80,8 @@ pub struct Engine {
     /// The handlers in a row whose bound tripped while they had carried
     /// work: the delay before the next doubles with each ([`carry_delay`]).
     pub(crate) carry_trips: u32,
+    /// The changes found on the disk and being read (`crate::local`).
+    pub(crate) local: Local,
     pub(crate) issues: Issues,
     pub(crate) counters: Counters,
     /// Every reset served, with whether it claimed a redraw, for the test
@@ -216,6 +219,7 @@ impl Engine {
             forget: BTreeSet::new(),
             carried: None,
             carry_trips: 0,
+            local: Local::default(),
             issues: Issues::default(),
             counters: Counters::default(),
             #[cfg(test)]
@@ -277,6 +281,7 @@ impl Engine {
         self.refresh_chunks(cx, &mut work);
         self.send(cx, &mut work);
         self.settle_states(cx);
+        self.unblock_local(cx, &work);
         (result, work)
     }
 
@@ -762,6 +767,7 @@ impl Engine {
             // takes the carried work.
             Purpose::Deferred | Purpose::Carried => {}
             Purpose::WatermarkCheck => self.watermark_checks_due(cx),
+            Purpose::LocalRetry => self.retry_local(cx),
             Purpose::FreeTick => {
                 self.reread_blobs(cx, work);
                 let alone: Vec<FolderId> = self
@@ -856,6 +862,12 @@ impl Peer for Engine {
     /// drives the chunk passes on the other connections.
     fn on_disconnected(&mut self, cx: &mut dyn Context, peer: PeerId) {
         self.run(cx, |e, cx, w| e.disconnect(cx, w, peer));
+    }
+
+    /// A change found on the disk is read and becomes a record
+    /// ([`Engine::disk_event`]).
+    fn on_disk(&mut self, cx: &mut dyn Context, event: DiskEvent) {
+        self.disk_event(cx, event);
     }
 
     /// Closes every connection with `SHUTDOWN`. Every handler committed as it

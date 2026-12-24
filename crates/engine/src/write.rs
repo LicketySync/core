@@ -56,7 +56,7 @@ use core::fmt;
 use std::collections::BTreeSet;
 
 use licketysync_index::{Change, Index, PathView, Place, Put, WriteError};
-use licketysync_keys::chunk::{SealedChunk, seal_chunk};
+use licketysync_keys::chunk::{PlainHash, SealedChunk, seal_chunk};
 use licketysync_keys::chunker::Chunker;
 use licketysync_keys::{CipherHash, FolderId, RecordHash};
 use licketysync_protocol::limits::MAX_CHUNKS;
@@ -175,11 +175,23 @@ pub(crate) fn write_error(e: &WriteError) -> WriteFailure {
 
 /// What a write is.
 #[derive(Clone, Copy, Debug)]
-enum Edit<'a> {
-    File { path: &'a str, content: &'a [u8] },
-    Delete { path: &'a str },
-    Rename { from: &'a str, to: &'a str },
-    Mkdir { path: &'a str },
+pub(crate) enum Edit<'a> {
+    File {
+        path: &'a str,
+        content: &'a [u8],
+        /// Write nothing when the path's base holds this content already.
+        unless_same: bool,
+    },
+    Delete {
+        path: &'a str,
+    },
+    Rename {
+        from: &'a str,
+        to: &'a str,
+    },
+    Mkdir {
+        path: &'a str,
+    },
 }
 
 impl Edit<'_> {
@@ -243,6 +255,12 @@ fn at_most_max_chunks<'d>(
     Ok(pieces)
 }
 
+/// Whether two files' chunks are the same, each hash compared in constant
+/// time.
+fn same_hashes(a: &[PlainHash], b: &[PlainHash]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| bool::from(a.ct_eq(b)))
+}
+
 /// One write's three parts, from [`Engine::changes`].
 struct Planned {
     /// The changes of the write.
@@ -266,7 +284,12 @@ impl Engine {
         content: &[u8],
         mtime_ns: i64,
     ) -> Result<RecordHash, WriteFailure> {
-        self.write(cx, folder, Edit::File { path, content }, mtime_ns)
+        let edit = Edit::File {
+            path,
+            content,
+            unless_same: false,
+        };
+        self.write(cx, folder, edit, mtime_ns)
     }
 
     /// Deletes what is on the disk at `path`: a tombstone for a file, one
@@ -324,13 +347,31 @@ impl Engine {
         op: Edit<'_>,
         mtime_ns: i64,
     ) -> Result<RecordHash, WriteFailure> {
+        self.write_unless_same(cx, folder, op, mtime_ns)
+            .and_then(|written| written.ok_or(WriteFailure::Internal))
+    }
+
+    /// Makes the write `op`; `None` when it is a file whose content the
+    /// path's base holds already and it asks for no record then
+    /// (`Edit::File`).
+    pub(crate) fn write_unless_same(
+        &mut self,
+        cx: &mut dyn Context,
+        folder: FolderId,
+        op: Edit<'_>,
+        mtime_ns: i64,
+    ) -> Result<Option<RecordHash>, WriteFailure> {
         let (queued, mut work) =
             self.run(cx, |e, cx, w| e.decide_write(cx, w, folder, op, mtime_ns));
-        let result = queued.and_then(|()| {
+        let result = queued.and_then(|queued| {
+            if !queued {
+                return Ok(None);
+            }
             work.sync
                 .written
                 .take()
                 .unwrap_or(Err(WriteFailure::Internal))
+                .map(Some)
         });
         if result.is_err() {
             bump(&mut self.counters.writes_refused);
@@ -342,7 +383,7 @@ impl Engine {
     }
 
     /// Steps 1 to 3 of the module documentation, in phase A: the write is
-    /// queued for phase B.
+    /// queued for phase B, or there is nothing to write (`false`).
     fn decide_write(
         &mut self,
         cx: &mut dyn Context,
@@ -350,14 +391,29 @@ impl Engine {
         folder: FolderId,
         op: Edit<'_>,
         mtime_ns: i64,
-    ) -> Result<(), WriteFailure> {
+    ) -> Result<bool, WriteFailure> {
         self.refuse_up_front(folder, &op)?;
+        let pieces = match op {
+            Edit::File { content, .. } => self.pieces(folder, content)?,
+            _ => Vec::new(),
+        };
+        // First: a file that did not change is refused for nothing, and
+        // nothing of it is sealed.
+        if let Edit::File {
+            path,
+            unless_same: true,
+            ..
+        } = op
+            && self.holds(folder, path, &pieces)
+        {
+            return Ok(false);
+        }
         let promotes = self.promotions(folder, &op)?;
         let Planned {
             mut changes,
             blobs,
             target,
-        } = self.changes(cx, folder, op, mtime_ns)?;
+        } = self.changes(cx, folder, op, &pieces, mtime_ns)?;
         promotes
             .into_iter()
             .rev()
@@ -371,10 +427,14 @@ impl Engine {
                 target,
             },
         );
-        Ok(())
+        Ok(true)
     }
 
-    fn refuse_up_front(&self, folder: FolderId, op: &Edit<'_>) -> Result<(), WriteFailure> {
+    pub(crate) fn refuse_up_front(
+        &self,
+        folder: FolderId,
+        op: &Edit<'_>,
+    ) -> Result<(), WriteFailure> {
         let f = self
             .folders
             .get(&folder)
@@ -404,12 +464,13 @@ impl Engine {
     }
 
     /// The changes of `op` from the disk, the blobs to stage, and the path
-    /// whose version the write returns.
+    /// whose version the write returns. `pieces` are a file's content.
     fn changes(
         &mut self,
         cx: &mut dyn Context,
         folder: FolderId,
         op: Edit<'_>,
+        pieces: &[&[u8]],
         mtime_ns: i64,
     ) -> Result<Planned, WriteFailure> {
         let f = self
@@ -474,8 +535,8 @@ impl Engine {
                     target,
                 ))
             }
-            Edit::File { path, content } => {
-                let (chunks, plain_hashes, blobs) = self.seal(cx, folder, content)?;
+            Edit::File { path, content, .. } => {
+                let (chunks, plain_hashes, blobs) = self.seal(cx, folder, pieces)?;
                 Ok(planned(
                     Change::Put(Put {
                         path: path.to_owned(),
@@ -501,7 +562,11 @@ impl Engine {
     /// # Errors
     /// [`WriteFailure::OwnVersionNotOnDisk`]: a version this device wrote is a
     /// head at one of those paths that is not on the disk there.
-    fn promotions(&self, folder: FolderId, op: &Edit<'_>) -> Result<Vec<Change>, WriteFailure> {
+    pub(crate) fn promotions(
+        &self,
+        folder: FolderId,
+        op: &Edit<'_>,
+    ) -> Result<Vec<Change>, WriteFailure> {
         let Some(f) = self.folders.get(&folder) else {
             return Ok(Vec::new());
         };
@@ -558,6 +623,45 @@ impl Engine {
         Ok(out)
     }
 
+    /// `content` cut by the folder's chunker.
+    fn pieces<'d>(
+        &mut self,
+        folder: FolderId,
+        content: &'d [u8],
+    ) -> Result<Vec<&'d [u8]>, WriteFailure> {
+        let f = self
+            .folders
+            .get_mut(&folder)
+            .ok_or(WriteFailure::UnknownFolder)?;
+        let chunker = f.chunker.as_mut().ok_or(WriteFailure::NotWriteKey)?;
+        #[cfg(test)]
+        if let Some(len) = self.settings.fixed_chunks {
+            return at_most_max_chunks(content.chunks(len.max(1)));
+        }
+        cut(chunker, content)
+    }
+
+    /// Whether the base of `path` is a file of the content `pieces`, by their
+    /// hashes.
+    fn holds(&self, folder: FolderId, path: &str, pieces: &[&[u8]]) -> bool {
+        let Some(f) = self.folders.get(&folder) else {
+            return false;
+        };
+        let (Some(keys), Some(base)) = (&f.chunk_keys, f.index.current(path)) else {
+            return false;
+        };
+        let hashes = || {
+            pieces
+                .iter()
+                .map(|p| keys.plain_hash(p))
+                .collect::<Vec<_>>()
+        };
+        !base.deleted
+            && base.kind == Kind::File
+            && base.plain_hashes.len() == pieces.len()
+            && same_hashes(&base.plain_hashes, &hashes())
+    }
+
     /// A file's chunks sealed, and the blobs among them not stored as they
     /// are (module documentation, step 4).
     #[allow(clippy::type_complexity, reason = "the chunks, their hashes and blobs")]
@@ -565,30 +669,15 @@ impl Engine {
         &mut self,
         cx: &mut dyn Context,
         folder: FolderId,
-        content: &[u8],
-    ) -> Result<
-        (
-            Vec<Chunk>,
-            Vec<licketysync_keys::chunk::PlainHash>,
-            Vec<SealedChunk>,
-        ),
-        WriteFailure,
-    > {
+        pieces: &[&[u8]],
+    ) -> Result<(Vec<Chunk>, Vec<PlainHash>, Vec<SealedChunk>), WriteFailure> {
         let f = self
             .folders
             .get_mut(&folder)
             .ok_or(WriteFailure::UnknownFolder)?;
         let keys = f.chunk_keys.as_ref().ok_or(WriteFailure::NotWriteKey)?;
-        let chunker = f.chunker.as_mut().ok_or(WriteFailure::NotWriteKey)?;
-        #[cfg(test)]
-        let pieces = match self.settings.fixed_chunks {
-            Some(len) => at_most_max_chunks(content.chunks(len.max(1)))?,
-            None => cut(chunker, content)?,
-        };
-        #[cfg(not(test))]
-        let pieces = cut(chunker, content)?;
         let sealed: Vec<SealedChunk> = pieces
-            .into_iter()
+            .iter()
             .map(|raw| seal_chunk(keys, raw))
             .collect::<Result<_, _>>()
             .map_err(|_| WriteFailure::Internal)?;

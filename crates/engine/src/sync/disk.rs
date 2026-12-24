@@ -165,8 +165,14 @@ fn on_disk(txn: &Txn<'_>, book: &ChunkBook, record: &RecordHash) -> bool {
 }
 
 /// Names `path`'s bases from its heads (module documentation). Whether
-/// every head is on the disk.
-fn apply_path(txn: &mut Txn<'_>, book: &ChunkBook, path: &str, counters: &mut Counters) -> bool {
+/// every head is on the disk; `moved` is set if a base changed.
+fn apply_path(
+    txn: &mut Txn<'_>,
+    book: &ChunkBook,
+    path: &str,
+    counters: &mut Counters,
+    moved: &mut bool,
+) -> bool {
     #[cfg(test)]
     {
         counters.paths_applied += 1;
@@ -176,6 +182,7 @@ fn apply_path(txn: &mut Txn<'_>, book: &ChunkBook, path: &str, counters: &mut Co
     };
     let bases = txn.index().bases(path);
     let mut set = |txn: &mut Txn<'_>, place: Place, record: Option<RecordHash>| {
+        *moved = true;
         if txn.set_base(path, place, record).is_err() {
             counters.bug();
         }
@@ -258,20 +265,34 @@ fn apply_path(txn: &mut Txn<'_>, book: &ChunkBook, path: &str, counters: &mut Co
 /// them), the paths of the base slots a local write cleared (its
 /// `Written::paths` too) and every path still arriving (module
 /// documentation). What it reads is those paths, never what else lies
-/// beneath a tree delete (TM-22).
+/// beneath a tree delete (TM-22). Returns `paths`, and each path still
+/// arriving whose bases changed.
 pub(crate) fn apply(
     txn: &mut Txn<'_>,
     book: &ChunkBook,
     unapplied: &mut BTreeSet<String>,
     mut paths: BTreeSet<String>,
     counters: &mut Counters,
-) {
-    paths.extend(core::mem::take(unapplied));
-    for path in paths {
-        if !apply_path(txn, book, &path, counters) {
+) -> BTreeSet<String> {
+    let mut arriving = core::mem::take(unapplied);
+    let mut moved = false;
+    for path in &paths {
+        arriving.remove(path);
+        if !apply_path(txn, book, path, counters, &mut moved) {
+            unapplied.insert(path.clone());
+        }
+    }
+    for path in arriving {
+        moved = false;
+        let done = apply_path(txn, book, &path, counters, &mut moved);
+        if moved {
+            paths.insert(path.clone());
+        }
+        if !done {
             unapplied.insert(path);
         }
     }
+    paths
 }
 
 #[cfg(test)]

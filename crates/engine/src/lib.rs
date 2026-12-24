@@ -21,7 +21,11 @@
 //! # Shape
 //!
 //! - [`runtime`]: the traits the engine runs on (time, timers, transport,
-//!   storage, randomness) and the seven handlers of [`runtime::Peer`].
+//!   storage, the disk, randomness) and the eight handlers of
+//!   [`runtime::Peer`].
+//! - [`disk`]: a folder's files, asked for and answered, and what a scan
+//!   reports; `local`: a change found there read through it and written as a
+//!   record. The versions peers send are not placed through it yet.
 //! - [`config`]: [`EngineConfig`], its defaults and checks.
 //! - `engine`: [`Engine`], `impl Peer`, how a connection's output is applied,
 //!   and the three phases of every handler (`work`: decide, commit, send;
@@ -49,7 +53,7 @@
 //! # Determinism
 //!
 //! The engine performs no I/O of its own and reads no clock: time, timers,
-//! the network, storage and randomness reach it only through the
+//! the network, storage, the disk and randomness reach it only through the
 //! [`runtime::Context`] of each handler, its maps are ordered (`BTreeMap`),
 //! and it draws randomness only through the context, so a simulator seed
 //! replays a whole run to the same trace hash. The one thing that uses
@@ -73,11 +77,13 @@ pub mod brake;
 mod chunks;
 pub mod config;
 mod conn;
+pub mod disk;
 mod engine;
 mod folder;
 mod inflight;
 pub mod inspect;
 mod issues;
+mod local;
 mod open;
 mod pacing;
 mod pause;
@@ -111,6 +117,7 @@ pub use issues::{
     CloseCounts, Counters, Issue, IssueClass, IssueEntry, IssueKind, Issues, MAX_LOCAL_ISSUES,
     MAX_PEER_ISSUES, MAX_RECORD_ISSUES_PER_FOLDER, OPEN_ISSUE_HASHES, StoreFailureCause, Subject,
 };
+pub use local::LocalChange;
 pub use timers::HARNESS_TIMERS;
 pub use write::WriteFailure;
 

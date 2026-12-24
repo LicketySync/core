@@ -182,6 +182,9 @@ pub(crate) struct SyncWork {
     /// work queued, staged something, or failed. On a failed commit they are
     /// paused (with those that staged a blob in phase A).
     pub(crate) changed: BTreeSet<FolderId>,
+    /// The paths whose heads or bases this handler changed, by folder
+    /// (`crate::sync::disk::apply`).
+    pub(crate) touched: BTreeMap<FolderId, BTreeSet<String>>,
 }
 
 impl SyncWork {

@@ -33,7 +33,7 @@ use core::time::Duration;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use licketysync_engine::runtime::{Context, Peer, PeerId, TimerId};
+use licketysync_engine::runtime::{Context, DiskEvent, Peer, PeerId, TimerId};
 use licketysync_engine::{
     ConfigError, Engine, EngineConfig, FolderState, HARNESS_TIMERS, Issue, WriteFailure,
 };
@@ -197,7 +197,7 @@ impl Member {
     }
 
     /// Whether the engine runs and has every folder Up to date with nothing
-    /// lacking.
+    /// lacking and no change on its files still to be written down.
     #[must_use]
     pub fn up_to_date(&self) -> bool {
         if let Some(known) = self.up_to_date.get() {
@@ -207,7 +207,7 @@ impl Member {
             e.folder_ids().all(|id| {
                 e.folder(&id)
                     .is_some_and(|v| v.state == FolderState::UpToDate && v.lacking.is_empty())
-            })
+            }) && !e.local_changes_pending()
         });
         self.up_to_date.set(Some(now));
         now
@@ -510,6 +510,31 @@ impl Peer for Member {
     fn on_resumed(&mut self, cx: &mut dyn Context) {
         if let Ok(engine) = &mut self.engine {
             engine.on_resumed(cx);
+        }
+        self.note();
+    }
+
+    /// A change found on the files enters the ledger as a step's does, with
+    /// the bytes the engine reads back; a scenario compares those with the
+    /// files.
+    fn on_disk(&mut self, cx: &mut dyn Context, event: DiskEvent) {
+        if let Ok(engine) = &mut self.engine
+            && let Some(change) = engine.disk_event(cx, event)
+        {
+            match change.result {
+                Ok(hash) => {
+                    let bytes = engine
+                        .read_file(&*cx.storage(), &change.folder, &hash)
+                        .unwrap_or_default();
+                    self.record(&change.folder, &change.path, hash, bytes);
+                }
+                Err(
+                    WriteFailure::Paused
+                    | WriteFailure::Store(_)
+                    | WriteFailure::OwnVersionNotOnDisk,
+                ) => {}
+                Err(_) => self.ledger.borrow_mut().refused += 1,
+            }
         }
         self.note();
     }

@@ -149,6 +149,8 @@ pub struct Expect {
     pub own_counter_ahead: bool,
     /// A store failure is expected.
     pub store_failure: bool,
+    /// What the peers' files are expected to raise.
+    pub files: &'static [IssueKind],
     /// How many writes the engine refuses ([`Ledger::refused`]): exactly
     /// these, so that fewer writes never pass for convergence.
     pub refused: u64,
@@ -159,7 +161,7 @@ impl Expect {
         match issue.kind {
             IssueKind::OwnCounterAhead => self.own_counter_ahead,
             IssueKind::StoreFailure(_) => self.store_failure,
-            _ => false,
+            ref kind => self.files.contains(kind),
         }
     }
 }

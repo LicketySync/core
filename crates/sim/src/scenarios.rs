@@ -224,6 +224,9 @@ engine_runs! {
     engine_tree_delete => "engine-tree-delete",
     engine_sealed_cleanup => "engine-sealed-cleanup",
     engine_expiry => "engine-expiry",
+    engine_disk_edits => "engine-disk-edits",
+    engine_disk_random => "engine-disk-random",
+    engine_disk_random_links => "engine-disk-random-links",
     engine_watermark_offline => "engine-watermark-offline",
     engine_watermark_late => "engine-watermark-late",
     engine_watermark_two => "engine-watermark-two",
@@ -297,7 +300,7 @@ static ALL: [NamedScenario; 11] = [
 ];
 
 /// The engine scenarios, run by name.
-static ENGINE: [NamedScenario; 31] = [
+static ENGINE: [NamedScenario; 34] = [
     NamedScenario {
         name: "engine-clean",
         about: "engines: five writers, the default workload, a 4 MiB 64 KiB file",
@@ -392,6 +395,21 @@ static ENGINE: [NamedScenario; 31] = [
         name: "engine-expiry",
         about: "engines: a tombstone held a year is forgotten by a signed watermark; the file returns",
         run: engine_expiry,
+    },
+    NamedScenario {
+        name: "engine-disk-edits",
+        about: "files edited by hand, through a crash, failing files and a power cut",
+        run: engine_disk_edits,
+    },
+    NamedScenario {
+        name: "engine-disk-random",
+        about: "files edited by hand at random, through crashes, a power cut and failing files",
+        run: engine_disk_random,
+    },
+    NamedScenario {
+        name: "engine-disk-random-links",
+        about: "engine-disk-random with directories and files replaced by links",
+        run: engine_disk_random_links,
     },
     NamedScenario {
         name: "engine-watermark-offline",

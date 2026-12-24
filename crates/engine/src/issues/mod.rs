@@ -99,6 +99,21 @@ pub enum IssueKind {
     /// same directory as a new folder, which has new keys, and give those to
     /// the people it was shared with.
     CounterExhausted,
+    /// The disk refuses to let this device read a file a scan found, for want
+    /// of permission say (`crate::disk::Refusal`): its content is not synced
+    /// until the disk reports it again. One entry per folder, naming no path
+    /// (TM-6).
+    DiskRefused,
+    /// A file a scan found is too large to write down
+    /// (`WriteFailure::TooLarge`): its content is not synced. One entry per
+    /// folder, naming no path (TM-6).
+    FileTooLarge,
+    /// The disk has not answered for a minute, as one on a drive that hangs:
+    /// no change made in the folder is synced until it does.
+    DiskStalled,
+    /// Something is wrong with the folder as a whole: it is gone, say, or its
+    /// file system can place no file safely (TM-35).
+    DiskTrouble(crate::disk::Trouble),
 }
 
 /// Why a store failed, without the runtime's text (which could carry
@@ -255,6 +270,9 @@ pub struct Counters {
     /// (4.4, "What becomes of a conflict copy";
     /// `WriteFailure::OwnVersionNotOnDisk`).
     pub copies_unplaced: u64,
+    /// Files a scan found whose reading the disk refused
+    /// (`IssueKind::DiskRefused`).
+    pub disk_refusals: u64,
     /// The paths applied to the disk, for the test that holding a tree
     /// delete applies only what it dropped.
     #[cfg(test)]

@@ -378,13 +378,7 @@ fn run_folder<'f>(
     }
     let mut deleted = Vec::new();
     if do_free {
-        for h in pending_free.iter() {
-            cx.storage().delete(&free_key(&folder, h))?;
-            if !txn.index().names_chunk(h) {
-                stage_chunk_delete(cx.storage(), &folder, h)?;
-                deleted.push(*h);
-            }
-        }
+        deleted = stage_frees(&txn, folder, pending_free, cx)?;
         staged |= !pending_free.is_empty();
     }
     let check = check_at.map_or(Check::NotMade, |at| {
@@ -392,7 +386,8 @@ fn run_folder<'f>(
     });
     let moved = txn.watermark_moved();
     if record_keys.is_some() {
-        super::disk::apply(&mut txn, book, unapplied, paths, shared.counters);
+        let touched = super::disk::apply(&mut txn, book, unapplied, paths, shared.counters);
+        shared.sync.touched.insert(folder, touched);
     }
     let (changes, pending): (ChangeSet, Pending<'f>) = txn.finish();
     if !changes.is_empty() || !changes.freed.is_empty() {
@@ -412,6 +407,25 @@ fn run_folder<'f>(
         },
         staged,
     })
+}
+
+/// Stages the freeing of `pending`, and the deletion of each chunk among them
+/// that no record names: those.
+fn stage_frees(
+    txn: &Txn<'_>,
+    folder: FolderId,
+    pending: &BTreeSet<CipherHash>,
+    cx: &mut dyn Context,
+) -> Result<Vec<CipherHash>, StorageError> {
+    let mut deleted = Vec::new();
+    for h in pending {
+        cx.storage().delete(&free_key(&folder, h))?;
+        if !txn.index().names_chunk(h) {
+            stage_chunk_delete(cx.storage(), &folder, h)?;
+            deleted.push(*h);
+        }
+    }
+    Ok(deleted)
 }
 
 /// A write holder's check for a watermark (4.4, "When a write holder signs

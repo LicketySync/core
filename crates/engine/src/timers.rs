@@ -4,8 +4,8 @@
 
 //! The engine's timers: one id per purpose (a connection's wake-up, its send
 //! poll, the resume probe, the chunk patience, the deferred commit, the
-//! watermark check, the free tick), allocated from a counter that never
-//! repeats within an instance, and every id below [`HARNESS_TIMERS`].
+//! watermark check, the free tick, the local retry), allocated from a counter
+//! that never repeats within an instance, and every id below [`HARNESS_TIMERS`].
 //!
 //! Ids of 2^63 and up belong to whatever wraps the engine (the simulator's
 //! workload, later the daemon's own timers): the engine never arms one and
@@ -48,6 +48,9 @@ pub(crate) enum Purpose {
     /// Once a minute: the chunk frees of folders open on no connection
     /// (`protocol.md` 4.7 item 1).
     FreeTick,
+    /// A change on the disk could not be read or written down: look at its
+    /// path again (`crate::local`).
+    LocalRetry,
 }
 
 impl Purpose {
@@ -59,7 +62,8 @@ impl Purpose {
             | Self::Deferred
             | Self::Carried
             | Self::WatermarkCheck
-            | Self::FreeTick => None,
+            | Self::FreeTick
+            | Self::LocalRetry => None,
         }
     }
 }

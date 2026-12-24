@@ -21,7 +21,7 @@
 
 use core::cell::Cell;
 use core::time::Duration;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use licketysync_index::{Change, Index, Put};
 use licketysync_keys::records::SignedRecord;
@@ -34,6 +34,7 @@ use licketysync_protocol::limits::MAX_MESSAGE_SIZE;
 use licketysync_protocol::messages::{ChunkReply, ChunkRequest};
 
 use crate::config::EngineConfig;
+use crate::disk::{Disk, Request, Ticket};
 use crate::engine::Engine;
 use crate::runtime::{
     Clock, Context, Entry, Instant, Peer, PeerChannel, PeerId, Randomness, SendError, Storage,
@@ -293,6 +294,8 @@ pub(crate) struct FakeCx {
     /// The instant of the last clock read, and the reads made at it
     /// ([`MAX_READS_AT_ONE_INSTANT`]).
     pub(crate) reads: Cell<(u64, u64)>,
+    /// What was asked of the disk and not yet answered: a test answers.
+    pub(crate) asked: VecDeque<(Ticket, Request)>,
 }
 
 impl Clock for FakeCx {
@@ -369,9 +372,18 @@ impl Randomness for FakeCx {
     }
 }
 
+impl Disk for FakeCx {
+    fn ask(&mut self, ticket: Ticket, request: Request) {
+        self.asked.push_back((ticket, request));
+    }
+}
+
 impl Context for FakeCx {
     fn storage(&mut self) -> &mut dyn Storage {
         &mut self.storage
+    }
+    fn disk(&mut self) -> &mut dyn Disk {
+        self
     }
 }
 
@@ -596,6 +608,7 @@ impl Net {
         n.cx.storage.staged.clear();
         n.cx.timers.clear();
         n.cx.outbox.clear();
+        n.cx.asked.clear();
         n.engine = Engine::new(config).unwrap();
         n.engine.on_start(&mut n.cx);
     }
