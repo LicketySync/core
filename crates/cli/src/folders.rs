@@ -220,7 +220,9 @@ impl<D: Dial, C: Console> App<D, C> {
         }
         let answer = answer?;
         let words = if join {
-            "You joined the folder. Its files arrive as your other devices connect.".to_owned()
+            "You joined the folder. \"licketysync peers\" lists the devices that have it as they \
+             connect. No files sync in this version yet."
+                .to_owned()
         } else {
             format!(
                 "The folder is added. To share it, so that others can read it, run \

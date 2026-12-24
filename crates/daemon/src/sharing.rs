@@ -20,11 +20,16 @@ use crate::service::Answer;
 pub(crate) const COUNTED: usize = 100_000;
 
 /// A key's tier in the API's words.
-pub(crate) const fn tier_of(key: &FolderKey) -> Tier {
-    match key {
-        FolderKey::Write(_) => Tier::Write,
-        FolderKey::Read(_) => Tier::Read,
-        FolderKey::Sealed(_) => Tier::Sealed,
+pub(crate) fn tier_of(key: &FolderKey) -> Tier {
+    shown_tier(key.tier())
+}
+
+/// The API's word for a tier.
+pub(crate) const fn shown_tier(tier: KeyTier) -> Tier {
+    match tier {
+        KeyTier::Write => Tier::Write,
+        KeyTier::Read => Tier::Read,
+        KeyTier::Sealed => Tier::Sealed,
     }
 }
 

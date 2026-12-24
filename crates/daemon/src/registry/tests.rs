@@ -19,8 +19,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use licketysync_api::Secret;
 use licketysync_api::folders::{ConsequenceKind, DirectoryRefusal};
 use licketysync_api::limits::PROMPT_PAUSE;
+use licketysync_api::peers::Connection;
 use licketysync_api::route::Listener;
-use licketysync_api::settings::{SettingChange, SettingState};
+use licketysync_api::settings::{SettingChange, SettingLevel, SettingState};
 use licketysync_engine::runtime::Entry;
 use licketysync_keys::{Suite, Tier as KeyTier, WriteSecret};
 
@@ -31,17 +32,33 @@ use crate::keystore::tests::FakePlatform;
 use crate::keystore::{NoPlatformKeys, PlatformKeys};
 use crate::prompt::Outcome;
 use crate::prompt::testing::FakePrompt;
+use crate::syncing::SharedFolder;
 
 /// What a sync part was told last: each folder's number, its key's tier,
 /// whether it has its verification key, whether it is paused, and its
 /// addresses.
 type Told = Arc<Mutex<Option<Vec<(FolderRef, KeyTier, bool, bool, Vec<String>)>>>>;
 
+/// This device's name and each folder's two switches, LAN discovery first, as
+/// a sync part was told them last.
+type Switches = Arc<Mutex<(String, Vec<(bool, bool)>)>>;
+
 #[derive(Clone, Default)]
-struct Recorder(Told);
+struct Recorder {
+    told: Told,
+    switches: Switches,
+    /// What it answers when asked for the devices.
+    seen: Arc<Mutex<Vec<SeenDevice>>>,
+}
 
 impl Syncing for Recorder {
+    fn seen(&self) -> Vec<SeenDevice> {
+        self.seen.lock().unwrap().clone()
+    }
+
     fn open(&self, open: OpenFolders) {
+        let switches = open.folders.iter().map(|f| (f.lan, f.direct)).collect();
+        *self.switches.lock().unwrap() = (open.name, switches);
         let folders = open.folders.into_iter().map(|folder| {
             assert!(folder.path.is_absolute());
             let verifies = folder.key.verifier().is_some();
@@ -54,7 +71,7 @@ impl Syncing for Recorder {
                 folder.addresses,
             )
         });
-        *self.0.lock().unwrap() = Some(folders.collect());
+        *self.told.lock().unwrap() = Some(folders.collect());
     }
 }
 
@@ -62,7 +79,7 @@ struct Rig {
     dir: TestDir,
     platform: FakePlatform,
     random: Arc<CountingRandom>,
-    told: Told,
+    sync: Recorder,
     prompt: FakePrompt,
     clock: ManualClock,
     state: RandomState,
@@ -80,7 +97,7 @@ impl Rig {
             dir,
             platform: FakePlatform::default(),
             random: Arc::default(),
-            told: Told::default(),
+            sync: Recorder::default(),
             prompt: FakePrompt::new(Some(Outcome::NoPrompt)),
             clock: ManualClock::new(),
             state: RandomState::new(),
@@ -104,7 +121,7 @@ impl Rig {
             places: Places::new(data.clone(), home, None),
             keys,
             random,
-            syncing: Box::new(Recorder(self.told.clone())),
+            syncing: Box::new(self.sync.clone()),
             guard: Guard::new(Box::new(self.prompt.clone()), Arc::new(self.clock.clone())),
         };
         let registry = Registry::open(&data, parts).unwrap();
@@ -158,7 +175,7 @@ impl Rig {
     }
 
     fn told(&self) -> Vec<(FolderRef, KeyTier, bool, bool, Vec<String>)> {
-        self.told.lock().unwrap().clone().unwrap()
+        self.sync.told.lock().unwrap().clone().unwrap()
     }
 }
 
@@ -195,7 +212,7 @@ fn a_folder_that_is_made_has_a_key_of_its_own_and_outlives_the_service() {
     assert_eq!(rig.told().len(), 2);
     drop(registry);
 
-    *rig.told.lock().unwrap() = None;
+    *rig.sync.told.lock().unwrap() = None;
     let registry = rig.open();
     let again = registry.folder(photos).unwrap();
     assert_eq!(again.folder_id, detail.folder_id);
@@ -448,12 +465,12 @@ fn a_key_store_that_a_request_opens_is_told_to_everybody() {
     let caller = Caller::new(Listener::Private, None);
     let read = show(Tier::Read, KeyForm::String);
     for unlinks in [false, true] {
-        *rig.told.lock().unwrap() = None;
+        *rig.sync.told.lock().unwrap() = None;
         rig.platform.set(|items| items.locked = true);
         let registry = rig.open();
         // From here on the keyring is left alone for a while.
         registry.folders(None).unwrap();
-        assert!(rig.told.lock().unwrap().is_none());
+        assert!(rig.sync.told.lock().unwrap().is_none());
         rig.platform.set(|items| items.locked = false);
         let changed = registry.parts.changes.during(|| {
             if unlinks {
@@ -715,7 +732,7 @@ fn a_locked_key_store_locks_every_folder_until_it_is_unlocked() {
     assert!(rig.told()[0].3);
     drop(registry);
 
-    *rig.told.lock().unwrap() = None;
+    *rig.sync.told.lock().unwrap() = None;
     let registry = rig.open_with(NoPlatformKeys);
     let folder = registry.folder(photos).unwrap().folder;
     assert_eq!((folder.state, folder.by), (FolderState::Locked, None));
@@ -727,7 +744,7 @@ fn a_locked_key_store_locks_every_folder_until_it_is_unlocked() {
         locked
     );
     assert_eq!(code(rig.unlink(&registry, photos)), locked);
-    assert!(rig.told.lock().unwrap().is_none());
+    assert!(rig.sync.told.lock().unwrap().is_none());
     // What a key is needs no key store.
     let held = registry
         .inspect_key(&input(&key(1, KeyTier::Write)))
@@ -1131,4 +1148,110 @@ fn a_dead_disk_does_not_stop_other_requests() {
         assert!(is_free);
         listing.join().unwrap().unwrap();
     });
+}
+
+/// A device seen in these folders, each with how it is connected there.
+fn seen(number: u64, folders: &[(FolderRef, Option<Connection>)]) -> SeenDevice {
+    let folders = folders.iter().map(|(folder, via)| SharedFolder {
+        folder: *folder,
+        tier: KeyTier::Read,
+        via: *via,
+    });
+    SeenDevice {
+        number,
+        device: format!("device {number}"),
+        name: Some("laptop".to_owned()),
+        last_seen: 7,
+        folders: folders.collect(),
+    }
+}
+
+#[test]
+fn a_folder_shows_the_devices_connected_for_it() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    let photos = rig.add(&registry, &rig.ask("Photos", None)).unwrap();
+    let music = rig.add(&registry, &rig.ask("Music", None)).unwrap();
+    assert_eq!(registry.peers(None).unwrap().items.len(), 0);
+    let lan = Some(Connection::Lan);
+    *rig.sync.seen.lock().unwrap() = vec![
+        seen(1, &[(photos, lan), (music, None)]),
+        seen(2, &[(photos, None)]),
+    ];
+
+    let shown = |folder| {
+        let shown = registry.folder(folder).unwrap().folder;
+        (shown.state, shown.peers_connected)
+    };
+    assert_eq!(shown(photos), (FolderState::Connected, 1));
+    assert_eq!(shown(music), (FolderState::WaitingForPeers, 0));
+    let listed = registry.folders(None).unwrap().items;
+    let listed: BTreeMap<_, _> = listed
+        .into_iter()
+        .map(|folder| (folder.r#ref, folder.peers_connected))
+        .collect();
+    assert_eq!(listed, BTreeMap::from([(photos, 1), (music, 0)]));
+
+    let peers = registry.peers(None).unwrap().items;
+    assert_eq!(peers.len(), 2);
+    assert_eq!(peers[0].device, "device 1");
+    assert_eq!(peers[0].name.as_deref(), Some("laptop"));
+    assert_eq!((peers[0].connected, peers[0].via), (true, lan));
+    assert_eq!(peers[0].folders, [photos, music]);
+    assert_eq!((peers[1].connected, peers[1].via), (false, None));
+    assert_eq!(peers[1].last_seen, Some(7));
+    assert_eq!(registry.peers(Some(1)).unwrap().items.len(), 1);
+
+    let peers = registry.folder_peers(music, None).unwrap().items;
+    assert_eq!(peers.len(), 1);
+    assert_eq!((peers[0].connected, peers[0].via), (false, None));
+    assert_eq!(peers[0].tier, Some(Tier::Read));
+    let peers = registry.folder_peers(photos, None).unwrap().items;
+    assert_eq!(peers.len(), 2);
+    assert_eq!((peers[0].connected, peers[0].via), (true, lan));
+
+    // A paused folder is not shown as connected.
+    registry.pause(photos).unwrap();
+    assert_eq!(shown(photos).0, FolderState::Paused);
+}
+
+#[test]
+fn what_syncs_hears_of_every_change_to_the_name_and_the_switches() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    let photos = rig.add(&registry, &rig.ask("Photos", None)).unwrap();
+    let told = || rig.sync.switches.lock().unwrap().clone();
+    assert_eq!(told(), ("tower".to_owned(), vec![(true, true)]));
+    let off = |id| {
+        Some(vec![SettingChange {
+            id,
+            state: SettingState::At(SettingLevel::Off),
+        }])
+    };
+
+    // The folder follows the device's settings, and then its own.
+    let change = ChangeSettings {
+        revision: registry.settings().unwrap().revision,
+        connectivity: off(SettingId::LanDiscovery),
+        device_name: Some("desk".to_owned()),
+        archive_days: None,
+        advanced: None,
+    };
+    registry.apply_settings(&change).unwrap();
+    assert_eq!(told(), ("desk".to_owned(), vec![(false, true)]));
+    let change = ChangeFolder {
+        revision: registry.folder(photos).unwrap().revision,
+        name: None,
+        switches: off(SettingId::DirectConnections),
+        brake: None,
+        archive_days: None,
+    };
+    registry.change_folder(photos, &change).unwrap();
+    assert_eq!(told().1, [(false, false)]);
+
+    let direct = SettingId::DirectConnections;
+    let asked = registry.apply_to_folders(direct, &rig.confirming(None));
+    let confirmed = rig.confirming(asked.unwrap_err().details.confirm);
+    registry.apply_to_folders(direct, &confirmed).unwrap();
+    assert_eq!(told().1, [(false, true)]);
 }

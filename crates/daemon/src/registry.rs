@@ -40,9 +40,9 @@ use crate::places::{Chosen, Places};
 use crate::prompt::Guard;
 use crate::service::{Answer, Backend, Caller, Confirming, check_room, page};
 use crate::settings::{Book, FolderBook, MAX_NAME, turns_on, unlinks};
-use crate::sharing::{COUNTED, files_there, read_key, tier_from, tier_of, write_out};
+use crate::sharing::{COUNTED, files_there, read_key, shown_tier, tier_from, tier_of, write_out};
 use crate::store::{OpenError, SqliteStorage};
-use crate::syncing::{OpenFolder, OpenFolders, Syncing};
+use crate::syncing::{OpenFolder, OpenFolders, SeenDevice, Syncing};
 
 /// How long the keyring is left alone between two looks at it.
 pub(crate) const LOOK_AGAIN: Duration = Duration::from_secs(5);
@@ -53,6 +53,9 @@ const STORE: &str = "service.db";
 const SETTINGS: &[u8] = b"settings";
 /// What a folder's key starts with; its number follows, as 16 hex digits.
 const FOLDER: &[u8] = b"folder/";
+
+/// The major version of the protocol, the only one there is.
+const PROTOCOL: &str = "1";
 
 /// The connectivity settings this release has (TM-25).
 const HAS: &[SettingId] = &[SettingId::LanDiscovery, SettingId::DirectConnections];
@@ -249,13 +252,14 @@ enum Held {
     Gone,
 }
 
-/// A folder as the list shows it. Nothing syncs yet, so no device is
-/// connected and nothing is counted.
-fn summary(number: FolderRef, record: &Record, held: Held) -> Folder {
+/// A folder as the list shows it, with this many devices connected. Nothing
+/// syncs yet, so no file is counted.
+fn summary(number: FolderRef, record: &Record, held: Held, connected: u64) -> Folder {
     let paused = record.book.paused;
     let state = match held {
         Held::Locked => FolderState::Locked,
         _ if paused => FolderState::Paused,
+        Held::Key(_) if connected > 0 => FolderState::Connected,
         Held::Key(_) => FolderState::WaitingForPeers,
         Held::Gone => FolderState::Problem,
     };
@@ -272,10 +276,20 @@ fn summary(number: FolderRef, record: &Record, held: Held) -> Folder {
         size: 0,
         files: 0,
         bytes_needed: 0,
-        peers_connected: 0,
+        peers_connected: connected,
         waiting: 0,
         issues: 0,
     }
+}
+
+/// How many of these devices are connected for each folder that has any.
+fn connected(seen: &[SeenDevice]) -> BTreeMap<FolderRef, u64> {
+    let mut connected = BTreeMap::new();
+    let shared = seen.iter().flat_map(|device| &device.folders);
+    for shared in shared.filter(|shared| shared.via.is_some()) {
+        *connected.entry(shared.folder).or_default() += 1;
+    }
+    connected
 }
 
 /// A folder ID as [`Record`] keeps it.
@@ -369,6 +383,7 @@ impl Registry {
         let Some(device) = self.parts.keys.device_seed() else {
             return;
         };
+        let on = |book: &FolderBook, id| book.is_on(id, &state.settings);
         let open = state.folders.iter().filter_map(|(number, record)| {
             let id = read_folder_id(&record.folder_id)?;
             Some(OpenFolder {
@@ -376,11 +391,14 @@ impl Registry {
                 path: record.path.clone(),
                 key: self.parts.keys.with_key(&id, copy).ok()??.ok()?,
                 paused: record.book.paused,
+                lan: on(&record.book, SettingId::LanDiscovery),
+                direct: on(&record.book, SettingId::DirectConnections),
                 addresses: record.addresses.clone(),
             })
         });
         self.parts.syncing.open(OpenFolders {
             device,
+            name: state.settings.device_name(&self.parts.computer).to_owned(),
             folders: open.collect(),
         });
     }
@@ -613,6 +631,7 @@ impl Backend for Registry {
         let mut state = self.state();
         let new = state.settings.changed(request, HAS)?;
         state.keep(Some(new), BTreeMap::new())?;
+        self.tell(&state);
         let view = state.settings.view(HAS, &self.parts.computer);
         let folders: Vec<_> = state.folders.keys().copied().collect();
         drop(state);
@@ -641,6 +660,7 @@ impl Backend for Registry {
         }
         let folders: Vec<_> = changed.keys().copied().collect();
         state.keep(None, changed)?;
+        self.tell(&state);
         drop(state);
         for folder in folders {
             self.parts.changes.mark(Changed::Folder, Some(folder));
@@ -651,10 +671,15 @@ impl Backend for Registry {
     fn folders(&self, after: Option<u64>) -> Answer<Page<Folder>> {
         self.look_at_keys();
         let state = self.state();
+        let connected = connected(&self.parts.syncing.seen());
         let folders = state.folders.iter();
         Ok(page(
             folders.map(|(number, record)| {
-                (number.get(), summary(*number, record, self.held(record)))
+                let connected = connected.get(number).copied().unwrap_or_default();
+                (
+                    number.get(),
+                    summary(*number, record, self.held(record), connected),
+                )
             }),
             after,
         ))
@@ -704,8 +729,10 @@ impl Backend for Registry {
     fn folder(&self, number: FolderRef) -> Answer<FolderDetail> {
         let state = self.state();
         let record = state.folder(number)?;
+        let connected = connected(&self.parts.syncing.seen());
+        let connected = connected.get(&number).copied().unwrap_or_default();
         Ok(record.book.detail(
-            summary(number, record, self.held(record)),
+            summary(number, record, self.held(record), connected),
             record.path.display().to_string(),
             record.folder_id.clone(),
             &state.settings,
@@ -816,7 +843,7 @@ impl Backend for Registry {
             return Err(ErrorCode::BadRequest.into());
         }
         if request.addresses == Some(true) {
-            // Nothing listens yet that a link could lead to.
+            // Nothing dials the addresses in a link yet.
             return not_yet();
         }
         let id = self.state().folder(folder)?.folder_id.clone();
@@ -874,13 +901,47 @@ impl Backend for Registry {
         Ok(directories::starts(home.as_deref(), &rules))
     }
 
-    fn peers(&self, _: Option<u64>) -> Answer<Page<Peer>> {
-        Ok(none())
+    fn peers(&self, after: Option<u64>) -> Answer<Page<Peer>> {
+        let seen = self.parts.syncing.seen().into_iter();
+        let peers = seen.map(|device| {
+            let via = device.folders.iter().find_map(|shared| shared.via);
+            let peer = Peer {
+                device: device.device,
+                name: device.name,
+                connected: via.is_some(),
+                via,
+                last_seen: Some(device.last_seen),
+                folders: device.folders.iter().map(|shared| shared.folder).collect(),
+            };
+            (device.number, peer)
+        });
+        Ok(page(peers, after))
     }
 
-    fn folder_peers(&self, folder: FolderRef, _: Option<u64>) -> Answer<Page<FolderPeer>> {
+    fn folder_peers(&self, folder: FolderRef, after: Option<u64>) -> Answer<Page<FolderPeer>> {
         self.state().folder(folder)?;
-        Ok(none())
+        let seen = self.parts.syncing.seen().into_iter();
+        let peers = seen.filter_map(|device| {
+            let mut shared = device.folders.iter();
+            let shared = shared.find(|shared| shared.folder == folder)?;
+            let peer = FolderPeer {
+                device: device.device,
+                name: device.name,
+                connected: shared.via.is_some(),
+                via: shared.via,
+                last_seen: Some(device.last_seen),
+                tier: Some(shown_tier(shared.tier)),
+                bytes_held: None,
+                bytes_needed: None,
+                rate_down: 0,
+                rate_up: 0,
+                paused: false,
+                free_disk: None,
+                protocol: shared.via.map(|_| PROTOCOL.to_owned()),
+            };
+            Some((device.number, peer))
+        });
+        Ok(page(peers, after))
     }
 
     fn waiting(

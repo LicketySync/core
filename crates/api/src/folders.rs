@@ -80,6 +80,9 @@ words! {
         Paused = "paused",
         /// No device with this folder is connected.
         WaitingForPeers = "waiting-for-peers",
+        /// A device with this folder is connected; no files sync in this
+        /// version yet.
+        Connected = "connected",
         /// The key store is locked.
         Locked = "locked",
         /// Something is wrong; `issue` says what.

@@ -1378,12 +1378,18 @@ name = "licketysync-daemon"
 version = "0.0.1"
 dependencies = [
  "bytes",
+ "futures",
  "getrandom 0.4.4",
  "hyper",
+ "libp2p-core",
+ "libp2p-identity",
+ "libp2p-swarm",
  "licketysync-api",
  "licketysync-engine",
  "licketysync-fs",
  "licketysync-keys",
+ "licketysync-net",
+ "licketysync-protocol",
  "nix",
  "proptest",
  "rusqlite",

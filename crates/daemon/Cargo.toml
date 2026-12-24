@@ -40,6 +40,14 @@ zeroize = "1"
 licketysync-keys = { path = "../keys" }
 # The names in a directory the person is choosing.
 licketysync-fs = { path = "../fs" }
+# The connections to other devices: `net`'s node, what each connection says,
+# and libp2p's own types where `net` hands them over, at its versions.
+licketysync-net = { path = "../net" }
+licketysync-protocol = { path = "../protocol" }
+libp2p-core = "0.44.0"
+libp2p-identity = { version = "0.3.1", features = ["ed25519", "peerid"] }
+libp2p-swarm = { version = "0.48.0", features = ["tokio"] }
+futures = "0.3.34"
 # One form for a passphrase however it was typed (keys.md 8.2); fs has it for
 # names already.
 unicode-normalization = "0.1.26"
@@ -70,6 +78,10 @@ licketysync-engine = { path = "../engine", features = ["testkit"] }
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache", "hooks", "limits"] }
 # The model test of the store (plan: Tests).
 proptest = { version = "1", default-features = false, features = ["std"] }
+
+# The network namespaces of the network's test.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+nix = { version = "0.30.1", default-features = false, features = ["process", "sched"] }
 
 [lints]
 workspace = true

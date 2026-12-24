@@ -6,10 +6,11 @@
 //! settings, issues and peer status.
 //!
 //! Status: the device's store ([`store::SqliteStorage`]) and the local API's
-//! server ([`serve()`]) on Unix, with nothing that syncs behind it yet. The
-//! plan ("LicketySync: Project Plan") is the specification this crate
-//! implements; `spec/` in this repository carries the local API, the protocol
-//! and the threat model as they are written down.
+//! server ([`serve()`]) on Unix, which finds and connects the devices nearby
+//! that have the same folders ([`network`]). No files sync yet. The plan
+//! ("LicketySync: Project Plan") is the specification this crate implements;
+//! `spec/` in this repository carries the local API, the protocol and the
+//! threat model as they are written down.
 
 #[cfg(unix)]
 pub mod api;
@@ -21,6 +22,8 @@ mod directories;
 pub mod hyper_io;
 #[cfg(unix)]
 pub mod keystore;
+#[cfg(unix)]
+pub mod network;
 pub mod page;
 #[cfg(unix)]
 pub mod places;

@@ -301,6 +301,7 @@ impl FolderState {
             Self::Checking => "Looking for changes",
             Self::Paused => "Paused",
             Self::WaitingForPeers => "Waiting for another device",
+            Self::Connected => "Connected, but files do not sync yet",
             Self::Locked => "Locked: needs your passphrase",
             Self::Problem => "Needs your attention",
             Self::Other => "Other",

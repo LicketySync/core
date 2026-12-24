@@ -7,8 +7,9 @@
 use std::path::PathBuf;
 
 use licketysync_api::folders::FolderRef;
-use licketysync_keys::FolderKey;
+use licketysync_api::peers::Connection;
 use licketysync_keys::secret::DeviceSeed;
+use licketysync_keys::{FolderKey, Tier};
 
 /// A folder to sync.
 pub struct OpenFolder {
@@ -21,6 +22,10 @@ pub struct OpenFolder {
     pub key: FolderKey,
     /// Whether the person paused it.
     pub paused: bool,
+    /// Whether LAN discovery is on for it.
+    pub lan: bool,
+    /// Whether direct connections are on for it.
+    pub direct: bool,
     /// Where its link said to look for the first peer; hints, as untrusted as
     /// the link.
     pub addresses: Vec<String>,
@@ -30,22 +35,58 @@ pub struct OpenFolder {
 pub struct OpenFolders {
     /// What this device proves itself with.
     pub device: DeviceSeed,
+    /// What this device calls itself.
+    pub name: String,
     /// The folders whose keys are here.
     pub folders: Vec<OpenFolder>,
+}
+
+/// A folder a device proved a key to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SharedFolder {
+    /// The folder.
+    pub folder: FolderRef,
+    /// What the device's key allows, as it reports it.
+    pub tier: Tier,
+    /// How the device is connected for it; `None` when it is not.
+    pub via: Option<Connection>,
+}
+
+/// A device that proved a key to at least one folder here since the service
+/// started.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeenDevice {
+    /// A number of its own, for the pages of a list.
+    pub number: u64,
+    /// Its device ID.
+    pub device: String,
+    /// What it calls itself: untrusted text.
+    pub name: Option<String>,
+    /// When it was last connected, in milliseconds since 1970.
+    pub last_seen: u64,
+    /// The folders, at least one.
+    pub folders: Vec<SharedFolder>,
 }
 
 /// What syncs the folders.
 pub trait Syncing: Send + Sync + 'static {
     /// These folders, with these keys, are open, and no others. Called with
-    /// all of them when the key store opens and after each change to one,
-    /// one call at a time. It must neither wait nor call back.
+    /// all of them when the key store opens and after each change to one or to
+    /// the device's settings, one call at a time. It must neither wait nor call back.
     fn open(&self, folders: OpenFolders);
+
+    /// The devices seen in the folders. It must neither wait nor call back.
+    fn seen(&self) -> Vec<SeenDevice>;
 }
 
-/// Nothing syncs yet: folders are kept with their keys, and wait.
+/// Folders are kept with their keys, and wait.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NotSyncing;
 
 impl Syncing for NotSyncing {
     fn open(&self, _: OpenFolders) {}
+
+    fn seen(&self) -> Vec<SeenDevice> {
+        Vec::new()
+    }
 }

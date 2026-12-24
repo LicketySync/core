@@ -176,6 +176,7 @@ pub fn state(folder: &Folder) -> StateShown {
         FolderState::Checking => (Icon::Search, "busy", Mood::Happy),
         FolderState::Paused => (Icon::Pause, "quiet", Mood::Asleep),
         FolderState::WaitingForPeers => (Icon::Clock, "quiet", Mood::Waiting),
+        FolderState::Connected => (Icon::Check, "quiet", Mood::Waiting),
         FolderState::Locked => (Icon::Lock, "bad", Mood::Worried),
         FolderState::Problem | FolderState::Other => (Icon::Alert, "bad", Mood::Worried),
     };

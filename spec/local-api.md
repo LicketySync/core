@@ -356,12 +356,13 @@ say the same.
 | `POST /keys/inspect` | Says what a key, words or link is: tier, whether it has addresses, whether the folder is already here. Keeps nothing and returns no key |
 | `POST /directories` | The subdirectories of a path, for choosing a place; with no path, where to start: the home directory, drives and mounted disks |
 
-- **State** is one of `up-to-date`, `syncing`, `checking`, `paused`, `waiting-for-peers`, `locked`
-  (§5) and `problem`. `by` says whether the `person` or an `issue` paused it, and `issue` names the
-  issue behind a pause or a problem. A folder whose key is not in the key store is a `problem`
-  without one; `raise` takes any key of that folder then. Otherwise the key must hold the one that is
-  here: a read key's folder ID proves nothing of its data key (`keys.md` §1.3), and one that does
-  not is `bad-key`.
+- **State** is one of `up-to-date`, `syncing`, `checking`, `paused`, `waiting-for-peers`,
+  `connected`, `locked` (§5) and `problem`. `connected` says that a device with this folder is
+  connected; no files sync yet, so nothing is said of them. `by` says whether the `person` or an
+  `issue` paused it, and `issue` names the issue behind a pause or a problem. A folder whose key is
+  not in the key store is a `problem` without one; `raise` takes any key of that folder then.
+  Otherwise the key must hold the one that is here: a read key's folder ID proves nothing of its
+  data key (`keys.md` §1.3), and one that does not is `bad-key`.
 - **Making** takes `path`, `name`, `create` (make the directory if it is missing) and any switches
   changed from default. **Joining** adds `key`: a key string, 24 words or a link. Confirming is
   needed only when the directory already holds files; the consequences say how many, and what
@@ -396,8 +397,9 @@ say the same.
 
 ### 7.4 Peers and waiting files
 
-- `GET /peers`: each device seen in a folder: device ID, name (as it calls itself), whether
-  connected, how (`lan`, `direct`, `relayed`, `tor`), last seen, and the folders it shares.
+- `GET /peers`: each device that proved a key to a folder here since the service started, at most
+  256 (the longest gone make room): device ID, name (as it calls itself), whether connected, how
+  (`lan`, `direct`, `relayed`, `tor`), last seen, and the folders it shares.
 - `GET /folders/{ref}/peers`: the same devices for one folder, with its tier as it reports it, how
   much it has and needs, rates, whether it is paused, its free disk and its protocol version.
 - `GET /folders/{ref}/waiting`: files not in sync, each with its path, one `reason`, the peers

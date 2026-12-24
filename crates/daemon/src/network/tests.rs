@@ -1,0 +1,1105 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Conversations over a pipe, on a clock that moves when told; and two
+//! devices on a cable of their own, in two network namespaces, who find each
+//! other as on a real network.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::print_stderr,
+    reason = "test code"
+)]
+
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::process::Command;
+use std::sync::mpsc as threads;
+use std::task::{Context, Poll, ready};
+
+use futures::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
+use licketysync_keys::secret::DeviceSeed;
+use licketysync_keys::{FolderKey, Suite, Tier, WriteKey, WriteSecret};
+use licketysync_net::interfaces::{Address, Kind};
+use licketysync_protocol::connection::{
+    Config, Connection as Conversation, Event, Keys, Output, Tick,
+};
+use licketysync_protocol::lan::Dropped;
+use licketysync_protocol::limits::{
+    CLOSE_FLUSH, HELLO_TIMEOUT, IDLE_TIMEOUT, PROOF_TIMEOUT, STATUS_INTERVAL,
+};
+use licketysync_protocol::messages::{IndexRequest, Message};
+use nix::sched::{CloneFlags, unshare};
+use nix::unistd::gettid;
+use tokio::io::{AsyncRead as _, AsyncWrite as _, DuplexStream, ReadBuf, duplex};
+
+use super::*;
+use crate::clock::testing::{CountingRandom, ManualClock};
+use crate::clock::{NoRandomness, SystemClock, SystemRandom};
+use crate::syncing::OpenFolder;
+
+/// One end of a pipe.
+struct Pipe(DuplexStream);
+
+impl AsyncRead for Pipe {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        into: &mut [u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let mut into = ReadBuf::new(into);
+        ready!(Pin::new(&mut self.0).poll_read(cx, &mut into))?;
+        Poll::Ready(Ok(into.filled().len()))
+    }
+}
+
+impl AsyncWrite for Pipe {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.0).poll_write(cx, bytes)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_close(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
+
+/// The key to folder `byte`.
+fn key(byte: u8, tier: Tier) -> FolderKey {
+    let secret = WriteSecret::from_bytes([byte; 32]);
+    let key = FolderKey::from(WriteKey::from_secret(Suite::ONE, secret).unwrap());
+    key.lowered(tier).unwrap()
+}
+
+/// Folder `byte`, with both switches on.
+fn folder(byte: u8, tier: Tier) -> OpenFolder {
+    OpenFolder {
+        number: number(byte),
+        path: PathBuf::from("/nowhere"),
+        key: key(byte, tier),
+        paused: false,
+        lan: true,
+        direct: true,
+        addresses: Vec::new(),
+    }
+}
+
+fn number(byte: u8) -> FolderRef {
+    FolderRef::new(byte.into()).unwrap()
+}
+
+fn id(byte: u8) -> FolderId {
+    key(byte, Tier::Write).folder_id()
+}
+
+fn open(device: u8, name: &str, folders: Vec<OpenFolder>) -> OpenFolders {
+    OpenFolders {
+        device: DeviceSeed::from_bytes([device; 32]),
+        name: name.to_owned(),
+        folders,
+    }
+}
+
+/// A device at one end of a pipe.
+struct End {
+    wanted: watch::Sender<Arc<Wanted>>,
+    more: mpsc::Sender<Vec<FolderId>>,
+    reports: mpsc::Receiver<(ConnectionId, Report)>,
+}
+
+impl End {
+    /// The device whose seed is `device`, talking to `peer` over `pipe`.
+    fn talk(
+        clock: &ManualClock,
+        pipe: Pipe,
+        (device, peer): (u8, u8),
+        on_link: bool,
+        folders: Vec<OpenFolder>,
+        prove: Vec<FolderId>,
+    ) -> Self {
+        let name = format!("device {device}");
+        let wanted = Wanted::new(open(device, &name, folders), &Wanted::default()).unwrap();
+        let mine = wanted.device.clone().unwrap();
+        let wanted = watch::Sender::new(Arc::new(wanted));
+        let (tell, reports) = mpsc::channel(REPORTS);
+        let (more, folders) = mpsc::channel(PROVE);
+        let start = Start {
+            connection: ConnectionId::new_unchecked(device.into()),
+            on_link,
+            channel: Channel::QuicUnbound,
+            peer: identity(peer),
+            prove,
+            device: mine,
+            wanted: wanted.subscribe(),
+            clock: Arc::new(clock.clone()),
+            random: Arc::new(CountingRandom::default()),
+            reports: tell,
+        };
+        tokio::spawn(session::run(pipe, start, folders));
+        Self {
+            wanted,
+            more,
+            reports,
+        }
+    }
+
+    /// The next report. A mistake that leaves none fails instead of hanging.
+    async fn report(&mut self) -> Report {
+        let report = tokio::time::timeout(DEADLINE, self.reports.recv());
+        report.await.unwrap().unwrap().1
+    }
+
+    /// Waits until its conversation is over, letting go by whatever time it
+    /// still gives the other end.
+    async fn end(&mut self, clock: &ManualClock) {
+        let report = loop {
+            tokio::select! {
+                biased;
+                report = self.report() => break report,
+                () = tokio::task::yield_now() => clock.advance(CLOSE_FLUSH),
+            }
+        };
+        assert_eq!(report, Report::Ended);
+    }
+
+    /// Its device has these folders from now on.
+    fn change(&self, folders: OpenFolders) {
+        let before = self.wanted.borrow().clone();
+        let new = Wanted::new(folders, &before).unwrap();
+        self.wanted.send_replace(Arc::new(new));
+    }
+}
+
+fn identity(device: u8) -> [u8; 32] {
+    let seed = DeviceSeed::from_bytes([device; 32]);
+    licketysync_keys::device::Libp2pIdentity::from_device_seed(&seed).public_key()
+}
+
+fn device_id(device: u8) -> licketysync_keys::DeviceId {
+    let made = Wanted::new(open(device, "", Vec::new()), &Wanted::default()).unwrap();
+    made.device.unwrap().key.public().device_id()
+}
+
+fn pipe() -> (Pipe, Pipe) {
+    let (one, two) = duplex(64 * 1024);
+    (Pipe(one), Pipe(two))
+}
+
+fn opened(device: u8, folder: u8, tier: Tier) -> Report {
+    Report::Opened {
+        device: device_id(device),
+        folder: id(folder),
+        tier,
+    }
+}
+
+fn named(device: u8, name: &str) -> Report {
+    Report::Named {
+        device: device_id(device),
+        name: name.to_owned(),
+    }
+}
+
+/// Two devices with folder 1 open between them.
+async fn connected(clock: &ManualClock, two: Vec<OpenFolder>) -> (End, End) {
+    let (here, there) = pipe();
+    let one = vec![folder(1, Tier::Write)];
+    let mut one = End::talk(clock, here, (1, 2), true, one, vec![id(1)]);
+    let mut two = End::talk(clock, there, (2, 1), true, two, Vec::new());
+    assert!(matches!(one.report().await, Report::Opened { .. }));
+    assert_eq!(one.report().await, named(2, "device 2"));
+    assert_eq!(two.report().await, opened(1, 1, Tier::Write));
+    assert_eq!(two.report().await, named(1, "device 1"));
+    (one, two)
+}
+
+#[tokio::test]
+async fn both_devices_prove_a_key_and_say_their_names() {
+    let clock = ManualClock::new();
+    let (here, there) = pipe();
+    let folders = vec![folder(1, Tier::Write), folder(3, Tier::Write)];
+    let mut one = End::talk(&clock, here, (1, 2), true, folders, vec![id(1), id(3)]);
+    let folders = vec![folder(1, Tier::Sealed), folder(2, Tier::Write)];
+    let mut two = End::talk(&clock, there, (2, 1), true, folders, Vec::new());
+    // Not with folder 3, which only one of them has.
+    assert_eq!(one.report().await, opened(2, 1, Tier::Sealed));
+    assert_eq!(one.report().await, named(2, "device 2"));
+    assert_eq!(two.report().await, opened(1, 1, Tier::Write));
+    assert_eq!(two.report().await, named(1, "device 1"));
+
+    one.change(open(1, "desk\u{7}top", vec![folder(1, Tier::Write)]));
+    // Folder 3 was proven, so its loss ends the connection.
+    assert_eq!(two.report().await, Report::Ended);
+    assert_eq!(one.report().await, Report::Ended);
+}
+
+#[tokio::test]
+async fn a_new_name_and_a_new_folder_come_over_the_same_connection() {
+    let clock = ManualClock::new();
+    let (mut one, mut two) = connected(&clock, vec![folder(1, Tier::Read)]).await;
+    let both = || vec![folder(1, Tier::Write), folder(2, Tier::Write)];
+    one.change(open(1, "desk\u{7}top", both()));
+    assert_eq!(two.report().await, named(1, "desktop"));
+    let theirs = vec![folder(1, Tier::Read), folder(2, Tier::Read)];
+    two.change(open(2, "device 2", theirs));
+    // Both are waiting when the conversation looks: the change comes first, or
+    // the folder would never be proven.
+    two.more.send(vec![id(2)]).await.unwrap();
+    assert_eq!(one.report().await, opened(2, 2, Tier::Read));
+    assert_eq!(two.report().await, opened(1, 2, Tier::Write));
+}
+
+#[tokio::test]
+async fn a_quiet_connection_stays_and_still_carries_a_new_name() {
+    let clock = ManualClock::new();
+    let (mut one, mut two) = connected(&clock, vec![folder(1, Tier::Read)]).await;
+    let mut quiet = Duration::ZERO;
+    while quiet < IDLE_TIMEOUT * 2 {
+        // A Status goes out at each end, and comes in at the other.
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        clock.advance(STATUS_INTERVAL);
+        quiet += STATUS_INTERVAL;
+    }
+    assert!(one.reports.is_empty() && two.reports.is_empty());
+    one.change(open(1, "desktop", vec![folder(1, Tier::Write)]));
+    assert_eq!(two.report().await, named(1, "desktop"));
+    two.change(open(2, "laptop", vec![folder(1, Tier::Read)]));
+    assert_eq!(one.report().await, named(2, "laptop"));
+}
+
+#[tokio::test]
+async fn nothing_is_said_where_no_folder_may_open() {
+    let clock = ManualClock::new();
+    let (here, there) = pipe();
+    let mut lan_only = folder(1, Tier::Write);
+    lan_only.direct = false;
+    let mut one = End::talk(&clock, here, (1, 2), false, vec![lan_only], vec![id(1)]);
+    let folders = vec![folder(1, Tier::Write)];
+    let mut two = End::talk(&clock, there, (2, 1), true, folders, vec![id(1)]);
+    // With no time gone by.
+    assert_eq!(two.report().await, Report::Ended);
+    one.end(&clock).await;
+}
+
+/// `change` ends the connection of device 1, whose folder 1 is open.
+async fn ends(change: impl FnOnce(&mut OpenFolders)) {
+    let clock = ManualClock::new();
+    let (mut one, mut two) = connected(&clock, vec![folder(1, Tier::Read)]).await;
+    let mut now = open(1, "device 1", vec![folder(1, Tier::Write)]);
+    change(&mut now);
+    one.change(now);
+    // Told by a Close, with no time gone by.
+    assert_eq!(two.report().await, Report::Ended);
+    assert_eq!(one.report().await, Report::Ended);
+}
+
+#[tokio::test]
+async fn a_folder_that_may_not_be_open_any_more_ends_the_connection() {
+    ends(|now| now.folders[0].paused = true).await;
+    ends(|now| now.folders.clear()).await;
+    ends(|now| now.folders[0].key = key(1, Tier::Read)).await;
+    ends(|now| {
+        now.folders[0].lan = false;
+        now.folders[0].direct = false;
+    })
+    .await;
+    ends(|now| now.device = DeviceSeed::from_bytes([9; 32])).await;
+}
+
+#[tokio::test]
+async fn either_switch_keeps_a_folder_open_on_the_same_network() {
+    let clock = ManualClock::new();
+    let (one, mut two) = connected(&clock, vec![folder(1, Tier::Read)]).await;
+    for (name, lan, direct) in [("a", false, true), ("b", true, false)] {
+        let mut now = folder(1, Tier::Write);
+        (now.lan, now.direct) = (lan, direct);
+        one.change(open(1, name, vec![now]));
+        assert_eq!(two.report().await, named(1, name));
+    }
+}
+
+/// Nothing opens between device 1 with these folders, on such a connection,
+/// and device 2, which has folder 1 and may open it.
+async fn nothing_opens(on_link: bool, folders: Vec<OpenFolder>, prove: Vec<FolderId>) {
+    let clock = ManualClock::new();
+    let (here, there) = pipe();
+    let mut one = End::talk(&clock, here, (1, 2), on_link, folders, prove);
+    let folders = vec![folder(1, Tier::Write)];
+    let mut two = End::talk(&clock, there, (2, 1), true, folders, vec![id(1)]);
+    // Both are done but for the wait for a folder to open.
+    clock.until_waited_for(PROOF_TIMEOUT).await;
+    tokio::task::yield_now().await;
+    assert!(one.reports.is_empty() && two.reports.is_empty());
+    clock.advance(PROOF_TIMEOUT);
+    one.end(&clock).await;
+    two.end(&clock).await;
+}
+
+#[tokio::test]
+async fn a_device_without_the_key_is_told_nothing_and_let_go() {
+    nothing_opens(true, vec![folder(2, Tier::Write)], vec![id(2)]).await;
+}
+
+#[tokio::test]
+async fn from_another_network_a_folder_needs_direct_connections() {
+    let mut lan_only = folder(1, Tier::Write);
+    lan_only.direct = false;
+    // Folder 2 lets the conversation start.
+    let folders = vec![lan_only, folder(2, Tier::Write)];
+    nothing_opens(false, folders, vec![id(1)]).await;
+}
+
+/// Speaks the protocol for device 2 with no regard for what device 1 is.
+struct Raw {
+    connection: Conversation,
+    folders: Vec<licketysync_protocol::proof::FolderCredential>,
+    device: licketysync_keys::device::DeviceKey,
+    pipe: Pipe,
+}
+
+impl Raw {
+    async fn start(pipe: Pipe) -> Self {
+        let seed = DeviceSeed::from_bytes([2; 32]);
+        let signing = licketysync_keys::sig::Signing::Hedged;
+        let device = licketysync_keys::device::DeviceKey::from_device_seed(&seed, signing).unwrap();
+        let mut config = Config::new(identity(2), Channel::QuicUnbound);
+        config.transport_identity = Some(identity(1));
+        let mut random = |out: &mut [u8]| out.fill(7);
+        let (connection, output) =
+            Conversation::new(&device, config, &mut random, Tick::default()).unwrap();
+        let key = key(1, Tier::Write);
+        let folders = vec![licketysync_protocol::proof::FolderCredential::new(&key).unwrap()];
+        let mut raw = Self {
+            connection,
+            folders,
+            device,
+            pipe,
+        };
+        raw.send(output).await;
+        raw
+    }
+
+    async fn send(&mut self, output: Output) -> Vec<Event> {
+        for frame in output.frames {
+            self.pipe.write_all(&frame).await.unwrap();
+        }
+        output.events
+    }
+
+    /// The events of the next bytes, `None` at the end.
+    async fn next(&mut self) -> Option<Vec<Event>> {
+        let mut bytes = [0; 4096];
+        let some = futures::AsyncReadExt::read(&mut self.pipe, &mut bytes);
+        let some = some.await.unwrap();
+        if some == 0 {
+            return None;
+        }
+        let keys = Keys {
+            device: &self.device,
+            folders: &self.folders,
+        };
+        let mut random = |out: &mut [u8]| out.fill(8);
+        let (bytes, tick) = (&bytes[..some], Tick::default());
+        let output = self.connection.receive(&keys, &mut random, tick, bytes);
+        Some(self.send(output).await)
+    }
+}
+
+#[tokio::test]
+async fn a_device_that_asks_for_records_is_let_go() {
+    let clock = ManualClock::new();
+    let (here, there) = pipe();
+    let folders = vec![folder(1, Tier::Write)];
+    let mut one = End::talk(&clock, here, (1, 2), true, folders, vec![id(1)]);
+    let mut raw = Raw::start(there).await;
+    let is_open = |events: &[Event]| {
+        let mut events = events.iter();
+        events.any(|event| matches!(event, Event::FolderOpened { .. }))
+    };
+    while !is_open(&raw.next().await.unwrap()) {}
+    let asked = Message::IndexRequest(IndexRequest {
+        folder_id: id(1).0.to_vec(),
+        max_records: 0,
+        request_id: 1,
+        epoch: 1,
+        since: 0,
+    });
+    let asked = asked.to_frame().unwrap().encode();
+    raw.pipe.write_all(&asked).await.unwrap();
+    assert_eq!(one.report().await, opened(2, 1, Tier::Write));
+    let is_closed = |events: &[Event]| {
+        let mut events = events.iter();
+        events.any(|event| matches!(event, Event::Closed { .. }))
+    };
+    while !is_closed(&raw.next().await.unwrap()) {}
+    // A device that never hangs up is not waited for.
+    clock.until_waited_for(CLOSE_FLUSH).await;
+    clock.advance(CLOSE_FLUSH);
+    assert_eq!(one.report().await, Report::Ended);
+}
+
+#[tokio::test]
+async fn a_device_that_says_nothing_or_hangs_up_is_let_go() {
+    let clock = ManualClock::new();
+    let (here, _there) = pipe();
+    let folders = || vec![folder(1, Tier::Write)];
+    let mut one = End::talk(&clock, here, (1, 2), true, folders(), vec![id(1)]);
+    clock.until_waited_for(HELLO_TIMEOUT).await;
+    clock.advance(HELLO_TIMEOUT);
+    clock.until_waited_for(CLOSE_FLUSH).await;
+    clock.advance(CLOSE_FLUSH);
+    assert_eq!(one.report().await, Report::Ended);
+
+    let (here, there) = pipe();
+    drop(there);
+    let mut one = End::talk(&clock, here, (1, 2), true, folders(), vec![id(1)]);
+    assert_eq!(one.report().await, Report::Ended);
+}
+
+#[test]
+fn a_folder_is_announced_while_it_syncs_with_lan_discovery_on() {
+    let before = Wanted::default();
+    let mut paused = folder(1, Tier::Write);
+    paused.paused = true;
+    let mut direct = folder(2, Tier::Write);
+    direct.lan = false;
+    let mut off = folder(3, Tier::Write);
+    (off.lan, off.direct) = (false, false);
+    // As a read key's string gives it, without the verification key.
+    let mut unproven = folder(4, Tier::Read);
+    unproven.key = FolderKey::from_key_string(&unproven.key.to_key_string()).unwrap();
+    let mut lan = folder(5, Tier::Read);
+    lan.direct = false;
+    let folders = vec![paused, direct, off, unproven, lan];
+    let wanted = Wanted::new(open(1, "", folders), &before).unwrap();
+    assert_eq!(wanted.announced, [id(5)].into());
+    assert_eq!(wanted.folders.len(), 5);
+    let may = |on_link| -> Vec<u8> {
+        let here = (1..=5).filter(|byte| wanted.tier(&id(*byte), on_link).is_some());
+        here.collect()
+    };
+    assert_eq!(may(true), [2, 5]);
+    assert_eq!(may(false), [2]);
+    assert_eq!(wanted.tier(&id(5), true), Some(Tier::Read));
+}
+
+#[test]
+fn a_name_is_cut_between_letters_to_what_the_protocol_allows() {
+    let name = |name: &str| {
+        let made = Wanted::new(open(1, name, Vec::new()), &Wanted::default());
+        made.unwrap().name
+    };
+    assert_eq!(name("tower"), "tower");
+    assert_eq!(name("to\nwer\u{85}"), "tower");
+    assert_eq!(name(&"ä".repeat(64)), "ä".repeat(32));
+    assert_eq!(name(&format!("a{}", "ä".repeat(64))).len(), 63);
+}
+
+#[test]
+fn only_other_devices_on_networks_that_carry_announcements_are_on_link() {
+    let interface = |index, kind, ip: [u8; 4]| Interface {
+        index,
+        up: true,
+        kind,
+        addresses: vec![Address {
+            ip: ip.into(),
+            prefix_len: 24,
+            temporary: false,
+        }],
+    };
+    let ethernet = Kind::Link {
+        broadcast: true,
+        multicast: true,
+    };
+    let interfaces = [
+        interface(1, Kind::Loopback, [127, 0, 0, 1]),
+        interface(2, ethernet, [192, 0, 2, 1]),
+        interface(3, Kind::PointToPoint, [198, 51, 100, 1]),
+    ];
+    let on_link = |ip: [u8; 4]| is_on_link(&interfaces, ip.into());
+    assert!(on_link([192, 0, 2, 9]));
+    // This device, another network, a tunnel, and this computer.
+    assert!(!on_link([192, 0, 2, 1]));
+    assert!(!on_link([192, 0, 3, 9]));
+    assert!(!on_link([198, 51, 100, 9]));
+    assert!(!on_link([127, 0, 0, 1]));
+}
+
+#[test]
+fn no_ipv6_address_is_given_out() {
+    let address = |ip: IpAddr, temporary| Address {
+        ip,
+        prefix_len: 64,
+        temporary,
+    };
+    let (v4, v6) = (
+        [192, 0, 2, 1].into(),
+        [0x2001, 0xdb8, 0, 0, 0, 0, 0, 1].into(),
+    );
+    let interface = |temporary| Interface {
+        index: 1,
+        up: true,
+        kind: Kind::Loopback,
+        addresses: vec![address(v4, false), address(v6, temporary)],
+    };
+    // It stays, to tell what is on the link.
+    assert_eq!(without_ipv6(vec![interface(true)]), [interface(false)]);
+}
+
+#[tokio::test]
+async fn an_unlinked_folder_takes_its_devices_along_and_the_page_is_told() {
+    let changes = Changes::new();
+    let network = Network::start(Parts {
+        changes: changes.clone(),
+        clock: Arc::new(ManualClock::new()),
+        random: Arc::new(CountingRandom::default()),
+        log: Box::new(|_| ()),
+    });
+    network.open(open(1, "", vec![paused(1), paused(2)]));
+    let link = (ConnectionId::new_unchecked(1), Connection::Lan);
+    let of = (number(1), Tier::Write);
+    network.0.devices().opened(device_id(2), link, of);
+    let told = changes.during(|| network.open(open(1, "", vec![paused(2)])));
+    assert_eq!(network.seen().len(), 0);
+    assert_eq!(told, [(Changed::Peers, Some(number(1)))]);
+    network.stop().await;
+}
+
+/// For a test that hangs. Two devices hear each other within three rounds of
+/// announcements.
+const DEADLINE: Duration = Duration::from_secs(120);
+/// Marks the child process that [`in_namespace`] starts.
+const CHILD: &str = "LICKETYSYNC_DAEMON_TEST_IN_NAMESPACE";
+/// Makes a skipped test a failure.
+const REQUIRE_NS: &str = "LICKETYSYNC_REQUIRE_NS";
+
+/// Whether this process is the child, in a network namespace of its own.
+/// Otherwise runs `test` in one and asserts that it passed, or skips it.
+fn in_namespace(test: &str) -> bool {
+    if std::env::var_os(CHILD).is_some() {
+        return true;
+    }
+    let mut probe = Command::new("unshare");
+    let probe = probe.args(["-Urn", "ip", "link", "add", "a0", "type", "veth"]);
+    let refused = match probe.output() {
+        Ok(out) if out.status.success() => None,
+        Ok(out) => Some(String::from_utf8_lossy(&out.stderr).into_owned()),
+        Err(e) => Some(e.to_string()),
+    };
+    if let Some(why) = refused {
+        let required = std::env::var_os(REQUIRE_NS).is_some_and(|v| !v.is_empty());
+        assert!(
+            !required,
+            "{test} cannot run, and {REQUIRE_NS} is set: {why}"
+        );
+        eprintln!("skipped {test}: no network namespaces here: {why}");
+        return false;
+    }
+    // It only names this test's own binary, to start it again.
+    // nosemgrep: rust.lang.security.current-exe.current-exe
+    let exe = std::env::current_exe().unwrap();
+    let test = format!("network::tests::{test}");
+    let out = Command::new("unshare")
+        .args(["-Urn", "--"])
+        .arg(exe)
+        .args(["--exact", &test, "--nocapture", "--test-threads=1"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let passed = out.status.success() && stdout.contains("1 passed");
+    assert!(passed, "{test} in a namespace:\n{stdout}\n{stderr}");
+    false
+}
+
+/// Runs `ip` in the calling thread's namespace.
+fn ip(args: &str) {
+    let out = Command::new("ip").args(args.split_whitespace()).output();
+    let out = out.unwrap();
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "ip {args}: {why}");
+}
+
+/// What one end of a cable tells the other, and hears from it.
+struct Other {
+    tell: mpsc::UnboundedSender<()>,
+    told: mpsc::UnboundedReceiver<()>,
+}
+
+impl Other {
+    fn go(&self) {
+        self.tell.send(()).unwrap();
+    }
+
+    async fn went(&mut self) {
+        self.told.recv().await.unwrap();
+    }
+}
+
+/// Runs `here` and `there`, each in a namespace of its own, at the ends of a
+/// cable, with the addresses 192.0.2.1 and `far`/24. Whether it did
+/// ([`in_namespace`]).
+fn on_a_cable<H: Future<Output = ()>, T: Future<Output = ()>>(
+    test: &str,
+    far: &'static str,
+    here: impl FnOnce(Other) -> H,
+    there: impl FnOnce(Other) -> T + Send + 'static,
+) -> bool {
+    if !in_namespace(test) {
+        return false;
+    }
+    let bring_up = |end: &str, address: &str| {
+        ip(&format!("addr add {address}/24 broadcast + dev {end}"));
+        ip(&format!("link set {end} up"));
+        ip("link set lo up");
+        for network in ["192.0.2.0/24", "198.51.100.0/24"] {
+            ip(&format!("route replace {network} dev {end}"));
+        }
+    };
+    let ((one, from_two), (two, from_one)) = (mpsc::unbounded_channel(), mpsc::unbounded_channel());
+    let (mine, theirs) = (
+        Other {
+            tell: one,
+            told: from_one,
+        },
+        Other {
+            tell: two,
+            told: from_two,
+        },
+    );
+    let (ready, wait) = threads::channel();
+    let (tell_id, far_id) = threads::channel();
+    let thread = std::thread::spawn(move || {
+        unshare(CloneFlags::CLONE_NEWNET).unwrap();
+        tell_id.send(gettid()).unwrap();
+        wait.recv().unwrap();
+        bring_up("there", far);
+        on_this_thread(async { there(theirs).await });
+    });
+    let id = far_id.recv().unwrap();
+    ip("link add here type veth peer name there");
+    ip(&format!("link set there netns {id}"));
+    bring_up("here", "192.0.2.1");
+    ready.send(()).unwrap();
+    on_this_thread(async { here(mine).await });
+    thread.join().unwrap();
+    true
+}
+
+/// Runs `test` on a runtime of this thread, whose sockets are in the thread's
+/// namespace.
+fn on_this_thread(test: impl Future<Output = ()>) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build();
+    let within = async { tokio::time::timeout(DEADLINE, test).await };
+    runtime.unwrap().block_on(within).unwrap();
+}
+
+/// The system's random bytes, until there are none.
+#[derive(Clone, Default)]
+struct Failing(Arc<AtomicBool>);
+
+impl Random for Failing {
+    fn fill(&self, bytes: &mut [u8]) -> Result<(), NoRandomness> {
+        if self.0.load(Ordering::Relaxed) {
+            return Err(NoRandomness);
+        }
+        SystemRandom.fill(bytes)
+    }
+}
+
+fn network(name: &'static str, changes: &Changes, random: Failing) -> Network {
+    Network::start(Parts {
+        changes: changes.clone(),
+        clock: Arc::new(SystemClock),
+        random: Arc::new(random),
+        log: Box::new(move |line| eprintln!("{name}: {line}")),
+    })
+}
+
+/// How often a test looks: too often to miss a short disconnection.
+const LOOK: Duration = Duration::from_millis(5);
+
+/// Waits until what `network` has seen is `as_wanted`.
+async fn until(network: &Network, as_wanted: impl Fn(&[SeenDevice]) -> bool) {
+    while !as_wanted(&network.seen()) {
+        SystemClock.wait(LOOK).await;
+    }
+}
+
+/// How a device is connected for folder `byte`.
+fn via(seen: &[SeenDevice], byte: u8) -> Option<Connection> {
+    let mut folders = seen.iter().flat_map(|device| &device.folders);
+    let found = folders.find(|folder| folder.folder == number(byte));
+    found.and_then(|folder| folder.via)
+}
+
+fn is_connected(seen: &[SeenDevice]) -> bool {
+    via(seen, 1) == Some(Connection::Lan)
+}
+
+/// Whether this thread's namespace has the port that devices listen on free,
+/// over both transports.
+fn port_is_free() -> bool {
+    let every = (Ipv4Addr::UNSPECIFIED, SYNC_PORT);
+    std::net::UdpSocket::bind(every).is_ok() && std::net::TcpListener::bind(every).is_ok()
+}
+
+/// The socket stays a moment, for the goodbye to who was connected.
+async fn until_port_is_free() {
+    while !port_is_free() {
+        SystemClock.wait(LOOK).await;
+    }
+}
+
+/// Folder `byte`, paused.
+fn paused(byte: u8) -> OpenFolder {
+    let mut folder = folder(byte, Tier::Write);
+    folder.paused = true;
+    folder
+}
+
+#[test]
+fn tm_25_services_follow_their_folders_and_devices_find_each_other() {
+    let changes = Changes::new();
+    let here = |mut far: Other| {
+        let changes = changes.clone();
+        async move {
+            let random = Failing::default();
+            let network = network("here", &changes, random.clone());
+            let active = || {
+                let folders = vec![folder(1, Tier::Write), folder(2, Tier::Write)];
+                open(1, "tower", folders)
+            };
+            let idle = || open(1, "tower", vec![paused(1)]);
+            network.open(idle());
+            // Nothing listens for a paused folder.
+            SystemClock.wait(TRY_AGAIN).await;
+            assert!(port_is_free());
+            let mut holder = None;
+            for round in 1..=5 {
+                network.open(active());
+                until(&network, is_connected).await;
+                let laptop = |seen: &[SeenDevice]| seen[0].name.as_deref() == Some("laptop");
+                until(&network, laptop).await;
+                let seen = network.seen();
+                assert_eq!(seen.len(), 1);
+                assert_eq!(seen[0].device, device_id(2).to_string());
+                assert_eq!(seen[0].folders.len(), 1);
+                assert_eq!(seen[0].folders[0].folder, number(1));
+                assert_eq!(seen[0].folders[0].tier, Tier::Read);
+                assert!(!port_is_free());
+                far.went().await;
+                match round {
+                    // At once: the second round gets the usual port all the
+                    // same, though the first may still hold it.
+                    1 => network.open(idle()),
+                    // Another program takes the port, and other ones do.
+                    2 => {
+                        network.open(idle());
+                        until_port_is_free().await;
+                        let every = (Ipv4Addr::UNSPECIFIED, SYNC_PORT);
+                        holder = Some(std::net::TcpListener::bind(every).unwrap());
+                    }
+                    3 => {
+                        assert!(
+                            std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, SYNC_PORT)).is_ok()
+                        );
+                        network.open(idle());
+                        drop(holder.take());
+                    }
+                    // Something new to announce, and no salt for it.
+                    4 => {
+                        random.0.store(true, Ordering::Relaxed);
+                        let mut more = active();
+                        more.folders.push(folder(3, Tier::Write));
+                        network.open(more);
+                    }
+                    _ => break,
+                }
+                until(&network, |seen| !is_connected(seen)).await;
+                random.0.store(false, Ordering::Relaxed);
+            }
+            network.stop().await;
+            until_port_is_free().await;
+            // A request that ends late starts nothing.
+            network.open(active());
+            SystemClock.wait(TRY_AGAIN).await;
+            assert!(port_is_free());
+        }
+    };
+    let there = |far: Other| async move {
+        let network = network("there", &Changes::new(), Failing::default());
+        network.open(open(2, "laptop", vec![folder(1, Tier::Read)]));
+        for _ in 0..5 {
+            until(&network, is_connected).await;
+            until(&network, |seen| seen[0].name.as_deref() == Some("tower")).await;
+            let seen = network.seen();
+            assert_eq!(seen.len(), 1);
+            assert_eq!(seen[0].device, device_id(1).to_string());
+            assert_eq!(seen[0].folders[0].tier, Tier::Write);
+            far.go();
+            until(&network, |seen| !is_connected(seen)).await;
+        }
+        assert_eq!(network.seen().len(), 1);
+        network.stop().await;
+    };
+    let mut ran = false;
+    let told = changes.during(|| {
+        let test = "tm_25_services_follow_their_folders_and_devices_find_each_other";
+        ran = on_a_cable(test, "192.0.2.2", here, there);
+    });
+    if ran {
+        for what in [Changed::Peers, Changed::Folder] {
+            assert!(told.contains(&(what, Some(number(1)))), "{told:?}");
+        }
+    }
+}
+
+#[test]
+fn a_folder_added_later_opens_on_the_connection_there_is() {
+    let folders = |device, both: bool| {
+        let mut folders = vec![folder(1, Tier::Write)];
+        folders.extend(both.then(|| folder(2, Tier::Write)));
+        open(device, "", folders)
+    };
+    let changes = Changes::new();
+    let end = move |device: u8, changes: Changes| {
+        move |mut other: Other| async move {
+            let network = network("end", &changes, Failing::default());
+            network.open(folders(device, false));
+            until(&network, is_connected).await;
+            other.go();
+            other.went().await;
+            network.open(folders(device, true));
+            until(&network, |seen| {
+                assert!(is_connected(seen), "the connection ended");
+                via(seen, 2).is_some()
+            })
+            .await;
+            other.go();
+            other.went().await;
+        }
+    };
+    let mut ran = false;
+    let told = changes.during(|| {
+        let test = "a_folder_added_later_opens_on_the_connection_there_is";
+        let (here, there) = (end(1, changes.clone()), end(2, Changes::new()));
+        ran = on_a_cable(test, "192.0.2.2", here, there);
+    });
+    // Of connecting alone, as neither end stops.
+    assert!(
+        !ran || told.contains(&(Changed::Peers, Some(number(2)))),
+        "{told:?}"
+    );
+}
+
+/// A swarm that listens on the usual port, for device `device`.
+fn raw(device: u8) -> (Arc<Device>, Swarm) {
+    let made = Wanted::new(open(device, "", Vec::new()), &Wanted::default()).unwrap();
+    let device = made.device.unwrap();
+    let (swarm, _) = listen(&device, SYNC_PORT).unwrap();
+    (device, swarm)
+}
+
+#[test]
+fn tm_25_what_is_announced_follows_the_folders_and_the_device() {
+    let here = |mut far: Other| async move {
+        let network = network("here", &Changes::new(), Failing::default());
+        network.open(open(
+            1,
+            "",
+            vec![folder(1, Tier::Write), folder(2, Tier::Write)],
+        ));
+        far.went().await;
+        network.open(open(1, "", vec![paused(1), folder(2, Tier::Write)]));
+        far.go();
+        far.went().await;
+        network.open(open(9, "", vec![folder(1, Tier::Write)]));
+        far.went().await;
+        network.stop().await;
+    };
+    // Hears what is announced, for folder 1, and speaks no protocol.
+    let there = |mut far: Other| async move {
+        let (device, mut swarm) = raw(2);
+        let ports = Ports::new(SYNC_PORT, SYNC_PORT).unwrap();
+        let fill = Box::new(|out: &mut [u8]| SystemRandom.fill(out).unwrap());
+        let system = lan::Parts::system(fill);
+        let key = device.identity.public_key();
+        let mut lan = lan::Behaviour::new(key, ports, Vec::new(), system);
+        lan.set_folders([id(1)].into());
+        assert!(swarm.behaviour_mut().enable_lan(lan));
+        meet(&mut swarm, 1).await;
+        let mut other_folders = || {
+            swarm
+                .behaviour_mut()
+                .lan()
+                .unwrap()
+                .dropped(Dropped::NoFolder)
+        };
+        assert_eq!(other_folders(), 0);
+        far.go();
+        far.went().await;
+        while swarm
+            .behaviour_mut()
+            .lan()
+            .unwrap()
+            .dropped(Dropped::NoFolder)
+            == 0
+        {
+            tokio::select! {
+                _ = swarm.select_next_some() => {}
+                () = SystemClock.wait(LOOK) => {}
+            }
+        }
+        far.go();
+        // The device has another key now, and is another one to others.
+        meet(&mut swarm, 9).await;
+        far.go();
+    };
+    let test = "tm_25_what_is_announced_follows_the_folders_and_the_device";
+    on_a_cable(test, "192.0.2.2", here, there);
+}
+
+/// Waits for a connection with device `device`.
+async fn meet(swarm: &mut Swarm, device: u8) {
+    loop {
+        if let SwarmEvent::ConnectionEstablished { peer_id, .. } = swarm.select_next_some().await
+            && peer_key(&peer_id).unwrap() == identity(device)
+        {
+            return;
+        }
+    }
+}
+
+/// The other ends of what a session follows and reports.
+type Session = (
+    watch::Sender<Arc<Wanted>>,
+    mpsc::Sender<Vec<FolderId>>,
+    mpsc::Receiver<(ConnectionId, Report)>,
+);
+
+/// Dials the device at the other end, and talks as device 2 with folder 1.
+/// Gives what keeps the session going if the folder opens.
+async fn attempt(device: &Arc<Device>, swarm: &mut Swarm) -> Option<Session> {
+    let address = format!("/ip4/192.0.2.1/udp/{SYNC_PORT}/quic-v1");
+    swarm.dial(address.parse::<Multiaddr>().unwrap()).unwrap();
+    let wanted = open(2, "", vec![folder(1, Tier::Write)]);
+    let mut wanted = Wanted::new(wanted, &Wanted::default()).unwrap();
+    wanted.device = Some(device.clone());
+    let (kept, wanted) = watch::channel(Arc::new(wanted));
+    let (tell, mut reports) = mpsc::channel(REPORTS);
+    let (more, folders) = mpsc::channel(PROVE);
+    let mut folders = Some(folders);
+    loop {
+        tokio::select! {
+            event = swarm.select_next_some() => match event {
+                SwarmEvent::ConnectionEstablished { peer_id, connection_id, .. } => {
+                    swarm.behaviour_mut().sync().open(peer_id, connection_id);
+                }
+                SwarmEvent::Behaviour(node::Event::Sync(sync::Event::Opened {
+                    connection, stream, ..
+                })) => {
+                    let start = Start {
+                        connection,
+                        on_link: true,
+                        channel: Channel::QuicUnbound,
+                        peer: identity(1),
+                        prove: vec![id(1)],
+                        device: device.clone(),
+                        wanted: wanted.clone(),
+                        clock: Arc::new(SystemClock),
+                        random: Arc::new(SystemRandom),
+                        reports: tell.clone(),
+                    };
+                    tokio::spawn(session::run(stream, start, folders.take().unwrap()));
+                }
+                SwarmEvent::ConnectionClosed { .. } => return None,
+                event => {
+                    let failed = matches!(event, SwarmEvent::OutgoingConnectionError { .. });
+                    assert!(!failed, "{event:?}");
+                }
+            },
+            report = reports.recv() => {
+                let (_, Report::Opened { .. }) = report.unwrap() else {
+                    return None;
+                };
+                return Some((kept, more, reports));
+            }
+        }
+    }
+}
+
+#[test]
+fn tm_25_from_another_network_only_direct_connections_open_a_folder() {
+    let here = |mut far: Other| async move {
+        let network = network("here", &Changes::new(), Failing::default());
+        let mut lan_only = folder(1, Tier::Write);
+        lan_only.direct = false;
+        network.open(open(1, "", vec![lan_only]));
+        while port_is_free() {
+            SystemClock.wait(LOOK).await;
+        }
+        far.go();
+        far.went().await;
+        assert_eq!(network.seen().len(), 0);
+        network.open(open(1, "", vec![folder(1, Tier::Write)]));
+        SystemClock.wait(TRY_AGAIN).await;
+        far.go();
+        until(&network, |seen| via(seen, 1) == Some(Connection::Direct)).await;
+        far.go();
+        // The other end hangs up.
+        until(&network, |seen| via(seen, 1).is_none()).await;
+        network.stop().await;
+    };
+    let there = |mut far: Other| async move {
+        let (device, mut swarm) = raw(2);
+        far.went().await;
+        assert!(attempt(&device, &mut swarm).await.is_none());
+        far.go();
+        far.went().await;
+        let _session = attempt(&device, &mut swarm).await.unwrap();
+        while far.told.is_empty() {
+            tokio::select! {
+                _ = swarm.select_next_some() => {}
+                () = SystemClock.wait(LOOK) => {}
+            }
+        }
+    };
+    let test = "tm_25_from_another_network_only_direct_connections_open_a_folder";
+    on_a_cable(test, "198.51.100.2", here, there);
+}
+
+#[test]
+fn a_node_that_can_no_longer_listen_ends_to_start_again() {
+    if !in_namespace("a_node_that_can_no_longer_listen_ends_to_start_again") {
+        return;
+    }
+    on_this_thread(async {
+        let network = network("here", &Changes::new(), Failing::default());
+        let shared = &network.0;
+        let wanted = open(1, "", vec![folder(1, Tier::Write)]);
+        let wanted = Wanted::new(wanted, &Wanted::default()).unwrap();
+        let device = wanted.device.clone().unwrap();
+        let (_kept, wanted) = watch::channel(Arc::new(wanted));
+        for listener in 0..2 {
+            let node = Node::start(shared, device.clone(), wanted.clone(), true);
+            let mut node = node.await.unwrap();
+            node.swarm.remove_listener(node.listeners[listener].0);
+            assert!(node.run().await.is_err());
+        }
+    });
+}

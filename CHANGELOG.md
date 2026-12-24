@@ -5,6 +5,19 @@ changed and why.
 
 ## Unreleased
 
+- Daemon: devices that share a folder find each other on the local network and show as connected
+  (`protocol.md` §3; TM-25, TM-31), on the command line and in the web GUI. No files sync yet, and
+  those in the folders are not touched.
+  - The service listens (UDP and TCP port 17962, or others if those are taken) and announces a folder
+    only while it is active with LAN discovery on, and stops when no folder needs it. A pause, an
+    unlink, a changed key or a switch turned off ends the connections that used the folder.
+  - A device counts as connected for a folder only after it proved a key to that folder, and one from
+    another network only where direct connections are on.
+  - Such a folder has the new state `connected`, which says nothing of its files: it is not up to date.
+  - Devices are found by broadcast and by multicast DNS, and connect over IPv4 alone for now. The
+    service therefore gives out no IPv6 address.
+  - A read or sealed key joined without the folder's verification key cannot be proven, so such a
+    folder is not announced and connects to nobody until it has that key.
 - Net: LAN discovery by multicast DNS, beside the broadcast beacons, on Linux and Windows
   (`spec/protocol.md` 3.7; TM-22, TM-25, TM-31). It finds devices over IPv6 as well as IPv4, where a
   network drops broadcasts, and it is what phones will use. Both carriers feed one listener, so

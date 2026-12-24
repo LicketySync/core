@@ -174,10 +174,11 @@ fn level(state: SettingState, default: SettingLevel) -> SettingLevel {
     }
 }
 
-/// Whether applying a setting interrupts connections: all but finding
-/// devices, which makes none by itself.
+/// Whether applying a setting interrupts connections: all but finding devices
+/// on the internet, which makes none by itself. Without LAN discovery, a
+/// folder without direct connections loses those it has.
 const fn restarts(id: SettingId) -> bool {
-    !matches!(id, SettingId::LanDiscovery | SettingId::InternetDiscovery)
+    !matches!(id, SettingId::InternetDiscovery)
 }
 
 /// What a person can change of a folder, as every backend keeps it.
@@ -308,6 +309,14 @@ impl FolderBook {
                 }
             })
             .collect()
+    }
+
+    /// Whether one of the folder's switches is on, by itself or as the
+    /// device's setting.
+    #[must_use]
+    pub fn is_on(&self, id: SettingId, device: &Book) -> bool {
+        let state = self.switches.get(&id).copied();
+        level(state.unwrap_or(SettingState::Default), device.effective(id)) != SettingLevel::Off
     }
 
     /// Sets one switch to default (`POST /settings/{setting}/apply-to-folders`).

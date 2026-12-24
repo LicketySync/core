@@ -1136,7 +1136,8 @@ peer ID, one entry per state, by which hole punching tells a peer of a shared fo
 public relay or a hole-punch coordinator, its per-requester counters, in tables of a fixed number of
 peer IDs and source addresses, sized above its caps in all, whose entries with a live circuit or
 reservation are never evicted (TM-25); a device's own punch counters, per coordinator in a table
-of a fixed size and in all (TM-25); and LAN discovery's listener (`protocol.md` §3.7), whose tables
+of a fixed size and in all (TM-25); the devices the service has seen, at most 256, each with its last
+name and the folders here it proved a key to; and LAN discovery's listener (`protocol.md` §3.7), whose tables
 hold token buckets for 512 source addresses, at most 21 184 beacons it has handled, each kept 11
 minutes with its salt and at most four addresses, 16 dial candidates of at most 4 beacons each and
 backoffs for 256 addresses, about 2 MiB of entries in all. Before its buckets it spends on each
@@ -1345,7 +1346,9 @@ inbound slot (32) takes 8 sources, which (b) says how cheaply one host has; `max
 (32) is below `max_established_total` (48), so the device's own dials keep 16 slots (tested). A
 source can be shared: the devices behind one NAT or carrier-grade NAT share its address, so together
 they get 4 slots and a stranger behind the same address can take them; and a port forward that
-masquerades (some routers, a container's userland proxy) makes every internet source one LAN source.
+masquerades (some routers, a container's userland proxy) makes every internet source one LAN source. A
+source on another link whose address lies in a LAN interface's prefix, such as a VPN's, also counts as
+on-link: a folder with direct connections off may open with it, for a peer that proves its key.
 **Required before 1.0**; phase 1 item "established lockout": what remains is a budget for
 connections whose peer has not yet proved a key to a folder, which `net` closes when they open no
 sync stream within `HELLO_TIMEOUT` (10 s). Stops resource exhaustion through unbounded streams, connections and

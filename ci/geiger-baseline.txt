@@ -52,8 +52,8 @@
 #   generated <package> <file>
 cargo-geiger 0.14.0
 api 54 3448 7 0 128
-cli 322 20680 267 10 644
-daemon 315 20508 265 10 643
+cli 406 27708 383 26 802
+daemon 399 27536 381 26 801
 decrypt 0 0 0 0 0
 engine 100 6301 74 2 106
 fs 168 7765 83 3 154

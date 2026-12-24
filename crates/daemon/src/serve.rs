@@ -175,13 +175,14 @@ mod unix {
     use crate::api::{Changes, Log, LogLine, Parts, Server};
     use crate::clock::{SystemClock, SystemRandom};
     use crate::keystore::{KeyStore, NoPlatformKeys, PlatformKeys};
+    use crate::network::{self, Network};
     use crate::places::Places;
     use crate::prompt::{Guard, NoPrompt, Prompt};
     use crate::registry::{self, Registry};
     use crate::run::RunDir;
     use crate::service::{Backend, random_secret};
     use crate::signals::HeldSignals;
-    use crate::syncing::NotSyncing;
+    use crate::syncing::{NotSyncing, Syncing};
 
     impl From<rustix::io::Errno> for ServeError {
         fn from(e: rustix::io::Errno) -> Self {
@@ -217,7 +218,13 @@ mod unix {
         let random = Arc::new(SystemRandom);
         let token = random_secret(random.as_ref()).map_err(std::io::Error::other)?;
         let changes = Changes::new();
-        let backend = backend(options, &changes)?;
+        let network = Network::start(network::Parts {
+            changes: changes.clone(),
+            clock: Arc::new(SystemClock),
+            random: random.clone(),
+            log: Box::new(|line| say(format_args!("network: {line}"))),
+        });
+        let backend = backend(options, &changes, &network)?;
         run_dir.write_token(&token)?;
         let server = Server::start(
             Parts {
@@ -236,12 +243,16 @@ mod unix {
         say(&options.running);
         // An error is no way to wait any longer either.
         let _ = asked.await;
-        server.stop().await;
+        tokio::join!(server.stop(), network.stop());
         drop(run_dir);
         Ok(())
     }
 
-    fn backend(options: &ServeOptions, changes: &Changes) -> Result<Arc<dyn Backend>, ServeError> {
+    fn backend(
+        options: &ServeOptions,
+        changes: &Changes,
+        network: &Network,
+    ) -> Result<Arc<dyn Backend>, ServeError> {
         #[cfg(feature = "stand-in")]
         if options.stand_in {
             use crate::stand_in::{Scene, StandIn};
@@ -267,6 +278,13 @@ mod unix {
         let platform = platform_keys(options);
         let keys = KeyStore::open(&options.data_dir, platform, Arc::new(SystemRandom))
             .map_err(|e| ServeError::Keys(options.data_dir.clone(), e.to_string()))?;
+        // This crate's tests share the network with the machine they run on, so
+        // none of them reaches it by starting a service.
+        let syncing: Box<dyn Syncing> = if cfg!(test) {
+            Box::new(NotSyncing)
+        } else {
+            Box::new(network.clone())
+        };
         let parts = registry::Parts {
             changes: changes.clone(),
             computer: computer(),
@@ -274,7 +292,7 @@ mod unix {
             keys,
             clock: Arc::new(SystemClock),
             random: Arc::new(SystemRandom),
-            syncing: Box::new(NotSyncing),
+            syncing,
             guard: Guard::new(prompt(options), Arc::new(SystemClock)),
         };
         let registry = Registry::open(&options.data_dir, parts)

@@ -264,7 +264,7 @@ fn PlaceForm(key: Option<Secret>) -> impl IntoView {
             if let Some(added) = added {
                 app.folders.refresh();
                 if joins {
-                    app.say("Joined. Files arrive as soon as another device is connected.");
+                    app.say("Joined. Devices nearby that have it will show up here. No files sync in this version yet.");
                     app.go(View::Folder(added.r#ref));
                 } else {
                     app.say("Added. Now share it with your other devices.");

@@ -50,10 +50,12 @@ impl Service {
 
     /// Starts it, and waits until it says that it runs.
     fn start(&mut self) {
-        let mut child = licketysync(&self.data, &["serve"])
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let serve = licketysync(&self.data, &["serve"]);
+        self.start_by(serve);
+    }
+
+    fn start_by(&mut self, mut serve: Command) {
+        let mut child = serve.stderr(Stdio::piped()).spawn().unwrap();
         let lines = BufReader::new(child.stderr.take().unwrap()).lines();
         let mut said = Vec::new();
         let running = lines.map(Result::unwrap).any(|line| {
@@ -158,6 +160,60 @@ fn the_commands_reach_the_service_and_exit_codes_tell_scripts() {
     kill_process(Pid::from_child(&child), Signal::TERM).unwrap();
     assert!(child.wait().unwrap().success());
     assert_eq!(code(&service.run(&["status"])), 3);
+}
+
+/// In a network of its own, which has no other device, so that the test meets
+/// none of the person's.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_added_folder_makes_the_service_listen_for_other_devices() {
+    const ALONE: [&str; 3] = ["--user", "--map-current-user", "--net"];
+    let unshare = "/usr/bin/unshare";
+    let mut can = Command::new(unshare);
+    let can = can.args(ALONE).arg("/usr/bin/true").status();
+    let can = can.is_ok_and(|status| status.success());
+    if !can {
+        let required = std::env::var_os("LICKETYSYNC_REQUIRE_NS").is_some_and(|v| !v.is_empty());
+        assert!(!required, "there are no network namespaces here");
+        return;
+    }
+    let mut service = Service::new("listen");
+    // The folder's place; removed with it.
+    let home = Service::new("listen-home");
+    let program = licketysync(&service.data, &["serve"]);
+    let mut serve = Command::new(unshare);
+    serve.args(ALONE).arg(program.get_program());
+    serve.args(program.get_args()).env_clear();
+    serve.env("PATH", "/nonexistent").env("HOME", &home.data);
+    service.start_by(serve);
+    let id = service.child.as_ref().unwrap().id();
+    // Each socket's local port, in hexadecimal.
+    let listens = || {
+        let port = format!(":{:04X} ", 17962);
+        ["udp", "tcp"].map(|kind| {
+            let sockets = std::fs::read_to_string(format!("/proc/{id}/net/{kind}"));
+            sockets.unwrap().contains(&port)
+        })
+    };
+
+    let mut typed = Typed::new(&service.data, &["key", "passphrase"]);
+    for question in ["The new passphrase: ", "again: "] {
+        typed.wait_for(question);
+        typed.write("p\n");
+    }
+    assert_eq!(typed.end(), 0, "{}", typed.shown);
+    let setup = service.run(&["setup", "--recommended"]);
+    assert_eq!(code(&setup), 0, "{}", text(&setup.stderr));
+    assert_eq!(listens(), [false; 2]);
+    let place = home.data.join("Photos");
+    let place = place.to_str().unwrap();
+    let added = service.run(&["folder", "add", place, "--create", "--yes"]);
+    assert_eq!(code(&added), 0, "{}", text(&added.stderr));
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while listens() != [true; 2] {
+        assert!(std::time::Instant::now() < end, "it does not listen");
+        std::thread::yield_now();
+    }
 }
 
 /// The kernel gives the files of a process that leaves no core dump to root.

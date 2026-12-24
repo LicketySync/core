@@ -1,0 +1,724 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Finds the devices nearby that have a folder of this one, and connects to
+//! them (`protocol.md` §3; TM-25, TM-31).
+//!
+//! While at least one folder that is not paused has LAN discovery on, the
+//! node listens for connections, announces those folders and dials the devices
+//! whose announcements name one. With the last such folder it closes its
+//! sockets, once no folder that allows direct connections is open any more.
+//!
+//! On each connection both devices prove a key to every folder they share
+//! (`session`). Nothing syncs yet: the folders stay open and show who is
+//! connected, and no file is read or written.
+//!
+//! What still lacks: a read or sealed key without the folder's verification
+//! key cannot be proven, so its folder is not announced; a folder's link
+//! addresses are not dialed; and nothing listens on IPv6.
+
+mod devices;
+mod session;
+#[cfg(all(test, target_os = "linux"))]
+mod tests;
+mod wanted;
+
+use std::collections::{BTreeSet, HashMap};
+use std::fmt;
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use futures::StreamExt as _;
+use libp2p_core::Multiaddr;
+use libp2p_core::multiaddr::Protocol;
+use libp2p_core::transport::ListenerId;
+use libp2p_identity::PeerId;
+use libp2p_swarm::{ConnectionId, Stream, SwarmEvent};
+use licketysync_api::event::Changed;
+use licketysync_api::folders::FolderRef;
+use licketysync_api::peers::Connection;
+use licketysync_keys::FolderId;
+use licketysync_net::identity::peer_key;
+use licketysync_net::interfaces::{Interface, Interfaces, System, link_prefixes};
+use licketysync_net::lan;
+use licketysync_net::limits::Limits;
+use licketysync_net::node::{self, Swarm};
+use licketysync_net::sync;
+use licketysync_protocol::channel::Channel;
+use licketysync_protocol::lan::{DialEnd, Ports, SYNC_PORT, Standing};
+use licketysync_protocol::limits::MAX_OPEN_FOLDERS_PER_CONNECTION;
+use tokio::sync::{mpsc, watch};
+use tokio::task::JoinHandle;
+
+use crate::api::Changes;
+use crate::clock::{Clock, Random};
+use crate::syncing::{OpenFolders, SeenDevice, Syncing};
+use devices::Devices;
+use session::{Report, Start};
+use wanted::{Device, Wanted};
+
+/// How long a network that did not start is left alone.
+const RETRY: Duration = Duration::from_secs(10);
+/// How long this process's own last sockets may take to free the port, and
+/// how often it is tried meanwhile.
+const FREEING: Duration = Duration::from_secs(1);
+const TRY_AGAIN: Duration = Duration::from_millis(50);
+/// How long the connections have to end when the service stops: the time a
+/// `Close` has to leave, and some.
+const STOPPING: Duration = Duration::from_secs(2);
+/// How long discovery has to take its names back.
+const GOODBYE: Duration = Duration::from_millis(500);
+/// The reports, and the folders to prove on one connection, that wait at once.
+const REPORTS: usize = 64;
+const PROVE: usize = 16;
+
+/// What the network stands on.
+pub struct Parts {
+    /// Told which folders' devices change.
+    pub changes: Changes,
+    /// Time.
+    pub clock: Arc<dyn Clock>,
+    /// Randomness.
+    pub random: Arc<dyn Random>,
+    /// Told what goes wrong, in words that name no address, folder or device
+    /// (TM-6).
+    pub log: Box<dyn Fn(&str) + Send + Sync>,
+}
+
+/// The network. Clones are the same one.
+#[derive(Clone)]
+pub struct Network(Arc<Shared>);
+
+struct Shared {
+    parts: Parts,
+    wanted: watch::Sender<Arc<Wanted>>,
+    devices: Mutex<Devices>,
+    task: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl fmt::Debug for Network {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Network").finish_non_exhaustive()
+    }
+}
+
+impl Network {
+    /// A network with nothing to do yet, which opens no socket. Must be called
+    /// inside a Tokio runtime.
+    #[must_use]
+    pub fn start(parts: Parts) -> Self {
+        let shared = Arc::new(Shared {
+            parts,
+            wanted: watch::Sender::default(),
+            devices: Mutex::default(),
+            task: Mutex::default(),
+        });
+        let task = tokio::spawn(run(shared.clone()));
+        *lock(&shared.task) = Some(task);
+        Self(shared)
+    }
+
+    /// Ends every connection, telling the devices, and closes the sockets.
+    pub async fn stop(&self) {
+        self.0.wanted.send_replace(Arc::new(Wanted::stopped()));
+        let task = lock(&self.0.task).take();
+        if let Some(mut task) = task
+            && tokio::time::timeout(STOPPING, &mut task).await.is_err()
+        {
+            task.abort();
+        }
+    }
+}
+
+impl Syncing for Network {
+    fn open(&self, folders: OpenFolders) {
+        let known: BTreeSet<FolderRef> = folders.folders.iter().map(|f| f.number).collect();
+        let before = self.0.wanted.borrow().clone();
+        let new = match Wanted::new(folders, &before) {
+            Ok(new) => Arc::new(new),
+            Err(e) => {
+                (self.0.parts.log)(&format!("this device's key cannot be used: {e}"));
+                Arc::default()
+            }
+        };
+        // Held over both, so that no folder just gone is put back (`on_report`).
+        let mut devices = self.0.devices();
+        self.0.wanted.send_if_modified(|wanted| {
+            // A request may still end while the service stops.
+            if !wanted.stopped {
+                *wanted = new;
+            }
+            !wanted.stopped
+        });
+        let forgotten = devices.keep(&known, self.0.parts.clock.wall());
+        drop(devices);
+        for folder in forgotten {
+            self.0.parts.changes.mark(Changed::Peers, Some(folder));
+        }
+    }
+
+    fn seen(&self) -> Vec<SeenDevice> {
+        let now = self.0.parts.clock.wall();
+        self.0.devices().seen(now)
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Shared {
+    fn devices(&self) -> MutexGuard<'_, Devices> {
+        lock(&self.devices)
+    }
+
+    /// Says that the devices of these folders changed.
+    fn changed(&self, folders: &[FolderRef]) {
+        for folder in folders {
+            self.parts.changes.mark(Changed::Peers, Some(*folder));
+            self.parts.changes.mark(Changed::Folder, Some(*folder));
+        }
+    }
+}
+
+/// Runs a node while a folder is to be announced, until the service stops.
+async fn run(shared: Arc<Shared>) {
+    let mut wanted = shared.wanted.subscribe();
+    let mut said = None;
+    let mut ran = false;
+    loop {
+        let now = wanted.borrow_and_update().clone();
+        if now.stopped {
+            return;
+        }
+        let device = now.device.clone().filter(|_| !now.announced.is_empty());
+        let Some(device) = device else {
+            // The sender lasts as long as `shared`.
+            let _ = wanted.changed().await;
+            continue;
+        };
+        let trouble = match Node::start(&shared, device, wanted.clone(), ran).await {
+            Ok(mut node) => {
+                ran = true;
+                let ended = node.run().await;
+                node.leave(ended.is_ok()).await;
+                match ended {
+                    Ok(()) => {
+                        said = None;
+                        continue;
+                    }
+                    Err(trouble) => trouble,
+                }
+            }
+            Err(trouble) => trouble,
+        };
+        // Once, not every ten seconds.
+        if said.as_ref() != Some(&trouble) {
+            (shared.parts.log)(&format!("no devices can be found: {trouble}"));
+            said = Some(trouble);
+        }
+        tokio::select! {
+            () = shared.parts.clock.wait(RETRY) => {}
+            _ = wanted.changed() => wanted.mark_changed(),
+        }
+    }
+}
+
+/// A connection.
+#[allow(
+    clippy::struct_field_names,
+    reason = "on-link is the network's own word"
+)]
+struct Link {
+    peer: PeerId,
+    channel: Channel,
+    /// Whether the peer's address is on a network of this device's.
+    on_link: bool,
+    /// Whether this device dialed it, and so opens its one stream.
+    dialed: bool,
+    /// The folders to prove first, once discovery named them.
+    prove: Option<Vec<FolderId>>,
+    session: Option<Talking>,
+}
+
+/// A session under way.
+struct Talking {
+    on_link: bool,
+    /// Brings it more folders to prove.
+    prove: mpsc::Sender<Vec<FolderId>>,
+    /// The folders whose proof went either way, and those that are open.
+    proved: BTreeSet<FolderId>,
+    open: BTreeSet<FolderId>,
+}
+
+struct Node<'a> {
+    shared: &'a Shared,
+    swarm: Swarm,
+    device: Arc<Device>,
+    wanted: watch::Receiver<Arc<Wanted>>,
+    /// What was wanted when it was last looked at.
+    now: Arc<Wanted>,
+    listeners: Listeners,
+    /// Whether discovery ran and has not said that it stopped.
+    finding: bool,
+    links: HashMap<ConnectionId, Link>,
+    /// Where the sessions report, and what they said.
+    tell: mpsc::Sender<(ConnectionId, Report)>,
+    told: mpsc::Receiver<(ConnectionId, Report)>,
+    /// Set when discovery was given no random bytes.
+    no_random: Arc<AtomicBool>,
+}
+
+/// The QUIC and the TCP listener, each with its port once known.
+type Listeners = [(ListenerId, u16); 2];
+
+/// A swarm that listens on `port`, or on ports the system picks when it is 0.
+fn listen(device: &Device, port: u16) -> Result<(Swarm, Listeners), String> {
+    let mut swarm = node::build(&device.identity, &Limits::default()).map_err(|e| e.to_string())?;
+    let every = Multiaddr::from(IpAddr::from(Ipv4Addr::UNSPECIFIED));
+    let quic = every.clone().with(Protocol::Udp(port));
+    let quic = swarm
+        .listen_on(quic.with(Protocol::QuicV1))
+        .map_err(|e| e.to_string())?;
+    // Without it the QUIC socket goes too, with the swarm.
+    let tcp = swarm
+        .listen_on(every.with(Protocol::Tcp(port)))
+        .map_err(|e| e.to_string())?;
+    Ok((swarm, [(quic, 0), (tcp, 0)]))
+}
+
+/// The address and channel a connection runs on.
+fn from(address: &Multiaddr) -> Option<(IpAddr, Channel)> {
+    let mut parts = address.iter();
+    let ip = match parts.next()? {
+        Protocol::Ip4(ip) => IpAddr::from(ip),
+        Protocol::Ip6(ip) => IpAddr::from(ip),
+        _ => return None,
+    };
+    // Neither transport gives the binding yet (`protocol.md` §3.3).
+    let channel = match parts.next()? {
+        Protocol::Udp(_) => Channel::QuicUnbound,
+        Protocol::Tcp(_) => Channel::TlsUnbound,
+        _ => return None,
+    };
+    Some((ip, channel))
+}
+
+/// The system's interfaces, for discovery: no IPv6 address counts as one to
+/// give out, since the node listens on IPv4 alone.
+struct Listened;
+
+impl Interfaces for Listened {
+    fn list(&mut self) -> std::io::Result<Vec<Interface>> {
+        System.list().map(without_ipv6)
+    }
+}
+
+fn without_ipv6(mut interfaces: Vec<Interface>) -> Vec<Interface> {
+    for address in interfaces.iter_mut().flat_map(|i| &mut i.addresses) {
+        // Only temporary ones are ever given out (`protocol.md` §3.7).
+        address.temporary = false;
+    }
+    interfaces
+}
+
+/// Whether `ip` is another device's address on a network of this one's
+/// interfaces that carry announcements (`protocol.md` §3.7, "Interfaces").
+fn is_on_link(interfaces: &[Interface], ip: IpAddr) -> bool {
+    let mut addresses = interfaces.iter().flat_map(|i| &i.addresses);
+    let own = addresses.any(|address| address.ip == ip);
+    let mut prefixes = link_prefixes(interfaces).into_iter();
+    !own && !ip.is_loopback() && prefixes.any(|prefix| prefix.contains(ip))
+}
+
+impl<'a> Node<'a> {
+    /// Listens. `ran` is whether a node of this process did before.
+    async fn start(
+        shared: &'a Shared,
+        device: Arc<Device>,
+        mut wanted: watch::Receiver<Arc<Wanted>>,
+        ran: bool,
+    ) -> Result<Self, String> {
+        let clock = &shared.parts.clock;
+        let end = clock.total().saturating_add(FREEING);
+        let (swarm, listeners) = loop {
+            match listen(&device, SYNC_PORT) {
+                Ok(listening) => break listening,
+                // The connections of the last node may still hold the port.
+                Err(_) if ran && clock.total() < end => clock.wait(TRY_AGAIN).await,
+                // Another program has it.
+                Err(_) => break listen(&device, 0)?,
+            }
+        };
+        let now = wanted.borrow_and_update().clone();
+        let (tell, told) = mpsc::channel(REPORTS);
+        Ok(Self {
+            shared,
+            swarm,
+            device,
+            wanted,
+            now,
+            listeners,
+            finding: false,
+            links: HashMap::new(),
+            tell,
+            told,
+            no_random: Arc::default(),
+        })
+    }
+
+    /// Runs until no folder needs it any more, or until something fails.
+    async fn run(&mut self) -> Result<(), String> {
+        self.follow();
+        while self.is_needed() {
+            tokio::select! {
+                event = self.swarm.select_next_some() => self.on_swarm(event)?,
+                Some((connection, report)) = self.told.recv() => {
+                    self.on_report(connection, report);
+                }
+                // The sender lasts as long as `shared`.
+                _ = self.wanted.changed() => self.follow(),
+            }
+            if self.no_random.load(Ordering::Relaxed) {
+                return Err("the system gave no random bytes".to_owned());
+            }
+        }
+        Ok(())
+    }
+
+    /// Shows every device as gone, since nothing more is heard of them, and
+    /// after a run without trouble lets discovery take its names back.
+    async fn leave(mut self, well: bool) {
+        let connections: Vec<_> = self.links.keys().copied().collect();
+        for connection in connections {
+            self.ended(connection);
+        }
+        if let Some(lan) = self.swarm.behaviour_mut().lan().filter(|_| well) {
+            lan.set_folders(BTreeSet::new());
+            let goodbye = async {
+                while self.finding {
+                    let event = self.swarm.select_next_some().await;
+                    if let SwarmEvent::Behaviour(node::Event::Lan(lan::Event::Stopped)) = event {
+                        self.finding = false;
+                    }
+                }
+            };
+            let clock = &self.shared.parts.clock;
+            tokio::select! {
+                () = goodbye => {}
+                () = clock.wait(GOODBYE) => {}
+            }
+        }
+    }
+
+    /// The folders to announce, as long as this device's keys are the ones
+    /// this node was made with.
+    fn announced(&self) -> BTreeSet<FolderId> {
+        if self.now.is_device(&self.device) {
+            self.now.announced.clone()
+        } else {
+            BTreeSet::new()
+        }
+    }
+
+    /// Whether a folder is to be announced, or still open.
+    fn is_needed(&self) -> bool {
+        let mut talking = self.links.values().filter_map(|link| link.session.as_ref());
+        !self.announced().is_empty() || talking.any(|session| !session.open.is_empty())
+    }
+
+    /// Follows a change of the folders; the sessions follow it themselves.
+    fn follow(&mut self) {
+        self.now = self.wanted.borrow_and_update().clone();
+        let announced = self.announced();
+        if let Some(lan) = self.swarm.behaviour_mut().lan() {
+            self.finding |= !announced.is_empty();
+            lan.set_folders(announced);
+        }
+        let peers: BTreeSet<PeerId> = self.links.values().map(|link| link.peer).collect();
+        for peer in peers {
+            self.stand(&peer);
+        }
+    }
+
+    /// Starts discovery, once both ports to announce are known.
+    fn enable_lan(&mut self) {
+        let [(_, quic), (_, tcp)] = self.listeners;
+        if quic == 0 || tcp == 0 || self.swarm.behaviour_mut().lan().is_some() {
+            return;
+        }
+        let Some(ports) = Ports::new(quic, tcp) else {
+            return;
+        };
+        let (random, failed) = (self.shared.parts.random.clone(), self.no_random.clone());
+        let fill = Box::new(move |out: &mut [u8]| {
+            if random.fill(out).is_err() {
+                failed.store(true, Ordering::Relaxed);
+            }
+        });
+        let identity = self.device.identity.public_key();
+        let system = lan::Parts {
+            interfaces: Box::new(Listened),
+            ..lan::Parts::system(fill)
+        };
+        let mut lan = lan::Behaviour::new(identity, ports, Vec::new(), system);
+        let announced = self.announced();
+        self.finding = !announced.is_empty();
+        lan.set_folders(announced);
+        // It is on already only if this ran before, which it did not.
+        let _enabled = self.swarm.behaviour_mut().enable_lan(lan);
+    }
+
+    fn on_swarm(&mut self, event: SwarmEvent<node::Event>) -> Result<(), String> {
+        match event {
+            SwarmEvent::NewListenAddr {
+                listener_id,
+                address,
+            } => {
+                let port = address.iter().find_map(|part| match part {
+                    Protocol::Udp(port) | Protocol::Tcp(port) => Some(port),
+                    _ => None,
+                });
+                for (listener, known) in &mut self.listeners {
+                    if *listener == listener_id {
+                        *known = port.unwrap_or(*known);
+                    }
+                }
+                self.enable_lan();
+            }
+            SwarmEvent::ListenerClosed { listener_id, .. } => {
+                if self.listeners.iter().any(|(ours, _)| *ours == listener_id) {
+                    return Err("this device stopped listening".to_owned());
+                }
+            }
+            SwarmEvent::ConnectionEstablished {
+                peer_id,
+                connection_id,
+                endpoint,
+                ..
+            } => {
+                let Some((ip, channel)) = from(endpoint.get_remote_address()) else {
+                    self.close(connection_id);
+                    return Ok(());
+                };
+                let dialed = endpoint.is_dialer();
+                // Every address discovery dials is on-link. Unreadable
+                // interfaces have no networks.
+                let on_link = dialed || is_on_link(&System.list().unwrap_or_default(), ip);
+                // It would hold a place that another device may need.
+                if self.now.allowed(on_link).is_empty() {
+                    self.close(connection_id);
+                }
+                let link = Link {
+                    peer: peer_id,
+                    channel,
+                    on_link,
+                    dialed,
+                    prove: None,
+                    session: None,
+                };
+                self.links.insert(connection_id, link);
+            }
+            SwarmEvent::ConnectionClosed { connection_id, .. } => {
+                self.ended(connection_id);
+                self.links.remove(&connection_id);
+            }
+            SwarmEvent::Behaviour(node::Event::Lan(event)) => self.on_lan(event),
+            SwarmEvent::Behaviour(node::Event::Sync(event)) => self.on_stream(event),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn on_lan(&mut self, event: lan::Event) {
+        match event {
+            lan::Event::Connected {
+                connection,
+                peer,
+                folders,
+                ..
+            } => match self.links.get_mut(&connection) {
+                Some(link) if !folders.is_empty() => {
+                    link.prove = Some(folders);
+                    self.swarm.behaviour_mut().sync().open(peer, connection);
+                }
+                _ => self.close(connection),
+            },
+            lan::Event::Prove { peer, folders } => self.prove(&peer, &folders),
+            lan::Event::Trouble { what, error } => {
+                (self.shared.parts.log)(&format!("finding devices: {what:?}: {error}"));
+            }
+            // A folder may want it again by now.
+            lan::Event::Stopped => self.finding = !self.announced().is_empty(),
+            _ => {}
+        }
+    }
+
+    /// Proves folders on a connection there is with the peer.
+    fn prove(&mut self, key: &[u8; 32], folders: &[FolderId]) {
+        let theirs = |link: &&mut Link| peer_key(&link.peer).is_ok_and(|peer| peer == *key);
+        for link in self.links.values_mut().filter(theirs) {
+            let Some(session) = link.session.as_mut().filter(|session| session.on_link) else {
+                continue;
+            };
+            let new = folders.iter().copied();
+            let new: Vec<_> = new.filter(|id| !session.proved.contains(id)).collect();
+            // With no room, the peer's next announcement asks again.
+            if !new.is_empty() && session.prove.try_send(new.clone()).is_ok() {
+                session.proved.extend(new);
+                let peer = link.peer;
+                return self.stand(&peer);
+            }
+        }
+    }
+
+    fn on_stream(&mut self, event: sync::Event) {
+        match event {
+            sync::Event::Opened {
+                connection, stream, ..
+            } => {
+                let link = self.links.get_mut(&connection);
+                let prove = link.and_then(|link| link.prove.take());
+                self.talk(connection, stream, prove.unwrap_or_default());
+            }
+            sync::Event::Accepted {
+                connection, stream, ..
+            } => {
+                let link = self.links.get(&connection);
+                // The side that dialed opens the stream, and only one.
+                if link.is_none_or(|link| link.dialed || link.session.is_some()) {
+                    return self.close(connection);
+                }
+                self.talk(connection, stream, Vec::new());
+            }
+            sync::Event::OpenFailed { connection, .. } => self.close(connection),
+        }
+    }
+
+    /// Starts the conversation on a stream. It ends itself if no folder may
+    /// open there any more.
+    fn talk(&mut self, connection: ConnectionId, stream: Stream, prove: Vec<FolderId>) {
+        let link = self.links.get_mut(&connection);
+        let started = link.and_then(|link| {
+            let (on_link, channel) = (link.on_link, link.channel);
+            let peer = peer_key(&link.peer).ok()?;
+            let (more, folders) = mpsc::channel(PROVE);
+            link.session = Some(Talking {
+                on_link,
+                prove: more,
+                proved: prove.iter().copied().collect(),
+                open: BTreeSet::new(),
+            });
+            let start = Start {
+                connection,
+                on_link,
+                channel,
+                peer,
+                prove,
+                device: self.device.clone(),
+                wanted: self.wanted.clone(),
+                clock: self.shared.parts.clock.clone(),
+                random: self.shared.parts.random.clone(),
+                reports: self.tell.clone(),
+            };
+            tokio::spawn(session::run(stream, start, folders));
+            Some(link.peer)
+        });
+        match started {
+            Some(peer) => self.stand(&peer),
+            None => self.close(connection),
+        }
+    }
+
+    fn on_report(&mut self, connection: ConnectionId, report: Report) {
+        let shared = self.shared;
+        match report {
+            Report::Opened {
+                device,
+                folder,
+                tier,
+            } => {
+                let Some(link) = self.links.get_mut(&connection) else {
+                    return;
+                };
+                let (peer, Some(session)) = (link.peer, link.session.as_mut()) else {
+                    return;
+                };
+                session.proved.insert(folder);
+                session.open.insert(folder);
+                let via = if session.on_link {
+                    Connection::Lan
+                } else {
+                    Connection::Direct
+                };
+                // Unlinked meanwhile, it is not shown; its session ends. The
+                // node may not have looked yet, so the latest list decides.
+                let mut devices = shared.devices();
+                let number = shared.wanted.borrow().folders.get(&folder).copied();
+                if let Some(number) = number {
+                    devices.opened(device, (connection, via), (number, tier));
+                    drop(devices);
+                    shared.changed(&[number]);
+                }
+                if let Some(lan) = self.swarm.behaviour_mut().lan() {
+                    lan.dial_ended(connection, DialEnd::Opened);
+                }
+                self.stand(&peer);
+            }
+            Report::Named { device, name } => {
+                let folders = shared.devices().named(&device, name);
+                shared.changed(&folders);
+            }
+            Report::Ended => {
+                self.ended(connection);
+                self.close(connection);
+            }
+        }
+    }
+
+    /// The conversation on `connection` is over.
+    fn ended(&mut self, connection: ConnectionId) {
+        let now = self.shared.parts.clock.wall();
+        let folders = self.shared.devices().closed(connection, now);
+        self.shared.changed(&folders);
+        let link = self.links.get_mut(&connection);
+        if let Some(link) = link.filter(|link| link.session.is_some()) {
+            link.session = None;
+            let peer = link.peer;
+            self.stand(&peer);
+        }
+    }
+
+    /// A dial whose connection closes before a folder opened has failed, which
+    /// discovery sees by itself.
+    fn close(&mut self, connection: ConnectionId) {
+        // `false` for one that is gone already.
+        let _known = self.swarm.close_connection(connection);
+    }
+
+    /// Tells discovery where each folder stands with `peer`, which it asks for
+    /// when the peer announces the folder (`protocol.md` §3.7, step 7).
+    fn stand(&mut self, peer: &PeerId) {
+        let links = self.links.values().filter(|link| link.peer == *peer);
+        let sessions = links.filter_map(|link| link.session.as_ref());
+        let sessions: Vec<_> = sessions.filter(|session| session.on_link).collect();
+        let Some(lan) = self.swarm.behaviour_mut().lan() else {
+            return;
+        };
+        for folder in &self.now.announced {
+            let standing = if sessions.iter().any(|s| s.open.contains(folder)) {
+                Standing::Open
+            } else if sessions.iter().any(|s| {
+                !s.proved.contains(folder) && s.proved.len() < MAX_OPEN_FOLDERS_PER_CONNECTION
+            }) {
+                Standing::Provable
+            } else {
+                Standing::Unreached
+            };
+            lan.set_standing(peer, *folder, standing);
+        }
+    }
+}
