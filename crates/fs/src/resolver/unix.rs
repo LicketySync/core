@@ -12,8 +12,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rustix::fs::{FileType, Mode, OFlags, Stat};
 use rustix::io::Errno;
 
-use super::{CROSSES_MOUNTS, Create, Entry, FileId, Identity, Kind, OpenError, ResolveError, Time};
-use crate::name::{HIDDEN_DIR, IndexPath, Name, NameError, NamePolicy};
+use super::common::{Bounds, unusable};
+use super::{Create, Entry, FileId, Identity, Kind, OpenError, ResolveError, Time};
+use crate::name::{HIDDEN_DIR, Name, NameError, NamePolicy};
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use super::linux::{Opener, meta_at, meta_of};
@@ -155,28 +156,11 @@ impl DeviceNumber for i32 {
     }
 }
 
-/// What every component beneath a root is checked against.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Bounds {
-    /// The root's device.
-    pub(super) dev: u64,
-    /// The root's mount, where the system reports one.
-    pub(super) mount: Option<u64>,
-    /// The hidden directory's identity.
-    pub(super) hidden: Option<FileId>,
-}
-
 impl Bounds {
     /// Whether `meta` is on the root's mount, and is not the hidden
     /// directory.
     pub(super) fn check(&self, meta: &Meta) -> Result<(), ResolveError> {
-        if !CROSSES_MOUNTS && (meta.id.dev != self.dev || meta.mount != self.mount) {
-            return Err(ResolveError::OtherFileSystem);
-        }
-        if self.hidden == Some(meta.id) {
-            return Err(ResolveError::HiddenDirectory);
-        }
-        Ok(())
+        self.within(meta.id, meta.mount)
     }
 
     /// What a no-follow look found, if it is a file or a directory that
@@ -304,15 +288,6 @@ fn narrowed(fd: BorrowedFd<'_>, mut meta: Meta) -> Result<Meta, OpenError> {
     Ok(meta)
 }
 
-/// Why one of the hidden directories cannot be used.
-fn unusable(e: OpenError) -> ResolveError {
-    match e {
-        OpenError::Io(e) => ResolveError::Io(e),
-        OpenError::Hidden => ResolveError::OtherFileSystem,
-        _ => ResolveError::HiddenNotPrivate,
-    }
-}
-
 /// Whether the file system of the directory `meta` describes counts its
 /// links: a directory has at least one, but some FUSE and network file
 /// systems report none.
@@ -334,16 +309,6 @@ pub(super) fn still_held(
         && (!links_counted || held.nlink > 0)
 }
 
-/// A path admitted by another policy, judged again by `policy`.
-fn check_policy(path: &IndexPath, policy: NamePolicy) -> Result<(), ResolveError> {
-    if path.policy() != policy {
-        for name in path.names() {
-            policy.name(name).map_err(ResolveError::Unstorable)?;
-        }
-    }
-    Ok(())
-}
-
 /// A folder's root, held open with its hidden directory, and the policy its
 /// paths are judged by.
 #[derive(Debug)]
@@ -358,7 +323,7 @@ pub struct Root {
     bounds: Bounds,
     /// The hidden directory was found removed or replaced.
     changed: AtomicBool,
-    policy: NamePolicy,
+    pub(super) policy: NamePolicy,
     opener: Opener,
 }
 
@@ -422,12 +387,6 @@ impl Root {
         })
     }
 
-    /// The policy this root judges paths by.
-    #[must_use]
-    pub const fn policy(&self) -> NamePolicy {
-        self.policy
-    }
-
     /// Whether the hidden directory is still the one this root opened: its
     /// name leads to a directory of the identity noted, and the directory
     /// held is still linked (a removed one, whose inode number a new
@@ -479,51 +438,6 @@ impl Root {
         }
     }
 
-    /// The directory that holds `path`'s last component, and that component.
-    /// Each directory on the way is opened in the one before, never through
-    /// a symbolic link, never across a mount point (by mount ID where Linux
-    /// reports one, else by device, which misses a bind mount of the root's
-    /// own file system), and never into another folder or the hidden
-    /// directory; with [`Create::Directories`], one that is missing is made.
-    /// A path admitted by another policy is judged again by this root's.
-    ///
-    /// # Errors
-    /// [`ResolveError::RootChanged`] when the hidden directory was removed
-    /// or replaced, else the first refusal on the way.
-    pub fn parent(&self, path: &IndexPath, create: Create) -> Result<(Dir, Name), ResolveError> {
-        self.walk(path, create, |_, _, _, _| Ok(()))
-    }
-
-    /// [`Root::parent`], which shows `each` every directory on the way as it
-    /// is reached: the one it is in, its name, itself, and whether it was made
-    /// now, and so is on the disk. An error of `each` ends the walk.
-    pub(crate) fn walk(
-        &self,
-        path: &IndexPath,
-        create: Create,
-        mut each: impl FnMut(&Dir, &str, &Dir, bool) -> Result<(), ResolveError>,
-    ) -> Result<(Dir, Name), ResolveError> {
-        check_policy(path, self.policy)?;
-        self.verify()?;
-        let mut on_the_way = path.names();
-        let last = on_the_way.next_back().unwrap_or_default();
-        let name = self.policy.name(last).map_err(ResolveError::Unstorable)?;
-        let mut above = self.wrap(rustix::io::fcntl_dupfd_cloexec(&self.fd, 0).map_err(io_error)?);
-        for component in on_the_way {
-            let (fd, made) = match self.step(above.fd.as_fd(), component, Create::No) {
-                Err(ResolveError::NotFound) if create == Create::Directories => {
-                    let fd = self.step(above.fd.as_fd(), component, create)?;
-                    (fd, true)
-                }
-                found => (found?, false),
-            };
-            let there = self.wrap(fd);
-            each(&above, component, &there, made)?;
-            above = there;
-        }
-        Ok((above, name))
-    }
-
     /// The root directory itself, to list it.
     ///
     /// # Errors
@@ -535,33 +449,17 @@ impl Root {
         Ok(self.wrap(fd))
     }
 
-    /// The directory at `path` itself, to list it: reached as
-    /// [`Root::parent`] reaches the directories on the way, its last
-    /// component included, so that it is never a symbolic link, a mount
-    /// point, another folder's root or the hidden directory. Nothing is
-    /// made.
-    ///
-    /// # Errors
-    /// [`ResolveError::RootChanged`] when the hidden directory was removed
-    /// or replaced, else the first refusal on the way:
-    /// [`ResolveError::NotFound`] when the directory is gone,
-    /// [`ResolveError::NotADirectory`] when it is a file now.
-    pub fn dir(&self, path: &IndexPath) -> Result<Dir, ResolveError> {
-        let (parent, name) = self.parent(path, Create::No)?;
-        let fd = self.step(parent.fd.as_fd(), name.as_str(), Create::No)?;
-        Ok(self.wrap(fd))
-    }
-
     /// One directory on the way: opened (made first when missing and asked
     /// for), then checked.
-    fn step(
+    pub(super) fn step(
         &self,
-        at: BorrowedFd<'_>,
+        above: &Dir,
         name: &str,
         create: Create,
-    ) -> Result<OwnedFd, ResolveError> {
+    ) -> Result<Dir, ResolveError> {
         #[cfg(test)]
         super::fault::count_step();
+        let at = above.fd.as_fd();
         let open = || self.opener.open_dir(at, name);
         let opened = match create {
             Create::No => open(),
@@ -570,7 +468,7 @@ impl Root {
         let fd = opened.map_err(|e| on_the_way(at, name, e))?;
         self.bounds.check(&meta_of(fd.as_fd()).map_err(io_error)?)?;
         refuse_root(fd.as_fd())?;
-        Ok(fd)
+        Ok(self.wrap(fd))
     }
 }
 
@@ -626,7 +524,7 @@ impl Root {
 pub struct Dir {
     fd: OwnedFd,
     bounds: Bounds,
-    policy: NamePolicy,
+    pub(super) policy: NamePolicy,
 }
 
 impl Dir {
@@ -634,16 +532,6 @@ impl Dir {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub(super) fn held(&self) -> BorrowedFd<'_> {
         self.fd.as_fd()
-    }
-
-    /// A name admitted by another policy, judged again by this directory's.
-    fn admit(&self, name: &Name) -> Result<(), ResolveError> {
-        if name.policy() != self.policy {
-            self.policy
-                .name(name.as_str())
-                .map_err(ResolveError::Unstorable)?;
-        }
-        Ok(())
     }
 
     /// What is at `name`, without following it: `None` when nothing is.

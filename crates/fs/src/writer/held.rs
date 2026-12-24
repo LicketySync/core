@@ -75,8 +75,11 @@ impl Held {
     }
 
     /// Whether nothing was written to it here, as far as its size and time
-    /// say.
+    /// say, nor can be by a program that has it open, where that hides the time.
     fn untouched(&self) -> bool {
+        if !self.dir.is_still(&self.file) {
+            return false;
+        }
         let now = self.dir.stat(&self.file);
         matches!((&self.was, now), (Some(was), Ok(Some(now))) if same(was, &now))
     }

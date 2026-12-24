@@ -10,7 +10,49 @@
 
 use std::cell::{Cell, RefCell};
 
+#[cfg(unix)]
 use rustix::io::Errno;
+
+/// Windows' codes for what the tests of every system answer with, by the names
+/// they have on Unix.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Errno(i32);
+
+#[cfg(windows)]
+impl Errno {
+    /// `ERROR_ACCESS_DENIED`.
+    pub(crate) const ACCESS: Self = Self(5);
+    /// The same: Windows does not tell them apart.
+    pub(crate) const PERM: Self = Self(5);
+    /// `ERROR_IO_DEVICE`.
+    pub(crate) const IO: Self = Self(1117);
+    /// `ERROR_ALREADY_EXISTS`.
+    pub(crate) const EXIST: Self = Self(183);
+    /// `ERROR_DIR_NOT_EMPTY`.
+    pub(crate) const NOTEMPTY: Self = Self(145);
+    /// `ERROR_FILE_NOT_FOUND`.
+    pub(crate) const NOENT: Self = Self(2);
+    /// Windows' code 206: a name or a path that is too long.
+    pub(crate) const NAMETOOLONG: Self = Self(206);
+    /// `ERROR_FILE_TOO_LARGE`.
+    pub(crate) const FBIG: Self = Self(223);
+    /// `ERROR_DISK_QUOTA_EXCEEDED`.
+    pub(crate) const DQUOT: Self = Self(1295);
+    /// `ERROR_WRITE_PROTECT`.
+    pub(crate) const ROFS: Self = Self(19);
+    /// `ERROR_NOT_SAME_DEVICE`.
+    pub(crate) const XDEV: Self = Self(17);
+    /// `ERROR_DISK_FULL`.
+    pub(crate) const NOSPC: Self = Self(112);
+}
+
+#[cfg(windows)]
+impl From<Errno> for std::io::Error {
+    fn from(e: Errno) -> Self {
+        Self::from_raw_os_error(e.0)
+    }
+}
 
 /// A call that changes the disk, or waits for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,9 +64,10 @@ pub(crate) enum Op {
     SyncDir,
     MakeDir,
     Rename,
-    /// The hard link where a no-replace rename is refused.
+    /// The hard link where a no-replace rename is refused: never on Windows.
     Link,
     /// A change of group, asked for only when the file has another.
+    #[cfg(unix)]
     Group,
     /// An access control list given or taken off.
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -58,6 +101,8 @@ pub(crate) enum Change {
         to: u64,
         to_name: String,
     },
+    /// As [`Op::Link`].
+    #[cfg_attr(windows, expect(dead_code, reason = "Unix's alone"))]
     Link {
         node: u64,
         to: u64,
@@ -96,12 +141,14 @@ type Hook = Box<dyn FnMut(Op) -> Result<(), Errno>>;
 thread_local! {
     static RECORD: RefCell<Option<Vec<Change>>> = const { RefCell::new(None) };
     static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    #[cfg(unix)]
     static REFUSE_FLAGS: Cell<bool> = const { Cell::new(false) };
     static LATE: Cell<Option<Late>> = const { Cell::new(None) };
     static BLIND: Cell<bool> = const { Cell::new(false) };
     static FOREIGN: Cell<Option<u64>> = const { Cell::new(None) };
     #[cfg(any(target_os = "linux", target_os = "android"))]
     static LIST: Cell<Option<Errno>> = const { Cell::new(None) };
+    #[cfg(unix)]
     static STEPS: Cell<usize> = const { Cell::new(0) };
     static FLUSHES: Cell<u32> = const { Cell::new(0) };
 }
@@ -169,11 +216,13 @@ pub(crate) fn blind() -> bool {
 }
 
 /// Whether every no-replace rename is refused, as ZFS before 2.2 does.
+#[cfg(unix)]
 pub(crate) fn refuses_flags() -> bool {
     REFUSE_FLAGS.get()
 }
 
 /// Refuses every no-replace rename on this thread, or no longer.
+#[cfg(unix)]
 pub(crate) fn refuse_flags(refuse: bool) {
     REFUSE_FLAGS.set(refuse);
 }
@@ -202,11 +251,13 @@ pub(crate) fn answer_list(answer: Option<Errno>) {
 }
 
 /// Counts a directory on the way opened, or looked for.
+#[cfg(unix)]
 pub(crate) fn count_step() {
     STEPS.set(STEPS.get() + 1);
 }
 
 /// How many were, on this thread.
+#[cfg(unix)]
 pub(crate) fn steps() -> usize {
     STEPS.get()
 }

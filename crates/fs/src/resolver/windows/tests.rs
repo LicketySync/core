@@ -21,75 +21,21 @@ use std::fs;
 use std::io::{ErrorKind, Read as _};
 use std::os::windows::ffi::OsStringExt as _;
 use std::os::windows::fs::{MetadataExt as _, symlink_dir, symlink_file};
-use std::path::PathBuf;
+use std::os::windows::process::CommandExt as _;
 use std::process::Command;
-use std::sync::atomic::AtomicUsize;
+
+use licketysync_fs_windows::{create_dir, security::is_closed};
 
 use super::*;
+use crate::name::IndexPath;
+use crate::resolver::scratch::{Scratch, open_itself};
 use crate::scan::{Skip, scan};
 
 const POLICY: NamePolicy = NamePolicy::native();
 
-/// A fresh directory in the system's temporary directory, holding `root`
-/// and `outside`; removed when dropped.
-struct Scratch {
-    base: PathBuf,
-}
-
 impl Scratch {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        loop {
-            let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            // As the Unix tests' scratch: the name is used only once this
-            // test made it.
-            // nosemgrep: rust.lang.security.temp-dir.temp-dir
-            let tmp = std::env::temp_dir();
-            let base = tmp.join(format!("licketysync-fs-{}-{n}", std::process::id()));
-            match fs::create_dir(&base) {
-                Ok(()) => {
-                    fs::create_dir(base.join("root")).unwrap();
-                    fs::create_dir(base.join("outside")).unwrap();
-                    return Self { base };
-                }
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-                Err(e) => panic!("cannot make a scratch directory: {e}"),
-            }
-        }
-    }
-
-    fn root(&self) -> PathBuf {
-        self.base.join("root")
-    }
-
-    fn outside(&self) -> PathBuf {
-        self.base.join("outside")
-    }
-
-    fn at(&self, rel: &str) -> PathBuf {
-        self.root().join(rel)
-    }
-
     fn open(&self) -> Root {
         Root::open(&self.root(), POLICY).unwrap()
-    }
-
-    fn file(&self, rel: &str, content: &[u8]) {
-        fs::write(self.at(rel), content).unwrap();
-    }
-
-    fn dir(&self, rel: &str) {
-        fs::create_dir_all(self.at(rel)).unwrap();
-    }
-
-    fn outside_is_empty(&self) -> bool {
-        fs::read_dir(self.outside()).unwrap().next().is_none()
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.base);
     }
 }
 
@@ -123,17 +69,17 @@ fn run(program: &str, first: &[&str], paths: &[&Path]) {
 
 /// Lets everyone do anything with `at`, by the group's identifier, since its
 /// name differs by language; passed on to what it holds.
-fn let_everyone_in(at: &Path) {
+pub(crate) fn let_everyone_in(at: &Path) {
     icacls(at, &["/grant", "*S-1-1-0:(OI)(CI)F"]);
 }
 
 /// Makes the machine's users, a group, the owner of `at`, which needs an
 /// administrator.
-fn give_away(at: &Path) {
+pub(crate) fn give_away(at: &Path) {
     icacls(at, &["/setowner", "*S-1-5-32-545"]);
 }
 
-fn icacls(at: &Path, args: &[&str]) {
+pub(crate) fn icacls(at: &Path, args: &[&str]) {
     let done = Command::new("icacls").arg(at).args(args).output().unwrap();
     assert!(
         done.status.success(),
@@ -142,28 +88,79 @@ fn icacls(at: &Path, args: &[&str]) {
     );
 }
 
+/// The short name the volume gave `name` in `dir`. A volume need not give any,
+/// but for CI's, where the tests of them would otherwise go unnoticed.
+pub(crate) fn short_name(dir: &Path, name: &str) -> Option<String> {
+    let ask = format!("@for %I in (\"{name}\") do @echo %~snxI");
+    let mut cmd = Command::new("cmd");
+    let done = cmd
+        .args(["/d", "/c"])
+        .raw_arg(ask)
+        .current_dir(dir)
+        .output();
+    let short = String::from_utf8(done.unwrap().stdout).unwrap();
+    let short = short.trim();
+    let given = short != name;
+    assert!(given || std::env::var_os("CI").is_none(), "no short names");
+    given.then(|| short.to_owned())
+}
+
+/// What another program may do with a file that is open: read, write, and move
+/// or remove it.
+pub(crate) const READ: u32 = 1;
+pub(crate) const WRITE: u32 = 2;
+pub(crate) const MOVE: u32 = 4;
+
+/// Opens the file `at` as another program would, which `shares` that much of
+/// it, to read or else to `write` it.
+pub(crate) fn hold(at: &Path, write: bool, shares: u32) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(write).share_mode(shares).open(at)
+}
+
+/// The attributes of the file `at`.
+pub(crate) fn attributes(at: &Path) -> u32 {
+    fs::metadata(at).unwrap().file_attributes()
+}
+
+/// Sets attributes of `at`, each as `+r`.
+pub(crate) fn set_attributes(at: &Path, set: &str) {
+    let set: Vec<&str> = set.split(' ').collect();
+    run("attrib", &set, &[at]);
+}
+
 /// The descriptor of `at` itself, not of what it links to.
-fn who_may(at: &Path) -> Vec<u8> {
-    /// `FILE_FLAG_OPEN_REPARSE_POINT`.
-    const ITSELF: u32 = 0x0020_0000;
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(DIRECTORIES_TOO | ITSELF)
-        .open(at)
-        .unwrap();
-    descriptor(file.as_handle()).unwrap()
+pub(crate) fn who_may(at: &Path) -> Vec<u8> {
+    let who = descriptor(open_itself(at).as_handle()).unwrap();
+    who.as_bytes().to_vec()
+}
+
+/// The access control list of `at`, and what is said of it: without the owner,
+/// which for a file another program makes with an administrator's rights is the
+/// administrators.
+pub(crate) fn list_of(at: &Path) -> Vec<u8> {
+    let who = who_may(at);
+    let list = usize::from(who[16]) + 256 * usize::from(who[17]);
+    let length = usize::from(who[list + 2]) + 256 * usize::from(who[list + 3]);
+    [&who[2..4], &who[list..list + length]].concat()
 }
 
 /// Whether the list of `at` names everyone, by its own entry or one passed on
 /// from above.
-fn names_everyone(at: &Path) -> bool {
+pub(crate) fn names_everyone(at: &Path) -> bool {
     /// `S-1-1-0`.
     const EVERYONE: [u8; 12] = [1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
     who_may(at).windows(12).any(|sid| sid == EVERYONE)
 }
 
-fn is_mine_alone(at: &Path) -> bool {
+/// Whether the directory `at` lets in no one else, nor does what is made in it.
+pub(crate) fn is_mine_alone(at: &Path) -> bool {
     is_private(&who_may(at), &user().unwrap())
+}
+
+/// Whether the file `at` lets in no one else.
+pub(crate) fn is_file_mine_alone(at: &Path) -> bool {
+    is_closed(&who_may(at), &user().unwrap())
 }
 
 /// A peer's symbolic link, then a directory of that name, then a file beneath
@@ -752,9 +749,75 @@ fn a_directory_made_for_this_user_alone_is_never_open_to_others() {
     let me = user().unwrap();
     let root = open_root(&s.root()).unwrap();
     let made = create_dir(root.as_handle(), "d", Some(&private(&me, true))).unwrap();
-    assert!(owned(made.as_handle(), &me).unwrap());
+    let is_private =
+        |file: &OwnedHandle| is_private(owned(file.as_handle(), &me).unwrap().as_bytes(), &me);
+    assert!(is_private(&made));
     let plain = create_dir(root.as_handle(), "e", None).unwrap();
-    assert!(!owned(plain.as_handle(), &me).unwrap());
+    assert!(!is_private(&plain));
+}
+
+/// A person's directory on its way to the archive: a file in it that is not
+/// this user's to close, or has another name, stays as it is, and all else is
+/// closed.
+#[test]
+fn a_directory_is_closed_but_for_what_is_another_users() {
+    let s = Scratch::new();
+    s.dir("d/a");
+    for file in ["d/a/f", "d/b", "d/linked", "d/z"] {
+        s.file(file, b"");
+    }
+    s.hard_link("d/linked", "elsewhere");
+    let_everyone_in(&s.at("d"));
+    give_away(&s.at("d/b"));
+    let top = s.open().top().unwrap();
+    top.close(&name("d")).unwrap();
+    for (rel, closed) in [
+        ("d", true),
+        ("d/a", true),
+        ("d/a/f", true),
+        ("d/b", false),
+        ("d/linked", false),
+        ("d/z", true),
+    ] {
+        assert_eq!(!names_everyone(&s.at(rel)), closed, "{rel}");
+    }
+}
+
+/// The bytes of an archived file are flushed by a handle that only reads; one
+/// that cannot be opened to write is left to the system.
+#[test]
+fn a_file_is_flushed_whatever_may_be_done_with_it() {
+    let s = Scratch::new();
+    let top = s.open().top().unwrap();
+    for how in 0..3 {
+        let file = format!("f{how}");
+        s.file(&file, b"new");
+        let held = match how {
+            0 => None,
+            1 => {
+                set_attributes(&s.at(&file), "+r");
+                None
+            }
+            _ => Some(hold(&s.at(&file), false, READ | MOVE).unwrap()),
+        };
+        let entry = top.stat(&name(&file)).unwrap().unwrap();
+        let read = top.open_file(&name(&file), &entry).unwrap();
+        write::sync_file(&read).unwrap();
+        drop(held);
+    }
+}
+
+/// A list that cannot be understood does not make a note this user's, nor stop
+/// what reads it.
+#[test]
+fn what_cannot_be_understood_shows_nothing_closed() {
+    let me = user().unwrap();
+    let closed = write::shows_closed(Ok(private(&me, false)), &me);
+    assert!(closed.unwrap());
+    let strange = write::shows_closed(Err(io::ErrorKind::InvalidData.into()), &me);
+    assert!(!strange.unwrap());
+    // Any other error may pass, and says nothing.
+    assert!(write::shows_closed(Err(io::ErrorKind::TimedOut.into()), &me).is_err());
 }
 
 /// The calls refuse what is not one name themselves, whatever the policy let
@@ -799,6 +862,7 @@ fn a_component_is_checked_for_its_volume_its_kind_and_the_hidden_directory() {
     let found = Stat {
         kind: layout::Kind::Directory,
         volume: 1,
+        attributes: 0,
         id: 8,
         size: 0,
         created: 0,
@@ -808,7 +872,8 @@ fn a_component_is_checked_for_its_volume_its_kind_and_the_hidden_directory() {
         removed: false,
     };
     let bounds = Bounds {
-        volume: 1,
+        dev: 1,
+        mount: None,
         hidden: Some(FileId { dev: 1, ino: 7 }),
     };
     assert_eq!(bounds.entry(&found).unwrap().kind, Kind::Directory);

@@ -208,7 +208,7 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "test code")]
 
     use super::*;
-    use crate::resolver::tests::Scratch;
+    use crate::resolver::scratch::Scratch;
 
     fn count_files(path: &Path, most: usize) -> io::Result<Files> {
         Listing::open(path)?.count_files(most)

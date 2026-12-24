@@ -93,6 +93,40 @@
 //!   a directory is made or first used. Many at once could share them (hold
 //!   all, flush `held/` once and each directory once, then archive all).
 //!
+//! On Windows an access control list takes the place of mode and group: a new
+//! file gets the replaced one's, with its read-only, hidden and system marks, or
+//! else what its directory passes on. A rename there never replaces anything,
+//! and is written through to the disk, as a removal is: Windows does not say
+//! what a flushed directory promises. What remains there:
+//! - a file that another program holds open without letting others remove it
+//!   can be neither replaced nor deleted until it is closed
+//!   ([`WriteError::Io`]); one it does not let others write is archived without
+//!   waiting until its last bytes are on the disk;
+//! - Windows need not show the time of a write until the program that made it
+//!   closes the file. With versioning off, a file that a program has open to
+//!   write, or that this user may not read, is therefore archived all the same;
+//!   one written through memory that a program shares with it, after closing
+//!   it, can still be lost;
+//! - a program that runs may be moved but not removed: with versioning off, its
+//!   deletion can fail until it ends;
+//! - a file's list decides alone who may use it, whatever the directories above
+//!   it say. So a file loses its own in the archive, but for one that has
+//!   another name too, that is another user's, or whose list this user may not
+//!   change; a crash or an error between the move there and that leaves it its
+//!   list. One held while the hidden directory was open to others comes back as
+//!   this user's alone;
+//! - a file whose list has an entry of a kind that Windows does not document can
+//!   be neither replaced nor deleted, and nothing is placed in a directory with
+//!   such a list;
+//! - the owner of a new file is this user, also where the old one's was
+//!   another, or the administrators;
+//! - other streams of the old file, its other marks, its compression, its
+//!   encryption, its integrity label and what is audited of it are not carried
+//!   over, nor does a new one get the compression or encryption of its
+//!   directory;
+//! - a short name that is not made as Windows makes them (`PROGRA~1`) is not
+//!   known for one: one given by hand, or by a network's server.
+//!
 //! One writer at a time may be open on a folder: a second would settle and
 //! remove what the first is working on. Nothing here enforces it.
 
@@ -110,7 +144,6 @@ mod error;
 mod held;
 mod recover;
 #[cfg(test)]
-#[cfg(unix)]
 mod tests;
 
 pub use archive::archived_at;
@@ -226,7 +259,9 @@ pub enum Why {
     /// It is another user's, which this file system does not let go back. Its
     /// path is empty, and that is **no deletion** by the person.
     OtherOwner,
-    /// The note that says where it was cannot be read.
+    /// There is no note that says where it was, or others could have written
+    /// it. A path may be empty for it, and that is **no deletion** by the
+    /// person.
     NoNote,
 }
 
@@ -483,7 +518,7 @@ impl Writer {
     /// The system's refusal; the next [`Writer::open`] removes it then.
     pub fn discard(&mut self, staged: Staged) -> Result<(), WriteError> {
         let Staged { name, file, .. } = staged;
-        // Windows removes no file that is open.
+        // Some file systems on Windows remove no file that is open.
         drop(file);
         Ok(self.own(TMP)?.remove_file(&name)?)
     }

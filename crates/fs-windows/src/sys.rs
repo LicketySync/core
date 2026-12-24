@@ -15,42 +15,63 @@ use std::ffi::{OsString, c_void};
 use std::io;
 use std::mem::{offset_of, size_of};
 use std::os::windows::ffi::OsStringExt as _;
-use std::os::windows::io::{AsRawHandle as _, BorrowedHandle, FromRawHandle as _, OwnedHandle};
+use std::os::windows::io::{
+    AsHandle as _, AsRawHandle as _, BorrowedHandle, FromRawHandle as _, OwnedHandle,
+};
 use std::ptr;
+use std::sync::OnceLock;
 
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
-    FILE_COMPLETE_IF_OPLOCKED, FILE_CREATE, FILE_DIRECTORY_FILE, FILE_OPEN,
-    FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, NTCREATEFILE_CREATE_DISPOSITION,
-    NTCREATEFILE_CREATE_OPTIONS, NtCreateFile,
+    FILE_COMPLETE_IF_OPLOCKED, FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE,
+    FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT,
+    FILE_WRITE_THROUGH, FileFullDirectoryInformation, FileRenameInformation,
+    NTCREATEFILE_CREATE_DISPOSITION, NTCREATEFILE_CREATE_OPTIONS, NtCreateFile,
+    NtQueryDirectoryFile, NtSetInformationFile,
 };
 use windows_sys::Win32::Foundation::{
-    ERROR_DELETE_PENDING, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_FILES,
-    ERROR_SHARING_VIOLATION, HANDLE, NTSTATUS, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE,
-    RtlNtStatusToDosError, STATUS_DELETE_PENDING, STATUS_OPLOCK_BREAK_IN_PROGRESS, UNICODE_STRING,
+    ERROR_DELETE_PENDING, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_FUNCTION,
+    ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, ERROR_NOT_SUPPORTED, ERROR_SHARING_VIOLATION,
+    HANDLE, NTSTATUS, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, RtlNtStatusToDosError,
+    STATUS_DELETE_PENDING, STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE,
+    STATUS_OPLOCK_BREAK_IN_PROGRESS, UNICODE_STRING,
 };
 use windows_sys::Win32::Security::{
-    DACL_SECURITY_INFORMATION, GetKernelObjectSecurity, GetTokenInformation,
-    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, SetKernelObjectSecurity,
-    TOKEN_QUERY, TokenUser,
+    CreatePrivateObjectSecurityEx, DACL_SECURITY_INFORMATION, DestroyPrivateObjectSecurity,
+    GENERIC_MAPPING, GetKernelObjectSecurity, GetSecurityDescriptorLength, GetTokenInformation,
+    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+    SEF_DACL_AUTO_INHERIT, SetKernelObjectSecurity, TOKEN_QUERY, TokenUser,
+    UNPROTECTED_DACL_SECURITY_INFORMATION,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ACCESS_RIGHTS, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO, FILE_FULL_DIR_INFO, FILE_GENERIC_READ, FILE_ID_INFO,
+    DELETE, FILE_ACCESS_RIGHTS, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO,
+    FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+    FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
+    FILE_FULL_DIR_INFO, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_ID_INFO,
     FILE_INFO_BY_HANDLE_CLASS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_TRAVERSE, FileAttributeTagInfo, FileBasicInfo,
+    FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA,
+    FileAttributeTagInfo, FileBasicInfo, FileDispositionInfo, FileDispositionInfoEx,
     FileFullDirectoryInfo, FileFullDirectoryRestartInfo, FileIdInfo, FileStandardInfo,
-    GetFileInformationByHandleEx, READ_CONTROL, SYNCHRONIZE, WRITE_DAC,
+    GetFileInformationByHandleEx, READ_CONTROL, SYNCHRONIZE, SetFileInformationByHandle, WRITE_DAC,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-use crate::layout::{Kind, NAME_AT, NAME_LENGTH_AT, Stat, is_one_name, listed};
-use crate::security::{Private, Sid};
+use crate::layout::{
+    KEPT_ATTRIBUTES, Kind, NAME_AT, NAME_LENGTH_AT, READ_ONLY, RENAME_NAME_AT,
+    RENAME_NAME_LENGTH_AT, RENAME_ROOT_AT, Stat, TO_BACK_UP, is_one_name, listed, rename_to,
+    same_but_for_case,
+};
+use crate::security::{Descriptor, Sid};
 
 // What `layout` reads by offset is where Windows' declaration has it.
 const _: () = assert!(offset_of!(FILE_FULL_DIR_INFO, FileNameLength) == NAME_LENGTH_AT);
 const _: () = assert!(offset_of!(FILE_FULL_DIR_INFO, FileName) == NAME_AT);
+// And what it writes.
+const _: () = assert!(offset_of!(FILE_RENAME_INFORMATION, RootDirectory) == RENAME_ROOT_AT);
+const _: () = assert!(offset_of!(FILE_RENAME_INFORMATION, FileNameLength) == RENAME_NAME_LENGTH_AT);
+const _: () = assert!(offset_of!(FILE_RENAME_INFORMATION, FileName) == RENAME_NAME_AT);
 
 /// What an open file is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,10 +81,26 @@ pub enum Access {
     Look,
     /// To read it: a file's content.
     Read,
+    /// To read it with no one writing to it: refused while any program has it
+    /// open to write.
+    ReadStill,
     /// To list it and open names in it: a directory, and nothing else.
     Enter,
+    /// To read who may use it.
+    Ask,
     /// To read and write who may use it.
     Restrict,
+    /// To move or remove it, each on the disk once the call returns: the
+    /// handle is one that writes through, which holds for a change of name
+    /// too.
+    Change,
+    /// To wait until what was written to it is on the disk; for a directory,
+    /// the names in it.
+    Flush,
+    /// To set its attributes.
+    Mark,
+    /// To write a file just made, and say what it is and who may use it.
+    Write,
 }
 
 impl Access {
@@ -74,16 +111,29 @@ impl Access {
             | FILE_READ_ATTRIBUTES
             | match self {
                 Self::Look => 0,
-                Self::Read => FILE_GENERIC_READ,
+                Self::Read | Self::ReadStill => FILE_GENERIC_READ,
                 Self::Enter => FILE_GENERIC_READ | FILE_TRAVERSE,
+                Self::Ask => READ_CONTROL,
                 Self::Restrict => READ_CONTROL | WRITE_DAC,
+                Self::Change => DELETE,
+                Self::Flush => FILE_WRITE_DATA,
+                Self::Mark => FILE_WRITE_ATTRIBUTES,
+                Self::Write => FILE_GENERIC_READ | FILE_GENERIC_WRITE | WRITE_DAC,
             }
     }
 
     const fn options(self) -> NTCREATEFILE_CREATE_OPTIONS {
         match self {
             Self::Enter => FILE_DIRECTORY_FILE,
-            Self::Look | Self::Read | Self::Restrict => 0,
+            Self::Write => FILE_NON_DIRECTORY_FILE,
+            Self::Change => FILE_WRITE_THROUGH,
+            Self::Look
+            | Self::Read
+            | Self::ReadStill
+            | Self::Ask
+            | Self::Restrict
+            | Self::Flush
+            | Self::Mark => 0,
         }
     }
 }
@@ -91,6 +141,10 @@ impl Access {
 /// Every other program may read, write, rename and remove what is open here,
 /// as on Unix.
 const SHARE: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+
+/// No other program may write it while it is open here: for a file made here,
+/// whomever its list lets in by then, and to know that no one does.
+const SHARE_STILL: u32 = FILE_SHARE_READ | FILE_SHARE_DELETE;
 
 /// Opens `name`, one name in the directory `at`: never a path, and never
 /// what a symbolic link or another reparse point stands for, but the link
@@ -102,14 +156,12 @@ const SHARE: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 /// # Errors
 /// `InvalidInput` when `name` is not one name, or the system's refusal.
 pub fn open(at: BorrowedHandle<'_>, name: &str, access: Access) -> io::Result<OwnedHandle> {
-    if !is_one_name(name) {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
+    one_name(name)?;
     call(at, name, access, FILE_OPEN, None)
 }
 
-/// Makes the directory `name` in the directory `at`, for `security`'s
-/// user alone, or as `at` says, and opens it to enter.
+/// Makes the directory `name` in the directory `at`, for whom `security`
+/// lets in, or as `at` says, and opens it to enter.
 ///
 /// # Errors
 /// `InvalidInput` when `name` is not one name, `AlreadyExists` when anything
@@ -117,12 +169,24 @@ pub fn open(at: BorrowedHandle<'_>, name: &str, access: Access) -> io::Result<Ow
 pub fn create_dir(
     at: BorrowedHandle<'_>,
     name: &str,
-    security: Option<&Private>,
+    security: Option<&Descriptor>,
 ) -> io::Result<OwnedHandle> {
-    if !is_one_name(name) {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
+    one_name(name)?;
     call(at, name, Access::Enter, FILE_CREATE, security)
+}
+
+/// Makes the file `name` in the directory `at`, for whom `security` lets in,
+/// and opens it to write, which no one else may until it is closed.
+///
+/// # Errors
+/// As [`create_dir`]'s.
+pub fn create_file(
+    at: BorrowedHandle<'_>,
+    name: &str,
+    security: &Descriptor,
+) -> io::Result<OwnedHandle> {
+    one_name(name)?;
+    call(at, name, Access::Write, FILE_CREATE, Some(security))
 }
 
 /// Opens the file `file` once more, whatever its name leads to now, for
@@ -140,7 +204,7 @@ fn call(
     name: &str,
     access: Access,
     disposition: NTCREATEFILE_CREATE_DISPOSITION,
-    security: Option<&Private>,
+    security: Option<&Descriptor>,
 ) -> io::Result<OwnedHandle> {
     let mut units: Vec<u16> = name.encode_utf16().collect();
     let length = u16::try_from(units.len() * size_of::<u16>())
@@ -168,7 +232,7 @@ fn call(
     let mut io = IO_STATUS_BLOCK::default();
     // SAFETY: `object`, the name and the descriptor it points to, `handle`
     // and `io` all outlive the call, which is synchronous; `at` is an open
-    // handle; and the descriptor is one `security` wrote, whole.
+    // handle; and a `Descriptor` is whole.
     let status = unsafe {
         NtCreateFile(
             &raw mut handle,
@@ -177,7 +241,10 @@ fn call(
             &raw mut io,
             ptr::null(),
             FILE_ATTRIBUTE_NORMAL,
-            SHARE,
+            match access {
+                Access::Write | Access::ReadStill => SHARE_STILL,
+                _ => SHARE,
+            },
             disposition,
             access.options()
                 | FILE_OPEN_REPARSE_POINT
@@ -193,8 +260,9 @@ fn call(
     // SAFETY: the call succeeded, so `handle` is an open handle that nothing
     // else owns.
     let file = unsafe { OwnedHandle::from_raw_handle(handle) };
-    if status == STATUS_OPLOCK_BREAK_IN_PROGRESS {
-        // Open, but its first read would wait for the other program.
+    if status == STATUS_OPLOCK_BREAK_IN_PROGRESS && disposition != FILE_CREATE {
+        // Open, but its first read would wait for the other program. One just
+        // made has no other program, and an error would leave it behind.
         return Err(io::Error::from_raw_os_error(
             ERROR_SHARING_VIOLATION.cast_signed(),
         ));
@@ -312,6 +380,7 @@ pub fn stat(file: BorrowedHandle<'_>) -> io::Result<Stat> {
         written: basic.LastWriteTime,
         changed: basic.ChangeTime,
         links: standard.NumberOfLinks,
+        attributes: basic.FileAttributes & KEPT_ATTRIBUTES,
         removed: standard.DeletePending != 0,
     })
 }
@@ -361,21 +430,21 @@ pub fn names(dir: BorrowedHandle<'_>, first: bool) -> io::Result<Option<Vec<Vec<
     ))
 }
 
-/// The user this process runs as.
+/// The user this process runs as, which it asks once.
 ///
 /// # Errors
 /// The system's refusal.
 pub fn user() -> io::Result<Sid> {
-    let mut token: HANDLE = ptr::null_mut();
-    // SAFETY: no arguments; the handle it gives is a constant that needs no
-    // closing.
-    let process = unsafe { GetCurrentProcess() };
-    // SAFETY: `process` is this process, and `token` is live.
-    let done = unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut token) };
-    done_or_error(done)?;
-    // SAFETY: the call succeeded, so `token` is an open handle that nothing
-    // else owns.
-    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    static USER: OnceLock<Sid> = OnceLock::new();
+    if let Some(user) = USER.get() {
+        return Ok(user.clone());
+    }
+    let user = ask_user()?;
+    Ok(USER.get_or_init(|| user).clone())
+}
+
+fn ask_user() -> io::Result<Sid> {
+    let token = token()?;
     let filled = grown(|buffer, length, needed| {
         // SAFETY: `token` is open, and `grown` gives a live buffer of the
         // length it says, and a live place for the length needed.
@@ -390,6 +459,29 @@ pub fn user() -> io::Result<Sid> {
         .and_then(|&sid| usize::try_from(sid).ok()?.checked_sub(start))
         .and_then(|at| Sid::at_start_of(whole.get(at..)?))
         .ok_or_else(|| io::ErrorKind::InvalidData.into())
+}
+
+/// What this process may do, to ask about it.
+fn token() -> io::Result<OwnedHandle> {
+    let mut token: HANDLE = ptr::null_mut();
+    // SAFETY: no arguments; the handle it gives is a constant that needs no
+    // closing.
+    let process = unsafe { GetCurrentProcess() };
+    // SAFETY: `process` is this process, and `token` is live.
+    let done = unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut token) };
+    done_or_error(done)?;
+    // SAFETY: the call succeeded, so `token` is an open handle that nothing
+    // else owns.
+    Ok(unsafe { OwnedHandle::from_raw_handle(token) })
+}
+
+/// Refuses what is not one name: the system would read a path in it.
+fn one_name(name: &str) -> io::Result<()> {
+    if is_one_name(name) {
+        Ok(())
+    } else {
+        Err(io::ErrorKind::InvalidInput.into())
+    }
 }
 
 /// A buffer `fill` filled, grown to the length it asks for. `fill` is given
@@ -414,37 +506,283 @@ fn grown(fill: impl Fn(*mut c_void, u32, *mut u32) -> i32) -> io::Result<Vec<u64
     }
 }
 
-/// Who owns the open file `file` and who may use it: a self-relative security
-/// descriptor, for [`crate::security`] to read. It needs a handle opened to
-/// read, enter or restrict.
+/// Who owns the open file `file` and who may use it. It needs a handle opened
+/// to read, enter, ask or restrict.
 ///
 /// # Errors
 /// The system's refusal.
-pub fn descriptor(file: BorrowedHandle<'_>) -> io::Result<Vec<u8>> {
+pub fn descriptor(file: BorrowedHandle<'_>) -> io::Result<Descriptor> {
     let what = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
     let filled = grown(|buffer, length, needed| {
         // SAFETY: `file` is open, and `grown` gives a live buffer of the
         // length it says, and a live place for the length needed.
         unsafe { GetKernelObjectSecurity(file.as_raw_handle(), what, buffer, length, needed) }
     })?;
-    Ok(bytes(&filled))
+    // A network's server may have written it.
+    Descriptor::whole(bytes(&filled)).ok_or_else(|| io::ErrorKind::InvalidData.into())
 }
 
-/// Lets no one but `security`'s user (and the system and administrators) use
-/// the open file `file`, opened to restrict it, whatever the directory above
-/// it says now or later. Its owner stays, and so does what is in it.
+/// Lets those use the open file `file`, opened to restrict or write it, whom
+/// `security` lets in, and no one else; where `security` is private, whatever
+/// the directory above it says now or later. Its owner stays, and so does what
+/// is in it.
 ///
 /// # Errors
 /// The system's refusal.
-pub fn restrict(file: BorrowedHandle<'_>, security: &Private) -> io::Result<()> {
-    let mut security = aligned(security.as_bytes());
-    let what = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
+pub fn restrict(file: BorrowedHandle<'_>, security: &Descriptor) -> io::Result<()> {
+    let what = DACL_SECURITY_INFORMATION
+        | if security.is_protected() {
+            PROTECTED_DACL_SECURITY_INFORMATION
+        } else {
+            UNPROTECTED_DACL_SECURITY_INFORMATION
+        };
+    let mut security = aligned(&security.to_give());
     // SAFETY: `file` is open, and `security` is live, aligned and a whole
-    // descriptor of `security`'s, which the call only reads.
+    // descriptor, which the call only reads.
     let done = unsafe {
         SetKernelObjectSecurity(file.as_raw_handle(), what, security.as_mut_ptr().cast())
     };
     done_or_error(done)
+}
+
+/// Whom the system would let use a file, or a `directory`, made in the
+/// directory that `above` describes.
+///
+/// # Errors
+/// The system's refusal.
+pub fn passed_on(above: &Descriptor, directory: bool) -> io::Result<Descriptor> {
+    let mut above = aligned(above.as_bytes());
+    let token = token()?;
+    let rights = GENERIC_MAPPING {
+        GenericRead: FILE_GENERIC_READ,
+        GenericWrite: FILE_GENERIC_WRITE,
+        GenericExecute: FILE_GENERIC_EXECUTE,
+        GenericAll: FILE_ALL_ACCESS,
+    };
+    let mut made: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: `above` is live, aligned and a whole descriptor, which the call
+    // only reads; `token` is open; `rights` and `made` are live.
+    let done = unsafe {
+        CreatePrivateObjectSecurityEx(
+            above.as_mut_ptr().cast(),
+            ptr::null_mut(),
+            &raw mut made,
+            ptr::null(),
+            i32::from(directory),
+            SEF_DACL_AUTO_INHERIT,
+            token.as_raw_handle(),
+            &raw const rights,
+        )
+    };
+    done_or_error(done)?;
+    // SAFETY: `made` is a descriptor that the call above made.
+    let length = unsafe { GetSecurityDescriptorLength(made) };
+    let length = usize::try_from(length).unwrap_or(0);
+    // SAFETY: it is one block, self-relative, of that length, and lives until
+    // it is freed below.
+    let whole = unsafe { std::slice::from_raw_parts(made.cast::<u8>(), length) }.to_vec();
+    // SAFETY: `made` came from the call that this one frees after, and is not
+    // used again.
+    let freed = unsafe { DestroyPrivateObjectSecurity(&raw const made) };
+    done_or_error(freed)?;
+    Descriptor::whole(whole).ok_or_else(|| io::ErrorKind::InvalidData.into())
+}
+
+/// Moves the open file or directory `file`, opened to change it, to `name` in
+/// the directory `to`, never over anything there.
+///
+/// # Errors
+/// `InvalidInput` when `name` is not one name, `AlreadyExists` when anything
+/// has it, or the system's refusal, as when another program has the file, or
+/// anything in the directory, open and shares no removal.
+pub fn rename(file: BorrowedHandle<'_>, to: BorrowedHandle<'_>, name: &str) -> io::Result<()> {
+    one_name(name)?;
+    let whole = rename_to(to.as_raw_handle().expose_provenance(), name)
+        .ok_or(io::ErrorKind::InvalidFilename)?;
+    let length = size(whole.len().max(size_of::<FILE_RENAME_INFORMATION>()))?;
+    let mut buffer = aligned(&whole);
+    buffer.resize(
+        buffer
+            .len()
+            .max(size_of::<FILE_RENAME_INFORMATION>().div_ceil(8)),
+        0,
+    );
+    let mut io = IO_STATUS_BLOCK::default();
+    // SAFETY: `file` is open and synchronous; `buffer` is live, aligned as a
+    // FILE_RENAME_INFORMATION, and at least `length` long, and the length in
+    // it ends the name within it; the handle in it, `to`, is open.
+    let status = unsafe {
+        NtSetInformationFile(
+            file.as_raw_handle(),
+            &raw mut io,
+            buffer.as_ptr().cast(),
+            length,
+            FileRenameInformation,
+        )
+    };
+    if status < 0 {
+        Err(refusal(status))
+    } else {
+        Ok(())
+    }
+}
+
+/// Removes the open file or empty directory `file`, opened to change it, also
+/// one marked read-only. Its name is gone once `file` is closed, whoever else
+/// has it open; on a file system that cannot do that, once all have closed it.
+///
+/// # Errors
+/// The system's refusal, `DirectoryNotEmpty` among them.
+pub fn remove(file: BorrowedHandle<'_>) -> io::Result<()> {
+    let at_once = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_FLAG_DELETE
+            | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
+            | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+    };
+    match set(file, &at_once) {
+        Err(e) if is_unsupported(&e) => remove_once_closed(file),
+        removed => removed,
+    }
+}
+
+/// [`remove`], as every Windows and file system can: a read-only file loses
+/// that mark first, and gets it back for its other names.
+fn remove_once_closed(file: BorrowedHandle<'_>) -> io::Result<()> {
+    let attributes = stat(file)?.attributes;
+    let marked = (attributes & READ_ONLY != 0)
+        .then(|| reopen(file, Access::Mark))
+        .transpose()?;
+    let mark = |attributes: u32| {
+        marked.as_ref().map_or(Ok(()), |file| {
+            let basic = FILE_BASIC_INFO {
+                FileAttributes: attributes,
+                ..FILE_BASIC_INFO::default()
+            };
+            set(file.as_handle(), &basic)
+        })
+    };
+    // None at all would mean to leave them.
+    mark(attributes & !READ_ONLY | FILE_ATTRIBUTE_NORMAL)?;
+    let removed = set(file, &FILE_DISPOSITION_INFO { DeleteFile: 1 });
+    let _ = mark(attributes);
+    removed
+}
+
+/// Whether the error says that a call is not known, by an older Windows or by
+/// a file system, mostly a network's.
+#[must_use]
+pub fn is_unsupported(e: &io::Error) -> bool {
+    [
+        ERROR_INVALID_PARAMETER,
+        ERROR_INVALID_FUNCTION,
+        ERROR_NOT_SUPPORTED,
+    ]
+    .map(|code| Some(code.cast_signed()))
+    .contains(&e.raw_os_error())
+}
+
+/// Sets when the content of `file`, opened to write it, last changed, in steps
+/// of 100 ns since 1601 (`None` leaves it), and those of `attributes` that a
+/// file keeps ([`Stat::attributes`]), beside the one that says it is new to a
+/// backup.
+///
+/// # Errors
+/// The system's refusal.
+pub fn describe(file: BorrowedHandle<'_>, written: Option<i64>, attributes: u32) -> io::Result<()> {
+    let basic = FILE_BASIC_INFO {
+        // A zero leaves a time as it is; one below it means something else.
+        LastWriteTime: written.filter(|&steps| steps > 0).unwrap_or(0),
+        FileAttributes: attributes & KEPT_ATTRIBUTES | TO_BACK_UP,
+        ..FILE_BASIC_INFO::default()
+    };
+    set(file, &basic)
+}
+
+/// A type `SetFileInformationByHandle` reads, and the class that sets it.
+///
+/// # Safety
+/// `CLASS` must read this type, and nothing it points to.
+unsafe trait Setting {
+    const CLASS: FILE_INFO_BY_HANDLE_CLASS;
+}
+// SAFETY: the class and the type Windows documents for it, of integers only;
+// likewise the two below.
+unsafe impl Setting for FILE_BASIC_INFO {
+    const CLASS: FILE_INFO_BY_HANDLE_CLASS = FileBasicInfo;
+}
+// SAFETY: as above.
+unsafe impl Setting for FILE_DISPOSITION_INFO {
+    const CLASS: FILE_INFO_BY_HANDLE_CLASS = FileDispositionInfo;
+}
+// SAFETY: as above.
+unsafe impl Setting for FILE_DISPOSITION_INFO_EX {
+    const CLASS: FILE_INFO_BY_HANDLE_CLASS = FileDispositionInfoEx;
+}
+
+fn set<T: Setting>(file: BorrowedHandle<'_>, to: &T) -> io::Result<()> {
+    let length = size(size_of::<T>())?;
+    // SAFETY: `file` is open, and `to` is a live `T`, which `Setting` promises
+    // this class reads, of the length given.
+    let done = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            T::CLASS,
+            ptr::from_ref(to).cast(),
+            length,
+        )
+    };
+    done_or_error(done)
+}
+
+/// Whether the directory `at` lists something as `name`, in any case. A name
+/// also opens what it is the short name of (`PROGRA~1`), which is listed under
+/// another.
+///
+/// # Errors
+/// `InvalidInput` when `name` is not one name, or the system's refusal.
+pub fn lists(at: BorrowedHandle<'_>, name: &str) -> io::Result<bool> {
+    one_name(name)?;
+    // The pattern stays with the handle, so it is one of its own.
+    let dir = reopen(at, Access::Enter)?;
+    let mut units: Vec<u16> = name.encode_utf16().collect();
+    let length = u16::try_from(units.len() * size_of::<u16>())
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidFilename))?;
+    let pattern = UNICODE_STRING {
+        Length: length,
+        MaximumLength: length,
+        Buffer: units.as_mut_ptr(),
+    };
+    let mut buffer = vec![0_u64; 4 * 1024 / size_of::<u64>()];
+    let length = size(size_of_val(buffer.as_slice()))?;
+    let mut io = IO_STATUS_BLOCK::default();
+    // SAFETY: `dir` is open and synchronous; `pattern` and the name it points
+    // to, `io` and `buffer` are live, and the buffer is aligned as the entries
+    // are and of the length given.
+    let status = unsafe {
+        NtQueryDirectoryFile(
+            dir.as_raw_handle(),
+            ptr::null_mut(),
+            None,
+            ptr::null(),
+            &raw mut io,
+            buffer.as_mut_ptr().cast(),
+            length,
+            FileFullDirectoryInformation,
+            0,
+            &raw const pattern,
+            1,
+        )
+    };
+    if matches!(status, STATUS_NO_SUCH_FILE | STATUS_NO_MORE_FILES) {
+        return Ok(false);
+    }
+    if status < 0 {
+        return Err(refusal(status));
+    }
+    let names = listed(&bytes(&buffer)).ok_or(io::ErrorKind::InvalidData)?;
+    Ok(names
+        .iter()
+        .any(|listed| same_but_for_case(&String::from_utf16_lossy(listed), name)))
 }
 
 #[cfg(test)]

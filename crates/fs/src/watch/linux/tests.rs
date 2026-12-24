@@ -24,7 +24,8 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::name::NamePolicy;
-use crate::resolver::tests::{NoFork, Scratch, as_root, no_fork};
+use crate::resolver::scratch::Scratch;
+use crate::resolver::tests::{NoFork, as_root, no_fork};
 use crate::resolver::{Create, Entry};
 use crate::scan::{scan, scan_area};
 use crate::watch::pending::{LONGEST, LONGEST_REST, QUIET};

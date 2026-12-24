@@ -88,19 +88,22 @@
 //! - other programs may open, rename and remove whatever is open here. One
 //!   that opened a file for itself alone makes [`Dir::open_file`] fail with
 //!   [`ResolveError::Io`];
-//! - a short name (`PROGRA~1`) leads to the file it stands for, as a name in
-//!   another case does, beneath the root like any other;
+//! - a short name (`PROGRA~1`) that the directory lists under another is
+//!   refused ([`ResolveError::Unstorable`]): it is not the file's name;
 //! - a directory held open that becomes a junction in place leads nowhere:
-//!   every open in it is refused.
+//!   every call on a name in it is refused.
 //!
 //! What remains there, on a computer that others use too:
 //! - a hidden directory that is this user's and private is taken as it is,
 //!   without looking at what it holds. Someone who had every right to it
 //!   before could have left something in it that is still open to them, and a
-//!   handle opened before a narrowing keeps its rights. So whatever is found in
-//!   it must be checked when it is used;
+//!   handle opened before a narrowing keeps its rights. So each directory in it
+//!   is checked when it is entered, and a file found in it is read as this
+//!   program's own only if no one else could ever have written it;
 //! - a narrowing leaves three things as they are: a file that also has a name
-//!   elsewhere, since both names have one list; a file whose name is not one
+//!   elsewhere, since both names have one list (whoever has that name could
+//!   close the list and remove the name later, and so pass the file off as this
+//!   program's own); a file whose name is not one
 //!   Windows could give; and a file being removed, which whoever holds it could
 //!   still keep.
 //!
@@ -111,9 +114,9 @@ use std::io;
 
 use crate::name::NameError;
 
+mod common;
 // `cfg(test)` alone, as below.
 #[cfg(test)]
-#[cfg(unix)]
 pub(crate) mod fault;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) mod inotify;
@@ -123,12 +126,14 @@ mod linux;
 mod walk;
 // `cfg(test)` alone, so that cargo-mutants knows the tests for test code.
 #[cfg(test)]
+pub(crate) mod scratch;
+#[cfg(test)]
 #[cfg(unix)]
 pub(crate) mod tests;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 
 #[cfg(unix)]
 pub(crate) use unix::write::{Group, describe, sync_file, write_at};

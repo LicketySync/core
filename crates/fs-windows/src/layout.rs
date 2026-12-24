@@ -24,6 +24,9 @@ pub struct Stat {
     pub changed: i64,
     /// Its hard links.
     pub links: u32,
+    /// Those of its attributes that a file which takes its place gets too:
+    /// read-only, hidden, system.
+    pub attributes: u32,
     /// It is removed, and goes once its last handle closes.
     pub removed: bool,
 }
@@ -43,6 +46,14 @@ pub enum Kind {
     Other,
 }
 
+/// Read-only, hidden and system.
+#[cfg(windows)]
+pub(crate) const KEPT_ATTRIBUTES: u32 = READ_ONLY | 0x2 | 0x4;
+#[cfg(windows)]
+pub(crate) const READ_ONLY: u32 = 0x1;
+/// Changed since the last backup, as backup programs read it.
+#[cfg(windows)]
+pub(crate) const TO_BACK_UP: u32 = 0x20;
 const ATTRIBUTE_DIRECTORY: u32 = 0x10;
 const ATTRIBUTE_DEVICE: u32 = 0x40;
 const ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
@@ -85,6 +96,57 @@ pub fn since_1970(steps: i64) -> (i64, u32) {
         steps.div_euclid(STEPS) - TO_1970,
         u32::try_from(nanos).unwrap_or(0),
     )
+}
+
+/// A time as [`since_1970`] gives it, in 100 ns steps since 1601; `None` for one
+/// that is not after 1601 began or that they cannot count to.
+#[must_use]
+pub fn since_1601(secs: i64, nanos: u32) -> Option<i64> {
+    let steps = secs.checked_add(TO_1970)?.checked_mul(STEPS)?;
+    let steps = steps.checked_add(i64::from(nanos / 100))?;
+    (steps > 0).then_some(steps)
+}
+
+/// The offsets of `FILE_RENAME_INFORMATION`'s fields, which `sys` checks too.
+#[cfg(any(windows, test))]
+pub(crate) const RENAME_ROOT_AT: usize = size_of::<usize>();
+#[cfg(any(windows, test))]
+pub(crate) const RENAME_NAME_LENGTH_AT: usize = 2 * size_of::<usize>();
+#[cfg(any(windows, test))]
+pub(crate) const RENAME_NAME_AT: usize = RENAME_NAME_LENGTH_AT + 4;
+
+/// What moves a file to `name` in the directory whose handle is `root`, over
+/// nothing: a `FILE_RENAME_INFORMATION`. `None` for a name too long for one.
+#[cfg(any(windows, test))]
+pub(crate) fn rename_to(root: usize, name: &str) -> Option<Vec<u8>> {
+    let name: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    // Its first field, zeros, says that nothing is replaced.
+    let mut whole = vec![0; RENAME_ROOT_AT];
+    whole.extend(root.to_le_bytes());
+    whole.extend(u32::try_from(name.len()).ok()?.to_le_bytes());
+    whole.extend(name);
+    Some(whole)
+}
+
+/// Whether `name` has the form of a short name that Windows made: at most
+/// eight characters, the last of them `~` and a number, and an extension of at
+/// most three.
+#[must_use]
+pub fn may_be_short(name: &str) -> bool {
+    let (stem, extension) = name.split_once('.').unwrap_or((name, ""));
+    let numbered = stem.rsplit_once('~').is_some_and(|(_, number)| {
+        !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+    });
+    numbered
+        && stem.chars().count() <= 8
+        && extension.chars().count() <= 3
+        && !extension.contains('.')
+}
+
+/// Whether two names differ in case alone.
+#[cfg(any(windows, test))]
+pub(crate) fn same_but_for_case(a: &str, b: &str) -> bool {
+    a == b || a.to_uppercase() == b.to_uppercase()
 }
 
 /// The offsets of `FILE_FULL_DIR_INFO`'s fields; `sys` checks them against
@@ -207,6 +269,66 @@ mod tests {
         assert_eq!(since_1970(epoch - 1), (-1, 999_999_900));
         assert_eq!(since_1970(0), (-TO_1970, 0));
         assert_eq!(since_1970(i64::MIN).1, 522_419_200);
+    }
+
+    #[test]
+    fn a_time_goes_back_to_the_steps_it_came_from() {
+        for steps in [1, 9_999_999, TO_1970 * STEPS, i64::MAX] {
+            let (secs, nanos) = since_1970(steps);
+            assert_eq!(since_1601(secs, nanos), Some(steps));
+        }
+        // Below a step, and what the system takes for something else.
+        assert_eq!(since_1601(0, 99), Some(TO_1970 * STEPS));
+        for (secs, nanos) in [(-TO_1970, 99), (-TO_1970 - 1, 999_999_900), (i64::MIN, 0)] {
+            assert_eq!(since_1601(secs, nanos), None, "{secs} {nanos}");
+        }
+        assert_eq!(since_1601(i64::MAX, 0), None);
+        assert_eq!(since_1601(i64::MAX / STEPS, 0), None);
+    }
+
+    #[test]
+    fn a_move_names_its_directory_and_replaces_nothing() {
+        let whole = rename_to(0x1234, "é😀").unwrap();
+        assert_eq!(whole[..RENAME_ROOT_AT], [0; 8][..RENAME_ROOT_AT]);
+        assert_eq!(
+            whole[RENAME_ROOT_AT..RENAME_NAME_LENGTH_AT],
+            0x1234_usize.to_le_bytes()
+        );
+        assert_eq!(u32_at(&whole, RENAME_NAME_LENGTH_AT), Some(6));
+        let name: Vec<u16> = whole[RENAME_NAME_AT..]
+            .as_chunks()
+            .0
+            .iter()
+            .map(|unit| u16::from_le_bytes(*unit))
+            .collect();
+        assert_eq!(String::from_utf16(&name).unwrap(), "é😀");
+    }
+
+    #[test]
+    fn only_eight_and_three_with_a_number_is_a_short_name() {
+        for name in ["PROGRA~1", "a~1.txt", "~1", "A~123456.B", "é~1"] {
+            assert!(may_be_short(name), "{name}");
+        }
+        for name in [
+            "PROGRAM~1",
+            "a~1.text",
+            "a~",
+            "a~x",
+            "a~1x",
+            "~$a",
+            "a1",
+            "a.b~1",
+            "a~1.b.c",
+            "",
+        ] {
+            assert!(!may_be_short(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn names_that_differ_in_case_are_the_same() {
+        assert!(same_but_for_case("Aé~1", "aÉ~1"));
+        assert!(!same_but_for_case("a~1", "a~10"));
     }
 
     #[test]

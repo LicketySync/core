@@ -34,6 +34,26 @@ changed and why.
   - quinn's own cryptography moves from `ring` to `aws-lc-rs`; five crates leave the lockfile.
   - Hole punching is left out until phase 2, which needs it. Still open before 1.0: the memory behind
     small frames (TM-22 (h)) and the channel binding on QUIC (TM-33), for which this is the base.
+- Fs: files are placed, replaced, archived and recovered on Windows as on Linux (TM-4, TM-35), by the
+  same writer and tests; every write there was refused until now. Only the calls differ:
+  - Windows has access control lists where Unix has a mode and a group. A new file gets the list of the
+    one it replaces, with its read-only, hidden and system marks, or what its directory passes on, not
+    what the hidden directory it was written in would have given it.
+  - A list on a file lets people in whatever the directories above it say. So all that is made in the
+    hidden directory is this user's alone from the start, each directory in it is checked when it is
+    entered, and an archived file loses its list.
+  - A note that others could write, or could until the hidden directory was closed again, does not say
+    where a file goes back to. Closing it leaves a mark on such a file, since the list alone would no
+    longer tell.
+  - With versioning off, a file that a program has open to write goes to the archive all the same:
+    Windows need not show the time of a write until the program closes the file, so it could be lost
+    unseen.
+  - A rename never replaces anything and is on the disk when it returns, as a removal is. What is moved
+    or removed is the file that was opened, whatever its name leads to by then.
+  - A path through a short name (`PROGRA~1`) is refused: it would lead into a directory that the folder
+    knows under its own name.
+- Fs: what the resolver does alike on Unix and Windows (the walk to a path, the bounds, a move and the
+  look after an error) is in one file, `resolver/common.rs`, instead of one copy for each.
 - Net: LAN discovery by multicast DNS, beside the broadcast beacons, on Linux and Windows
   (`spec/protocol.md` 3.7; TM-22, TM-25, TM-31). It finds devices over IPv6 as well as IPv4, where a
   network drops broadcasts, and it is what phones will use. Both carriers feed one listener, so
@@ -353,7 +373,6 @@ changed and why.
   - A network share or a drive that goes away is an error, never a file removed.
   - The root's hidden directory is not held open there, since Windows would then refuse to let the
     person rename the folder; its file ID is enough to notice another in its place.
-  - The writer is not there yet: each of its calls refuses on Windows, so nothing is changed.
   - `FileId::ino` is 128 bits, which `ReFS` needs. `OpenError::Unsupported` is gone.
   - FAT and exFAT drives, which have neither such lists nor such IDs, do not open. How the
     files of a cloud provider such as OneDrive look there is not settled: one that Windows shows as such

@@ -132,7 +132,8 @@ impl Writer {
     /// The archive's directory for the file that was at `origin`, made when
     /// missing, and its path beneath the archive, with a `/` at its end. The
     /// archive's top where a file, or another user's directory, has the name
-    /// of a directory on the way.
+    /// of a directory on the way, or the file system does not take that name
+    /// for one of its own, as Windows' short names.
     pub(super) fn archive_dir(&mut self, origin: &str) -> Result<ArchiveDir, WriteError> {
         let mut dir = self.own(ARCHIVE)?;
         let Some((on_the_way, _)) = origin.rsplit_once('/') else {
@@ -156,6 +157,7 @@ impl Writer {
                     ResolveError::NotADirectory
                     | ResolveError::Symlink
                     | ResolveError::Special
+                    | ResolveError::Unstorable(_)
                     | ResolveError::HiddenNotPrivate,
                 ) => return Ok((self.own(ARCHIVE)?, String::new())),
                 Err(e) => return Err(e.into()),
@@ -194,7 +196,9 @@ impl Writer {
                     Ok(()) => {
                         // Without the flush a crash may leave it held: its
                         // note stays for that.
-                        let flushed = dir.sync();
+                        // Closed to others only here: a file that could not
+                        // be moved may go back to its path as it was.
+                        let flushed = dir.close(&name).and_then(|()| dir.sync());
                         if flushed.is_ok() {
                             held.forget();
                         }

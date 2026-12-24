@@ -20,9 +20,10 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::resolver::Create;
+use crate::resolver::scratch::Scratch;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use crate::resolver::tests::unmarked_roots;
-use crate::resolver::tests::{Scratch, as_root, roots};
+use crate::resolver::tests::{as_root, roots};
 
 /// Ignores nothing.
 fn nothing(_: &IndexPath, _: Kind) -> bool {

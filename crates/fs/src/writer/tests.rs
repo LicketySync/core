@@ -21,16 +21,23 @@ use std::io::{self, ErrorKind};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::rc::Rc;
 
+#[cfg(unix)]
 use rustix::io::Errno;
 
 use super::*;
-use crate::name::{NameError, NamePolicy};
+use crate::name::NamePolicy;
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod lists;
 mod power;
+#[cfg(windows)]
+mod windows;
 use crate::resolver::fault;
-use crate::resolver::tests::{Scratch, as_root, flatten};
+#[cfg(windows)]
+use crate::resolver::fault::Errno;
+use crate::resolver::scratch::Scratch;
+#[cfg(unix)]
+use crate::resolver::tests::{as_root, flatten};
 
 const POLICY: NamePolicy = NamePolicy::native();
 
@@ -73,13 +80,30 @@ fn hidden(rel: &str) -> String {
     format!(".licketysync/{rel}")
 }
 
+/// Whether a no-replace rename is refused: both, but on Windows, where every
+/// file system has one.
+#[cfg(unix)]
+const REFUSED: [bool; 2] = [false, true];
+#[cfg(windows)]
+const REFUSED: [bool; 1] = [false];
+
+#[cfg(unix)]
+use fault::refuse_flags;
+#[cfg(windows)]
+const fn refuse_flags(_: bool) {}
+
 /// Runs `test` both ways a file is moved.
 fn both_ways(test: impl Fn()) {
-    for refuse in [false, true] {
-        fault::refuse_flags(refuse);
+    for refuse in REFUSED {
+        refuse_flags(refuse);
         test();
     }
-    fault::refuse_flags(false);
+    refuse_flags(false);
+}
+
+/// The permission bits `mode`, or 0 on Windows, which has none.
+const fn kept(mode: u32) -> u32 {
+    if cfg!(windows) { 0 } else { mode }
 }
 
 /// [`Writer::place`] with a stage that a refusal gives back.
@@ -302,7 +326,8 @@ fn assert_whole(act: Act, scratch: &Scratch, context: &str) {
         Act::New => matches!(now.as_deref(), None | Some(b"new")),
         Act::Replace(_) => matches!(now.as_deref(), Some(b"old" | b"new")),
         Act::KeepMode => {
-            matches!(now.as_deref(), Some(b"old" | b"new")) && scratch.mode("d/f.txt") == 0o600
+            matches!(now.as_deref(), Some(b"old" | b"new"))
+                && scratch.mode("d/f.txt") == kept(0o600)
         }
         Act::Remove(_) => matches!(now.as_deref(), None | Some(b"old")),
         Act::FileToDir => scratch.is_dir("d/f.txt") || now.as_deref() == Some(b"old"),
@@ -344,7 +369,7 @@ fn a_new_file_appears_with_its_content_mode_and_time() {
         new.as_ref().unwrap().write_at(b"world", 6).unwrap();
         new.as_ref().unwrap().write_at(b"hello ", 0).unwrap();
         // Its owner's alone until it is placed.
-        assert_eq!(scratch.mode(".licketysync/tmp/t0"), 0o600);
+        assert_eq!(scratch.mode(".licketysync/tmp/t0"), kept(0o600));
         let mode = Some(0o7751);
         let attributes = Attributes { mode, ..ATTRIBUTES };
         let path = ip("a/b/c.txt");
@@ -355,7 +380,7 @@ fn a_new_file_appears_with_its_content_mode_and_time() {
         assert_eq!(scratch.read("a/b/c.txt").unwrap(), b"hello world");
         assert_eq!(entry(&root, "a/b/c.txt"), Some(placed.entry));
         assert_eq!(placed.entry.mtime, ATTRIBUTES.mtime);
-        assert_eq!(placed.entry.mode, 0o751);
+        assert_eq!(placed.entry.mode, kept(0o751));
         assert_eq!(placed.entry.size, 11);
         assert_no_leftovers(&scratch, "placed");
     });
@@ -545,7 +570,7 @@ fn a_crash_at_any_step_leaves_the_old_file_or_the_new() {
                     assert_eq!(settled.unknown, 0, "{context}");
                     assert_whole(act, &scratch, &context);
                     if act == Act::FileToDir && scratch.is_dir("d/f.txt") {
-                        assert_eq!(scratch.mode("d/f.txt"), 0o750, "{context}");
+                        assert_eq!(scratch.mode("d/f.txt"), kept(0o750), "{context}");
                     }
                     assert_no_leftovers(&scratch, &context);
                     if !cut {
@@ -695,7 +720,9 @@ fn tm_4_a_path_that_becomes_a_link_at_any_step_is_never_followed() {
                 let scratch = act.scratch();
                 let (at, aside) = (scratch.at(swapped), scratch.at("aside"));
                 let outside = scratch.outside();
-                let swap = move || Scratch::swap_for_link(&at, &aside, &outside);
+                let done = Rc::new(Cell::new(false));
+                let seen = Rc::clone(&done);
+                let swap = move || seen.set(Scratch::swap_for_link(&at, &aside, &outside));
                 let got = race_at(step, swap, || run(act, &scratch));
                 let context = format!("{act:?}, {swapped} linked before {step}: {got:?}");
                 assert!(scratch.outside_is_empty(), "{context}");
@@ -703,7 +730,7 @@ fn tm_4_a_path_that_becomes_a_link_at_any_step_is_never_followed() {
                 assert!(scratch.outside_is_empty(), "{context}");
                 assert_no_leftovers(&scratch, &context);
                 assert!(
-                    scratch.is_link(swapped) || scratch.holds_link(&hidden(ARCHIVE)),
+                    !done.get() || scratch.is_link(swapped) || scratch.holds_link(&hidden(ARCHIVE)),
                     "{context}"
                 );
             }
@@ -883,9 +910,9 @@ fn directories_are_made_and_only_empty_ones_removed() {
     let (mut writer, _) = Writer::open(Arc::clone(&root), NOW).unwrap();
     // The owner's bits are always set, and no more than 0o777 taken.
     let made = writer.make_dir(&ip("a/b"), Some(0o7050)).unwrap();
-    assert_eq!((made.kind, made.mode), (Kind::Directory, 0o750));
+    assert_eq!((made.kind, made.mode), (Kind::Directory, kept(0o750)));
     let again = writer.make_dir(&ip("a/b"), Some(0o700)).unwrap();
-    assert_eq!((again.id, again.mode), (made.id, 0o750));
+    assert_eq!((again.id, again.mode), (made.id, kept(0o750)));
     writer.make_dir(&ip("a/c"), None).unwrap();
     let got = writer.make_dir(&ip("f"), None);
     assert!(matches!(got, Err(WriteError::Changed(_))), "{got:?}");
@@ -901,6 +928,7 @@ fn directories_are_made_and_only_empty_ones_removed() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_directory_this_user_cannot_write_is_a_typed_error() {
     if as_root() {
         return;
@@ -1015,6 +1043,7 @@ fn an_unflushed_place_keeps_the_old_file_held() {
 /// A note that cannot be read now is not one that says nothing: its file
 /// stays held, and goes back once the note can be read.
 #[test]
+#[cfg(unix)]
 fn a_note_that_cannot_be_read_leaves_its_file_held() {
     if as_root() {
         return;
@@ -1045,6 +1074,7 @@ fn a_note_that_cannot_be_read_leaves_its_file_held() {
 /// A note that cannot be read, and no file held under its number: nothing is
 /// stuck, or no path could ever be read as deleted, and the note goes.
 #[test]
+#[cfg(unix)]
 fn an_unreadable_note_without_a_file_is_removed() {
     if as_root() {
         return;
@@ -1095,6 +1125,7 @@ fn a_file_given_up_for_a_save_stays_away_when_that_is_deleted() {
 /// A note that another user put there while `.licketysync` was open to them,
 /// and that only they can read, stops nothing: it is none, and is removed.
 #[test]
+#[cfg(unix)]
 fn another_users_note_is_none() {
     let scratch = Scratch::new();
     recover(&scratch);
@@ -1115,6 +1146,7 @@ fn another_users_note_is_none() {
 /// What is held without a note, and cannot be archived, puts no path in
 /// doubt: the others change as ever.
 #[test]
+#[cfg(unix)]
 fn what_is_stuck_without_a_note_stops_no_other_path() {
     if as_root() {
         return;
@@ -1139,6 +1171,7 @@ fn what_is_stuck_without_a_note_stops_no_other_path() {
 /// A lasting refusal to look at the held names ends the search for a free
 /// one.
 #[test]
+#[cfg(unix)]
 fn held_names_that_cannot_be_looked_at_are_an_error() {
     if as_root() {
         return;
@@ -1177,7 +1210,7 @@ fn a_directory_appears_with_its_mode_or_not_at_all() {
                 make(&scratch).unwrap();
             }));
             let there = Scratch::present(&scratch.at("d"));
-            assert!(!there || scratch.mode("d") == 0o750, "crash {step}");
+            assert!(!there || scratch.mode("d") == kept(0o750), "crash {step}");
             recover(&scratch);
             assert!(!Scratch::present(&scratch.at(".licketysync/tmp/t0")));
         }
@@ -1189,7 +1222,7 @@ fn a_directory_appears_with_its_mode_or_not_at_all() {
         let got = fault::with(hook, || make(&scratch));
         assert!(matches!(got, Err(WriteError::Io(_))), "{got:?}");
         assert!(!Scratch::present(&scratch.at("d")));
-        assert_eq!(make(&scratch).unwrap().mode, 0o750);
+        assert_eq!(make(&scratch).unwrap().mode, kept(0o750));
     });
 }
 
@@ -1225,13 +1258,14 @@ fn tm_4_making_a_directory_never_changes_another_that_takes_its_name() {
                 Scratch::rename_paths(&private, &at);
             };
             let got = race_at(step, swap, || make(&scratch));
-            assert_eq!(scratch.mode("new"), 0o700, "before {step}: {got:?}");
+            assert_eq!(scratch.mode("new"), kept(0o700), "before {step}: {got:?}");
             assert_eq!(scratch.read("new/inside").unwrap(), b"theirs");
         }
     });
 }
 
 #[test]
+#[cfg(unix)]
 fn only_the_directory_expected_gets_another_mode() {
     let scratch = Scratch::new();
     scratch.file("f", b"");
@@ -1359,6 +1393,7 @@ fn another_directory_at_a_flushed_ones_name_is_flushed() {
 /// The deepest path a record can have costs one walk down, and what is
 /// remembered of it is bounded.
 #[test]
+#[cfg(unix)]
 fn a_very_deep_path_costs_one_walk_and_little_memory() {
     let scratch = Scratch::new();
     let (mut writer, _) = Writer::open(root(&scratch), NOW).unwrap();
@@ -1427,6 +1462,7 @@ fn a_directory_that_cannot_be_flushed_is_not_left() {
 /// A record with no mode, from a system that has none, never opens a file
 /// that was its owner's alone to others.
 #[test]
+#[cfg(unix)]
 fn a_record_with_no_mode_keeps_the_replaced_files() {
     both_ways(|| {
         let scratch = Act::KeepMode.scratch();
@@ -1480,6 +1516,7 @@ fn a_record_with_no_mode_keeps_the_replaced_files() {
 /// its own group and everyone else get only what both had. The same for a new file and a
 /// new directory where the directory passes its group on.
 #[test]
+#[cfg(unix)]
 fn a_group_keeps_its_file_and_no_other_group_gets_it() {
     let scratch = Scratch::new();
     let Some(board) = scratch.other_group() else {
@@ -1603,15 +1640,15 @@ fn every_step_is_flushed_before_the_next_relies_on_it() {
         // An empty directory is removed, not archived.
         &[&opened, &stage, &whole, &hold, &place, &mark, &discard],
     ];
-    for refused in [false, true] {
-        fault::refuse_flags(refused);
+    for refused in REFUSED {
+        refuse_flags(refused);
         for (act, expected) in ACTS.into_iter().zip(expected) {
             let scratch = act.scratch();
             let made = as_renames(&ops(|| run(act, &scratch).unwrap()));
             assert_eq!(made, expected.concat(), "{act:?}, {refused}");
         }
     }
-    fault::refuse_flags(false);
+    refuse_flags(false);
     let scratch = Scratch::new();
     let root = root(&scratch);
     let (mut writer, _) = Writer::open(root, NOW).unwrap();
@@ -1883,6 +1920,7 @@ fn a_file_settled_late_is_archived_under_the_time_of_settling() {
 /// What a `chmod -R` on the folder opened to others is closed again before
 /// it is used.
 #[test]
+#[cfg(unix)]
 fn directories_within_the_hidden_one_are_made_private_again() {
     let act = Act::Replace(Versioning::TrashCan);
     let scratch = act.scratch();
@@ -1936,6 +1974,7 @@ fn a_name_too_long_for_the_file_system_is_archived_under_a_plain_one() {
 
 /// Refuses every hard link with `e`, and with `unnamed` also to make a file
 /// after one.
+#[cfg(unix)]
 fn refuse_links(unnamed: bool) -> impl FnMut(fault::Op) -> Result<(), Errno> {
     let mut linked = false;
     move |op| match op {
@@ -1951,8 +1990,9 @@ fn refuse_links(unnamed: bool) -> impl FnMut(fault::Op) -> Result<(), Errno> {
 /// vfat refuses a name with the error of an unknown flag: one such name is
 /// not a file system that can place nothing.
 #[test]
+#[cfg(unix)]
 fn a_name_the_file_system_refuses_is_told_from_no_safe_move() {
-    fault::refuse_flags(true);
+    refuse_flags(true);
     for unnamed in [false, true] {
         let scratch = Scratch::new();
         let root = root(&scratch);
@@ -1964,21 +2004,24 @@ fn a_name_the_file_system_refuses_is_told_from_no_safe_move() {
         });
         let told = match got {
             Err(WriteError::NoSafeMove) => !unnamed,
-            Err(WriteError::Path(ResolveError::Unstorable(NameError::FileSystem))) => unnamed,
+            Err(WriteError::Path(ResolveError::Unstorable(crate::name::NameError::FileSystem))) => {
+                unnamed
+            }
             _ => false,
         };
         assert!(told, "{unnamed}: {got:?}");
         assert_eq!(scratch.files_beneath(&hidden(TMP)), [hidden("tmp/t0")]);
     }
-    fault::refuse_flags(false);
+    refuse_flags(false);
 }
 
 /// `fs.protected_hardlinks` refuses a link to another user's file, so it
 /// cannot go back: it is archived, where the person is told of it, and not
 /// stuck where only this user can reach it.
 #[test]
+#[cfg(unix)]
 fn another_users_file_that_cannot_go_back_is_archived() {
-    fault::refuse_flags(true);
+    refuse_flags(true);
     let scratch = Scratch::new();
     recover(&scratch);
     scratch.file(".licketysync/held/h0", b"theirs");
@@ -1993,7 +2036,7 @@ fn another_users_file_that_cannot_go_back_is_archived() {
     let denied = WriteError::from(ResolveError::OtherOwner);
     assert!(matches!(denied, WriteError::Denied));
     fault::make_foreign(None);
-    fault::refuse_flags(false);
+    refuse_flags(false);
 }
 
 /// An edit that leaves the size and the modification time as they were still
@@ -2067,6 +2110,7 @@ fn a_directory_that_is_not_empty_stays() {
 /// What is inside a directory is no change of the directory; its mode, and
 /// another in its place, is.
 #[test]
+#[cfg(unix)]
 fn a_directory_is_the_same_whatever_changes_inside() {
     let scratch = Scratch::new();
     scratch.dir("d");
@@ -2184,6 +2228,7 @@ fn what_is_put_in_a_held_directory_is_archived() {
 /// new file, not the directory's; the empty directory is removed, not
 /// archived, with versioning off too.
 #[test]
+#[cfg(unix)]
 fn a_file_takes_nothing_from_the_directory_it_replaces() {
     for versioning in [Versioning::TrashCan, Versioning::Off] {
         let scratch = Act::DirToFile.scratch();
@@ -2289,6 +2334,7 @@ fn another_users_directory_in_the_archive_is_passed_by() {
 /// A `chmod -R` on the folder while it is open: the hidden directory is
 /// closed to others again at its next use.
 #[test]
+#[cfg(unix)]
 fn a_hidden_directory_opened_to_others_is_closed_at_its_next_use() {
     let scratch = Act::Replace(Versioning::TrashCan).scratch();
     let root = root(&scratch);
@@ -2652,8 +2698,9 @@ fn a_recovery_cut_off_says_what_it_did() {
 /// with all after it: the file has two names, and its note stays, so that
 /// recovery finds that out.
 #[test]
+#[cfg(unix)]
 fn a_second_name_that_could_not_be_removed_is_not_archived() {
-    fault::refuse_flags(true);
+    refuse_flags(true);
     for failing in [1, 2, 3, usize::MAX] {
         let act = Act::Replace(Versioning::TrashCan);
         let scratch = act.scratch();
@@ -2678,7 +2725,7 @@ fn a_second_name_that_could_not_be_removed_is_not_archived() {
         assert_eq!(scratch.read("d/f.txt").unwrap(), b"old");
         assert_no_leftovers(&scratch, "one name");
     }
-    fault::refuse_flags(false);
+    refuse_flags(false);
 }
 
 /// Something is put in the empty directory at any step, by its path or where
@@ -2720,6 +2767,7 @@ fn what_is_put_in_a_directory_at_any_step_is_kept() {
 /// A file that its owner may only write is replaced by one like it; the stage
 /// can be placed again after a refusal, with the default mode.
 #[test]
+#[cfg(unix)]
 fn a_mode_the_owner_cannot_read_can_be_placed_again() {
     let scratch = Act::New.scratch();
     scratch.file("a", b"a");
@@ -2747,8 +2795,9 @@ fn a_mode_the_owner_cannot_read_can_be_placed_again() {
 /// Placed by a hard link whose hidden name stays, since the link could not be
 /// flushed: the stage is not given back, though it is still in `tmp`.
 #[test]
+#[cfg(unix)]
 fn a_stage_with_a_second_name_is_not_given_back() {
-    fault::refuse_flags(true);
+    refuse_flags(true);
     for linked_elsewhere in [false, true] {
         let scratch = Act::New.scratch();
         let (mut writer, _) = Writer::open(root(&scratch), NOW).unwrap();
@@ -2778,7 +2827,7 @@ fn a_stage_with_a_second_name_is_not_given_back() {
         assert_no_leftovers(&scratch, "leftover");
         assert_eq!(scratch.read("d/f.txt").is_some(), placed);
     }
-    fault::refuse_flags(false);
+    refuse_flags(false);
 }
 
 /// The flush after a directory took a file's place failed, so the file is
@@ -2847,6 +2896,7 @@ fn an_older_file_waits_for_a_newer_one_that_is_stuck() {
 /// The same when the newer one's note cannot be read for a moment: it may be
 /// of any path, unless the note is another user's, which is none.
 #[test]
+#[cfg(unix)]
 fn an_older_file_waits_for_a_newer_one_whose_note_cannot_be_read() {
     if as_root() {
         return;
@@ -2899,13 +2949,14 @@ fn another_folders_root_is_never_changed() {
         let nested = matches!(got, Err(WriteError::Path(ResolveError::NestedFolder)));
         assert!(nested, "{got:?}");
     }
-    assert_eq!(scratch.mode("other"), 0o700);
+    assert_eq!(scratch.mode("other"), kept(0o700));
 }
 
 /// A directory of this user's own that a mistaken `chmod` closed is told apart
 /// from another folder's root by listing it, and can be opened again. One that
 /// cannot be read is left as it is.
 #[test]
+#[cfg(unix)]
 fn a_directory_that_cannot_be_searched_can_be_given_its_mode() {
     if as_root() {
         return;

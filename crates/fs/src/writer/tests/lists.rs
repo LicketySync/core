@@ -8,7 +8,7 @@
 //! another user had.
 
 use super::*;
-use crate::resolver::tests::{ACCESS, DEFAULT};
+use crate::resolver::scratch::{ACCESS, DEFAULT};
 
 const SHARED: Attributes = Attributes {
     mode: Some(0o660),

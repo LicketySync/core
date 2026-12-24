@@ -1,6 +1,6 @@
 [package]
 name = "licketysync-fs-windows"
-description = "The Windows calls beneath licketysync-fs's resolver: opening one name in a directory held open, without following it, and what a handle says of its file. The platform-FFI crate for them (TM-7)."
+description = "The Windows calls beneath licketysync-fs's resolver: opening, making, moving and removing one name in a directory held open, without following it, and what a handle says of its file. The platform-FFI crate for them (TM-7)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

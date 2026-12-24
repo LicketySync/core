@@ -20,7 +20,8 @@ use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::Command;
 
-use super::super::tests::{Mount, Scratch, in_child, in_namespace, no_fork, roots};
+use super::super::scratch::Scratch;
+use super::super::tests::{Mount, in_child, in_namespace, no_fork, roots};
 use super::*;
 use crate::name::{HIDDEN_DIR, IndexPath, NamePolicy};
 

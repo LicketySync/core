@@ -1,0 +1,413 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What only Windows has: access control lists and attributes, which a file
+//! gets from the one it replaces or from its directory, never from the hidden
+//! one it was written in; files another program holds open; and short names.
+
+use super::*;
+use crate::resolver::windows::tests::{
+    MOVE, READ, WRITE, attributes, give_away, hold, icacls, is_file_mine_alone, is_mine_alone,
+    let_everyone_in, list_of, names_everyone, set_attributes, short_name,
+};
+
+const TRASH: Versioning = Versioning::TrashCan;
+
+/// Read-only, hidden and system: what a file keeps of its attributes.
+const KEPT: u32 = 0x7;
+/// What tells a backup program that a file is new.
+const TO_BACK_UP: u32 = 0x20;
+
+fn writer(scratch: &Scratch) -> Writer {
+    Writer::open(root(scratch), NOW).unwrap().0
+}
+
+/// Places `new` at `path` over what is there.
+fn place(writer: &mut Writer, path: &str) -> Placed {
+    let expect = entry(&writer.root, path);
+    let mut new = staged(writer, b"new").unwrap();
+    let placed = writer.put(&ip(path), &mut new, ATTRIBUTES, expect.as_ref(), TRASH, NOW);
+    placed.unwrap()
+}
+
+/// As if another program had made it there: with a list that is passed on and
+/// says so, and the directory's own entries for those it makes files for.
+#[test]
+fn a_new_file_or_directory_gets_what_its_directory_passes_on() {
+    let scratch = Scratch::new();
+    scratch.dir("shared");
+    let_everyone_in(&scratch.at("shared"));
+    // CREATOR OWNER, whose entry becomes this user's in what is made.
+    icacls(&scratch.at("shared"), &["/grant", "*S-1-3-0:(OI)(CI)(IO)F"]);
+    let mut writer = writer(&scratch);
+    for dir in ["", "shared/"] {
+        let (file, sub) = (format!("{dir}f"), format!("{dir}d"));
+        place(&mut writer, &file);
+        writer.make_dir(&ip(&sub), None).unwrap();
+        scratch.file(&format!("{dir}f2"), b"");
+        scratch.dir(&format!("{dir}d2"));
+        let theirs = list_of(&scratch.at(&format!("{dir}f2")));
+        assert_eq!(list_of(&scratch.at(&file)), theirs, "{file}");
+        let theirs = list_of(&scratch.at(&format!("{dir}d2")));
+        assert_eq!(list_of(&scratch.at(&sub)), theirs, "{sub}");
+        assert_eq!(attributes(&scratch.at(&file)) & KEPT, 0);
+    }
+    assert!(names_everyone(&scratch.at("shared/f")));
+}
+
+/// Whether its list is its own, passed on or both, and closed to what is
+/// above or not.
+#[test]
+fn a_replaced_file_gives_its_list_to_the_new_one() {
+    let scratch = Scratch::new();
+    scratch.dir("shared");
+    let_everyone_in(&scratch.at("shared"));
+    let mut writer = writer(&scratch);
+    for (rel, args) in [
+        ("shared/passed-on", None),
+        ("shared/closed", Some(["/inheritance:d", "/q"])),
+        ("own", Some(["/grant", "*S-1-1-0:R"])),
+    ] {
+        scratch.file(rel, b"old");
+        if let Some(args) = args {
+            icacls(&scratch.at(rel), &args);
+        }
+        let before = list_of(&scratch.at(rel));
+        let placed = place(&mut writer, rel);
+        assert_eq!(scratch.read(rel).unwrap(), b"new");
+        assert_eq!(list_of(&scratch.at(rel)), before, "{rel}");
+        let Old::Archived(to) = placed.old else {
+            panic!("{:?}", placed.old)
+        };
+        // A file's own list decides here, not its directory's.
+        let to = scratch.at(&hidden(&format!("{ARCHIVE}/{to}")));
+        assert!(Scratch::holds(&to, b"old"));
+        assert!(is_file_mine_alone(&to), "{rel}");
+    }
+}
+
+/// Such a file is replaced, archived and removed all the same.
+#[test]
+fn a_read_only_or_hidden_file_is_replaced_and_stays_so() {
+    let scratch = Scratch::new();
+    let mut writer = writer(&scratch);
+    for (rel, set, bits) in [("ro", "+r", 1), ("hid", "+h", 2), ("all", "+r +h +s", 7)] {
+        scratch.file(rel, b"old");
+        set_attributes(&scratch.at(rel), set);
+        let placed = place(&mut writer, rel);
+        assert_eq!(scratch.read(rel).unwrap(), b"new");
+        assert_eq!(attributes(&scratch.at(rel)) & KEPT, bits, "{rel}");
+        assert_ne!(attributes(&scratch.at(rel)) & TO_BACK_UP, 0, "{rel}");
+        assert_eq!(entry(&writer.root, rel), Some(placed.entry), "{rel}");
+        for versioning in [Versioning::Off, TRASH] {
+            let now = entry(&writer.root, rel).unwrap();
+            writer.remove(&ip(rel), &now, versioning, NOW).unwrap();
+            assert!(!Scratch::present(&scratch.at(rel)), "{rel}");
+            scratch.file(rel, b"old");
+            set_attributes(&scratch.at(rel), set);
+        }
+    }
+    assert_no_leftovers(&scratch, "read-only");
+}
+
+/// The modification time is the one asked for, and what the writer says of
+/// the file is what a scan finds, once its handles are closed too.
+#[test]
+fn what_is_placed_is_what_a_later_look_finds() {
+    let scratch = Scratch::new();
+    let mut writer = writer(&scratch);
+    for _ in 0..2 {
+        let placed = place(&mut writer, "f").entry;
+        assert_eq!(placed.mtime, ATTRIBUTES.mtime);
+        assert_eq!((placed.mode, placed.nlink), (0, 1));
+        assert_eq!(entry(&writer.root, "f"), Some(placed));
+    }
+}
+
+/// The hidden directory, or one within it, that someone opened to others while
+/// the folder is open is closed again at its next use.
+#[test]
+fn what_the_hidden_directory_holds_is_closed_again() {
+    let scratch = Scratch::new();
+    let mut writer = writer(&scratch);
+    for rel in [TMP, HELD, ARCHIVE] {
+        scratch.dir(&hidden(rel));
+        let_everyone_in(&scratch.at(&hidden(rel)));
+        assert!(names_everyone(&scratch.at(&hidden(rel))));
+    }
+    scratch.file("f", b"old");
+    place(&mut writer, "f");
+    for rel in [TMP, HELD, ARCHIVE] {
+        assert!(is_mine_alone(&scratch.at(&hidden(rel))), "{rel}");
+    }
+    let top = scratch.at(".licketysync");
+    let_everyone_in(&top);
+    drop(writer.stage().unwrap());
+    assert!(is_mine_alone(&top));
+}
+
+/// What others could have written there is not believed: another user's note,
+/// one that others may write or could until `held` was closed again, however
+/// often that is done, and one with another name outside.
+#[test]
+fn a_note_that_others_could_have_written_is_none() {
+    for how in 0..5 {
+        let scratch = Scratch::new();
+        recover(&scratch);
+        let (held, note) = (hidden(HELD), hidden("held/h9.note"));
+        scratch.file(&hidden("held/h9"), b"theirs");
+        scratch.file(&note, b"f");
+        let note = scratch.at(&note);
+        match how {
+            0 => give_away(&note),
+            1 => icacls(&note, &["/grant", "*S-1-1-0:F"]),
+            2 => scratch.hard_link(&hidden("held/h9.note"), "elsewhere"),
+            _ => let_everyone_in(&scratch.at(&held)),
+        }
+        if how == 4 {
+            Root::open(&scratch.root(), POLICY).unwrap();
+            let_everyone_in(&scratch.at(&held));
+            let root = root(&scratch);
+            let held = POLICY.name(HELD).unwrap();
+            let held = root.hidden_dir().unwrap().child(&held, Create::No);
+            held.unwrap();
+            assert!(!names_everyone(&note));
+        }
+        let settled = recover(&scratch);
+        assert!(settled.put_back.is_empty(), "{how}: {settled:?}");
+        assert!(!Scratch::present(&scratch.at("f")), "{how}");
+        assert!(archived(&scratch, b"theirs"), "{how}");
+    }
+    // Without that, the note is believed.
+    let scratch = Scratch::new();
+    recover(&scratch);
+    scratch.file(&hidden("held/h9"), b"ours");
+    scratch.file(&hidden("held/h9.note"), b"f");
+    recover(&scratch);
+    assert_eq!(scratch.read("f").unwrap(), b"ours");
+}
+
+/// Another program has the file open and lets no one move it: nothing
+/// changes, and the write works once it is closed.
+#[test]
+fn a_file_another_program_holds_is_left_and_can_be_replaced_later() {
+    let scratch = Scratch::new();
+    scratch.file("f", b"old");
+    let mut writer = writer(&scratch);
+    let expect = entry(&writer.root, "f").unwrap();
+    let held = hold(&scratch.at("f"), false, READ | WRITE).unwrap();
+    let mut new = staged(&mut writer, b"new").unwrap();
+    let got = writer.put(&ip("f"), &mut new, ATTRIBUTES, Some(&expect), TRASH, NOW);
+    assert!(matches!(got, Err(WriteError::Io(_))), "{got:?}");
+    let removed = writer.remove(&ip("f"), &expect, TRASH, NOW);
+    assert!(matches!(removed, Err(WriteError::Io(_))), "{removed:?}");
+    assert_eq!(scratch.read("f").unwrap(), b"old");
+    drop(held);
+    let expect = entry(&writer.root, "f").unwrap();
+    let got = writer.put(&ip("f"), &mut new, ATTRIBUTES, Some(&expect), TRASH, NOW);
+    assert!(matches!(got.unwrap().old, Old::Archived(_)));
+    assert_eq!(scratch.read("f").unwrap(), b"new");
+    assert_no_leftovers(&scratch, "held open");
+}
+
+/// The short name of a directory leads into it, and that of a file to it, but
+/// it is not their name: nothing is written through one.
+#[test]
+fn tm_4_nothing_is_written_through_a_short_name() {
+    let scratch = Scratch::new();
+    scratch.dir("a long directory name");
+    scratch.file("a long file name.txt", b"old");
+    let mut writer = writer(&scratch);
+    let before = scratch.snapshot();
+    for (long, beneath) in [
+        ("a long directory name", "/new"),
+        ("a long file name.txt", ""),
+    ] {
+        // A volume need not make short names.
+        let Some(short) = short_name(&scratch.root(), long) else {
+            continue;
+        };
+        let path = ip(&format!("{short}{beneath}"));
+        let mut new = staged(&mut writer, b"new").unwrap();
+        let got = writer.put(&path, &mut new, ATTRIBUTES, None, TRASH, NOW);
+        assert!(got.is_err(), "{path:?}: {got:?}");
+        writer.discard(new.unwrap()).unwrap();
+        assert!(writer.make_dir(&path, None).is_err());
+    }
+    let own = |rel: &str| rel.starts_with(".licketysync");
+    let beside = |all: Vec<(String, u64, _)>| -> Vec<_> {
+        all.into_iter().filter(|(rel, ..)| !own(rel)).collect()
+    };
+    assert_eq!(beside(scratch.snapshot()), beside(before));
+}
+
+/// A deletion or a replacement that fails at any step, once or from then on,
+/// leaves the file with the list it had.
+#[test]
+fn a_failed_deletion_or_replacement_closes_the_file_to_no_one() {
+    let mut back = 0;
+    for act in [Act::Remove(TRASH), Act::Replace(TRASH)] {
+        for (step, once) in (0..steps_of(act)).flat_map(|step| [(step, true), (step, false)]) {
+            let scratch = act.scratch();
+            let there = scratch.at("d/f.txt");
+            icacls(&there, &["/grant", "*S-1-1-0:R"]);
+            let before = list_of(&there);
+            let mut now = 0;
+            let hook = move |_| {
+                let fails = if once { now == step } else { now >= step };
+                now += 1;
+                if fails { Err(Errno::NOSPC) } else { Ok(()) }
+            };
+            let _ = fault::with(hook, || run(act, &scratch));
+            recover(&scratch);
+            if scratch.read("d/f.txt").as_deref() == Some(b"old") {
+                back += 1;
+                assert_eq!(list_of(&there), before, "{act:?}, {step}, {once}");
+            }
+        }
+    }
+    assert!(back > 0);
+}
+
+/// What a program wrote does not show while it has the file open: with
+/// versioning off, such a file is archived all the same.
+#[test]
+fn a_write_by_a_program_that_has_the_file_open_is_not_lost() {
+    for act in [Act::Remove(Versioning::Off), Act::Replace(Versioning::Off)] {
+        let scratch = act.scratch();
+        let mut open = hold(&scratch.at("d/f.txt"), true, READ | WRITE | MOVE).unwrap();
+        let write = move || {
+            std::io::Write::write_all(&mut open, b"own")
+                .map(|()| open)
+                .unwrap()
+        };
+        // Kept open until the end.
+        let open = Rc::new(RefCell::new(None));
+        let kept = Rc::clone(&open);
+        race_at(
+            0,
+            move || *kept.borrow_mut() = Some(write()),
+            || {
+                let _ = run(act, &scratch);
+            },
+        );
+        let there = scratch.read("d/f.txt").as_deref() == Some(b"own");
+        assert!(there || archived(&scratch, b"own"), "{act:?}");
+    }
+}
+
+/// A file that a program has open and lets no one write can be replaced and
+/// deleted.
+#[test]
+fn a_file_that_others_may_not_write_is_replaced_and_deleted() {
+    let scratch = Scratch::new();
+    let mut writer = writer(&scratch);
+    scratch.file("f", b"old");
+    let held = hold(&scratch.at("f"), false, READ | MOVE).unwrap();
+    assert!(matches!(place(&mut writer, "f").old, Old::Archived(_)));
+    let second = hold(&scratch.at("f"), false, READ | MOVE).unwrap();
+    let now = entry(&writer.root, "f").unwrap();
+    let removed = writer.remove(&ip("f"), &now, TRASH, NOW);
+    assert!(matches!(removed, Ok(Old::Archived(_))), "{removed:?}");
+    drop((held, second));
+    assert_no_leftovers(&scratch, "shared less");
+}
+
+/// Whom its list lets in cannot write to a file before it is at its path.
+#[test]
+fn no_one_else_writes_to_a_staged_file() {
+    let scratch = Scratch::new();
+    let mut writer = writer(&scratch);
+    let new = writer.stage().unwrap();
+    let at = scratch.at(&hidden("tmp/t0"));
+    assert!(hold(&at, true, READ | WRITE | MOVE).is_err());
+    assert!(hold(&at, false, READ | WRITE | MOVE).is_ok());
+    drop(new);
+    assert!(hold(&at, true, READ | WRITE | MOVE).is_ok());
+}
+
+/// The one list of a file with two names is not this folder's to change.
+#[test]
+fn an_archived_file_with_another_name_keeps_its_list() {
+    let scratch = Scratch::new();
+    let mut writer = writer(&scratch);
+    scratch.file("f", b"old");
+    scratch.hard_link("f", "elsewhere");
+    icacls(&scratch.at("f"), &["/grant", "*S-1-1-0:R"]);
+    place(&mut writer, "f");
+    assert_eq!(scratch.read("elsewhere").unwrap(), b"old");
+    assert!(names_everyone(&scratch.at("elsewhere")));
+}
+
+/// Where the old file's list cannot be read, no one but this user gets
+/// anything.
+#[test]
+fn a_list_that_cannot_be_read_becomes_this_users_alone() {
+    let scratch = Scratch::new();
+    scratch.file("f", b"old");
+    // Not even its owner may read or change the list.
+    icacls(
+        &scratch.at("f"),
+        &["/inheritance:r", "/grant", "*S-1-3-4:(RD,RA,S)"],
+    );
+    let mut writer = writer(&scratch);
+    place(&mut writer, "f");
+    assert!(is_file_mine_alone(&scratch.at("f")));
+}
+
+/// A person's own name that looks like a short one is as good as any.
+#[test]
+fn a_name_that_only_looks_short_is_a_name() {
+    let scratch = Scratch::new();
+    let mut writer = writer(&scratch);
+    place(&mut writer, "NOTES~1.txt");
+    writer.make_dir(&ip("DIR~1/sub"), None).unwrap();
+    place(&mut writer, "DIR~1/f");
+    let there = entry(&writer.root, "NOTES~1.txt").unwrap();
+    // The same in another case.
+    assert_eq!(entry(&writer.root, "notes~1.TXT"), Some(there));
+    let old = writer.remove(&ip("NOTES~1.txt"), &there, TRASH, NOW);
+    assert!(matches!(old, Ok(Old::Archived(_))), "{old:?}");
+}
+
+/// A directory of the archive has a short name that is another directory's real
+/// one: what was in that is not archived beneath the wrong path.
+#[test]
+fn tm_4_the_archive_is_not_entered_by_a_short_name() {
+    let scratch = Scratch::new();
+    let mut writer = writer(&scratch);
+    let archive = scratch.at(&hidden(ARCHIVE));
+    scratch.dir(&hidden("archive/a long directory name"));
+    let Some(short) = short_name(&archive, "a long directory name") else {
+        return;
+    };
+    scratch.dir(&short);
+    let path = format!("{short}/f");
+    scratch.file(&path, b"old");
+    let Old::Archived(to) = place(&mut writer, &path).old else {
+        panic!("not archived")
+    };
+    assert_eq!(to, "f~20261224-153012");
+    assert_eq!(
+        scratch.read(&hidden(&format!("archive/{to}"))).unwrap(),
+        b"old"
+    );
+}
+
+/// While a program lets no one read the note of a held file, the file waits.
+#[test]
+fn a_file_whose_note_is_held_elsewhere_waits() {
+    let scratch = Scratch::new();
+    writer(&scratch);
+    scratch.file(&hidden("held/h0"), b"old");
+    scratch.file(&hidden("held/h0.note"), b"f");
+    let held = hold(&scratch.at(&hidden("held/h0.note")), false, 0).unwrap();
+    let mut writer = writer(&scratch);
+    let settled = writer.settle(NOW).unwrap();
+    assert_eq!(settled.stuck.len(), 1, "{settled:?}");
+    assert!(settled.archived.is_empty(), "{settled:?}");
+    drop(held);
+    assert_eq!(writer.settle(NOW).unwrap().put_back, [ip("f")]);
+    assert_eq!(scratch.read("f").unwrap(), b"old");
+}

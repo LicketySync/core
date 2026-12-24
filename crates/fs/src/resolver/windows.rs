@@ -11,14 +11,15 @@ use std::os::windows::io::{AsHandle as _, BorrowedHandle, OwnedHandle};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use licketysync_fs_windows::layout::{self, Stat, is_one_name, since_1970};
-use licketysync_fs_windows::security::{Sid, is_private, owned_by, private};
+use licketysync_fs_windows::layout::{self, Stat, is_one_name, may_be_short, since_1970};
+use licketysync_fs_windows::security::{Descriptor, Sid, is_private, owned_by, private};
 use licketysync_fs_windows::{
-    Access, create_dir, descriptor, names, open, reopen, restrict, stat, user,
+    Access, descriptor, lists, names, open, reopen, restrict, stat, user,
 };
 
-use super::{CROSSES_MOUNTS, Create, Entry, FileId, Identity, Kind, OpenError, ResolveError, Time};
-use crate::name::{HIDDEN_DIR, IndexPath, Name, NameError, NamePolicy};
+use super::common::{Bounds, unusable};
+use super::{Create, Entry, FileId, Identity, Kind, OpenError, ResolveError, Time};
+use crate::name::{HIDDEN_DIR, Name, NameError, NamePolicy};
 
 /// `FILE_FLAG_BACKUP_SEMANTICS`: without it std's open refuses a directory.
 const DIRECTORIES_TOO: u32 = 0x0200_0000;
@@ -26,6 +27,8 @@ const DIRECTORIES_TOO: u32 = 0x0200_0000;
 /// `ERROR_DIRECTORY`: something other than a directory, where one was asked
 /// for.
 const NOT_A_DIRECTORY: i32 = 267;
+/// `ERROR_INVALID_NAME`.
+const NOT_A_NAME: i32 = 123;
 /// Windows' code for a name over its limit.
 const NAME_TOO_LONG: i32 = 206;
 
@@ -42,15 +45,6 @@ const THROUGH_A_LINK: i32 = 4395;
 /// removed.
 fn is_missing(e: &io::Error) -> bool {
     e.raw_os_error().is_some_and(|code| MISSING.contains(&code))
-}
-
-/// What every component beneath a root is checked against.
-#[derive(Clone, Copy, Debug)]
-struct Bounds {
-    /// The root's volume.
-    volume: u64,
-    /// The hidden directory's identity.
-    hidden: Option<FileId>,
 }
 
 fn id_of(found: &Stat) -> FileId {
@@ -87,12 +81,7 @@ impl Bounds {
     fn entry(&self, found: &Stat) -> Result<Entry, ResolveError> {
         let kind = kind_of(found)?;
         let id = id_of(found);
-        if !CROSSES_MOUNTS && id.dev != self.volume {
-            return Err(ResolveError::OtherFileSystem);
-        }
-        if self.hidden == Some(id) {
-            return Err(ResolveError::HiddenDirectory);
-        }
+        self.within(id, None)?;
         Ok(Entry {
             kind,
             id,
@@ -110,6 +99,7 @@ fn classify(e: io::Error) -> ResolveError {
     match e.raw_os_error() {
         _ if is_missing(&e) => ResolveError::NotFound,
         Some(NAME_TOO_LONG) => ResolveError::Unstorable(NameError::TooLong),
+        Some(NOT_A_NAME) => ResolveError::Unstorable(NameError::FileSystem),
         Some(THROUGH_A_LINK) => ResolveError::Symlink,
         _ => ResolveError::Io(e),
     }
@@ -128,14 +118,26 @@ fn on_the_way(at: BorrowedHandle<'_>, name: &str, e: io::Error) -> ResolveError 
     }
 }
 
-/// A path admitted by another policy, judged again by `policy`.
-fn check_policy(path: &IndexPath, policy: NamePolicy) -> Result<(), ResolveError> {
-    if path.policy() != policy {
-        for name in path.names() {
-            policy.name(name).map_err(ResolveError::Unstorable)?;
-        }
+/// Refuses a `name` in `at` that something has, but only as its short name:
+/// the directory lists that under another, so it is not the file or directory
+/// this name is for.
+fn refuse_short(at: BorrowedHandle<'_>, name: &str) -> Result<(), ResolveError> {
+    if may_be_short(name) && !lists(at, name)? {
+        return Err(ResolveError::Unstorable(NameError::FileSystem));
     }
     Ok(())
+}
+
+/// Refuses the directory `dir` when it is another folder's root.
+fn refuse_root(dir: BorrowedHandle<'_>) -> Result<(), ResolveError> {
+    match open(dir, HIDDEN_DIR, Access::Look) {
+        Ok(marker) => match stat(marker.as_handle())?.kind {
+            layout::Kind::Directory => Err(ResolveError::NestedFolder),
+            _ => Ok(()),
+        },
+        Err(e) if is_missing(&e) => Ok(()),
+        Err(e) => Err(ResolveError::Io(e)),
+    }
 }
 
 /// A folder's root, held open, the identity of its hidden directory, and the
@@ -150,7 +152,7 @@ pub struct Root {
     bounds: Bounds,
     /// The hidden directory was found removed or replaced.
     changed: AtomicBool,
-    policy: NamePolicy,
+    pub(super) policy: NamePolicy,
 }
 
 impl Root {
@@ -175,31 +177,20 @@ impl Root {
         let handle = open_root(path).map_err(OpenError::Io)?;
         let volume = stat(handle.as_handle()).map_err(OpenError::Io)?.volume;
         let me = user().map_err(OpenError::Io)?;
-        let made = create_dir(handle.as_handle(), HIDDEN_DIR, Some(&private(&me, true)));
-        let hidden = match made {
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                open(handle.as_handle(), HIDDEN_DIR, Access::Enter)
-            }
-            made => made,
-        }
-        .map_err(|e| match e.raw_os_error() {
-            Some(NOT_A_DIRECTORY) => OpenError::Hidden,
-            _ => OpenError::Io(e),
-        })?;
+        let hidden = write::open_or_make(handle.as_handle(), HIDDEN_DIR, Some(&private(&me, true)))
+            .map_err(|e| match e.raw_os_error() {
+                Some(NOT_A_DIRECTORY) => OpenError::Hidden,
+                _ => OpenError::Io(e),
+            })?;
         let hidden = hidden.as_handle();
         let bounds = Bounds {
-            volume,
+            dev: volume,
+            mount: None,
             hidden: None,
         };
         let entry = bounds.entry(&stat(hidden).map_err(OpenError::Io)?);
         let id = entry.map_err(|_| OpenError::Hidden)?.id;
-        if !owned(hidden, &me)? {
-            narrow(hidden, &me)?;
-            // Until then others could have had the right to take it over.
-            if !owned(hidden, &me)? {
-                return Err(OpenError::HiddenWritable);
-            }
-        }
+        close(hidden, &me)?;
         Ok(Self {
             handle,
             bounds: Bounds {
@@ -209,12 +200,6 @@ impl Root {
             changed: AtomicBool::new(false),
             policy,
         })
-    }
-
-    /// The policy this root judges paths by.
-    #[must_use]
-    pub const fn policy(&self) -> NamePolicy {
-        self.policy
     }
 
     /// The hidden directory, if it is still the one this root opened: its
@@ -240,13 +225,16 @@ impl Root {
         Err(ResolveError::RootChanged)
     }
 
-    /// The hidden directory.
+    /// The hidden directory, narrowed again if it was opened to others since.
     ///
     /// # Errors
-    /// [`ResolveError::RootChanged`] when it was removed or replaced, or the
-    /// system's refusal.
+    /// [`ResolveError::RootChanged`] when it was removed or replaced,
+    /// [`ResolveError::HiddenNotPrivate`] when it is another user's or cannot
+    /// be narrowed, or the system's refusal.
     pub fn hidden_dir(&self) -> Result<Dir, ResolveError> {
-        self.verify().map(|hidden| self.wrap(hidden))
+        let hidden = self.verify()?;
+        close(hidden.as_handle(), &user()?).map_err(unusable)?;
+        Ok(self.wrap(hidden))
     }
 
     const fn wrap(&self, handle: OwnedHandle) -> Dir {
@@ -255,51 +243,6 @@ impl Root {
             bounds: self.bounds,
             policy: self.policy,
         }
-    }
-
-    /// The directory that holds `path`'s last component, and that component.
-    /// Each directory on the way is opened in the one before, never through
-    /// a symbolic link, a junction or a volume's mount point, and never into
-    /// another folder or the hidden directory; with [`Create::Directories`],
-    /// one that is missing is made. A path admitted by another policy is
-    /// judged again by this root's.
-    ///
-    /// # Errors
-    /// [`ResolveError::RootChanged`] when the hidden directory was removed
-    /// or replaced, else the first refusal on the way.
-    pub fn parent(&self, path: &IndexPath, create: Create) -> Result<(Dir, Name), ResolveError> {
-        self.walk(path, create, |_, _, _, _| Ok(()))
-    }
-
-    /// [`Root::parent`], which shows `each` every directory on the way as it
-    /// is reached: the one it is in, its name, itself, and whether it was made
-    /// now and so is on the disk, which is never said here: nothing waits for
-    /// the disk yet. An error of `each` ends the walk.
-    pub(crate) fn walk(
-        &self,
-        path: &IndexPath,
-        create: Create,
-        mut each: impl FnMut(&Dir, &str, &Dir, bool) -> Result<(), ResolveError>,
-    ) -> Result<(Dir, Name), ResolveError> {
-        check_policy(path, self.policy)?;
-        self.verify()?;
-        let mut on_the_way = path.names();
-        let last = on_the_way.next_back().unwrap_or_default();
-        let name = self.policy.name(last).map_err(ResolveError::Unstorable)?;
-        let mut above = self.wrap(self.handle.try_clone()?);
-        for component in on_the_way {
-            let at = above.handle.as_handle();
-            let (handle, made) = match self.step(at, component, Create::No) {
-                Err(ResolveError::NotFound) if create == Create::Directories => {
-                    (self.step(at, component, create)?, false)
-                }
-                found => (found?, false),
-            };
-            let there = self.wrap(handle);
-            each(&above, component, &there, made)?;
-            above = there;
-        }
-        Ok((above, name))
     }
 
     /// The root directory itself, to list it.
@@ -312,51 +255,24 @@ impl Root {
         Ok(self.wrap(self.handle.try_clone()?))
     }
 
-    /// The directory at `path` itself, to list it: reached as
-    /// [`Root::parent`] reaches the directories on the way, its last
-    /// component included, so that it is never a symbolic link, a junction, a
-    /// mount point, another folder's root or the hidden directory. Nothing is
-    /// made.
-    ///
-    /// # Errors
-    /// [`ResolveError::RootChanged`] when the hidden directory was removed
-    /// or replaced, else the first refusal on the way:
-    /// [`ResolveError::NotFound`] when the directory is gone,
-    /// [`ResolveError::NotADirectory`] when it is a file now.
-    pub fn dir(&self, path: &IndexPath) -> Result<Dir, ResolveError> {
-        let (parent, name) = self.parent(path, Create::No)?;
-        self.step(parent.handle.as_handle(), name.as_str(), Create::No)
-            .map(|dir| self.wrap(dir))
-    }
-
     /// One directory on the way: opened (made first when missing and asked
     /// for), then checked.
-    fn step(
+    pub(super) fn step(
         &self,
-        at: BorrowedHandle<'_>,
+        above: &Dir,
         name: &str,
         create: Create,
-    ) -> Result<OwnedHandle, ResolveError> {
-        let enter = || open(at, name, Access::Enter);
-        let dir = match enter() {
-            Err(e) if is_missing(&e) && create == Create::Directories => {
-                match create_dir(at, name, None) {
-                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => enter(),
-                    made => made,
-                }
-            }
-            opened => opened,
+    ) -> Result<Dir, ResolveError> {
+        let at = above.handle.as_handle();
+        let dir = match create {
+            Create::No => open(at, name, Access::Enter),
+            Create::Directories => write::open_or_make(at, name, None),
         }
         .map_err(|e| on_the_way(at, name, e))?;
         self.bounds.entry(&stat(dir.as_handle())?)?;
-        match open(dir.as_handle(), HIDDEN_DIR, Access::Look) {
-            Ok(marker) => match stat(marker.as_handle())?.kind {
-                layout::Kind::Directory => Err(ResolveError::NestedFolder),
-                _ => Ok(dir),
-            },
-            Err(e) if is_missing(&e) => Ok(dir),
-            Err(e) => Err(ResolveError::Io(e)),
-        }
+        refuse_short(at, name)?;
+        refuse_root(dir.as_handle())?;
+        Ok(self.wrap(dir))
     }
 }
 
@@ -375,15 +291,44 @@ fn open_root(path: &Path) -> io::Result<OwnedHandle> {
     }
 }
 
-/// Refuses what is neither `me`'s nor the machine's, and says whether it is
-/// private.
-fn owned(file: BorrowedHandle<'_>, me: &Sid) -> Result<bool, OpenError> {
+/// The descriptor of `file`, which is refused when it is neither `me`'s nor the
+/// machine's.
+fn owned(file: BorrowedHandle<'_>, me: &Sid) -> Result<Descriptor, OpenError> {
+    #[cfg(test)]
+    if super::fault::is_foreign(stat(file).map_err(OpenError::Io)?.id) {
+        return Err(OpenError::HiddenNotOwned);
+    }
     let who = descriptor(file).map_err(OpenError::Io)?;
-    if owned_by(&who, me) {
-        Ok(is_private(&who, me))
+    if owned_by(who.as_bytes(), me) {
+        Ok(who)
     } else {
         Err(OpenError::HiddenNotOwned)
     }
+}
+
+/// Refuses the directory `hidden`, the hidden one or one within it, when it is
+/// not `me`'s or the machine's, and narrows one that others can use.
+fn close(hidden: BorrowedHandle<'_>, me: &Sid) -> Result<(), OpenError> {
+    let private = || owned(hidden, me).map(|who| is_private(who.as_bytes(), me));
+    if !private()? {
+        narrow(hidden, me, Refused::Stops)?;
+        // Until then others could have had the right to take it over.
+        if !private()? {
+            return Err(OpenError::HiddenWritable);
+        }
+    }
+    Ok(())
+}
+
+/// What another user's file, or one this user may not close, does to a
+/// [`narrow`]ing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Refused {
+    /// Ends it: the hidden directory holds what it must not.
+    Stops,
+    /// Is left as it is, and all else is closed: in a person's directory on its
+    /// way to the archive.
+    Stays,
 }
 
 /// Lets only `me` (and the system and administrators) use the hidden
@@ -392,9 +337,11 @@ fn owned(file: BorrowedHandle<'_>, me: &Sid) -> Result<bool, OpenError> {
 /// with another name and a name that is not one here. The hidden directory is
 /// closed to others first, but in a form that [`is_private`] does not take for
 /// finished, and given its last form at the end: a narrowing cut short is done
-/// again when the root next opens. A program that has a file in it open already
-/// keeps what it was given.
-fn narrow(hidden: BorrowedHandle<'_>, me: &Sid) -> Result<(), OpenError> {
+/// again when the root next opens. Every file it closes is marked as one that
+/// others could have written ([`Dir::is_ours`]), whatever its own list says:
+/// whoever changed it could have set that too. A program that has a file in it
+/// open already keeps what it was given.
+fn narrow(hidden: BorrowedHandle<'_>, me: &Sid, refused: Refused) -> Result<(), OpenError> {
     let top = reopen(hidden, Access::Restrict).map_err(OpenError::Io)?;
     restrict(top.as_handle(), &private(me, false)).map_err(OpenError::Io)?;
     let mut pending = vec![reopen(hidden, Access::Enter).map_err(OpenError::Io)?];
@@ -409,32 +356,55 @@ fn narrow(hidden: BorrowedHandle<'_>, me: &Sid) -> Result<(), OpenError> {
             let Some(name) = name.filter(|name| is_one_name(name)) else {
                 continue;
             };
-            let file = match open(dir.as_handle(), &name, Access::Restrict) {
-                Err(e) if is_missing(&e) || e.raw_os_error() == Some(GOING) => continue,
-                opened => opened.map_err(OpenError::Io)?,
-            };
-            // A link or a junction is closed itself; where it leads is not
-            // looked at.
-            let found = stat(file.as_handle()).map_err(OpenError::Io)?;
-            let directory = found.kind == layout::Kind::Directory;
-            owned(file.as_handle(), me)?;
-            // A file with another name, perhaps outside the folder, has the
-            // one list for both: whom that name lets in is not for a folder
-            // to change. So no file found here may be written to or taken
-            // for this user's alone.
-            if !directory && found.links > 1 {
-                continue;
-            }
-            restrict(file.as_handle(), &private(me, directory)).map_err(OpenError::Io)?;
-            // Asked again now that no one else can take it over; its owner
-            // could open it to others again.
-            owned(file.as_handle(), me)?;
-            if directory {
-                pending.push(reopen(file.as_handle(), Access::Enter).map_err(OpenError::Io)?);
+            match narrow_one(dir.as_handle(), &name, me) {
+                Ok(beneath) => pending.extend(beneath),
+                Err(e) if refused == Refused::Stays && is_refusal(&e) => {}
+                Err(e) => return Err(e),
             }
         }
     }
     restrict(top.as_handle(), &private(me, true)).map_err(OpenError::Io)
+}
+
+/// Whether another user's file, or a list not to be changed, is the cause.
+fn is_refusal(e: &OpenError) -> bool {
+    match e {
+        OpenError::Io(e) => e.kind() == io::ErrorKind::PermissionDenied,
+        e => matches!(e, OpenError::HiddenNotOwned),
+    }
+}
+
+/// Closes `name` in `dir`, for [`narrow`]; a directory is returned, for what is
+/// in it.
+fn narrow_one(
+    dir: BorrowedHandle<'_>,
+    name: &str,
+    me: &Sid,
+) -> Result<Option<OwnedHandle>, OpenError> {
+    let file = match open(dir, name, Access::Restrict) {
+        Err(e) if is_missing(&e) || e.raw_os_error() == Some(GOING) => return Ok(None),
+        opened => opened.map_err(OpenError::Io)?,
+    };
+    // A link or a junction is closed itself; where it leads is not looked at.
+    let found = stat(file.as_handle()).map_err(OpenError::Io)?;
+    let directory = found.kind == layout::Kind::Directory;
+    owned(file.as_handle(), me)?;
+    // A file with another name, perhaps outside the folder, has the one list
+    // for both: whom that name lets in is not for a folder to change. So no
+    // file found here may be written to or taken for this user's alone.
+    if !directory && found.links > 1 {
+        return Ok(None);
+    }
+    // To be passed on, which on a file is the mark of having been closed late.
+    restrict(file.as_handle(), &private(me, true)).map_err(OpenError::Io)?;
+    // Asked again now that no one else can take it over; its owner could open
+    // it to others again.
+    owned(file.as_handle(), me)?;
+    if !directory {
+        return Ok(None);
+    }
+    let beneath = reopen(file.as_handle(), Access::Enter).map_err(OpenError::Io)?;
+    Ok(Some(beneath))
 }
 
 /// A directory beneath (or at) a folder's root, held open; every name in it
@@ -443,31 +413,25 @@ fn narrow(hidden: BorrowedHandle<'_>, me: &Sid) -> Result<(), OpenError> {
 pub struct Dir {
     handle: OwnedHandle,
     bounds: Bounds,
-    policy: NamePolicy,
+    pub(super) policy: NamePolicy,
 }
 
 impl Dir {
-    /// A name admitted by another policy, judged again by this directory's.
-    fn admit(&self, name: &Name) -> Result<(), ResolveError> {
-        if name.policy() != self.policy {
-            self.policy
-                .name(name.as_str())
-                .map_err(ResolveError::Unstorable)?;
-        }
-        Ok(())
-    }
-
     /// What is at `name`, without following it: `None` when nothing is.
     ///
     /// # Errors
     /// [`ResolveError::Unstorable`] for a name this directory's policy
-    /// refuses, [`ResolveError::Symlink`] (a junction and a volume's mount
+    /// refuses or that is only the short name of something listed under
+    /// another, [`ResolveError::Symlink`] (a junction and a volume's mount
     /// point too), [`ResolveError::Special`],
     /// [`ResolveError::HiddenDirectory`], or the system's refusal.
     pub fn stat(&self, name: &Name) -> Result<Option<Entry>, ResolveError> {
         self.admit(name)?;
         match open(self.handle.as_handle(), name.as_str(), Access::Look) {
-            Ok(file) => self.bounds.entry(&stat(file.as_handle())?).map(Some),
+            Ok(file) => {
+                refuse_short(self.handle.as_handle(), name.as_str())?;
+                self.bounds.entry(&stat(file.as_handle())?).map(Some)
+            }
             Err(e) if is_missing(&e) => Ok(None),
             Err(e) => Err(classify(e)),
         }
@@ -573,4 +537,4 @@ pub(super) mod write;
 
 // `cfg(test)` alone, so that cargo-mutants knows the tests for test code.
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

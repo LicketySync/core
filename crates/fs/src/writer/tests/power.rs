@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::*;
 use crate::resolver::fault::Change;
-use crate::resolver::tests::Node;
+use crate::resolver::scratch::Node;
 
 /// The most unflushed changes of which every subset is tried; of more, a
 /// seeded choice of [`CHOICES`].
@@ -67,7 +67,7 @@ impl Disk {
                 } = &change
                 {
                     current.insert(*node, nodes.len());
-                    nodes.push((!directory).then(|| (Vec::new(), 0o600)));
+                    nodes.push((!directory).then(|| (Vec::new(), kept(0o600))));
                 }
                 let of = |inode: &mut u64| *inode = number(current[inode]);
                 match &mut change {
@@ -239,10 +239,22 @@ impl Disk {
 
 fn laid_out(tree: &Tree) -> Scratch {
     let scratch = Scratch::new();
+    // The hidden directory and those in it are the program's own, as they were
+    // before the cut.
+    let root = root(&scratch);
     for (path, (node, other)) in tree {
         match (node, other) {
             (_, Some(other)) => scratch.hard_link(other, path),
-            (None, None) => scratch.dir(path),
+            (None, None) => match path.strip_prefix(".licketysync/") {
+                Some(own) => {
+                    let mut dir = root.hidden_dir().unwrap();
+                    for name in own.split('/') {
+                        let name = POLICY.name(name).unwrap();
+                        dir = dir.child(&name, Create::Directories).unwrap();
+                    }
+                }
+                None => scratch.dir(path),
+            },
             (Some((content, mode)), None) => {
                 scratch.file(path, content);
                 scratch.chmod(path, *mode);

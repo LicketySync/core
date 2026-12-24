@@ -8,11 +8,15 @@
 //! safe form of, each a function that is safe to call with any argument, and
 //! none that takes a path:
 //! - `open`, `create_dir` and `reopen` open one name in a directory held
-//!   open, never following it, never as a path of several names;
-//! - `stat` and `names` say what a handle's file is, and what a directory
-//!   holds;
-//! - `user`, `descriptor` and `restrict` read and write who may use a
-//!   file, whose bytes [`security`] reads and writes.
+//!   open, never following it, never as a path of several names; `create_file`
+//!   makes one so;
+//! - `rename` and `remove` move and remove the file a handle holds, whatever
+//!   its name leads to by then, and never over another; `describe` sets its
+//!   time and attributes;
+//! - `stat`, `names` and `lists` say what a handle's file is, and what a
+//!   directory holds;
+//! - `user`, `descriptor`, `passed_on` and `restrict` read and write who may
+//!   use a file, whose bytes [`security`] reads and writes.
 //!
 //! Only `sys` calls Windows, and it only passes buffers: what a buffer holds
 //! is read by [`layout`] and [`security`], which are plain functions on bytes,
@@ -25,4 +29,7 @@ pub mod security;
 mod sys;
 
 #[cfg(windows)]
-pub use sys::{Access, create_dir, descriptor, names, open, reopen, restrict, stat, user};
+pub use sys::{
+    Access, create_dir, create_file, describe, descriptor, is_unsupported, lists, names, open,
+    passed_on, remove, rename, reopen, restrict, stat, user,
+};

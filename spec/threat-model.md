@@ -753,8 +753,9 @@ the same calls inside a macro's arguments and with raw identifiers.
 `resolver_re-exports-only-its-own-types` keeps the resolver's files from re-exporting anything but
 their own types. On Windows the resolver's calls are in `fs-windows`, whose functions take a handle
 and one name, refuse a name that could be a path or a stream of a file, and take no path; a held
-directory that is turned into a junction in place leads nowhere. There, whatever is found in a
-hidden directory that others could once use must be checked again when it is used. A second file of
+directory that is turned into a junction in place leads nowhere, and a short name as Windows makes
+them (`PROGRA~1`) is no name of a file. There, whatever is found in a hidden directory that others could once use must be
+checked again when it is used. A second file of
 `fs` reads by a path: `procfs.rs` (and its tests), which reads Linux's `/proc` for the watch budget
 and no folder's disk; `procfs-reads-only-under-proc` refuses any absolute path in it but `/proc` and
 what lies beneath. The resolver's `inotify.rs` places a watch by the path `/proc/self/fd/<n>` of a
@@ -2258,11 +2259,16 @@ its own directory passes on, never the one that `.licketysync` inherited. A list
 the group bits, so where the old file's list cannot be read or given, the group gets nothing; where
 its directory's cannot, or the group a list speaks of, only the owner gets anything. An error that
 may pass, such as a full disk, while a list is set is no such refusal. Mode, group and list are
-compared once more just before the move. On such an error or a difference, nothing is placed, and the
-caller tries again. The root of another folder within this one is never changed. What is within
-`.licketysync` is this user's alone, checked at each use. While an older file of a path is held
-there after an error, the path takes no change, and a note of this user's that cannot be read stops
-every change in the folder: that file's path is not known.
+compared once more just before the move. On such an error or a difference, nothing is placed, and
+the caller tries again. On Windows a file has a list and no mode: a new one gets the list of the
+file it replaces, with its read-only, hidden and system marks, or what its directory passes on, and
+only its owner's where that cannot be read. A list there decides alone, whatever the directories
+above it say, so whatever is made in `.licketysync` is this user's alone from the start, an archived
+file loses its list (but see (f)), and a note that someone else could ever have written is not
+believed. The root of another folder within this one is never changed. What is within `.licketysync`
+is this user's alone, checked at each use. While an older file of a path is held there after an
+error, the path takes no change, and a note of this user's that cannot be read stops every change in
+the folder: that file's path is not known.
 
 Open: (a) where a list or a group could not be kept, its narrowing lasts one replacement, so whoever
 applies a record passes its mode only when it has changed since the one last placed; (b) a scan
@@ -2270,8 +2276,13 @@ reads a list's mask as the group's bits, so whoever turns a scan into records mu
 group really has, or no group bits, else every peer gives its group the mask; (c) where a file's
 group is kept but not its list, someone to whom the list gave less than to everyone else gets what
 they do; (d) on macOS lists are inherited too, into `.licketysync` as well, and a mode does not
-limit them: open until macOS is supported; (e) a change of rights between that last look and the move
-is not seen. Enforced by `fs`, `engine` and `app`.
+limit them: open until macOS is supported; (e) a change of rights between that last look and the
+move is not seen; (f) on Windows an archived file keeps its list where it has another name, whose
+list that is too, is another user's, this user may not change it, or a crash or an error comes
+between the move and the change: whom it lets in had the same rights to the file before, and keeps
+them there; (g) there, a replaced file's owner becomes this user, and its other streams,
+compression, encryption, integrity label and audit rules are lost: the new one of an encrypted file
+is plain on the disk. Enforced by `fs`, `engine` and `app`.
 
 **TM-36. Retired.** Was "The phrase derives everything and nothing derives the phrase".
 There is no phrase and no owner key; within a folder, one-way derivation from the write secret is

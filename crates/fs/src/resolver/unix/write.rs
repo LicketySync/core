@@ -572,8 +572,18 @@ impl Dir {
         })
     }
 
-    /// Moves `name`, whatever it is, to `to_name` in `to`, and fails with
-    /// `EEXIST` rather than replace anything there. A no-replace rename;
+    /// The ID of what is at `name`, `None` when that is not known.
+    pub(in super::super) fn id_at(&self, name: &Name) -> Option<FileId> {
+        let meta = meta_at(self.fd.as_fd(), name.as_str());
+        meta.map(|meta| meta.id).ok()
+    }
+
+    /// Whether nothing is at `name`, for certain.
+    pub(in super::super) fn is_gone(&self, name: &Name) -> bool {
+        matches!(meta_at(self.fd.as_fd(), name.as_str()), Err(Errno::NOENT))
+    }
+
+    /// [`Dir::move_new`]'s move: a no-replace rename;
     /// where that is refused, what `onto` allows:
     /// - [`Onto::Shared`]: for a directory, a plain rename, which replaces
     ///   nothing but an empty one; for anything else, a hard link, flushed so
@@ -588,40 +598,8 @@ impl Dir {
     /// Where a hard link is refused too: [`ResolveError::OtherOwner`] for
     /// another user's file (Linux's `fs.protected_hardlinks`),
     /// [`ResolveError::Unstorable`] when it is the name that the file system
-    /// refuses, else `ErrorKind::Unsupported`. A network or failing disk can
-    /// answer a move that it made with an error, any at all: if a look then
-    /// shows it made, that is no error.
-    pub(crate) fn move_new(
-        &self,
-        name: &Name,
-        to: &Self,
-        to_name: &Name,
-        onto: Onto,
-    ) -> Result<(), ResolveError> {
-        self.admit(name)?;
-        to.admit(to_name)?;
-        let was = self.id_at(name);
-        self.try_move(name, to, to_name, onto).or_else(|e| {
-            #[cfg(test)]
-            if fault::blind() {
-                return Err(e);
-            }
-            let gone = matches!(meta_at(self.fd.as_fd(), name.as_str()), Err(Errno::NOENT));
-            if gone && was.is_some() && to.id_at(to_name) == was {
-                Ok(())
-            } else {
-                Err(e)
-            }
-        })
-    }
-
-    /// The ID of what is at `name`, `None` when that is not known.
-    fn id_at(&self, name: &Name) -> Option<FileId> {
-        let meta = meta_at(self.fd.as_fd(), name.as_str());
-        meta.map(|meta| meta.id).ok()
-    }
-
-    fn try_move(
+    /// refuses, else `ErrorKind::Unsupported`.
+    pub(in super::super) fn try_move(
         &self,
         name: &Name,
         to: &Self,
@@ -731,19 +709,33 @@ impl Dir {
         unlink(self.fd.as_fd(), name.as_str(), AtFlags::empty()).map_err(classify)
     }
 
-    /// Whether the directory `name` has nothing in it.
-    pub(crate) fn is_empty(&self, name: &Name) -> Result<bool, ResolveError> {
-        self.admit(name)?;
-        let at = self.fd.as_fd();
-        let fd =
-            walk_open(at, name.as_str()).map_err(|e| super::on_the_way(at, name.as_str(), e))?;
-        let inside = Self {
+    /// The directory `name`, to see what is in it.
+    pub(in super::super) fn inside(&self, name: &Name) -> Result<Self, ResolveError> {
+        let (at, name) = (self.fd.as_fd(), name.as_str());
+        let fd = walk_open(at, name).map_err(|e| super::on_the_way(at, name, e))?;
+        Ok(Self {
             fd,
             bounds: self.bounds,
             policy: self.policy,
-        };
-        let first = inside.entries()?.next().transpose()?;
-        Ok(first.is_none())
+        })
+    }
+
+    /// Whether the time of the last write to `name` can be relied on, as on
+    /// Windows it cannot while a program has it open to write.
+    #[expect(clippy::unused_self, reason = "as on Windows")]
+    pub(crate) const fn is_still(&self, _name: &Name) -> bool {
+        true
+    }
+
+    /// Lets no one else use what is at `name` in the archive: here nobody can
+    /// reach it, since they cannot enter the hidden directory.
+    #[expect(
+        clippy::unused_self,
+        clippy::unnecessary_wraps,
+        reason = "as on Windows"
+    )]
+    pub(crate) const fn close(&self, _name: &Name) -> Result<(), ResolveError> {
+        Ok(())
     }
 
     /// Removes the directory `name` if it is empty; never a link or a file.

@@ -20,7 +20,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::Path;
 
 use super::*;
-use crate::resolver::tests::Scratch;
+use crate::resolver::scratch::Scratch;
 use crate::watch::count_watches;
 
 fn me() -> u32 {

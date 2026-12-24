@@ -13,8 +13,7 @@
 )]
 
 use std::fs::{self, File, OpenOptions};
-use std::os::windows::fs::OpenOptionsExt as _;
-use std::os::windows::io::AsHandle as _;
+use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -173,4 +172,69 @@ fn an_open_never_waits_for_an_oplock_to_be_given_up() {
         read.err(),
         Some(Some(ERROR_SHARING_VIOLATION.cast_signed()))
     );
+}
+
+/// As above, for a move: what is moved, a file or a directory, stays where it
+/// is, however often it is tried.
+#[test]
+fn tm_4_nothing_moves_into_a_held_directory_turned_into_a_junction() {
+    let s = Scratch::new("move-junction");
+    let (d, outside) = (s.0.join("d"), s.0.join("outside"));
+    fs::create_dir(&d).unwrap();
+    fs::create_dir(&outside).unwrap();
+    fs::create_dir(s.0.join("sub")).unwrap();
+    let top = directory(&s.0, false);
+    let held = open(top.as_handle(), "d", Access::Enter).unwrap();
+    turn_into_a_junction(&d, &outside);
+    for n in 0..200 {
+        let file = format!("f{n}");
+        fs::write(s.0.join(&file), b"").unwrap();
+        for name in [&file[..], "sub"] {
+            let from = open(top.as_handle(), name, Access::Change).unwrap();
+            let moved = rename(from.as_handle(), held.as_handle(), name);
+            assert!(moved.is_err(), "{n}: {name}");
+            assert!(s.0.join(name).exists(), "{n}: {name}");
+        }
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0, "{n}");
+    }
+}
+
+/// Where the newer way to remove is not known: a read-only file is removed
+/// too, and its other names stay read-only.
+#[test]
+fn a_read_only_file_is_removed_the_old_way_too() {
+    let s = Scratch::new("remove");
+    for linked in [false, true] {
+        let (path, other) = (s.0.join("f"), s.0.join("other"));
+        fs::write(&path, b"").unwrap();
+        if linked {
+            fs::hard_link(&path, &other).unwrap();
+        }
+        let mut only_read = fs::metadata(&path).unwrap().permissions();
+        only_read.set_readonly(true);
+        fs::set_permissions(&path, only_read).unwrap();
+        let top = directory(&s.0, false);
+        let file = open(top.as_handle(), "f", Access::Change).unwrap();
+        remove_once_closed(file.as_handle()).unwrap();
+        drop(file);
+        assert!(!path.exists());
+        if linked {
+            assert!(fs::metadata(&other).unwrap().permissions().readonly());
+        }
+    }
+}
+
+/// A backup program that goes by the mark finds a file whatever else it is.
+#[test]
+fn a_described_file_is_new_to_a_backup() {
+    let s = Scratch::new("describe");
+    fs::write(s.0.join("f"), b"").unwrap();
+    let top = directory(&s.0, false);
+    let file = open(top.as_handle(), "f", Access::Mark).unwrap();
+    for kept in [0, READ_ONLY] {
+        describe(file.as_handle(), None, kept).unwrap();
+        let now = fs::metadata(s.0.join("f")).unwrap().file_attributes();
+        assert_eq!(now, kept | TO_BACK_UP);
+    }
+    describe(file.as_handle(), None, 0).unwrap();
 }

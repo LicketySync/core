@@ -41,8 +41,18 @@ impl Sid {
 
 const HEADER: usize = 20;
 const OWNER_AT: usize = 4;
+#[cfg(any(windows, test))]
+const GROUP_AT: usize = 8;
+#[cfg(any(windows, test))]
+const SACL_AT: usize = 12;
 const DACL_AT: usize = 16;
 const DACL_PRESENT: u16 = 0x4;
+/// In a descriptor to be given: keep the mark below.
+#[cfg(any(windows, test))]
+const DACL_AUTO_INHERIT_REQUEST: u16 = 0x100;
+/// Entries that came from the directory above are marked.
+#[cfg(any(windows, test))]
+const DACL_AUTO_INHERITED: u16 = 0x400;
 const DACL_PROTECTED: u16 = 0x1000;
 const SELF_RELATIVE: u16 = 0x8000;
 
@@ -96,6 +106,22 @@ pub fn is_private(descriptor: &[u8], user: &Sid) -> bool {
         })
 }
 
+/// Whether the file whose descriptor this is lets in no one but `user`, the
+/// system and the administrators, by its own list or by one that it took from
+/// the directory it is in, and one of those owns it. False as for
+/// [`is_private`], and for a file given a list that is to be passed on
+/// ([`private`]), which means nothing on a file: so one that others could write
+/// until it was closed is told from one that they never could.
+#[must_use]
+pub fn is_closed(descriptor: &[u8], user: &Sid) -> bool {
+    let closed = |e: &Entry| {
+        e.kind == DENY
+            || (e.admits_only(user) && e.flags & (FILES_INHERIT | DIRECTORIES_INHERIT) == 0)
+    };
+    owned_by(descriptor, user)
+        && entries(descriptor).is_some_and(|entries| entries.iter().all(closed))
+}
+
 /// One entry of an access control list.
 struct Entry {
     kind: u8,
@@ -123,13 +149,9 @@ fn entries(descriptor: &[u8]) -> Option<Vec<Entry>> {
     if u16_at(descriptor, 2)? & DACL_PRESENT == 0 {
         return None;
     }
-    let list = descriptor.get(offset(descriptor, DACL_AT)?..)?;
-    let list = list.get(..usize::from(u16_at(list, 2)?))?;
-    let mut rest = list.get(8..)?;
-    (0..u16_at(list, 4)?)
-        .map(|_| {
-            let entry = rest.get(..usize::from(u16_at(rest, 2)?))?;
-            rest = rest.get(entry.len()..)?;
+    raw_entries(descriptor.get(offset(descriptor, DACL_AT)?..)?)?
+        .into_iter()
+        .map(|entry| {
             let kind = *entry.first()?;
             // Other kinds put other fields before the identifier.
             matches!(kind, ALLOW | DENY).then_some(())?;
@@ -143,16 +165,82 @@ fn entries(descriptor: &[u8]) -> Option<Vec<Entry>> {
         .collect()
 }
 
-/// A whole descriptor, made here: the only kind that is handed to the system,
-/// which trusts the offsets in one.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Private(Vec<u8>);
+/// Where in `entry` the identifier of whom it is about starts; `None` for a
+/// kind that Windows does not document, or reserves.
+fn sid_at(entry: &[u8]) -> Option<usize> {
+    match *entry.first()? {
+        // Those about a part of an object, which up to two GUIDs name.
+        5..=8 | 11 | 12 | 15 | 16 => {
+            let guids = (u32_at(entry, 8)? & 3).count_ones();
+            Some(12 + 16 * usize::try_from(guids).ok()?)
+        }
+        0..=3 | 9 | 10 | 13 | 14 | 17..=21 => Some(8),
+        _ => None,
+    }
+}
 
-impl Private {
+/// The bytes of each entry of the list at the start of `list`; `None` when one
+/// is not within it.
+fn raw_entries(list: &[u8]) -> Option<Vec<&[u8]>> {
+    let list = list.get(..usize::from(u16_at(list, 2)?))?;
+    let mut rest = list.get(8..)?;
+    (0..u16_at(list, 4)?)
+        .map(|_| {
+            let entry = rest.get(..usize::from(u16_at(rest, 2)?))?;
+            rest = rest.get(entry.len()..)?;
+            // Whom it is about ends within it.
+            Sid::at_start_of(entry.get(sid_at(entry)?..)?)?;
+            Some(entry)
+        })
+        .collect()
+}
+
+/// A whole descriptor, made here or by the system: the only kind that is handed
+/// to the system, which trusts the offsets in one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Descriptor(Vec<u8>);
+
+impl Descriptor {
+    /// One the system wrote; `None` unless all it points to is within it.
+    #[cfg(any(windows, test))]
+    pub(crate) fn whole(bytes: Vec<u8>) -> Option<Self> {
+        let known = bytes.first() == Some(&1) && u16_at(&bytes, 2)? & SELF_RELATIVE != 0;
+        let sid = |field| match offset(&bytes, field) {
+            Some(at) => bytes.get(at..).and_then(Sid::at_start_of).is_some(),
+            None => u32_at(&bytes, field).is_some(),
+        };
+        let list = |field| match offset(&bytes, field) {
+            Some(at) => bytes.get(at..).and_then(raw_entries).is_some(),
+            None => u32_at(&bytes, field).is_some(),
+        };
+        (known && sid(OWNER_AT) && sid(GROUP_AT) && list(SACL_AT) && list(DACL_AT))
+            .then_some(Self(bytes))
+    }
+
     /// Its bytes, self-relative.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
+    }
+
+    /// Whether what the directory above lets in does not count.
+    #[cfg(any(windows, test))]
+    pub(crate) fn is_protected(&self) -> bool {
+        u16_at(&self.0, 2).is_some_and(|control| control & DACL_PROTECTED != 0)
+    }
+
+    /// Its bytes for a file to get: one whose entries came from the directory
+    /// above has to ask that they stay marked so.
+    #[cfg(any(windows, test))]
+    pub(crate) fn to_give(&self) -> Vec<u8> {
+        let mut bytes = self.0.clone();
+        if let Some(control) = u16_at(&bytes, 2)
+            && control & DACL_AUTO_INHERITED != 0
+            && let Some(field) = bytes.get_mut(2..4)
+        {
+            field.copy_from_slice(&(control | DACL_AUTO_INHERIT_REQUEST).to_le_bytes());
+        }
+        bytes
     }
 }
 
@@ -160,7 +248,7 @@ impl Private {
 /// administrators may use, whatever the directory above it says; when it is
 /// `passed_on`, so is every file and directory made in it.
 #[must_use]
-pub fn private(user: &Sid, passed_on: bool) -> Private {
+pub fn private(user: &Sid, passed_on: bool) -> Descriptor {
     let flags = if passed_on {
         FILES_INHERIT | DIRECTORIES_INHERIT
     } else {
@@ -188,7 +276,7 @@ pub fn private(user: &Sid, passed_on: bool) -> Private {
     descriptor.extend(length(8 + entries.len()));
     descriptor.extend([3, 0, 0, 0]);
     descriptor.extend(entries);
-    Private(descriptor)
+    Descriptor(descriptor)
 }
 
 /// A length as a descriptor writes it. Every one here is below 1100: an
@@ -344,6 +432,103 @@ mod tests {
         let mut far = whole;
         far[OWNER_AT..OWNER_AT + 4].fill(0xff);
         assert!(!owned_by(&far, &me));
+    }
+
+    #[test]
+    fn a_file_is_closed_by_a_list_from_above_too() {
+        let me = user(9);
+        let mut above = private(&me, false).0;
+        above[3] &= !0x10;
+        assert!(is_closed(&above, &me));
+        assert!(!is_closed(&above, &user(8)));
+        let mine = (ALLOW, 0, EVERY_RIGHT, &me.0[..]);
+        assert!(is_closed(
+            &with(&me.0, &[mine, (DENY, 0, 1, &EVERYONE)]),
+            &me
+        ));
+        assert!(!is_closed(
+            &with(&me.0, &[mine, (ALLOW, 0, 1, &EVERYONE)]),
+            &me
+        ));
+        // Its owner could open it again.
+        let owners = (ALLOW, 0, EVERY_RIGHT, &OWNER_RIGHTS[..]);
+        assert!(!is_closed(&with(&EVERYONE, &[mine, owners]), &me));
+        // Closed only once others could have written it.
+        assert!(!is_closed(&private(&me, true).0, &me));
+        let mut none = above;
+        none[DACL_AT..DACL_AT + 4].fill(0);
+        assert!(!is_closed(&none, &me));
+    }
+
+    #[test]
+    fn a_descriptor_is_whole_only_with_all_it_points_to() {
+        let made = private(&user(9), true).0;
+        assert_eq!(Descriptor::whole(made.clone()).unwrap().0, made);
+        for end in 0..made.len() {
+            assert!(Descriptor::whole(made[..end].to_vec()).is_none(), "{end}");
+        }
+        for (at, wrong) in [(0, 2), (3, 0), (OWNER_AT, 0xff), (DACL_AT, 0xff)] {
+            let mut bad = made.clone();
+            bad[at] = wrong;
+            assert!(Descriptor::whole(bad).is_none(), "{at}");
+        }
+        // A group and a list of what to audit are looked at too.
+        for field in [GROUP_AT, SACL_AT] {
+            let mut bad = made.clone();
+            bad[field] = 0xff;
+            assert!(Descriptor::whole(bad).is_none(), "{field}");
+        }
+        // An entry that says it has no length.
+        let mut bad = made.clone();
+        let list = offset(&made, DACL_AT).unwrap();
+        bad[list + 10] = 0;
+        assert!(Descriptor::whole(bad).is_none());
+        // An entry about someone whose identifier ends after it.
+        let mut bad = made.clone();
+        bad[list + 8 + 9] = 0xff;
+        assert!(Descriptor::whole(bad).is_none());
+        // Kinds that are not read here are whole with their identifier in
+        // them, wherever it is; an undocumented kind never is.
+        let me = &user(9).0[..];
+        let object = |flags: u32, guids: usize| {
+            let mut fields = flags.to_le_bytes().to_vec();
+            fields.resize(4 + guids * 16, 0);
+            fields
+        };
+        for (kind, fields, whole) in [
+            (9, vec![], true),
+            (17, vec![], true),
+            (21, vec![], true),
+            (5, object(0, 0), true),
+            (5, object(1, 1), true),
+            (11, object(2, 1), true),
+            (5, object(3, 2), true),
+            // It says it has a GUID, and has none.
+            (5, object(3, 0), false),
+            (4, vec![], false),
+            (22, vec![], false),
+        ] {
+            let about = [&fields[..], me].concat();
+            let made = with(me, &[(kind, 0, 1, &about)]);
+            assert_eq!(
+                Descriptor::whole(made).is_some(),
+                whole,
+                "{kind}, {fields:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn entries_from_above_ask_to_stay_marked() {
+        let control = |d: &Descriptor| u16_at(&d.to_give(), 2).unwrap();
+        let mine = private(&user(9), false);
+        assert!(mine.is_protected());
+        assert_eq!(mine.to_give(), mine.0);
+        let mut taken = mine;
+        taken.0[3] = 0x84;
+        assert!(!taken.is_protected());
+        assert_eq!(control(&taken), 0x8504);
+        assert_eq!(taken.to_give()[4..], taken.0[4..]);
     }
 
     #[test]
