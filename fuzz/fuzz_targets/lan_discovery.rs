@@ -149,13 +149,11 @@ fuzz_target!(|data: &[u8]| {
             }
             5 => {
                 let end = match argument % 3 {
-                    0 => Some(DialEnd::Opened),
-                    1 => Some(DialEnd::Failed),
-                    _ => None,
+                    0 => DialEnd::Opened,
+                    1 => DialEnd::Failed,
+                    _ => DialEnd::GivenUp,
                 };
-                if let Some(end) = end
-                    && let Some(address) = running.pop_first()
-                {
+                if let Some(address) = running.pop_first() {
                     ours.dial_ended(now, address, end);
                 }
             }
@@ -174,7 +172,7 @@ fuzz_target!(|data: &[u8]| {
                     ours.link_down(LINK);
                     heard.clear();
                     for address in std::mem::take(&mut running) {
-                        ours.dial_ended(now, address, DialEnd::Failed);
+                        ours.dial_ended(now, address, DialEnd::GivenUp);
                     }
                     link = (variant == 2).then(|| match argument % 2 {
                         0 => host(7),

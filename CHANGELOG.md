@@ -31,6 +31,43 @@ changed and why.
     that it checks what the GUI's builds read too, and refuses names that depend on rustc's own
     process (TM-7). `deny.toml` lets a build-time macro of Leptos use SHA-256, and `xxhash-rust` its
     Boost licence.
+- Net: LAN discovery's network side (`protocol.md` 3.7), in a new `lan` module: a device announces its
+  folders on the local network by broadcast, hears the others and dials them. Linux only for now; the
+  daemon does not use it yet.
+  - The broadcast carrier: one socket only receives, on the beacon port with address reuse, and gives
+    each datagram's interface, source, destination and TTL. Each datagram sent leaves by a socket of its
+    own, the only kind with `SO_BROADCAST`, out of the interface it is told, from that interface's
+    address, with TTL 255: one socket kept for sending would show one source port on every network and
+    link the device's beacons. A datagram cut short, or without one of the four, is dropped. On macOS no
+    binding without unsafe code of our own reports the TTL the listener requires, so opening the carrier
+    there, as on Windows, is an "unsupported" error.
+  - The service follows its folders (TM-25): with none no socket is open and nothing is read, and a dial
+    whose last folder goes ends at once, and no event delivered after names it. Once 64 datagrams came
+    within 10 ms it reads none for 10 ms, so a flood leaves the node its time (TM-22). A failure is
+    reported once; sockets are opened again every 10 s. While it runs it alone sets admission's LAN
+    prefixes; when it stops it leaves none and says so. Its folders and ports change without a restart.
+  - The interfaces are read when the kernel reports a change of a link or an address, over `rtnetlink`,
+    and every 3 s in any case. A link that went down and up between two readings, told by the kernel's
+    event or by its count of carrier changes, may be on another network with the same addresses, so it
+    counts as gone and come up: a new round, nothing heard before is dialed and the dials on it end
+    (TM-31). So does every link after a sleep, told by the boot time running ahead of the monotonic time.
+    The receiving socket is then replaced, since a beacon still unread in it would pass for one from the
+    new network. A dial given up like this, or because its folders went, leaves its address's backoff
+    alone (`DialEnd::GivenUp`): the address did nothing wrong, and waiting would delay a reconnection by
+    30 s or more. It still counts among the four at once and the sixteen a minute.
+  - Dials name no peer ID: QUIC, then TCP, 10 s each. Before each attempt Linux's routing tables are
+    asked, policy rules included, and unless the answer is the interface's own prefix with no gateway,
+    nothing is dialed (TM-31); where routes cannot be read, nothing is dialed either. The attempt goes to
+    the swarm in the turn that has the answer. A peer that no beacon named is refused once the transport
+    has authenticated it, before the connection is established, so no stream opens on either side
+    (TM-32). A connected dial that opens nothing ends after 40 s.
+  - `examples/lan.rs`, a test tool, does all of it between two machines with public test keys. Tests
+    between two network namespaces run the real sockets, links and routes where unprivileged namespaces
+    are allowed.
+  - Dependencies: `nix` 0.30.1 and `rtnetlink` 0.20.0, both already beneath libp2p's `if-watch`, become
+    direct on Linux; `nix`'s socket feature brings `memoffset` 0.9.1. `nix` 0.31 would be a second copy.
+    cargo-geiger's count for `net` rises by one function, 777 expressions and 21 methods, all in
+    `nix`: its sockets and its clocks.
 - Daemon, keys: the key store of `keys.md` §8.2 (TM-6, TM-39), one encrypted file with the device seed
   and each folder's key, whose layout, labels and use of Argon2id the specification now fixes.
   - Its key is kept by the platform's keystore, or made from a passphrase by Argon2id. A new device
@@ -153,8 +190,8 @@ changed and why.
   Two comments in the protocol crate were wrong: which rows of `protocol.md` section 5 `Cause` leaves
   out (three; its module named two), and that a draft's vector may be in any order (it is always
   ascending).
-- Protocol: LAN discovery's logic, without sockets (`protocol.md` 3.7), in a new `lan` module; `net`
-  does not use it yet. `lan::Discovery` is told the clocks, the interfaces, the folders with LAN
+- Protocol: LAN discovery's logic, without sockets (`protocol.md` 3.7), in a new `lan` module.
+  `lan::Discovery` is told the clocks, the interfaces, the folders with LAN
   discovery on and each datagram, and says which beacons to send, which addresses to dial and which
   folders to prove.
   - The beacon has one encoding and a decoder that refuses every other, as the broadcast carrier's

@@ -1107,8 +1107,11 @@ hardware), so under 1 % of one core at 100 folders and about 7 % at 1 000 howeve
 beacons come; and it starts at most 4 discovery dials at once and 16 a minute, only to on-link
 addresses. Stated residuals: a flood of beacons from many forged sources spends that budget, so
 honest beacons are dropped while it lasts, a denial of LAN discovery, which an attacker on the LAN
-has by other means; and the same budget drops honest beacons on a LAN of more than about 900
-announcing devices. libp2p's connection, stream and transient connection limits are
+has by other means; the same budget drops honest beacons on a LAN of more than about 900
+announcing devices; and the broadcast carrier's socket, bound to every address, stops reading for
+10 ms after 64 datagrams within 10 ms, so whoever can reach UDP `BEACON_PORT`, from off the link and
+by unicast too, can fill its queue with junk (about 6 400 datagrams a second), before any check of
+the source, and beacons are lost while it lasts: again LAN discovery alone. libp2p's connection, stream and transient connection limits are
 set, and tested under a flood on TCP (`net`'s TCP flood test; QUIC's is residual (a) below); QUIC's
 three-to-one anti-amplification limit stays at its default; and the advisory feed in CI
 (cargo-audit, daily) catches the next such advisory in a dependency. Nine residuals of the transport
@@ -1162,10 +1165,18 @@ when the prefixes change, so for its lifetime a host can hold past the per-sourc
 interfaces are beacon interfaces is read only in part: on Windows the adapter type is not read, so
 every adapter but loopback, PPP and tunnel ones counts as none (a Wintun adapter, WireGuard's or Tailscale's, would
 otherwise pass for a LAN); elsewhere whether a link can multicast is not read, so a cellular link
-that cannot (Android's `rmnet_data*`, Linux's raw-IP `wwan*`) counts as one; and a link that goes
-down and up between two readings is not seen, so joining another network with the same address
-draws no round and no new mDNS names. Each must close before beacons, rounds or mDNS names go out
-on these interfaces (`protocol.md` §3.7). **Required before 1.0**; phase 1 item "pending lockout": what remains is a QUIC
+that cannot (Android's `rmnet_data*`, Linux's raw-IP `wwan*`) counts as one. The first must close
+before any beacon goes out on Windows, the second before mDNS does (the broadcast carrier needs a
+broadcast address, which such a link has not). On Linux `net`'s LAN discovery reads the interfaces
+as soon as the kernel reports a link or address change, and every 3 s; it takes a link reported down,
+one whose count of carrier changes grew since the last reading, and after a sleep (the boot time ran
+ahead of the monotonic time by 1 s or more) every link, as gone down and come up, which draws a round,
+forgets what was heard there, drops the beacons not read yet and ends the dials that run there. What
+remains: a network that changes beneath a link whose carrier stays, behind a switch say, is seen
+only by its addresses; and where the kernel's reports fail, a change of address is seen up to 3 s
+late, and a link that bounced only once the reports work again, by its count, or not at all if that
+was never read. No other system has this yet, nor sends beacons, which wait for it.
+**Required before 1.0**; phase 1 item "pending lockout": what remains is a QUIC
 connection refused before TLS and its source validated, once `net`'s own QUIC transport accepts
 lazily and sends Retry ((a)), a lockout test on QUIC, and the daemon reading the interfaces at
 start and whenever they may have changed. (c) **yamux's frames on TCP.** yamux runs through an adapter of `net`'s own

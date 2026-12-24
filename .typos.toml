@@ -8,6 +8,10 @@ certifi = "certifi"
 # A crate of ICU4X, beneath the web GUI's Leptos.
 writeable = "writeable"
 
+[default.extend-identifiers]
+# netlink's name for a route's outgoing interface.
+Oif = "Oif"
+
 [files]
 # fuzz/seeds holds raw bytes, in which any two letters can stand together.
 extend-exclude = ["target/", "Cargo.lock", "fuzz/seeds/"]

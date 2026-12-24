@@ -190,7 +190,8 @@ impl Discovery {
     /// `interface` went down, or is no beacon interface any more: no candidate
     /// heard on it is dialed, even if it comes up again with the same address,
     /// since that may be another network (TM-31). The caller ends the dials
-    /// that run on it, and says so with [`Discovery::dial_ended`].
+    /// that run on it, and says so with [`Discovery::dial_ended`] and
+    /// [`DialEnd::GivenUp`].
     pub fn link_down(&mut self, interface: u32) {
         self.links.remove(interface);
         self.announcer.link_down(interface);
@@ -337,9 +338,18 @@ impl Discovery {
             .authenticated(now.monotonic, address, peer, peers)
     }
 
-    /// The dial to `address` ended: at its first folder opened, or when it
-    /// failed. Until this is called the dial counts among the four that may
-    /// run, and nothing here times it out: the caller calls it at the latest
+    /// Whether a dial to `address` runs whose peer is not authenticated yet
+    /// and that a folder still wants: once [`Discovery::set_folders`] took the
+    /// last, the caller gives the dial up.
+    #[must_use]
+    pub fn wants_dial(&self, address: IpAddr) -> bool {
+        self.dialer.wants(address)
+    }
+
+    /// The dial to `address` ended: at its first folder opened, when it failed,
+    /// or once a dial given up makes no attempt any more. Until this is called
+    /// the dial counts among the four that may run, and nothing here times it
+    /// out: the caller calls it at the latest
     /// [`DIAL_TIMEOUT`] for each attempt, then
     /// [`HELLO_TIMEOUT`](crate::limits::HELLO_TIMEOUT) and
     /// [`PROOF_TIMEOUT`](crate::limits::PROOF_TIMEOUT), after the dial

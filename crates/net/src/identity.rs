@@ -87,6 +87,16 @@ impl std::error::Error for PeerKeyError {}
 ///
 /// [`PeerKeyError`].
 pub fn check_peer(peer: &PeerId) -> Result<(), PeerKeyError> {
+    check_peer_identity_key(&peer_key(peer)?).map_err(|_| PeerKeyError::WeakKey)
+}
+
+/// The Ed25519 public key `peer` carries, not checked further
+/// ([`check_peer`] does).
+///
+/// # Errors
+///
+/// [`PeerKeyError::NotEd25519`].
+pub fn peer_key(peer: &PeerId) -> Result<[u8; 32], PeerKeyError> {
     /// The multihash code of an inline (identity) multihash.
     const IDENTITY_MULTIHASH: u64 = 0;
     let multihash = peer.as_ref();
@@ -97,7 +107,7 @@ pub fn check_peer(peer: &PeerId) -> Result<(), PeerKeyError> {
         .map_err(|_| PeerKeyError::NotEd25519)?
         .try_into_ed25519()
         .map_err(|_| PeerKeyError::NotEd25519)?;
-    check_peer_identity_key(&public.to_bytes()).map_err(|_| PeerKeyError::WeakKey)
+    Ok(public.to_bytes())
 }
 
 #[cfg(test)]
@@ -130,6 +140,10 @@ mod tests {
     fn a_derived_identity_passes_and_a_hashed_peer_id_does_not() {
         let identity = Libp2pIdentity::from_device_seed(&DeviceSeed::from_bytes([3; 32]));
         assert_eq!(check_peer(&peer_id(&identity).unwrap()), Ok(()));
+        assert_eq!(
+            peer_key(&peer_id(&identity).unwrap()),
+            Ok(identity.public_key())
+        );
         // A SHA-256 multihash (code 0x12), as a long key's peer ID is.
         let mut hashed = vec![0x12, 0x20];
         hashed.extend_from_slice(&[7; 32]);

@@ -23,6 +23,8 @@
 //!   and transport.
 //! - [`interfaces`]: the device's beacon interfaces and their prefixes, and
 //!   what changed between two readings.
+//! - [`lan`]: LAN discovery's network side: the beacons' sockets, the service
+//!   that follows the folders, and its dials.
 //! - [`node`]: the swarm: QUIC and TCP, each with exactly one security
 //!   protocol (TLS 1.3, `libp2p-tls`), yamux on TCP, the limit behaviours and
 //!   [`sync`].
@@ -41,10 +43,10 @@
 
 // The dev-dependencies the integration tests and the example use, which the
 // unit tests do not.
-#[cfg(test)]
-use {hex as _, memory_stats as _, serde_json as _};
 #[cfg(all(test, not(feature = "webtransport")))]
-use {multistream_select as _, tokio as _};
+use multistream_select as _;
+#[cfg(test)]
+use {getrandom as _, hex as _, memory_stats as _, serde_json as _};
 
 // idna_adapter is a dependency only to hold idna on its ASCII-only back end
 // (an exception to the stay-current rule; Cargo.toml says why).
@@ -53,6 +55,7 @@ use idna_adapter as _;
 pub mod admission;
 pub mod identity;
 pub mod interfaces;
+pub mod lan;
 pub mod limits;
 pub mod muxer;
 pub mod node;

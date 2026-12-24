@@ -1,0 +1,89 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The broadcast carrier's sockets (`protocol.md` 3.7, "Broadcast carrier").
+//!
+//! [`Carrier`] is what the service sends and receives with; [`System`] opens
+//! the operating system's, on Linux only. Elsewhere it answers
+//! [`io::ErrorKind::Unsupported`]: the listener requires each datagram's IP
+//! TTL, which no binding this crate may use reports on macOS, and Windows'
+//! interfaces are not told apart yet ([`crate::interfaces::System`]).
+
+use std::io;
+use std::net::IpAddr;
+use std::task::{Context, Poll};
+
+use licketysync_protocol::lan::Broadcast;
+
+#[cfg(target_os = "linux")]
+mod linux;
+
+/// Where one datagram came from and went to; its payload is in the caller's
+/// buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Received {
+    /// The interface it arrived on.
+    pub interface: u32,
+    /// Its source address.
+    pub source: IpAddr,
+    /// The destination address in its IP header.
+    pub destination: IpAddr,
+    /// Its IP TTL.
+    pub hop_limit: u8,
+    /// The bytes of its payload.
+    pub len: usize,
+}
+
+/// Open sockets of the broadcast carrier; dropping it closes them.
+pub trait Carrier: Send {
+    /// The next datagram, its payload at the start of `buffer`. `None` stands
+    /// for one that was dropped: longer than `buffer`, or without its
+    /// interface, destination or TTL.
+    ///
+    /// # Errors
+    /// When the socket failed; the caller opens the carrier again.
+    fn poll_receive(
+        &mut self,
+        cx: &mut Context<'_>,
+        buffer: &mut [u8],
+    ) -> Poll<io::Result<Option<Received>>>;
+
+    /// Sends `payload` out of `interface`, from and to the addresses of
+    /// `broadcast`, with IP TTL 255 and from a port of its own, so that no port
+    /// links two beacons. It never waits.
+    ///
+    /// # Errors
+    /// When the system refuses it, a full queue included.
+    fn send(&mut self, interface: u32, broadcast: &Broadcast, payload: &[u8]) -> io::Result<()>;
+}
+
+/// What opens a [`Carrier`].
+pub trait OpenCarrier: Send {
+    /// Opens the sockets, inside a Tokio runtime.
+    ///
+    /// # Errors
+    /// [`io::ErrorKind::Unsupported`] where there is no carrier; any other
+    /// error may pass, so the caller tries again later.
+    fn open(&mut self) -> io::Result<Box<dyn Carrier>>;
+}
+
+/// The operating system's sockets, listening on
+/// [`BEACON_PORT`](licketysync_protocol::lan::BEACON_PORT).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct System;
+
+impl OpenCarrier for System {
+    #[cfg(target_os = "linux")]
+    fn open(&mut self) -> io::Result<Box<dyn Carrier>> {
+        Ok(Box::new(linux::Sockets::open()?))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn open(&mut self) -> io::Result<Box<dyn Carrier>> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "LAN discovery by broadcast is not supported on this system yet",
+        ))
+    }
+}

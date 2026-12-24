@@ -39,7 +39,7 @@ Licensed under the Mozilla Public License 2.0.
 | `licketysync-index` | One folder's index: the latest versions of each path, tree deletes and cleanups, expiry by a signed watermark, set digests and serving, every record verified before it is held and again at open |
 | `licketysync-engine` | The sync engine on runtime traits (time, timers, transport, storage, randomness): a connection per peer and an index per folder, chunks, writes, conflicts, issues and status; runs in the simulator, not yet on a real disk or network |
 | `licketysync-fs` | A folder's disk: the name policy for Linux, macOS and Windows, and the one resolver beneath a folder's root, which never follows a symbolic link (Linux and macOS; Windows in phase 3); not yet used by the engine |
-| `licketysync-net` | Networking on rust-libp2p: QUIC and TCP on TLS 1.3 with X25519MLKEM768, the device's libp2p identity, connection, stream and memory limits, and the protocol's byte stream; not yet wired to the engine |
+| `licketysync-net` | Networking on rust-libp2p: QUIC and TCP on TLS 1.3 with X25519MLKEM768, the device's libp2p identity, connection, stream and memory limits, the protocol's byte stream, and LAN discovery by broadcast (Linux); not yet wired to the engine |
 | `licketysync-api` | The local API's types, route table, limits, error and issue codes, `openapi.json` and the words people read, shared by the service, the command line and the web GUI |
 | `licketysync-daemon` | The service; today the device's store (the engine's storage on SQLite) and the local API's server on Linux and macOS, which keeps the settings but cannot add a folder yet |
 | `licketysync-cli` | The `licketysync` command: folders, keys, devices, settings and issues through the local API, and `licketysync serve`, which runs the service |
@@ -61,13 +61,14 @@ that need Chrome.
 Now: phase 1, "LAN sync from the command line". Its gate: two Linux machines
 pass the fault-test suite. Every gate scenario on the simulator ends with the
 same records on every peer and the same files on every read and write peer.
-The libp2p transports connect two peers on loopback, the daemon has its SQLite
-store and the local API's server, and the fs crate its resolver, but nothing syncs on a real disk or over
-a real network yet, and there is nothing to install.
+The libp2p transports connect two peers, a test tool on two Linux machines finds
+the other by broadcast, the daemon has its SQLite store and the local API's
+server, and the fs crate its resolver, but nothing syncs on a real disk or over a
+real network yet, and there is nothing to install.
 
-Phase 1 builds, by the plan's roadmap: the folder keys in use, LAN discovery
-(mDNS and broadcast), QUIC, scanning and watching the disk, the change
-brake, the Trash can archive, conflicts and ignore files on a real disk, and a
+Phase 1 builds, by the plan's roadmap: the folder keys in use, LAN discovery (by
+broadcast on Linux so far; mDNS), QUIC, scanning and watching the disk, the
+change brake, the Trash can archive, conflicts and ignore files on a real disk, and a
 per-path sync status. It also builds the engine side of the relay, coordinator
 and unreadable-copy spec change, the guided setup's starting values, the
 handling of device problems, the QUIC limits required before 1.0 and the

@@ -227,6 +227,9 @@ excluded=()
 for c in "${covered[@]}"; do
   excluded+=(--exclude "licketysync-$c")
 done
+# nextest hides what a passing test prints, so a skip is said here.
+[ -n "${LICKETYSYNC_REQUIRE_NS:-}" ] || unshare -Urmn ip link add a0 type veth 2> /dev/null ||
+  echo "gate.sh: no namespaces here: the fs and net tests that need them are skipped" >&2
 step cargo nextest run --workspace --all-features "${excluded[@]}"
 # The engine scenarios over seeds 0 to 39 (ci/engine-seeds.sh says why), where
 # the coverage loop runs 0 to 4; CI's Linux test job runs them too. Measured on

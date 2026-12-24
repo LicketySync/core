@@ -69,6 +69,10 @@ pub enum DialEnd {
     /// It did not connect, its route was refused, or its connection ended with
     /// no folder opened.
     Failed,
+    /// The caller gave it up for a reason that is not the address's: its link
+    /// went down, or its last folder was turned off. The address's backoff
+    /// stays as it was.
+    GivenUp,
 }
 
 /// A beacon that named folders of this device's.
@@ -278,6 +282,8 @@ impl Dialer {
                 backoff.delay = backoff.delay.saturating_mul(2).min(LONGEST_BACKOFF);
                 backoff.until = now.saturating_add(backoff.delay);
             }
+            // It counts among the starts of its minute all the same.
+            DialEnd::GivenUp => {}
         }
     }
 
@@ -305,6 +311,13 @@ impl Dialer {
             keep(&mut candidate.kept);
             !candidate.kept.is_empty()
         });
+    }
+
+    /// Whether the dial that runs to `address` still has a folder to open.
+    pub(crate) fn wants(&self, address: IpAddr) -> bool {
+        self.running
+            .get(&address)
+            .is_some_and(|kept| !kept.is_empty())
     }
 
     /// Whether `address` is a candidate.

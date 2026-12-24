@@ -29,6 +29,8 @@ futures = "0.3.34"
 # The device's interfaces, their flags and prefixes (`interfaces`);
 # `link-local` keeps the link-local addresses it otherwise drops.
 if-addrs = { version = "0.16.0", features = ["link-local"] }
+# LAN discovery's sockets and timers (`lan`), and the WebTransport listener's.
+tokio = { version = "1.54.2", default-features = false, features = ["net", "rt", "time"] }
 # Not called: it holds idna (beneath url, beneath multiaddr) on idna_adapter's
 # 1.0 line, the ASCII-only back end, an exception to the stay-current rule.
 # `~1.0` takes any 1.0.* release as usual; deny.toml bans the
@@ -43,7 +45,6 @@ idna_adapter = "~1.0"
 wtransport = { version = "0.7.2", default-features = false, features = ["aws-lc-rs", "self-signed", "quinn"], optional = true }
 libp2p-noise = { version = "0.47.0", optional = true }
 multistream-select = { version = "0.14.0", optional = true }
-tokio = { version = "1.54.2", default-features = false, features = ["rt", "time"], optional = true }
 
 # The process-memory limit, on every target but iOS: sysinfo 0.38, which
 # 0.6.0 requires, does not build for iOS on libc 0.2.190 and later, which keep
@@ -54,20 +55,39 @@ tokio = { version = "1.54.2", default-features = false, features = ["rt", "time"
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 libp2p-memory-connection-limits = "0.6.0"
 
+# LAN discovery on Linux (`lan`): a datagram's interface, destination and TTL
+# as control messages, the time the device slept, the links' changes and the
+# route to an address before it is dialed. Both already beneath libp2p's
+# if-watch, at these versions.
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { version = "0.30.1", default-features = false, features = ["net", "time", "uio"] }
+rtnetlink = { version = "0.20.0", default-features = false, features = ["tokio_socket"] }
+
 [features]
 default = []
-webtransport = ["dep:wtransport", "dep:libp2p-noise", "dep:multistream-select", "dep:tokio"]
+webtransport = ["dep:wtransport", "dep:libp2p-noise", "dep:multistream-select"]
 
 [dev-dependencies]
-tokio = { version = "1.54.2", default-features = false, features = ["macros", "rt-multi-thread", "time", "net", "sync"] }
+tokio = { version = "1.54.2", default-features = false, features = ["macros", "rt-multi-thread", "time", "net", "sync", "test-util"] }
 multistream-select = "0.14.0"
 memory-stats = "1.2.0"
 serde_json = "1"
 hex = "0.4"
+# The `lan` example's randomness.
+getrandom = "0.4.4"
 
-# The example's address parser has tests of its own, run with the crate's.
+# The network namespaces of `tests/lan_namespace.rs`.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+nix = { version = "0.30.1", default-features = false, features = ["process", "sched"] }
+
+# These examples' argument parsers have tests of their own, run with the
+# crate's.
 [[example]]
 name = "spike"
+test = true
+
+[[example]]
+name = "lan"
 test = true
 
 # The WebTransport listener's native tests, built only with the feature.

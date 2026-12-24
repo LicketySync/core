@@ -74,6 +74,20 @@ pub struct Interface {
 }
 
 impl Interface {
+    /// Whether the broadcast carrier uses this interface: up, and able to send
+    /// IPv4 broadcasts.
+    #[must_use]
+    pub fn can_broadcast(&self) -> bool {
+        self.up
+            && matches!(
+                self.kind,
+                Kind::Link {
+                    broadcast: true,
+                    ..
+                }
+            )
+    }
+
     /// Whether this is a beacon interface (`protocol.md` §3.7): up, not
     /// loopback, not point-to-point, and able to broadcast or multicast.
     #[must_use]
@@ -122,7 +136,8 @@ pub trait Interfaces {
 ///   reported, so every link that is neither loopback nor point-to-point is
 ///   taken to. A cellular link that cannot multicast (Android's
 ///   `rmnet_data*`, Linux's raw-IP `wwan*`) then counts as a beacon
-///   interface; this must be closed before beacons or mDNS go out.
+///   interface, though never for the broadcast carrier, which needs that
+///   address; this must be closed before mDNS goes out.
 /// - An address whose interface has no index (an interface removed or
 ///   renamed while it is read) is left out: it cannot be told apart from the
 ///   next reading's.
@@ -309,6 +324,12 @@ impl Watch {
     #[must_use]
     pub fn prefixes(&self) -> &[Prefix] {
         self.prefixes.as_deref().unwrap_or_default()
+    }
+
+    /// Forgets `interface`, so that the next reading takes it as come up if it
+    /// is there: its link went down since the last, whatever a reading shows.
+    pub fn forget(&mut self, interface: u32) {
+        self.beacon.remove(&interface);
     }
 
     /// Takes a reading and says what changed since the last.

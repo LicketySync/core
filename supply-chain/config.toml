@@ -629,6 +629,11 @@ version = "2.8.4"
 criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-keys; licketysync-net, spike A, makes it a production dependency): byte search beneath nom (x509-parser), futures-util and sysinfo (licketysync-net), and serde_json (licketysync-api); BurntSushi; 2.8.4 read in the weekly refresh of 2026-12-24 (its diff from 2.8.3: the Vector trait split in two and the x86_64 modules gated on sse2; the search code is otherwise unchanged). Not covered by the imported audits at this version."
 
+[[exemptions.memoffset]]
+version = "0.9.1"
+criteria = "safe-to-deploy"
+notes = "Phase 1 exemption (licketysync-net, lan): the offset_of! macros that nix's socket module takes a Unix socket address's length with, on Linux; its unsafe blocks are pointer subtraction and field addresses within one value; its build script only probes the compiler's version through autocfg; Gilnaa, read at this version. Not covered by the imported audits at this version."
+
 [[exemptions.memory-stats]]
 version = "1.2.0"
 criteria = "safe-to-deploy"
@@ -697,7 +702,7 @@ notes = "Phase 0 exemption (licketysync-net, spike A): Linux netlink sockets ben
 [[exemptions.nix]]
 version = "0.15.0"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): Unix system calls beneath if-watch's netlink and rtnetlink; nix-rust. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): Unix system calls beneath if-watch's netlink and rtnetlink and, on Linux, of licketysync-net's LAN discovery itself (socket options and control messages, two clocks); nix-rust. Not covered by the imported audits at this version."
 
 [[exemptions.nohash-hasher]]
 version = "0.2.0"
@@ -882,7 +887,7 @@ notes = "Phase 0 exemption (licketysync-net, spike A): beneath libp2p-tls, rcgen
 [[exemptions.rtnetlink]]
 version = "0.20.0"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): Linux route netlink beneath if-watch; rust-netlink. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): Linux route netlink beneath if-watch and, for LAN discovery's links and routes, of licketysync-net itself; rust-netlink. Not covered by the imported audits at this version."
 
 [[exemptions.rusqlite]]
 version = "0.44.0"

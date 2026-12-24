@@ -64,7 +64,7 @@ use licketysync_keys::device::Libp2pIdentity;
 
 use crate::limits::{Limits, LimitsError, has_memory_limit};
 use crate::provider::{self, ProviderError};
-use crate::{admission, identity, interfaces, muxer, sync};
+use crate::{admission, identity, interfaces, lan, muxer, sync};
 
 pub use libp2p_swarm::dial_opts;
 
@@ -79,7 +79,8 @@ pub type Swarm = libp2p_swarm::Swarm<Behaviour>;
 
 /// The behaviours of a node, in the order the swarm consults them: the
 /// connection limits, admission by source ([`admission`]), the memory limit
-/// (none on iOS yet, TM-22's residual (d)), then the sync streams.
+/// (none on iOS yet, TM-22's residual (d)), the sync streams, then LAN
+/// discovery ([`lan`]), once it is enabled.
 ///
 /// Written out, not derived: the derive would run each behaviour's handler
 /// beside the others, and give an inbound stream the longest of their
@@ -93,6 +94,7 @@ pub struct Behaviour {
     admission: admission::Behaviour,
     memory_limit: MemoryLimit,
     sync: sync::Behaviour,
+    lan: Option<lan::Behaviour>,
 }
 
 /// The process-memory limit: `libp2p-memory-connection-limits`, which
@@ -134,11 +136,39 @@ impl Behaviour {
         &mut self.sync
     }
 
+    /// Adds LAN discovery, once: a node that has it keeps it and answers
+    /// `false`. Its folders and ports change through [`Self::lan`]. While it
+    /// runs, it alone calls [`Self::set_link_prefixes`], with its own readings
+    /// of the interfaces; when it stops it sets none and reports
+    /// [`lan::Event::Stopped`].
+    #[must_use = "`false` means that `lan` was dropped"]
+    pub fn enable_lan(&mut self, mut lan: lan::Behaviour) -> bool {
+        if self.lan.is_some() {
+            return false;
+        }
+        for (connection, peer) in self.sync.connections() {
+            lan.connected(connection, peer);
+        }
+        self.lan = Some(lan);
+        true
+    }
+
+    /// LAN discovery, once enabled.
+    pub fn lan(&mut self) -> Option<&mut lan::Behaviour> {
+        self.lan.as_mut()
+    }
+
+    /// The prefixes admission counts as the LAN's.
+    #[cfg(test)]
+    pub(crate) fn link_prefixes(&self) -> &[admission::Prefix] {
+        self.admission.link_prefixes()
+    }
+
     /// Sets the prefixes of the addresses this device's beacon interfaces
     /// hold (`protocol.md` §3.7: no tunnel or VPN), so that inbound
     /// connections from inside them count as the LAN's, each address a
-    /// source of its own ([`admission`]). LAN discovery, which watches those
-    /// interfaces, calls this when they change.
+    /// source of its own ([`admission`]). While LAN discovery runs the
+    /// prefixes are its own, and nothing else calls this.
     pub fn set_link_prefixes(&mut self, prefixes: Vec<admission::Prefix>) {
         self.admission.set_link_prefixes(prefixes);
     }
@@ -146,7 +176,10 @@ impl Behaviour {
     /// Reads the interfaces from `source`, and when their link prefixes
     /// changed since `watch`'s last reading, sets them
     /// ([`Self::set_link_prefixes`]). Called at start and whenever the
-    /// interfaces may have changed.
+    /// interfaces may have changed, but not while LAN discovery runs, which
+    /// sets the prefixes itself. When it reports [`lan::Event::Stopped`] they
+    /// are none: call this with a fresh `watch`, since an old one sees no
+    /// change and sets nothing.
     ///
     /// # Errors
     ///
@@ -249,6 +282,14 @@ impl NetworkBehaviour for Behaviour {
             addresses,
             effective_role,
         )?);
+        if let Some(lan) = &mut self.lan {
+            combined.extend(lan.handle_pending_outbound_connection(
+                connection_id,
+                maybe_peer,
+                addresses,
+                effective_role,
+            )?);
+        }
         Ok(combined)
     }
 
@@ -277,13 +318,25 @@ impl NetworkBehaviour for Behaviour {
                 role_override,
                 port_use,
             )?;
-        self.sync.handle_established_outbound_connection(
+        let handler = self.sync.handle_established_outbound_connection(
             connection_id,
             peer,
             addr,
             role_override,
             port_use,
-        )
+        )?;
+        // Last: a dial it passes is taken as connected.
+        if let Some(lan) = &mut self.lan {
+            let libp2p_swarm::dummy::ConnectionHandler = lan
+                .handle_established_outbound_connection(
+                    connection_id,
+                    peer,
+                    addr,
+                    role_override,
+                    port_use,
+                )?;
+        }
+        Ok(handler)
     }
 
     fn on_swarm_event(&mut self, event: FromSwarm) {
@@ -291,6 +344,9 @@ impl NetworkBehaviour for Behaviour {
         self.admission.on_swarm_event(event);
         self.memory_limit.on_swarm_event(event);
         self.sync.on_swarm_event(event);
+        if let Some(lan) = &mut self.lan {
+            lan.on_swarm_event(event);
+        }
     }
 
     fn on_connection_handler_event(
@@ -313,7 +369,17 @@ impl NetworkBehaviour for Behaviour {
         if let Poll::Ready(event) = self.memory_limit.poll(cx) {
             return Poll::Ready(never(event));
         }
-        self.sync.poll(cx).map(|event| event.map_out(Event::Sync))
+        if let Poll::Ready(event) = self.sync.poll(cx) {
+            return Poll::Ready(event.map_out(Event::Sync));
+        }
+        let Some(lan) = &mut self.lan else {
+            return Poll::Pending;
+        };
+        let event = lan.poll(cx);
+        if let Some(prefixes) = lan.take_prefixes() {
+            self.admission.set_link_prefixes(prefixes);
+        }
+        event.map(|event| event.map_in(|never| match never {}).map_out(Event::Lan))
     }
 }
 
@@ -322,6 +388,8 @@ impl NetworkBehaviour for Behaviour {
 pub enum Event {
     /// The sync behaviour's event.
     Sync(sync::Event),
+    /// LAN discovery's event.
+    Lan(lan::Event),
 }
 
 /// Why a node was not built.
@@ -425,6 +493,7 @@ fn behaviour(limits: &Limits) -> Behaviour {
         admission: admission::Behaviour::new(limits),
         memory_limit: memory_limit(limits),
         sync: sync::Behaviour::new(limits.max_inbound_sync_streams, limits.negotiation_timeout),
+        lan: None,
     }
 }
 

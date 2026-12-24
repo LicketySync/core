@@ -746,10 +746,13 @@ doubled after each such dial up to 10 min, in a table of 256 addresses, the leas
 evicted; a dial that opens a folder clears its address, and a change of the device's own addresses
 clears them all. A link that goes down drops the candidates heard on it and ends the dials that run
 on it, so that no address heard on one network is dialed on the next, once the change is seen
-(`threat-model.md` TM-22). A device keeps a peer's address for later dials only once a folder has
-opened on a connection to it, so a beacon alone never adds one. Until the dial checks the tag inside
-the TLS handshake, before its own certificate goes (`threat-model.md` §3.1, a phase 1 item), that
-certificate, and with it the dialer's libp2p identity, reaches whoever answers.
+(`threat-model.md` TM-22). A dial the device gives up itself, because its link went down or its last
+folder was turned off, leaves its address's backoff as it was, but counts among the 16 of its
+minute, and among the 4 until its attempt under way ends. A device keeps a peer's address for later
+dials only once a folder has opened on a connection to it, so a beacon alone never adds one. Until
+the dial checks the tag inside the TLS handshake, before its own certificate goes (`threat-model.md`
+§3.1, a phase 1 item), that certificate, and with it the dialer's libp2p identity, reaches whoever
+answers.
 
 **Which folders open.** A side cannot tell a connection that a LAN discovery dial made from another
 direct connection whose peer address is on-link, by the test above for the interface the connection
@@ -794,6 +797,10 @@ carries no beacons) a folder may open only if its direct-connections switch is o
 - An mDNS reflector or repeater (Avahi's reflector, a router's mDNS gateway) that carries a beacon
   to another network makes listeners there dial the reflector, which fails the tag check and is
   backed off, after the dialer's certificate has reached it.
+- Turning a folder's LAN discovery off, or a link going down, ends the dials it leaves without a
+  reason: no further attempt starts, and one under way is refused if it connects. The swarm cannot
+  stop an attempt it is making, though, so for at most the handshake timeout (5 s) that one goes on
+  sending, and its certificate can still reach whoever answers.
 - Two devices that hear each other's beacons at once may both dial, and both connections open: a
   harmless duplicate, since a peer may have several connections (4.6), bounded by the dial caps and
   by `net`'s two connections per peer, and not repeated, since a folder open on an on-link direct

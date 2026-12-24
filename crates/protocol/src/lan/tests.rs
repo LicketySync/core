@@ -952,6 +952,57 @@ fn a_dial_that_opens_nothing_backs_off_from_30_s_to_10_min() {
     }
 }
 
+/// Regression: a dial that the device itself gave up, as when its link
+/// bounced, backed its address off, though the address did nothing wrong.
+#[test]
+fn a_dial_given_up_leaves_the_backoff_of_its_address_alone() {
+    let mut d = device(1);
+    offered(&mut d, 0, [8]);
+    let t = dials(&mut d, 0, 1_000)[0].0;
+    d.dial_ended(at(t), host(8), DialEnd::GivenUp);
+    assert!(!d.dialer.backs_off(host(8)));
+    offered(&mut d, 6_000, [8]);
+    let t = dials(&mut d, 6_000, 7_000)[0].0;
+    // Nor does it clear or shorten one.
+    d.dial_ended(at(t), host(8), DialEnd::Failed);
+    offered(&mut d, t + 6_000, [8]);
+    let second = dials(&mut d, t + 6_000, 100_000)[0].0;
+    assert_eq!(second, t + 30_000);
+    d.dial_ended(at(second), host(8), DialEnd::GivenUp);
+    offered(&mut d, second + 6_000, [8]);
+    let third = dials(&mut d, second + 6_000, 200_000)[0].0;
+    d.dial_ended(at(third), host(8), DialEnd::Failed);
+    offered(&mut d, third + 6_000, [8]);
+    let fourth = dials(&mut d, third + 6_000, 300_000)[0].0;
+    assert_eq!(fourth, third + 60_000, "the second failure doubles it");
+}
+
+/// TM-22: a link that flaps has its dials given up without a backoff, but no
+/// more of them start than otherwise.
+#[test]
+fn tm_22_a_flapping_link_starts_no_more_than_sixteen_dials_in_a_minute() {
+    let mut d = device(1);
+    let address = LinkAddress::new(host(7), 24).unwrap();
+    let mut started = Vec::new();
+    for bounce in 0..100u64 {
+        let now = bounce * 1_500;
+        let last = 10 + u8::try_from(bounce * 4 % 100).unwrap();
+        offered(&mut d, now, last..last + 4);
+        let dials = dials(&mut d, now, now + 1_000);
+        assert!(dials.len() <= MAX_RUNNING);
+        started.extend(dials.iter().map(|(t, _)| *t));
+        d.link_down(LAN);
+        for (_, dial) in dials {
+            d.dial_ended(at(now + 1_000), dial.address, DialEnd::GivenUp);
+        }
+        d.link_changed(at(now + 1_000), LAN, vec![address], &mut seeded(bounce));
+    }
+    assert!(started.len() > 2 * MAX_STARTS, "{started:?}");
+    for minute in started.windows(MAX_STARTS + 1) {
+        assert!(minute[MAX_STARTS] >= minute[0] + 60_000, "{minute:?}");
+    }
+}
+
 #[test]
 fn an_opened_folder_and_a_change_of_address_clear_a_backoff() {
     for clear in ["opened", "address", "nothing"] {
@@ -1067,6 +1118,25 @@ fn a_candidate_no_longer_on_link_or_with_no_folder_left_is_not_dialed() {
     d.set_folders(at(1_000), [folder(1)].into(), &mut seeded(1));
     let folders = d.authenticated(at(1_000), host(8), &SENDER, &nobody());
     assert_eq!(folders, [folder(1)]);
+}
+
+#[test]
+fn a_running_dial_is_wanted_until_its_last_folder_goes_or_its_peer_is_known() {
+    let mut d = device(2);
+    assert!(!d.wants_dial(host(8)), "no dial");
+    let payload = beacon(&[folder(0), folder(1)], 1);
+    assert_eq!(hear(&mut d, at(0), host(8), &payload), Ok(None));
+    assert!(!d.wants_dial(host(8)), "it waits");
+    assert_eq!(dials(&mut d, 0, 1_000).len(), 1);
+    assert!(d.wants_dial(host(8)));
+    let mut known = d.clone();
+    d.set_folders(at(1_000), [folder(1)].into(), &mut seeded(1));
+    assert!(d.wants_dial(host(8)));
+    d.set_folders(at(1_000), [folder(5)].into(), &mut seeded(1));
+    assert!(!d.wants_dial(host(8)));
+    let folders = known.authenticated(at(1_000), host(8), &SENDER, &nobody());
+    assert_eq!(folders.len(), 2);
+    assert!(!known.wants_dial(host(8)));
 }
 
 #[test]
@@ -1296,7 +1366,8 @@ proptest! {
                     }
                 }
                 5 => {
-                    let end = if byte % 2 == 0 { DialEnd::Opened } else { DialEnd::Failed };
+                    let ends = [DialEnd::Opened, DialEnd::Failed, DialEnd::GivenUp];
+                    let end = ends[usize::from(byte % 3)];
                     for address in core::mem::take(&mut running) {
                         d.dial_ended(at(now), address, end);
                     }
@@ -1307,7 +1378,7 @@ proptest! {
                     d.link_down(LAN);
                     heard.clear();
                     for address in core::mem::take(&mut running) {
-                        d.dial_ended(at(now), address, DialEnd::Failed);
+                        d.dial_ended(at(now), address, DialEnd::GivenUp);
                     }
                     let address = LinkAddress::new(host(7), 24).unwrap();
                     d.link_changed(at(now), LAN, vec![address], &mut rng);

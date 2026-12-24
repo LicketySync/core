@@ -195,6 +195,11 @@ impl Behaviour {
         id
     }
 
+    /// The established connections and their peers.
+    pub(crate) fn connections(&self) -> impl Iterator<Item = (ConnectionId, &PeerId)> {
+        self.connections.iter().map(|(id, peer)| (*id, peer))
+    }
+
     fn answered(&mut self, connection: ConnectionId, id: OpenId) {
         if let Some(ids) = self.pending.get_mut(&connection) {
             ids.retain(|pending| *pending != id);

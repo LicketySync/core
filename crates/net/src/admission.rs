@@ -131,7 +131,7 @@ impl Prefix {
 
 /// `ip` with every bit past the first `len` cleared; `len` is at most the
 /// address's 32 or 128 bits (a longer one clears nothing).
-fn mask(ip: IpAddr, len: u8) -> IpAddr {
+pub(crate) fn mask(ip: IpAddr, len: u8) -> IpAddr {
     let len = u32::from(len);
     match ip {
         IpAddr::V4(v4) => {
@@ -306,6 +306,11 @@ impl Behaviour {
     pub fn set_link_prefixes(&mut self, mut prefixes: Vec<Prefix>) {
         prefixes.truncate(crate::interfaces::MAX_LINK_PREFIXES);
         self.link = prefixes;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn link_prefixes(&self) -> &[Prefix] {
+        &self.link
     }
 
     fn release(&mut self, connection: ConnectionId) {
