@@ -25,6 +25,23 @@ changed and why.
     taken for a LAN, and IPv6 addresses say whether they are temporary; only those are listed.
   - `Event::Heard` names the carrier, and `examples/lan.rs --only broadcast|mdns` tries one alone.
     `net` depends on `socket2` on Linux too, at the version already in the lockfile.
+- The web GUI is installed with the program, so `licketysync open` shows the page (`local-api.md` §8;
+  TM-21). The page's files lie in `licketysync-page/` beside the program, which has their digest
+  compiled in (`LICKETYSYNC_PAGE_DIGEST`, a labelled BLAKE3 hash, new label `hash/page`) and serves
+  them only when they match, read once as the service starts: a page of another version, half
+  installed or altered is never shown, and an update under a running service does not mix the two.
+  Files beside the program were chosen over files inside it, which would need the page built before
+  any crate compiles, or a build script.
+  - Without a page, `POST /api/v1/sign-in-codes` answers the new `no-page` and opens no listener: it
+    gave a code before, which stayed unspent in the address of a page of plain text.
+  - `packaging/package.sh DIR` builds the program and the page and puts them together, and
+    `packaging/check.py` runs the result: every file is served as it is on the disk, and a changed one
+    is refused. The gate and CI run both (`ci/test-package.sh`). A malformed digest, and a stand-in
+    service with a page, do not compile.
+  - A release is one archive per target, `licketysync-<target>.tar.gz`, with the program and the page
+    that every target shares; the program runs once more out of the archive before it is attested. The
+    web GUI's SBOM is with the others.
+  - The page's files are kept in memory once; before, each request copied them.
 - Daemon: folders are made, joined, raised, inspected and unlinked with their real keys
   (`local-api.md` §7.3; TM-6, TM-42), from the command line and the web GUI. Nothing syncs yet, so a
   folder waits for peers, and the files in its directory are counted but not read or changed.

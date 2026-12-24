@@ -38,6 +38,8 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
 
+#[cfg(unix)]
+use licketysync_daemon::page::{NoPage, Page};
 use licketysync_daemon::run::default_data_dir;
 use licketysync_daemon::{ServeError, ServeOptions};
 
@@ -202,6 +204,17 @@ async fn command_with<D: Dial, C: Console, S: open::Desktop>(
     }
 }
 
+/// The page the service shows. One that cannot be shown is told of, and stops
+/// nothing: the commands work without it.
+#[cfg(unix)]
+fn page_to_show(console: &mut impl Console, installed: Result<Page, NoPage>) -> Page {
+    installed.unwrap_or_else(|why| {
+        // Nobody may be listening, which stops nothing either.
+        drop(console.note(&why.to_string()));
+        Page::default()
+    })
+}
+
 /// Runs the service until it is told to stop.
 fn serve(data: &Path, background: bool, stand_in: bool, fresh: bool) -> Result<(), Failure> {
     // Before any thread starts, or a signal would end the process at once.
@@ -228,6 +241,10 @@ fn serve(data: &Path, background: bool, stand_in: bool, fresh: bool) -> Result<(
         let _ = (stand_in, fresh);
         ServeOptions::new(data.to_owned())
     };
+    #[cfg(unix)]
+    {
+        options.page = page_to_show(&mut Terminal, Page::installed());
+    }
     if !background {
         "LicketySync is running. Press Ctrl-C to stop it.".clone_into(&mut options.running);
     }

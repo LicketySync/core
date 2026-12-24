@@ -12,3 +12,4 @@
 /mutants.out.old
 /ui/target
 /ui/dist
+*.cdx.json

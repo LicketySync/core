@@ -170,6 +170,9 @@ pub const HASH_DISCOVERY_DHT: HashLabel = h("licketysync/v1/hash/discovery-dht")
 pub const HASH_TRANSCRIPT: HashLabel = h("licketysync/v1/hash/transcript");
 /// The checksum of the key store's file (section 8.2).
 pub const HASH_KEY_STORE: HashLabel = h("licketysync/v1/hash/key-store");
+/// The digest of the web page's files (`local-api.md` 8), which the service
+/// checks before it serves them.
+pub const HASH_PAGE: HashLabel = h("licketysync/v1/hash/page");
 
 /// Signature prefix of an index record (type 16, section 5).
 pub const SIG_INDEX: SigLabel = s("licketysync/v1/sig/index");
@@ -246,6 +249,11 @@ pub const REGISTRY: &[Entry] = &[
         "protocol ID, channel kind, channel binding, both libp2p identity keys, both Hellos"
     ),
     entry!(HASH_KEY_STORE, Hash, "key store file before its checksum"),
+    entry!(
+        HASH_PAGE,
+        Hash,
+        "be64(length) || bytes of each file's path, then of its contents, in order"
+    ),
     entry!(SIG_INDEX, SigPrefix, "index record body"),
     entry!(SIG_CLEANUP, SigPrefix, "cleanup record body"),
     entry!(SIG_DEVICE_PROOF, SigPrefix, "transcript hash || role"),
@@ -398,7 +406,7 @@ mod tests {
             );
             assert!(seen.insert(e.label), "{} is registered twice", e.label);
         }
-        assert_eq!(REGISTRY.len(), 34);
+        assert_eq!(REGISTRY.len(), 35);
         let count = |m: Mode| REGISTRY.iter().filter(|e| e.mode == m).count();
         assert_eq!(
             (
@@ -407,7 +415,7 @@ mod tests {
                 count(Mode::SigPrefix),
                 count(Mode::TlsExporter)
             ),
-            (19, 11, 3, 1)
+            (19, 12, 3, 1)
         );
     }
 

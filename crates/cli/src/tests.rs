@@ -538,6 +538,15 @@ fn tm_20_what_was_typed_is_repeated_without_control_characters() {
     assert!(console.notes.is_empty() && console.out().contains("Exit codes"));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_page_that_cannot_be_shown_is_told_of() {
+    use licketysync_daemon::page::NoPage;
+    let mut console = Lines::default();
+    assert!(crate::page_to_show(&mut console, Err(NoPage::Different)).is_empty());
+    assert_eq!(console.notes(), NoPage::Different.to_string());
+}
+
 #[test]
 fn nobody_left_to_read_is_nothing_to_report() {
     let mut console = Lines::default();

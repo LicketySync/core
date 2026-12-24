@@ -25,7 +25,7 @@ use nix::unistd::execv;
 use rustix::process::{DumpableBehavior, Pid, kill_process, set_dumpable_behavior};
 
 use super::{RUNNING, ServeError, ServeOptions, serve};
-use crate::api::tests::TestDir;
+use crate::api::tests::{TestDir, small_page};
 use crate::run::{socket_path, token_path};
 use crate::signals::HeldSignals;
 
@@ -36,6 +36,7 @@ const SERVICE: &str = "LICKETYSYNC_TEST_SERVICE";
 fn options(data: &Path) -> ServeOptions {
     let mut options = ServeOptions::new(PathBuf::from(data));
     options.system_keys = false;
+    options.page = small_page();
     options
 }
 
@@ -144,7 +145,7 @@ fn the_service_serves_both_listeners_and_ends_on_sigterm() {
     let at = format!("{}:{}", code.address, code.port);
     let request = format!("GET / HTTP/1.1\r\nhost: {at}\r\nconnection: close\r\n\r\n");
     let answer = ask(TcpStream::connect(&at).unwrap(), &request);
-    assert!(answer.contains("web page"), "{answer}");
+    assert!(answer.ends_with("<p>page"), "{answer}");
 
     ends_by(rustix::process::Signal::TERM, child, &data);
     assert!(TcpStream::connect(&at).is_err());

@@ -9,7 +9,6 @@
 //! there is a process of the same user, which could as well ask for the key
 //! itself (`keys.md` §8.2; TM-39's residuals).
 
-use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use licketysync_keys::key_store::StoreKey;
@@ -100,10 +99,7 @@ fn flag(r: &mut Reader<'_>) -> Result<bool> {
 
 /// What tells this key from others.
 fn attributes(w: &mut Writer, id: &StoreId) {
-    let store = id.iter().fold(String::new(), |mut hex, byte| {
-        let _ = write!(hex, "{byte:02x}");
-        hex
-    });
+    let store = crate::hex(id);
     w.array(8, |w| {
         for (name, value) in [("application", "licketysync"), ("store", &store)] {
             w.align(8);

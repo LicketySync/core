@@ -324,9 +324,19 @@ pub(super) struct Browser {
 }
 
 impl Browser {
+    /// Whether the listener is open.
+    #[cfg(test)]
+    pub(super) async fn is_open(&self) -> bool {
+        self.open.lock().await.is_some()
+    }
+
     /// Makes a sign-in code, and opens the listener if it is closed.
     pub(super) async fn make_code(&self, app: &Arc<App>) -> Answer<(SocketAddr, Secret)> {
         let owners = self.owners.clone().ok_or(ErrorCode::NotSupported)?;
+        // A code with no page to spend it would only stay in the address.
+        if app.page.is_empty() {
+            return Err(ErrorCode::NoPage.into());
+        }
         // Held to the end, so that the listener cannot close between.
         let mut open = self.open.lock().await;
         if app.stopping.load(Ordering::Acquire) {

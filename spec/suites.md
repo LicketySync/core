@@ -241,12 +241,12 @@ portable Rust code. Its unsafe and foreign code is accepted and shows in cargo-g
 - **The labelled hash `H` for every identifier and link over public data.** `H(label, x) =
   BLAKE3(label || 0x00 || x)`, with `label` an ASCII label under `licketysync/v1/hash/`. It names
   folders and devices, records and stored chunks, the discovery hashes, the handshake transcript,
-  and the set digests that reconcile index records. Plain `BLAKE3(x)` without a label appears
-  nowhere in first-party code: the label is part of the hashed bytes, so a hash of one kind can
-  never equal a hash of another kind over the same bytes. The identity rule is
-  `H("licketysync/v1/hash/id/<kind>", be16(suite) || public_key)` with `<kind>` `folder` (over the
-  folder's verification key) or `device`, as `keys.md` fixes them, so a device key misused as a
-  folder key, or the reverse, cannot produce a matching ID.
+  the set digests that reconcile index records, and the web page's files. Plain
+  `BLAKE3(x)` without a label appears nowhere in first-party code: the label is part of the hashed
+  bytes, so a hash of one kind can never equal a hash of another kind over the same bytes. The
+  identity rule is `H("licketysync/v1/hash/id/<kind>", be16(suite) || public_key)` with `<kind>`
+  `folder` (over the folder's verification key) or `device`, as `keys.md` fixes them, so a device
+  key misused as a folder key, or the reverse, cannot produce a matching ID.
 - **The keyed hash where the output must mean nothing without the key.** `BLAKE3_keyed(k, x)` with a
   32-byte key `k` that a `derive_key` label made for that one use, so the keyed input carries no
   label of its own: the plaintext chunk hash `plain_hash` under the folder's chunk-hash key (TM-14);
@@ -349,6 +349,7 @@ shipped, the rule that a label is never reused applies from the first release on
 | `licketysync/v1/hash/discovery-dht` | `H` | folder ID \|\| be64(day) | DHT ID (20) |
 | `licketysync/v1/hash/transcript` | `H` | protocol ID, channel kind, channel binding, both libp2p identity keys, both Hellos | transcript hash (`protocol.md` §3.3) |
 | `licketysync/v1/hash/key-store` | `H` | key store file before its checksum | checksum (§8.2) |
+| `licketysync/v1/hash/page` | `H` | be64(length) \|\| bytes of each file's path, then of its contents, in order | web page digest (`local-api.md` §8) |
 | `licketysync/v1/sig/index` | prefix of `M` | index record body | signed message (§5) |
 | `licketysync/v1/sig/cleanup` | prefix of `M` | cleanup record body | signed message (§5) |
 | `licketysync/v1/sig/device-proof` | prefix of `M` | transcript hash \|\| role | signed message (`protocol.md` §3.4) |

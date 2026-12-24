@@ -51,6 +51,17 @@ pub use serve::{ServeError, ServeOptions, serve};
 /// The crate's name as it appears in logs and diagnostics.
 pub const CRATE: &str = "licketysync-daemon";
 
+/// Lowercase hex.
+#[cfg(unix)]
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::new(), |mut hex, byte| {
+        // Writing to a string cannot fail.
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

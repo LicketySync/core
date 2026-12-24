@@ -131,7 +131,9 @@ group. The groups:
    pinned wasm-bindgen-cli's). Then **the web GUI**, `ui/`, another workspace
    (`ci/ui.sh`): the same checks against its own `supply-chain/`, clippy for
    the host too, its tests, and its build. `ui/tests/browser.mjs`, its tests in
-   a real Chrome, are run by hand.
+   a real Chrome, are run by hand. `ci/test-package.sh` then puts the program
+   and that page together as a release does (`packaging/package.sh`) and runs
+   the result.
 5. **Unused dependencies and the fuzz targets**: `cargo udeps` on the pinned
    nightly; `fuzz/Cargo.lock` current (`cargo fetch --locked`), and every fuzz
    target compiles (`cargo check` on `fuzz/`).
@@ -230,8 +232,9 @@ pgrep -a sccache
 What worktrees share through this cache is in `ci/rustc-wrapper.sh`'s header.
 One known limit: sccache 0.19.0 hashes a variable a crate reads as it compiles
 the same whether it is unset or set to the empty string, so a crate that reads
-one with `option_env!` can be given the other case's output. Nothing LicketySync
-builds depends on that today, and CI builds without sccache. To rebuild past it:
+one with `option_env!` can be given the other case's output. The one such
+variable here, `LICKETYSYNC_PAGE_DIGEST`, is set by `packaging/package.sh` alone,
+which refuses an empty one, and CI builds without sccache. To rebuild past it:
 stop the server and clear the cache as above, then run a plain `cargo clean` in
 each workspace that built the crate (in this one it also empties
 `target/llvm-cov-target` and `target/geiger`; `browser-tests/webtransport` and

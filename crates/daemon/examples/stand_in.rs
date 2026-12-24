@@ -7,7 +7,7 @@
 //! --data-dir DIR [--page DIR] [--fresh | --locked | --real]`. With `--real`
 //! the real backend stands behind the API, with real folders below `$HOME`, but
 //! neither the person's keyring nor the system's prompt: its key store has the
-//! passphrase this prints.
+//! passphrase this prints. Without a page there is no link.
 
 #![allow(clippy::print_stdout, clippy::print_stderr, unused_crate_dependencies)]
 

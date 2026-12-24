@@ -193,6 +193,10 @@ error_codes! {
     NotSupported = "not-supported", 501, Some("not-supported"),
         "LicketySync cannot do this on this computer yet.",
         "Use another device for it.";
+    /// The web page is not installed, or is not this version's.
+    NoPage = "no-page", 501, None,
+        "LicketySync's web page is missing, or is not the one made for this version.",
+        "Install LicketySync again, then restart this computer. Until then, use the \"licketysync\" command in a terminal.";
     /// The service is stopping.
     Stopping = "stopping", 503, None,
         "LicketySync is shutting down.",

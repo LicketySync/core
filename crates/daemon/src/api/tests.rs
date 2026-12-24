@@ -121,6 +121,16 @@ struct Rig {
     dir: TestDir,
 }
 
+/// A page of two files.
+pub(crate) fn small_page() -> Page {
+    let file = |path, body: &'static str| PageFile {
+        path,
+        content_type: "text/html; charset=utf-8",
+        body: body.into(),
+    };
+    Page::new(vec![file("/", "<p>page"), file("/assets/ui.js", "js")])
+}
+
 impl Rig {
     fn new() -> Self {
         Self::with(Scene::Busy)
@@ -158,6 +168,14 @@ impl Rig {
         dir: TestDir,
         backend: impl FnOnce(&ManualClock, &Changes, &Path) -> Arc<dyn Backend>,
     ) -> Self {
+        Self::showing(small_page(), dir, backend)
+    }
+
+    fn showing(
+        page: Page,
+        dir: TestDir,
+        backend: impl FnOnce(&ManualClock, &Changes, &Path) -> Arc<dyn Backend>,
+    ) -> Self {
         let run = RunDir::open(&dir.0).unwrap();
         let clock = ManualClock::new();
         let random = Arc::new(CountingRandom::default());
@@ -166,15 +184,10 @@ impl Rig {
         let changes = Changes::new();
         let owner = Arc::new(Told(me().into()));
         let log = Kept::default();
-        let file = |path: &'static str, body: &'static [u8]| PageFile {
-            path: path.into(),
-            content_type: "text/html; charset=utf-8",
-            body: body.into(),
-        };
         let parts = Parts {
             backend: backend(&clock, &changes, &dir.0),
             changes: changes.clone(),
-            page: Page::new(vec![file("/", b"<p>page"), file("/assets/ui.js", b"js")]),
+            page,
             clock: Arc::new(clock.clone()),
             random,
             owners: Some(Box::new(owner.clone())),
@@ -2202,6 +2215,7 @@ async fn without_an_owner_lookup_there_is_no_browser_listener() {
     let parts = Parts {
         backend: Arc::new(StandIn::new(Scene::Fresh, clock.clone(), changes.clone())),
         changes,
+        // Nor is there one: what the system cannot do is said first.
         page: Page::default(),
         clock,
         random: Arc::new(CountingRandom::default()),
@@ -2213,6 +2227,17 @@ async fn without_an_owner_lookup_there_is_no_browser_listener() {
     let mut client = Client::new(stream, Some(token), None);
     let got = client.post("/api/v1/sign-in-codes", json!({})).await;
     got.is(501, ErrorCode::NotSupported);
+}
+
+#[tokio::test]
+async fn tm_21_page_missing_gives_no_code() {
+    let rig = Rig::showing(Page::default(), TestDir::new(), |_, changes, dir| {
+        Arc::new(registry(dir, changes))
+    });
+    let mut client = rig.private().await;
+    let got = client.post("/api/v1/sign-in-codes", json!({})).await;
+    got.is(501, ErrorCode::NoPage);
+    assert!(!rig.server.as_ref().unwrap().app.browser.is_open().await);
 }
 
 /// Answers the setup with "Yes".

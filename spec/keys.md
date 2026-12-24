@@ -1184,6 +1184,7 @@ Ed25519 to ML-DSA-65, so that no seed serves two algorithms: `folder/signing-key
 | `licketysync/v1/hash/discovery-dht` | `H` | folder ID \|\| be64(day) | DHT ID (20) |
 | `licketysync/v1/hash/transcript` | `H` | protocol ID, channel kind, channel binding, both libp2p identity keys, both Hellos | transcript hash (`protocol.md` §3.3) |
 | `licketysync/v1/hash/key-store` | `H` | key store file before its checksum | checksum (§8.2) |
+| `licketysync/v1/hash/page` | `H` | be64(length) \|\| bytes of each file's path, then of its contents, in order | web page digest (`local-api.md` §8) |
 | `licketysync/v1/sig/index` | prefix of `M` | index record body | signed message (§5) |
 | `licketysync/v1/sig/cleanup` | prefix of `M` | cleanup record body | signed message (§5) |
 | `licketysync/v1/sig/device-proof` | prefix of `M` | transcript hash \|\| role | signed message (`protocol.md` §3.4) |

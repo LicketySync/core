@@ -1107,18 +1107,20 @@ before reading from it, and accepts a request only if its Host header is exactly
 address and its Origin header, when present, the UI's origin. A token must be present and correct on
 every request but those for the page's own static files, which say nothing of the device, the one
 that exchanges a sign-in code, and the one by which the page has the service prove that it still
-holds the session. Tokens travel in a request header, never in a URL and never in a cookie, which a
-browser would send to every port of the address. The browser gets its token for a sign-in code that
-`licketysync open` puts in the link's fragment and that works once, within a minute. Tokens live no
-longer than the service runs, and a browser's ends sooner, idle, by age or at sign-out. No answer
-allows another origin (no CORS), a frame or a worker. Residuals: once the service stops, another
-user's program can take its address and show an old tab a page that looks like the UI, which could
-ask for a folder key; and a browser extension allowed to read the page, or script injected into it,
-holds the session, with which it can share the person's directories, take read keys and join
-directories to folders of its own, so that it reads and changes files, though the browser's listener
-refuses the home directory itself and the directories of hidden files and settings. Stops DNS
-rebinding, cross-site requests and other local users against the local API (Dorsey 2018; Syncthing's
-host check). Enforced by `daemon`, and by the UI for what it does when its connection breaks.
+holds the session. The page is served only when its files are, byte for byte, those the program was
+built with (`local-api.md` §8). Tokens travel in a request header, never in a URL and never in a
+cookie, which a browser would send to every port of the address. The browser gets its token for a
+sign-in code that `licketysync open` puts in the link's fragment and that works once, within a
+minute. Tokens live no longer than the service runs, and a browser's ends sooner, idle, by age or at
+sign-out. No answer allows another origin (no CORS), a frame or a worker. Residuals: once the
+service stops, another user's program can take its address and show an old tab a page that looks
+like the UI, which could ask for a folder key; and a browser extension allowed to read the page, or
+script injected into it, holds the session, with which it can share the person's directories, take
+read keys and join directories to folders of its own, so that it reads and changes files, though the
+browser's listener refuses the home directory itself and the directories of hidden files and
+settings. Stops DNS rebinding, cross-site requests and other local users against the local API
+(Dorsey 2018; Syncthing's host check). Enforced by `daemon`, and by the UI for what it does when its
+connection breaks.
 
 **TM-22. Bounded per-peer tables tied to the connection.** Every table keyed by peer or request
 (pending chunks, reservations, registrations, in-flight requests, have-query state, proof hints, the

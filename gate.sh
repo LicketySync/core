@@ -279,6 +279,8 @@ step ci/check-vendored.sh
 step ci/check-wasm-bindgen.sh
 # ui/, the web GUI, a workspace of its own too.
 step ci/ui.sh
+# The program and that page, put together as a release does, and run.
+step ci/test-package.sh
 step cargo "+$RUST_NIGHTLY" udeps --workspace --all-targets
 # fuzz/Cargo.lock, which nightly.yml's fuzz jobs build from, is current (fuzz/ is
 # a workspace of its own).

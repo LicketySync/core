@@ -219,29 +219,11 @@ impl Door {
 
     /// The page's own files, all there is outside `/api/`.
     fn page_file(&self, method: &Method, path: &str) -> Answer<Reply> {
-        let page = &self.app.page;
-        let file = page.get(path);
-        if file.is_none() && !(path == "/" && page.is_empty()) {
-            return Err(ErrorCode::NotFound.into());
-        }
+        let file = self.app.page.get(path).ok_or(ErrorCode::NotFound)?;
         if method != Method::GET {
             return Err(ErrorCode::WrongMethod.into());
         }
-        Ok(match file {
-            Some(file) => whole(
-                200,
-                file.content_type,
-                match &file.body {
-                    std::borrow::Cow::Borrowed(body) => Bytes::from_static(body),
-                    std::borrow::Cow::Owned(body) => Bytes::copy_from_slice(body),
-                },
-            ),
-            None => whole(
-                200,
-                "text/plain; charset=utf-8",
-                Bytes::from_static(NO_PAGE.as_bytes()),
-            ),
-        })
+        Ok(whole(200, file.content_type, file.body.clone()))
     }
 
     /// The request's body, all of it, within the limits of size and time.
@@ -368,9 +350,6 @@ impl Door {
         Ok(lines(receiver))
     }
 }
-
-const NO_PAGE: &str = "This build of LicketySync has no web page. \
-    Use the \"licketysync\" command in a terminal.\n";
 
 /// Sends a stream's events until it ends or the client is gone. The next
 /// event is chosen only when there is room for it.

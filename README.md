@@ -49,7 +49,9 @@ Licensed under the Mozilla Public License 2.0.
 | `licketysync-decrypt` | Placeholder: the offline decrypt and verify tool |
 
 The web GUI is in `ui/`, a workspace of its own (Leptos, for WebAssembly).
-`ui/build.sh` builds it into `ui/dist/`. The program does not carry it yet. To
+`ui/build.sh` builds it into `ui/dist/`. `packaging/package.sh DIR` builds the
+program and the page and puts both in the new directory `DIR`, which can be
+moved anywhere whole; `DIR/licketysync open` then shows the page (Linux). To
 look at it with made-up folders:
 
     cargo run -p licketysync-daemon --features stand-in --example stand_in -- \

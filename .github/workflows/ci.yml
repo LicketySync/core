@@ -425,6 +425,8 @@ jobs:
       - run: cargo install cargo-vet --version 0.10.5 --locked
       - run: cargo install wasm-bindgen-cli --version 0.2.129 --locked
       - run: ci/ui.sh
+      # The program and that page, put together as release.yml does, and run.
+      - run: ci/test-package.sh
 
   udeps:
     name: cargo-udeps (nightly)

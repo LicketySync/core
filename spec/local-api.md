@@ -231,7 +231,7 @@ nothing fetches; `details` holds what a code adds, such as `confirm-needed`'s `c
 | 408, 413, 431 | `too-slow`, `too-large` |
 | 409 | `confirm-needed`, `changed-elsewhere`, `setup-unanswered`, `path-in-use`, `folder-exists`, `key-not-held` (a tier above this device's), `key-not-higher` (`raise` with another folder's key or no higher one), `key-store-missing`, `key-store-locked`, `keyring-entry-left` (the passphrase is set, but the platform may still have the old store key), `sealed-folder`, `not-offered` (an issue's action), `prompt-open` |
 | 429 | `too-many`: any limit of §9, the engine's limit on folders, or a prompt too soon after a refusal |
-| 500, 501, 503 | `internal`, `store-failed`; `not-supported`; `stopping` |
+| 500, 501, 503 | `internal`, `store-failed`; `not-supported`, `no-page` (§8); `stopping` |
 
 Problems with the device or a folder are not errors of a request: they are issues (§7.5), with codes
 from the same namespace.
@@ -450,11 +450,21 @@ Codes are lower-case words joined by hyphens, never reused, and each has a Troub
 
 ## 8. The page
 
-The GUI is part of the service's program, so page and service always match. It renders text from
-elsewhere as text nodes only, uses no inline script or style, and keeps in the browser nothing but
-the session's token, ID and proof key: preferences are settings of the service. Its requests use
-fetch mode `cors`: with `same-origin`, some browsers send `Origin: null` under §3.3's referrer
-policy, which §3.2 refuses.
+The GUI's files are installed with the program, in the directory `licketysync-page` beside it:
+`index.html` and, in `assets/`, `start.js`, `ui.js`, `ui_bg.wasm`, `style.css` and `favicon.svg`.
+The digest of the page the program was built with is compiled in: `H("licketysync/v1/hash/page", x)`
+(`keys.md` §10), where `x` holds, for each file in that order, the path it is served at and then its
+contents, each after its length as be64. The service looks beside the running program and nowhere
+else, once, as it starts. It opens those six names, each a regular file and no link (the directories
+may be links), of at most 1 MiB (16 MiB for `ui_bg.wasm`), and serves the bytes it hashed, from
+memory. So page and service always match, also while an update replaces the files. With a file
+missing, a digest that differs or a program built without one, there is no page: the
+request for a sign-in code (§3.1) answers `no-page` and opens no listener.
+
+The page renders text from elsewhere as text nodes only, uses no inline script or style, and keeps
+in the browser nothing but the session's token, ID and proof key: preferences are settings of the
+service. Its requests use fetch mode `cors`: with `same-origin`, some browsers send `Origin: null`
+under §3.3's referrer policy, which §3.2 refuses.
 
 ## 9. Limits
 
@@ -504,6 +514,10 @@ Named after the rule they show, with a fake clock and randomness:
 - `tm_21_browser_folder_places`: §7.3's refusals, on the browser listener only, also through a link.
 - `tm_21_a_browser_lists_nothing_where_it_can_choose_nothing`: §7.3's refusals for a listing, also
   through a link, and the home directory and all above it listed.
+- `tm_21_page`: one changed byte in any file, a missing file, two files swapped, a link, a FIFO, a
+  directory or a file too large in a file's place, and a program built without a digest each give no
+  page; without a page there is no sign-in code and no listener. The release's packaged program
+  serves the packaged files.
 - `tm_21_headers`: every response, errors included, has §3.3's and no `Access-Control-*`.
 - `tm_21_nothing_secret_in_logs`: no code, token, proof key, folder key, path or folder ID from a full
   session is logged.

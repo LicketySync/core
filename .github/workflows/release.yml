@@ -5,11 +5,11 @@
 # Least privilege (TM-29). The build job runs third-party actions, the tools
 # they install and every dependency's build script, so its token can read the
 # repository and nothing else, and checkout keeps it out of .git/config. The
-# attest job runs only GitHub's own actions and a shell check, on the binaries
+# attest job runs only GitHub's own actions and a shell check, on the archives
 # the build job hands it, and none of the repository's code; only it, in this
 # workflow, can mint the OIDC token that signs a provenance attestation and
 # store the attestation. Nothing here pushes or creates a GitHub release (the
-# binaries and SBOMs stay workflow artifacts), so no job can write the
+# archives and SBOMs stay workflow artifacts), so no job can write the
 # repository's contents; the change that publishes releases adds that
 # permission to a job of its own.
 #
@@ -86,6 +86,13 @@ jobs:
       - run: cargo install cargo-vet --version 0.10.5 --locked
       - run: cargo install wasm-bindgen-cli --version 0.2.129 --locked
       - run: ci/ui.sh
+      # The one page that every target's build takes. Its name is not
+      # licketysync-*, so the attest job leaves it alone.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-gui
+          path: ui/dist/
+          if-no-files-found: error
 
   build:
     name: build (${{ matrix.target }})
@@ -130,21 +137,41 @@ jobs:
         with:
           tool: cargo-auditable@0.7.8,cargo-cyclonedx@0.5.10
           fallback: none
-      - run: cargo auditable build --release --locked --target "$TARGET" --package licketysync-cli
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-gui
+          path: ui/dist
+      # The program with the page beside it, whose digest is compiled in
+      # (spec/local-api.md section 8). Never with the stand-in feature, which
+      # does not compile with a page.
+      - run: packaging/package.sh --page ui/dist --target "$TARGET" --auditable "$RUNNER_TEMP/licketysync"
       # What rustc read for each workspace crate in the build that ships: only
       # files the project rules scan (ci/check-dep-info.sh; threat-model.md TM-7).
       - run: ci/check-dep-info.sh
       - run: cargo cyclonedx --format json --all
-      # The artifact holds the binary, named after its target, and the SBOMs
-      # (one beside each workspace crate's Cargo.toml) under sbom-<target>/, so
-      # that the attest job can merge the artifacts with no name in common.
-      - name: Gather the binary and the SBOMs
+      - run: >-
+          cargo cyclonedx --format json --all --manifest-path ui/Cargo.toml
+          --target wasm32-unknown-unknown
+      # The archive is what people get, so the program runs against the page
+      # once more out of it.
+      - name: Pack the program and the page
         run: |
-          mkdir -p "dist/sbom-$TARGET"
-          cp "target/$TARGET/release/licketysync" "dist/licketysync-$TARGET"
-          mapfile -t sboms < <(find crates -name '*.cdx.json')
+          mkdir dist "$RUNNER_TEMP/unpacked"
+          archive="dist/licketysync-$TARGET.tar.gz"
+          tar -C "$RUNNER_TEMP" --owner=0 --group=0 --numeric-owner --sort=name \
+            -czf "$archive" licketysync
+          tar -C "$RUNNER_TEMP/unpacked" -xzf "$archive"
+          python3 -I packaging/check.py "$RUNNER_TEMP/unpacked/licketysync"
+      # The artifact holds the archive, named after its target, and the SBOMs
+      # (one beside each workspace crate's Cargo.toml, and the web GUI's) under
+      # sbom-<target>/, so that the attest job can merge the artifacts with no
+      # name in common.
+      - name: Gather the SBOMs
+        run: |
+          mkdir "dist/sbom-$TARGET"
+          mapfile -t sboms < <(find crates ui -name '*.cdx.json')
           if [ "${#sboms[@]}" -eq 0 ]; then
-            echo "cargo cyclonedx wrote no SBOM under crates/" >&2
+            echo "cargo cyclonedx wrote no SBOM under crates/ or ui/" >&2
             exit 1
           fi
           cp "${sboms[@]}" "dist/sbom-$TARGET/"
@@ -154,11 +181,11 @@ jobs:
           path: dist/
           if-no-files-found: error
 
-  # The attestation says that this workflow built these binaries from this tag
-  # on GitHub's runners. It cannot vouch for what the build job ran: a
-  # compromised build step still gets a genuine attestation for any bytes it
+  # The attestation says that this workflow built these archives from this tag
+  # on GitHub's runners. It cannot vouch for what the ui and build jobs ran:
+  # a compromised step there still gets a genuine attestation for any bytes it
   # hands on. merge-multiple puts both legs' files in one directory, so a
-  # compromised leg could replace the other leg's binary; that is inside the
+  # compromised leg could replace the other leg's archive; that is inside the
   # residual above, since both legs build the same code. What the split takes
   # away is a third-party step's power to attest anything of its choosing at
   # any time, or to write the repository's contents. Only a pushed v* tag
@@ -179,18 +206,18 @@ jobs:
       TARGETS: x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
     steps:
       # merge-multiple puts every artifact's files straight into dist/, whether
-      # one artifact matches or several: dist/licketysync-<target> and
+      # one artifact matches or several: dist/licketysync-<target>.tar.gz and
       # dist/sbom-<target>/.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: licketysync-*
           path: dist
           merge-multiple: true
-      # Exactly one binary per target, each a regular file (not a symlink), and
+      # Exactly one archive per target, each a regular file (not a symlink), and
       # no other licketysync-* entry, or nothing is attested.
-      - name: Check that dist holds exactly the expected binaries
+      - name: Check that dist holds exactly the expected archives
         run: |
-          want=$(for t in $TARGETS; do echo "f licketysync-$t"; done | sort)
+          want=$(for t in $TARGETS; do echo "f licketysync-$t.tar.gz"; done | sort)
           have=$(find dist -mindepth 1 -maxdepth 1 -name 'licketysync-*' -printf '%y %f\n' | sort)
           if [ "$have" != "$want" ]; then
             echo "expected exactly these regular files in dist/:" >&2
