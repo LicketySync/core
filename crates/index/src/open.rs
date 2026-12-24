@@ -210,7 +210,7 @@ fn peers_at_open(
     }
 }
 
-/// The base slots, then the replay of the records held in stored
+/// The base slots, then the replay of the records held (each once) in stored
 /// local-sequence order with their numbers, each tombstone, tree delete and
 /// cleanup with the arrival `arrival` gives it at a write holder, then expiry
 /// by the greatest watermark held once every record is in, so that what the
@@ -260,11 +260,7 @@ fn replay(
     }
     // The replay, in stored local-sequence order, with the stored numbers.
     let mut scratch = Accepted::scratch();
-    let mut seen = BTreeSet::new();
     for (seq, record) in held_stored {
-        if !seen.insert(record.hash()) {
-            continue;
-        }
         let verdict = txn.index().verdict(&record);
         let applied = verdict.as_ref().and_then(|v| v.as_ref().ok()).cloned();
         let replaces = txn.ix.s.replaced_by(&record, applied.as_ref());

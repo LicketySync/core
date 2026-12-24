@@ -964,8 +964,7 @@ impl std::error::Error for DraftError {}
 
 /// An index record a writer is about to sign: what the index decided for it
 /// (its metadata with the dot and vector, its chunks, and its names), which
-/// this crate encodes, seals and signs. The vector's entries may come in any
-/// order; the names may repeat.
+/// this crate encodes, seals and signs. The names may repeat.
 #[derive(Clone, Debug)]
 pub struct IndexDraft {
     /// The metadata, its path NFC-normalised by the caller.

@@ -607,12 +607,7 @@ impl State {
             return;
         }
         let mut undo = undo;
-        if let Some(b) = self.base_only.remove(&hash) {
-            if let Some(m) = Some(&b.meta).filter(|m| m.deleted) {
-                self.base_deletions.remove(&(m.dot.counter, hash));
-            }
-            log(undo.as_deref_mut(), Undo::BaseOnlyRemoved(Box::new(b)));
-        }
+        self.remove_base_only(&hash, undo.as_deref_mut());
         self.raw_hold(held);
         log(undo, Undo::Held(hash));
     }
@@ -893,13 +888,8 @@ impl State {
             return;
         };
         self.note_order.remove(&note.nr);
-        if let Noted::Stale { tag, .. } = &note.noted
-            && let Some(set) = self.notes_at.get_mut(tag)
-        {
-            set.remove(hash);
-            if set.is_empty() {
-                self.notes_at.remove(tag);
-            }
+        if let Noted::Stale { tag, .. } = &note.noted {
+            remove_from_set(&mut self.notes_at, tag, hash);
         }
         log(undo, Undo::NoteRemoved(Box::new(note)));
     }
@@ -912,13 +902,7 @@ impl State {
                     self.raw_unhold(&h);
                 }
                 Undo::Unheld(held) => self.raw_hold(*held),
-                Undo::BaseOnlyPut(h) => {
-                    if let Some(b) = self.base_only.remove(&h)
-                        && b.meta.deleted
-                    {
-                        self.base_deletions.remove(&(b.meta.dot.counter, h));
-                    }
-                }
+                Undo::BaseOnlyPut(h) => self.remove_base_only(&h, None),
                 Undo::BaseOnlyRemoved(b) => self.put_base_only(*b, None),
                 Undo::Base(slot, old) => {
                     let now = match old {
@@ -933,13 +917,8 @@ impl State {
                         (None, Some(o)) => self.base_slot_added(slot.0, &o),
                         _ => {}
                     }
-                    if let Some(n) = now
-                        && let Some(set) = self.slots_of.get_mut(&n)
-                    {
-                        set.remove(&slot);
-                        if set.is_empty() {
-                            self.slots_of.remove(&n);
-                        }
+                    if let Some(n) = now {
+                        remove_from_set(&mut self.slots_of, &n, &slot);
                     }
                     if let Some(o) = old {
                         self.slots_of.entry(o).or_default().insert(slot);

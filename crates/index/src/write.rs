@@ -41,8 +41,8 @@ use licketysync_keys::records::SignedRecord;
 use licketysync_keys::{DeviceId, PathTag, RandomFill, RecordHash};
 use licketysync_protocol::limits::{MAX_COUNTER, MAX_REPLACES};
 use licketysync_protocol::record::{
-    Chunk, CleanupDraft, Dot, DraftError, Group, IndexDraft, Kind, Meta, PathError, Record, Vector,
-    WriterFault, at_or_beneath, check_path,
+    Applied, Chunk, CleanupDraft, Dot, DraftError, Group, IndexDraft, Kind, Meta, PathError,
+    Record, Vector, WriterFault, at_or_beneath, check_path,
 };
 
 use crate::index::{Accepted, Seq, Txn};
@@ -190,6 +190,17 @@ pub struct Written {
     pub cleanup: bool,
     /// The watermark a check signed, in a cleanup of its own (case (d)).
     pub watermark: Option<u64>,
+}
+
+impl Written {
+    /// The records that holding these dropped, and the paths whose heads or
+    /// base slots changed, sorted, each once.
+    fn take_dropped(&mut self, out: Accepted) {
+        self.dropped = out.dropped;
+        self.paths = out.paths;
+        self.paths.sort();
+        self.paths.dedup();
+    }
 }
 
 /// The order of kinds in a commit.
@@ -477,6 +488,17 @@ impl Txn<'_> {
             .collect()
     }
 
+    /// Names the shared writer faults at `tag` ([`Self::shared_faults`]) in
+    /// `replaces` while it has room (`MAX_REPLACES`), and gives back those left
+    /// over, for a cleanup `because` the record.
+    fn name_faults(&self, tag: &PathTag, replaces: &mut Vec<RecordHash>) -> Vec<RecordHash> {
+        let mut faults = self.shared_faults(tag);
+        let room = MAX_REPLACES.saturating_sub(replaces.len());
+        let overflow = faults.split_off(room.min(faults.len()));
+        replaces.append(&mut faults);
+        overflow
+    }
+
     /// The vector and names of a version or tombstone at `tag` (`S` the
     /// bases there and their twins, or empty for a promoted copy), naming
     /// the noted copies the vector covers while their peers are within their
@@ -494,14 +516,7 @@ impl Txn<'_> {
         let mandatory: BTreeSet<DeviceId> = s.iter().map(|(_, m)| m.dot.device).collect();
         let vector = prune(&joined, &mandatory, self.ix.bounds.vector)?;
         let mut replaces: Vec<RecordHash> = s.iter().map(|(h, _)| *h).collect();
-        let mut overflow = Vec::new();
-        for f in self.shared_faults(&tag) {
-            if replaces.len() < MAX_REPLACES {
-                replaces.push(f);
-            } else {
-                overflow.push(f);
-            }
-        }
+        let overflow = self.name_faults(&tag, &mut replaces);
         let mut noted = Vec::new();
         for h in self.ix.s.notes_at.get(&tag).into_iter().flatten() {
             if replaces.len() >= MAX_REPLACES {
@@ -619,14 +634,7 @@ impl Txn<'_> {
         let mandatory: BTreeSet<DeviceId> = named.iter().map(|(_, m)| m.dot.device).collect();
         let vector = prune(&joined, &mandatory, self.ix.bounds.vector)?;
         let mut replaces: Vec<RecordHash> = named.into_iter().map(|(h, _)| h).collect();
-        let mut overflow = Vec::new();
-        for f in self.shared_faults(&tag) {
-            if replaces.len() < MAX_REPLACES {
-                replaces.push(f);
-            } else {
-                overflow.push(f);
-            }
-        }
+        let overflow = self.name_faults(&tag, &mut replaces);
         let tomb_paths = tombstone_paths(&beneath, &twins, &vector, &dir);
         let covers = self.covered_set(&dir, &vector);
         let clears = beneath.iter().map(|(slot, _, _)| slot.clone()).collect();
@@ -813,7 +821,7 @@ impl Txn<'_> {
     /// signing fails.
     ///
     /// Every record this device signs is held, applied, which the `.ok()` on
-    /// `Txn::store` below relies on. Its signed record passed a reader's
+    /// `Txn::store` in [`Self::hold_own`] relies on. Its signed record passed a reader's
     /// steps 1 and 7 before signing returned it, so it is not opaque.
     /// Nothing held covers it: an index record's counter is above `hw`,
     /// while step 7 keeps every vector entry of an applied held record below
@@ -835,20 +843,7 @@ impl Txn<'_> {
         let mut out = Accepted::scratch();
         for (parsed, plan) in batch.records {
             let hash = parsed.hash();
-            let verdict = self.ix.verdict(&parsed);
-            let applied = verdict.as_ref().and_then(|v| v.as_ref().ok()).cloned();
-            let replaces = self.ix.s.replaced_by(&parsed, applied.as_ref());
-            let seq = self
-                .store(
-                    parsed.clone(),
-                    verdict,
-                    &replaces,
-                    Seq::Own(rng),
-                    clock_us,
-                    &mut out,
-                )
-                .ok();
-            written.records.push((hash, seq));
+            let applied = self.hold_own(parsed.clone(), clock_us, rng, &mut written, &mut out);
             for h in &plan.noted {
                 self.named_note(h, clock_us);
             }
@@ -885,16 +880,15 @@ impl Txn<'_> {
         }
         written.cleanup = !batch.cleanups.is_empty();
         for record in batch.cleanups {
-            self.hold_own(record, clock_us, rng, &mut written, &mut out);
+            self.hold_own_cleanup(record, clock_us, rng, &mut written, &mut out);
         }
-        written.dropped = out.dropped;
-        written.paths = out.paths;
-        written.paths.sort();
-        written.paths.dedup();
+        written.take_dropped(out);
         Ok(written)
     }
 
-    /// Holds a record this device signed (a cleanup).
+    /// Holds a record this device signed, and gives what its seal opened to.
+    /// It is held, whatever its kind ([`Self::sign_and_hold`] and
+    /// [`Self::end_round`] say why).
     fn hold_own(
         &mut self,
         parsed: Record,
@@ -902,7 +896,7 @@ impl Txn<'_> {
         rng: &mut RandomFill<'_>,
         written: &mut Written,
         out: &mut Accepted,
-    ) {
+    ) -> Option<Applied> {
         let hash = parsed.hash();
         let verdict = self.ix.verdict(&parsed);
         let applied = verdict.as_ref().and_then(|v| v.as_ref().ok()).cloned();
@@ -911,6 +905,19 @@ impl Txn<'_> {
             .store(parsed, verdict, &replaces, Seq::Own(rng), clock_us, out)
             .ok();
         written.records.push((hash, seq));
+        applied
+    }
+
+    /// Holds a cleanup this device signed.
+    fn hold_own_cleanup(
+        &mut self,
+        parsed: Record,
+        clock_us: u64,
+        rng: &mut RandomFill<'_>,
+        written: &mut Written,
+        out: &mut Accepted,
+    ) {
+        self.hold_own(parsed, clock_us, rng, written, out);
         self.wrote_cleanup = true;
     }
 
@@ -1070,7 +1077,7 @@ impl Txn<'_> {
         let mut written = Written::default();
         let mut out = Accepted::scratch();
         for record in cleanups {
-            self.hold_own(record, clock_us, rng, &mut written, &mut out);
+            self.hold_own_cleanup(record, clock_us, rng, &mut written, &mut out);
         }
         self.remove_notes(&moot);
         self.remove_notes(&named);
@@ -1078,11 +1085,7 @@ impl Txn<'_> {
             self.count_names(&from, n, clock_us);
         }
         written.cleanup = true;
-        written.dropped = out.dropped;
-        // The paths of what its cleanups dropped.
-        written.paths = out.paths;
-        written.paths.sort();
-        written.paths.dedup();
+        written.take_dropped(out);
         Ok(written)
     }
 
@@ -1154,17 +1157,14 @@ impl Txn<'_> {
         let record = self.sign_cleanup(&draft, rng)?;
         let mut written = Written::default();
         let mut out = Accepted::scratch();
-        self.hold_own(record, clock_us, rng, &mut written, &mut out);
+        self.hold_own_cleanup(record, clock_us, rng, &mut written, &mut out);
         let meta = crate::store::StoredMeta {
             last_signed_us: Some(clock_us),
             ..self.ix.s.meta
         };
         self.ix.s.set_meta(meta, Some(&mut self.undo));
         written.watermark = Some(candidate);
-        written.dropped = out.dropped;
-        written.paths = out.paths;
-        written.paths.sort();
-        written.paths.dedup();
+        written.take_dropped(out);
         Ok(written)
     }
 }

@@ -22,6 +22,12 @@ changed and why.
     page has no use for: the one call into BLAKE3 outside `keys` (`suites.md` 2.4, `deny.toml` and the
     Semgrep rule name it).
   - `serde_json`, with `itoa` and `zmij` beneath it, becomes a production dependency.
+- Index: code written more than once is written once, with nothing changed in what it does: how a write
+  and a cleanup are held, the faults a record names, a write's report of what it dropped, and how a
+  base kept only as a base is forgotten. The open no longer looks for a repeated record a second time.
+  Two comments in the protocol crate were wrong: which rows of `protocol.md` section 5 `Cause` leaves
+  out (three; its module named two), and that a draft's vector may be in any order (it is always
+  ascending).
 - CI: until 1.0, CI on `main` runs once a day instead of on every push, since many pushes a day would
   each start the whole set of jobs. `ci.yml` runs at 01:23 UTC, before the nightly, and `codeql.yml`
   at 02:41, in place of its weekly run; both also run by hand and on pull requests. The cost: a break

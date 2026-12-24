@@ -231,7 +231,6 @@ impl Index {
                 None => opaque.push(*h),
             }
         }
-        trees.sort_unstable();
         heads.sort_by_key(|(h, m)| display_rank(h, m));
         let current = heads.iter().find(|(_, m)| !m.deleted).copied();
         let conflict_copies = match current {
