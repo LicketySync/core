@@ -1328,8 +1328,75 @@ fn tm_21_run_directory() {
     if me() != 0 {
         assert!(matches!(
             RunDir::open(std::path::Path::new("/usr")),
-            Err(ServeError::NotOwned(_))
+            Err(ServeError::NotOwned(at)) if at == std::path::Path::new("/usr")
         ));
+    }
+}
+
+#[test]
+fn tm_21_missing_data_directory() {
+    let dir = TestDir::new();
+    let above = dir.0.join("above");
+    std::fs::create_dir(&above).unwrap();
+    let set = |mode| std::fs::set_permissions(&above, PermissionsExt::from_mode(mode)).unwrap();
+    let mode = |path: &PathBuf| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    let missing = above.join("share");
+    let data = missing.join("data");
+
+    // Regression: it was made before anything looked at the one above.
+    // Others could rename what is made here: nothing is, and the directory
+    // at fault is the one named.
+    for loose in [0o777, 0o770, 0o702] {
+        set(loose);
+        let refused = RunDir::open(&data);
+        assert!(
+            matches!(&refused, Err(ServeError::ExposedAbove(at)) if *at == above),
+            "{loose:o}: {refused:?}"
+        );
+        assert!(!missing.exists(), "{loose:o}");
+    }
+    // Sticky, as /tmp is, they could not.
+    set(0o1777);
+    drop(RunDir::open(&data).unwrap());
+    assert_eq!((mode(&missing), mode(&data)), (0o700, 0o700));
+
+    // The data directory itself may not be open to them, sticky or not.
+    set(0o700);
+    std::fs::set_permissions(&data, PermissionsExt::from_mode(0o1777)).unwrap();
+    let refused = RunDir::open(&data);
+    assert!(
+        matches!(&refused, Err(ServeError::Exposed(at)) if *at == data),
+        "{refused:?}"
+    );
+
+    // Something else in the way is named and left alone, with a slash after
+    // it too.
+    let link = above.join("link");
+    symlink(above.join("nowhere"), &link).unwrap();
+    let file = above.join("file");
+    std::fs::write(&file, "kept").unwrap();
+    for other in [&link, &file] {
+        for path in [other.clone(), other.join(""), other.join("a/data")] {
+            let refused = RunDir::open(&path);
+            assert!(
+                matches!(&refused, Err(ServeError::NotADirectory(at)) if at == other),
+                "{path:?}: {refused:?}"
+            );
+        }
+    }
+    assert!(!above.join("nowhere").exists());
+    assert_eq!(std::fs::read(&file).unwrap(), b"kept");
+
+    // Any other failure names the directory too. Root is refused nothing.
+    if me() != 0 {
+        set(0o500);
+        let refused = RunDir::open(&above.join("new/data"));
+        let why = refused.unwrap_err().to_string();
+        assert!(
+            why.contains(&format!("{}: ", above.join("new").display())),
+            "{why}"
+        );
+        set(0o700);
     }
 }
 

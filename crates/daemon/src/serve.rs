@@ -71,13 +71,17 @@ impl ServeOptions {
 pub enum ServeError {
     /// Another service has this data directory.
     AlreadyRunning,
-    /// Something else is where a directory of the service belongs, such as a
-    /// link.
+    /// Something else is where a directory of the service, or one above it,
+    /// belongs, such as a link.
     NotADirectory(PathBuf),
-    /// A directory of the service belongs to another user.
+    /// A directory of the service, or the one it would be made in, belongs to
+    /// another user.
     NotOwned(PathBuf),
     /// Other users can reach into a directory of the service.
     Exposed(PathBuf),
+    /// Other users can change what is in a directory that the service's would
+    /// be made in.
+    ExposedAbove(PathBuf),
     /// The data directory's path is too long for the socket in it.
     PathTooLong(PathBuf),
     /// The service does not run on this system yet.
@@ -97,20 +101,27 @@ impl fmt::Display for ServeError {
             Self::AlreadyRunning => f.write_str("LicketySync is already running."),
             Self::NotADirectory(path) => write!(
                 f,
-                "LicketySync needs a directory of its own at {}, and something else is there. \
+                "LicketySync needs a directory at {}, and something else is there. \
                  Move it away, then try again.",
                 path.display()
             ),
             Self::NotOwned(path) => write!(
                 f,
                 "{} belongs to another user, so it is not safe to use. \
-                 Move it away or choose another place for LicketySync's data.",
+                 Choose another place for LicketySync's data.",
                 path.display()
             ),
             Self::Exposed(path) => write!(
                 f,
                 "Other users can reach into {}, so it is not safe to use. \
                  Allow only yourself in, then try again.",
+                path.display()
+            ),
+            Self::ExposedAbove(path) => write!(
+                f,
+                "Other users, or a group of them, can change what is in {}, so it is not safe \
+                 to keep LicketySync's data there. Allow only yourself to change it \
+                 (chmod go-w), or choose another place.",
                 path.display()
             ),
             Self::PathTooLong(path) => write!(

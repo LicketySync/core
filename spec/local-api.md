@@ -24,11 +24,15 @@ request is trusted for the address it came from.
 - **Place.** A directory `run/` in the service's data directory, never a shared one such as `/tmp`.
   It holds the socket `api.sock` (or the pipe's name in `pipe`), the token file `token` and the
   service's lock.
-- **Unix.** The service creates `run/` with mode 0700 before anything in it. It does not start, and
-  says why, if `run/` is a symlink, belongs to another user, is open to group or others, or gives
-  the socket a path longer than the system allows (about 108 bytes; 104 on macOS). It takes the lock
-  first, so a second service stops, and only the lock's holder replaces a socket left by a crash. It
-  drops a connection whose peer credentials name another user, root included.
+- **Unix.** The service makes a missing data directory, and what is missing above it, with mode
+  0700, but only where the nearest directory that exists is the user's or root's and either closed
+  to writes by group and others or sticky. The directories above that one, or above a data directory
+  already there, are not checked; a data directory already there must be the user's and closed to
+  writes by group and others. The service creates `run/` with mode 0700 before anything in it. It
+  does not start, and says why, if `run/` is a symlink, belongs to another user, is open to group or
+  others, or gives the socket a path longer than the system allows (about 108 bytes; 104 on macOS).
+  It takes the lock first, so a second service stops, and only the lock's holder replaces a socket
+  left by a crash. It drops a connection whose peer credentials name another user, root included.
 - **Windows.** The pipe's name is random for each start of the service, and `run/` is readable by
   the user alone. The pipe is created as its first instance, refuses remote clients, is owned by the
   user's SID and grants access to that SID only. A client checks that the pipe's owner is its own
@@ -473,6 +477,8 @@ Named after the rule they show, with a fake clock and randomness:
   page.
 - `tm_21_run_directory`: a loose mode, another owner or a symlink stops the service. On Windows, the
   pipe's owner, first instance and refusal of remote clients.
+- `tm_21_missing_data_directory`: made with mode 0700; where others can write, unless it is sticky,
+  nothing is made and the error names the directory at fault, as it does a link or file in the way.
 - `tm_21_browser_folder_places`: §7.3's refusals, on the browser listener only, also through a link.
 - `tm_21_headers`: every response, errors included, has §3.3's and no `Access-Control-*`.
 - `tm_21_nothing_secret_in_logs`: no code, token, proof key, folder key, path or folder ID from a full

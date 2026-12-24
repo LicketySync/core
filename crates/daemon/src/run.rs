@@ -65,6 +65,7 @@ mod unix {
 
     use super::{RUN_DIR, SOCKET, TOKEN, socket_path};
     use crate::serve::ServeError;
+    use crate::store::{OpenError, Refused, directories};
 
     /// The lock's name.
     const LOCK: &str = "lock";
@@ -92,11 +93,13 @@ mod unix {
         /// and takes the lock. What is in `run/` is opened and removed from
         /// the directory that was checked, not by its path; only the socket
         /// has to be bound by path. Whoever could rename the data directory
-        /// could so have it bound elsewhere, and the directories above it are
-        /// not checked: it belongs where only the person can write.
+        /// could so have it bound elsewhere: a missing one is made only in a
+        /// directory whose entries no other user can rename
+        /// ([`directories`]). The directories above that one, or above a data
+        /// directory already there, are not checked.
         pub(crate) fn open(data_dir: &Path) -> Result<Self, ServeError> {
             let data_dir = std::path::absolute(data_dir)?;
-            make_data_dir(&data_dir)?;
+            directories(&data_dir).map_err(|refused| refusal(refused, &data_dir))?;
             // The data directory may be reached through a link of the
             // person's own; `run/` may not be one.
             let data = rustix::fs::open(
@@ -104,6 +107,7 @@ mod unix {
                 DIRECTORY.difference(OFlags::NOFOLLOW),
                 Mode::empty(),
             )?;
+            // Again, on the one opened: the path may lead elsewhere by now.
             check(&data, 0o022, &data_dir)?;
 
             let path = data_dir.join(RUN_DIR);
@@ -174,14 +178,20 @@ mod unix {
         }
     }
 
-    /// Makes the data directory, and what is missing above it, for the person
-    /// alone.
-    fn make_data_dir(dir: &Path) -> io::Result<()> {
-        use std::os::unix::fs::DirBuilderExt;
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
+    /// Why there is no data directory at `data_dir`, naming the directory at
+    /// fault.
+    fn refusal(Refused { at, why }: Refused, data_dir: &Path) -> ServeError {
+        match why {
+            OpenError::NotOwned => ServeError::NotOwned(at),
+            OpenError::Exposed if at == data_dir => ServeError::Exposed(at),
+            OpenError::Exposed => ServeError::ExposedAbove(at),
+            OpenError::Symlink | OpenError::NotAFile => ServeError::NotADirectory(at),
+            OpenError::Io(why) => {
+                ServeError::Io(io::Error::other(format!("{}: {why}", at.display())))
+            }
+            // The rest is about the store's files.
+            why => ServeError::Io(io::Error::other(why)),
+        }
     }
 
     /// Checks that `run/` in `data_dir` is this user's alone, as the service

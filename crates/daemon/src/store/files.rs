@@ -93,27 +93,58 @@ pub(super) fn exists(path: &Path) -> Result<bool, OpenError> {
     }
 }
 
-/// Prepares the store's directory `dir`. From the first directory that
-/// exists on the way down to it, each must be the user's or root's and
-/// closed to writes by group and others unless sticky; those missing are
-/// created, mode 0700 (less what the umask removes, as `mkdir` does), each
-/// made durable in its parent; and `dir` itself must be the user's and
-/// closed to writes by group and others, whatever its sticky bit. Nothing is
-/// created before the checks. A link found on the way must be the user's or
-/// root's: in a sticky shared directory, such as `/tmp`, another user may
-/// plant one, and keep it pointing where they like. A directory the store
-/// creates must be one, not a link put in its place meanwhile. Otherwise the
-/// directories may be reached through links. On Windows, only that `dir` is
-/// a directory, created when absent.
-pub(super) fn directories(dir: &Path) -> Result<(), OpenError> {
+/// Why [`directories`] stopped, and at which directory.
+#[derive(Debug)]
+pub(crate) struct Refused {
+    #[cfg_attr(not(unix), allow(dead_code, reason = "only the service reads it"))]
+    pub(crate) at: PathBuf,
+    pub(crate) why: OpenError,
+}
+
+impl From<Refused> for OpenError {
+    fn from(refused: Refused) -> Self {
+        refused.why
+    }
+}
+
+/// Prepares `dir`, the store's directory or the service's. From the first
+/// directory that exists on the way down to it, each must be the user's or
+/// root's and closed to writes by group and others unless sticky; those
+/// missing are created, mode 0700 (less what the umask removes, as `mkdir`
+/// does), each made durable in its parent; and `dir` itself must be the
+/// user's and closed to writes by group and others, whatever its sticky
+/// bit. Nothing is created before the checks. A link at the first that
+/// exists must be the user's or root's: in a sticky shared directory, such
+/// as `/tmp`, another user may plant one, and keep it pointing where they
+/// like. A directory the store creates must be one, not a link put in its
+/// place meanwhile. Nothing above the first that exists is checked, and the
+/// directories may be reached through links there. On Windows, only that
+/// `dir` is a directory, created when absent.
+pub(crate) fn directories(dir: &Path) -> Result<(), Refused> {
+    // Without a slash at the end, which would follow a link there unseen.
+    let dir: PathBuf = dir.components().collect();
+    let mut at = dir.as_path();
+    prepare(&mut at).map_err(|why| Refused {
+        at: at.to_owned(),
+        why,
+    })
+}
+
+/// [`directories`] for `at`, which it leaves at the directory it looks at.
+fn prepare(at: &mut &Path) -> Result<(), OpenError> {
     let mut missing = Vec::new();
-    let mut at = dir;
     let found = loop {
-        match fs::metadata(at) {
+        match fs::metadata(*at) {
             Ok(meta) => break meta,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                missing.push(at);
-                at = at.parent().ok_or(e)?;
+            // `NotADirectory`: a file is somewhere above, to be found there.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                missing.push(*at);
+                *at = at.parent().ok_or(e)?;
             }
             Err(e) => return Err(e.into()),
         }
@@ -121,13 +152,14 @@ pub(super) fn directories(dir: &Path) -> Result<(), OpenError> {
     if !found.is_dir() {
         return Err(OpenError::NotAFile);
     }
-    trusted_link(at)?;
+    trusted_entry(at)?;
     if missing.is_empty() {
         return private(&found);
     }
     shared(&found)?;
     for (i, made) in missing.iter().rev().enumerate() {
-        let meta = make_dir(made)?;
+        *at = *made;
+        let meta = make_dir(at)?;
         if i + 1 == missing.len() {
             private(&meta)?;
         } else {
@@ -137,12 +169,13 @@ pub(super) fn directories(dir: &Path) -> Result<(), OpenError> {
     Ok(())
 }
 
-/// Refuses a link at `path` that is neither the user's nor root's. Unix
-/// only.
-fn trusted_link(path: &Path) -> Result<(), OpenError> {
+/// Refuses what is at `path`, a link itself and not what it leads to, unless
+/// it is the user's or root's. Whatever it is: another user's link, followed
+/// a moment ago, may be a directory of theirs by now. Unix only.
+fn trusted_entry(path: &Path) -> Result<(), OpenError> {
     let meta = fs::symlink_metadata(path)?;
     #[cfg(unix)]
-    if meta.file_type().is_symlink() {
+    {
         use std::os::unix::fs::MetadataExt;
         if meta.uid() != user() && meta.uid() != 0 {
             return Err(OpenError::NotOwned);

@@ -5,6 +5,13 @@ changed and why.
 
 ## Unreleased
 
+- Daemon: a missing data directory was made before anything looked at the directory it was made in
+  (TM-21). Where another user could write there, they could put a directory of their own in its place,
+  and the service's socket and token with it. The service now makes it as the store makes its own,
+  with one copy of the checks: only in a directory that is the person's or root's and that no other
+  user can write to, unless it is sticky as `/tmp` is; a refusal names the directory at fault.
+  Regression test `tm_21_missing_data_directory`. In a sticky directory, another user could also swap
+  a link of theirs for a directory between two looks at it; the owner is now checked whatever is there.
 - Web GUI: the new `ui/` holds the page people use LicketySync with (Leptos, compiled to WebAssembly):
   sign-in, folders, setup, Add folder, Share, Join a folder, Issues and Settings
   (`spec/local-api.md`; TM-20, TM-21, TM-25, TM-39, TM-42).

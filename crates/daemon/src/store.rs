@@ -156,6 +156,8 @@ mod files;
 mod tests;
 
 use files::{FileId, Names};
+#[cfg(unix)]
+pub(crate) use files::{Refused, directories};
 
 /// The table, exactly as `sqlite_schema` keeps it.
 const SCHEMA: &str = "CREATE TABLE kv (k BLOB PRIMARY KEY NOT NULL, v BLOB NOT NULL) WITHOUT ROWID";
