@@ -40,6 +40,22 @@ changed and why.
   directory, the mounted disks and the whole computer, without waiting for network disks. A browser
   can list neither hidden directories nor where settings are kept, and nobody the service's own: the
   directory is judged by the descriptor the names are read from.
+- Fs: replacing a file could change who may read it, or lose an edit made at that moment (TM-35).
+  - A read error or a full disk while the new file's access control list was set counted as a refusal: the
+    file was placed without the list, and the call answered that all was well. Only a refusal does now, and
+    any other error is returned, with the old file left in place. Regression tests
+    `an_error_while_a_list_is_set_does_not_lose_it` and `an_error_while_a_new_list_is_set_does_not_lose_it`.
+  - Someone taken off a file's list while the note of its move was flushed was on it again in the new file.
+    Mode, group and list are now compared once more when the old file is out of the way, and it goes back
+    if they differ; so are the group and list that a directory passes on, just before something new appears
+    in it. Regression tests `a_file_shared_anew_at_any_step_keeps_that`,
+    `rights_taken_through_a_descriptor_at_any_step_stay_taken` and
+    `what_is_new_has_the_list_its_directory_passes_on_by_then`.
+  - An edit during that flush that kept the size and modification time was not seen, since the move hides
+    the change time, and with versioning off it was lost, by a deletion too. The old file is now compared
+    just before it moves. That also keeps another user's file, which could not go back where files move by
+    hard links, at its path. Regression tests `an_edit_that_hides_itself_before_the_file_moves_is_seen` and
+    `another_users_file_shared_anew_before_it_moves_stays`.
 - Daemon: a missing data directory was made before anything looked at the directory it was made in
   (TM-21). Where another user could write there, they could put a directory of their own in its place,
   and the service's socket and token with it. The service now makes it as the store makes its own,

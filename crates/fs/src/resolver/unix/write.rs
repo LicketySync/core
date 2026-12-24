@@ -41,7 +41,7 @@ const FILE_MODE: Mode = Mode::from_bits_truncate(0o666);
 /// refuses the flag, not the rename: `EINVAL` (ZFS before 2.2, NFS, some FUSE
 /// file systems), `ENOTSUP` (macOS), `ENOSYS` or `EPERM` (sandboxes; a real
 /// `EPERM` meets the fallback too, which fails with it again).
-fn refuses_flag(e: Errno) -> bool {
+pub(super) fn refuses_flag(e: Errno) -> bool {
     matches!(e, Errno::INVAL | Errno::NOSYS | Errno::PERM) || unsupported(e)
 }
 

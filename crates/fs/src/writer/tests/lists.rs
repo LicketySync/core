@@ -48,6 +48,28 @@ fn refuse(refused: fault::Op) -> impl FnMut(fault::Op) -> Result<(), Errno> {
     }
 }
 
+/// Fails the `nth` list given or taken off, from 0, with `error`.
+fn fail_list(nth: usize, error: Errno) -> impl FnMut(fault::Op) -> Result<(), Errno> {
+    let mut seen = 0;
+    move |op| {
+        seen += usize::from(op == fault::Op::List);
+        if op == fault::Op::List && seen == nth + 1 {
+            Err(error)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Whether `got` is the refusal that a caller sees for `error`.
+fn is<T>(got: &Result<T, WriteError>, error: Errno) -> bool {
+    match got {
+        Err(WriteError::NoSpace) => error != Errno::IO,
+        Err(WriteError::Io(e)) => e.raw_os_error() == Some(error.raw_os_error()),
+        _ => false,
+    }
+}
+
 /// Any answer but "none" and "not supported" counts as a list.
 #[test]
 fn a_group_gets_nothing_from_a_list_that_cannot_be_read() {
@@ -99,10 +121,78 @@ fn a_new_file_gets_the_list_of_the_one_it_replaces() {
 
 #[test]
 fn a_group_gets_nothing_from_a_list_that_cannot_be_given() {
-    let Some(scratch) = listed() else { return };
-    let got = fault::with(refuse(fault::Op::List), || place(&scratch, "old", SHARED));
-    assert_eq!(got.unwrap(), 0o600);
-    assert_eq!(scratch.list("old", ACCESS), None);
+    for refusal in [
+        Errno::PERM,
+        Errno::ACCESS,
+        Errno::OPNOTSUPP,
+        Errno::INVAL,
+        Errno::NOSYS,
+    ] {
+        let Some(scratch) = listed() else { return };
+        let hook = fail_list(0, refusal);
+        let got = fault::with(hook, || place(&scratch, "old", SHARED));
+        assert_eq!(got.unwrap(), 0o600, "{refusal:?}");
+        assert_eq!(scratch.list("old", ACCESS), None);
+    }
+}
+
+/// A full disk or a read error may pass: the list is given at the next try,
+/// and until then the old file stays.
+#[test]
+fn an_error_while_a_list_is_set_does_not_lose_it() {
+    for error in [Errno::IO, Errno::NOSPC, Errno::DQUOT] {
+        let Some(scratch) = listed() else { return };
+        let list = scratch.list("old", ACCESS);
+        let root = root(&scratch);
+        let (mut writer, _) = Writer::open(Arc::clone(&root), NOW).unwrap();
+        let old = entry(&root, "old");
+        let mut new = staged(&mut writer, b"new").unwrap();
+        let mut put = || {
+            let off = Versioning::Off;
+            writer.put(&ip("old"), &mut new, NO_MODE, old.as_ref(), off, NOW)
+        };
+        let got = fault::with(fail_list(0, error), &mut put);
+        assert!(is(&got, error), "{error:?}: {got:?}");
+        assert_eq!(scratch.read("old").as_deref(), Some(&b"old"[..]));
+        assert_eq!(scratch.list("old", ACCESS), list);
+        put().unwrap();
+        assert_eq!(scratch.read("old").as_deref(), Some(&b"new"[..]));
+        assert_eq!(rights(&scratch, "old"), (0o660, list, None));
+    }
+}
+
+/// The same for what a directory passes on: to a file its own list, to a
+/// directory that and the one it passes on in turn.
+#[test]
+fn an_error_while_a_new_list_is_set_does_not_lose_it() {
+    for error in [Errno::IO, Errno::NOSPC, Errno::DQUOT] {
+        for nth in 0..2 {
+            let scratch = Scratch::new();
+            scratch.dir("d");
+            if !scratch.give_list("d", DEFAULT) {
+                return;
+            }
+            let (mut writer, _) = Writer::open(root(&scratch), NOW).unwrap();
+            let mut make = || writer.make_dir(&ip("d/made"), None);
+            let got = fault::with(fail_list(nth, error), &mut make);
+            assert!(is(&got, error), "{nth}, {error:?}: {got:?}");
+            assert!(!Scratch::present(&scratch.at("d/made")));
+            assert_no_leftovers(&scratch, "a directory refused");
+            make().unwrap();
+            assert!(scratch.list("d/made", ACCESS).is_some());
+            assert!(scratch.list("d/made", DEFAULT).is_some());
+            if nth == 0 {
+                let mut new = staged(&mut writer, b"new").unwrap();
+                let off = Versioning::Off;
+                let mut put = || writer.put(&ip("d/f"), &mut new, NO_MODE, None, off, NOW);
+                let got = fault::with(fail_list(0, error), &mut put);
+                assert!(is(&got, error), "{error:?}: {got:?}");
+                assert!(!Scratch::present(&scratch.at("d/f")));
+                put().unwrap();
+                assert!(scratch.list("d/f", ACCESS).is_some());
+            }
+        }
+    }
 }
 
 /// The list speaks of the old file's group, not of the one the new file has.
@@ -273,31 +363,281 @@ fn a_file_placed_elsewhere_loses_the_list_it_was_given() {
     assert_eq!(scratch.list("new", ACCESS), None);
 }
 
-/// A list or a group given to the old file while the new one is flushed, with
-/// its mode and size as they were, is seen.
+/// Another user's file, whose owner takes this user off its list while its note
+/// is flushed, stays: where files move by hard links it could not go back.
 #[test]
-fn a_file_shared_anew_during_the_flush_is_not_replaced() {
-    for group in [false, true] {
-        let Some(scratch) = listed() else { return };
-        let Some(board) = scratch.other_group() else {
-            return;
-        };
-        let (at, mut list) = (scratch.at("old"), Scratch::a_list());
-        // The other user may only read now; the mask, and so the mode, stay.
-        list[14] = 4;
-        let hook = move |op| {
-            if op == fault::Op::SyncFile {
-                if group {
-                    Scratch::chgrp_path(&at, board);
-                } else {
-                    Scratch::set_list(&at, ACCESS, &list).unwrap();
+fn another_users_file_shared_anew_before_it_moves_stays() {
+    let Some(scratch) = listed() else { return };
+    let root = root(&scratch);
+    let (mut writer, _) = Writer::open(Arc::clone(&root), NOW).unwrap();
+    let old = entry(&root, "old");
+    let mut new = staged(&mut writer, b"new").unwrap();
+    let (at, mut less) = (scratch.at("old"), Scratch::a_list());
+    less[14] = 0;
+    let theirs = Scratch::inode(&at);
+    let (mut noted, mut raced) = (false, false);
+    let hook = move |op| {
+        // The first name flushed after the note's is moved to `held`.
+        noted |= op == fault::Op::Link;
+        if op == fault::Op::SyncDir && noted && !raced {
+            raced = true;
+            Scratch::set_list(&at, ACCESS, &less).unwrap();
+            fault::make_foreign(Some(theirs));
+        }
+        if raced && op == fault::Op::Link {
+            return Err(Errno::PERM);
+        }
+        Ok(())
+    };
+    fault::refuse_flags(true);
+    let off = Versioning::Off;
+    let got = fault::with(hook, || {
+        writer.put(&ip("old"), &mut new, NO_MODE, old.as_ref(), off, NOW)
+    });
+    fault::refuse_flags(false);
+    fault::make_foreign(None);
+    assert!(matches!(got, Err(WriteError::Changed(_))), "{got:?}");
+    assert_eq!(scratch.read("old").as_deref(), Some(&b"old"[..]));
+    assert_no_held(&scratch);
+}
+
+fn assert_no_held(scratch: &Scratch) {
+    let held = scratch.files_beneath(&hidden(HELD));
+    assert!(held.is_empty(), "{held:?}");
+}
+
+/// Someone taken off the old file's list, or its group changed, at any call
+/// until the new file is there, its note's flush among them, stays so: a file
+/// already replaced has other rights, and everything before that is seen.
+#[test]
+fn a_file_shared_anew_at_any_step_keeps_that() {
+    both_ways(|| {
+        for versioning in [Versioning::TrashCan, Versioning::Off] {
+            for regroup in [false, true] {
+                let (mut n, mut late) = (0, 0);
+                loop {
+                    let Some(scratch) = listed() else { return };
+                    let board = scratch.other_group();
+                    if regroup && board.is_none() {
+                        break;
+                    }
+                    let root = root(&scratch);
+                    let (mut writer, _) = Writer::open(Arc::clone(&root), NOW).unwrap();
+                    let old = entry(&root, "old");
+                    let mut new = staged(&mut writer, b"new").unwrap();
+                    let (at, mut less) = (scratch.at("old"), Scratch::a_list());
+                    // The other user gets nothing; the mask, and so the mode, stay.
+                    less[14] = 0;
+                    let given = less.clone();
+                    let state = Rc::new(Cell::new(None));
+                    let seen = Rc::clone(&state);
+                    let race = move || {
+                        let there = Scratch::holds(&at, b"old");
+                        seen.set(Some(there));
+                        if there && regroup {
+                            Scratch::chgrp_path(&at, board.unwrap());
+                        } else if there {
+                            Scratch::set_list(&at, ACCESS, &less).unwrap();
+                        }
+                    };
+                    let mut put =
+                        || writer.put(&ip("old"), &mut new, NO_MODE, old.as_ref(), versioning, NOW);
+                    let got = race_at(n, race, &mut put);
+                    match state.get() {
+                        None => break,
+                        Some(false) => {
+                            got.unwrap();
+                        }
+                        Some(true) => {
+                            if let Err(e) = &got {
+                                assert!(
+                                    matches!(e, WriteError::Changed(Now::Here(_))),
+                                    "{n}: {e:?}"
+                                );
+                                assert_eq!(scratch.read("old").as_deref(), Some(&b"old"[..]));
+                                assert_no_held(&scratch);
+                                late += 1;
+                            }
+                            if regroup {
+                                assert_eq!(Some(scratch.group("old")), board, "{n}: {got:?}");
+                            } else {
+                                assert_eq!(
+                                    scratch.list("old", ACCESS),
+                                    Some(given),
+                                    "{n}: {got:?}"
+                                );
+                            }
+                        }
+                    }
+                    n += 1;
                 }
+                // The flushes of the new file and of the note at least.
+                assert!(late >= 2 || (regroup && n == 0), "{late}");
             }
-            Ok(())
-        };
-        let got = fault::with(hook, || place(&scratch, "old", NO_MODE));
-        assert!(matches!(got, Err(WriteError::Changed(_))), "{got:?}");
-        assert_eq!(scratch.read("old").as_deref(), Some(&b"old"[..]));
-        assert_eq!(scratch.group("old") == board, group);
+        }
+    });
+}
+
+/// The same through an open descriptor, which reaches the old file when it is
+/// held too; its mode alone also counts.
+#[test]
+fn rights_taken_through_a_descriptor_at_any_step_stay_taken() {
+    both_ways(|| {
+        for by_mode in [false, true] {
+            let mut refused = 0;
+            for n in 0.. {
+                let Some(scratch) = listed() else { return };
+                if by_mode {
+                    scratch.take_list("old", ACCESS);
+                    scratch.chmod("old", 0o644);
+                }
+                let root = root(&scratch);
+                let (mut writer, _) = Writer::open(Arc::clone(&root), NOW).unwrap();
+                let old = entry(&root, "old");
+                let mut new = staged(&mut writer, b"new").unwrap();
+                let (at, mut less) = (scratch.at("old"), Scratch::a_list());
+                less[14] = 0;
+                let given = less.clone();
+                let open = Scratch::open_at(&at);
+                let reached = Rc::new(Cell::new(false));
+                let seen = Rc::clone(&reached);
+                let mut left: i32 = n;
+                let hook = move |op| {
+                    // The instant of the move itself is not covered.
+                    if matches!(op, fault::Op::Rename | fault::Op::Link) {
+                        return Ok(());
+                    }
+                    if left == 0 && !Scratch::holds(&at, b"new") {
+                        seen.set(true);
+                        if by_mode {
+                            Scratch::chmod_open(&open, 0o400);
+                        } else {
+                            Scratch::set_list_open(&open, &less);
+                        }
+                    }
+                    left -= 1;
+                    Ok(())
+                };
+                let off = Versioning::Off;
+                let got = fault::with(hook, || {
+                    writer.put(&ip("old"), &mut new, NO_MODE, old.as_ref(), off, NOW)
+                });
+                if !reached.get() {
+                    got.unwrap();
+                    break;
+                }
+                assert!(matches!(got, Err(WriteError::Changed(_))), "{n}: {got:?}");
+                assert_eq!(scratch.read("old").as_deref(), Some(&b"old"[..]));
+                if by_mode {
+                    assert_eq!(scratch.mode("old"), 0o400);
+                } else {
+                    assert_eq!(scratch.list("old", ACCESS), Some(given));
+                }
+                assert_no_held(&scratch);
+                refused += 1;
+            }
+            // The flushes of the new file, of the note, and of both moves' names.
+            assert!(refused >= 4, "{refused}");
+        }
+    });
+}
+
+/// What is new, in place of nothing or of something of the other kind, has what
+/// its directory passes on as it appears, whenever that changed before.
+#[test]
+fn what_is_new_has_the_list_its_directory_passes_on_by_then() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum New {
+        Made,
+        Dir,
+        File,
+        DirForFile,
+        FileForDir,
+    }
+    for act in [
+        New::Made,
+        New::Dir,
+        New::File,
+        New::DirForFile,
+        New::FileForDir,
+    ] {
+        let (mut n, mut refused) = (0, 0);
+        loop {
+            let scratch = Scratch::new();
+            scratch.dir("d");
+            match act {
+                New::DirForFile => scratch.file("d/x", b"old"),
+                New::FileForDir => scratch.dir("d/x"),
+                _ => {}
+            }
+            // The owner may enter the directories made.
+            let mut list = Scratch::a_list();
+            list[6] = 7;
+            if !scratch.give_list("d", DEFAULT) {
+                return;
+            }
+            Scratch::set_list(&scratch.at("d"), DEFAULT, &list).unwrap();
+            let root = root(&scratch);
+            let (mut writer, _) = Writer::open(Arc::clone(&root), NOW).unwrap();
+            let old = entry(&root, "d/x");
+            let is_file = matches!(act, New::File | New::FileForDir);
+            let mut new = is_file.then(|| staged(&mut writer, b"new").unwrap().unwrap());
+            // The other user gets nothing.
+            list[14] = 0;
+            let (dir, path) = (scratch.at("d"), scratch.at("d/x"));
+            let raced = Rc::new(Cell::new(false));
+            let seen = Rc::clone(&raced);
+            let mut left: i32 = n;
+            let hook = move |op| {
+                // The instant of the move itself is not covered.
+                if matches!(op, fault::Op::Rename | fault::Op::Link) {
+                    return Ok(());
+                }
+                if left == 0 {
+                    let there = Scratch::is_dir_at(&path) != is_file && Scratch::present(&path);
+                    if !there {
+                        Scratch::set_list(&dir, DEFAULT, &list).unwrap();
+                    }
+                    seen.set(true);
+                }
+                left -= 1;
+                Ok(())
+            };
+            let (at, off) = (ip("d/x"), Versioning::Off);
+            let got = fault::with(hook, || match act {
+                New::Made => writer.make_dir(&at, None).map(drop),
+                New::Dir | New::DirForFile => writer
+                    .place_dir(&at, None, old.as_ref(), off, NOW)
+                    .map(drop),
+                New::File | New::FileForDir => writer
+                    .put(&at, &mut new, NO_MODE, old.as_ref(), off, NOW)
+                    .map(drop),
+            });
+            if !raced.get() {
+                break;
+            }
+            if got.is_ok() {
+                if is_file {
+                    scratch.file("d/system", b"");
+                } else {
+                    scratch.dir("d/system");
+                }
+                assert_eq!(
+                    rights(&scratch, "d/x"),
+                    rights(&scratch, "d/system"),
+                    "{act:?}, {n}"
+                );
+            } else {
+                assert!(
+                    matches!(got, Err(WriteError::Changed(_))),
+                    "{act:?}, {n}: {got:?}"
+                );
+                assert_eq!(entry(&root, "d/x").map(|e| e.id), old.map(|e| e.id));
+                assert_no_held(&scratch);
+                refused += 1;
+            }
+            n += 1;
+        }
+        assert!(refused > 0, "{act:?}");
     }
 }

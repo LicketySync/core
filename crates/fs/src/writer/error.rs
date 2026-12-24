@@ -49,8 +49,9 @@ pub enum Now {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum WriteError {
-    /// The path does not hold what the caller expected, but this. Nothing
-    /// there was replaced or removed.
+    /// The path does not hold what the caller expected, but this; or it does,
+    /// and the group or access control list that the new file or directory
+    /// was to get changed meanwhile. Nothing there was replaced or removed.
     Changed(Now),
     /// The staged file was removed or replaced.
     StageChanged,

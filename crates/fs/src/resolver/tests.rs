@@ -21,9 +21,9 @@
 
 use std::error::Error as _;
 use std::ffi::OsStr;
-use std::fs::{self, Permissions};
+use std::fs::{self, File, Permissions};
 use std::io::{ErrorKind, Read};
-use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -94,7 +94,7 @@ impl Scratch {
     }
 
     pub(crate) fn outside_is_empty(&self) -> bool {
-        fs::read_dir(self.outside()).unwrap().next().is_none()
+        Self::is_empty_at(&self.outside())
     }
 
     /// Writes the file `rel` beneath the root.
@@ -260,7 +260,7 @@ impl Scratch {
 
     /// Whether `rel` beneath the root is a directory, not a link to one.
     pub(crate) fn is_dir(&self, rel: &str) -> bool {
-        fs::symlink_metadata(self.at(rel)).is_ok_and(|m| m.is_dir())
+        Self::is_dir_at(&self.at(rel))
     }
 
     /// Writes the file `name` in every directory in `dir`.
@@ -316,6 +316,49 @@ impl Scratch {
     /// Whether the file at `path` holds `content`.
     pub(crate) fn holds(path: &Path, content: &[u8]) -> bool {
         fs::read(path).is_ok_and(|found| found == content)
+    }
+
+    /// Whether the directory at `path` has nothing in it.
+    pub(crate) fn is_empty_at(path: &Path) -> bool {
+        fs::read_dir(path).unwrap().next().is_none()
+    }
+
+    /// Whether a directory is at `path`.
+    pub(crate) fn is_dir_at(path: &Path) -> bool {
+        fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+    }
+
+    /// Writes `content` over the start of the file at `path`, and gives it back
+    /// the modification time it had.
+    pub(crate) fn edit_unseen(path: &Path, content: &[u8]) {
+        let file = File::options().write(true).open(path).unwrap();
+        let modified = file.metadata().unwrap().modified().unwrap();
+        file.write_all_at(content, 0).unwrap();
+        file.set_modified(modified).unwrap();
+    }
+
+    /// The file at `path`, open, to change it wherever it is moved.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) fn open_at(path: &Path) -> File {
+        File::open(path).unwrap()
+    }
+
+    /// Sets the permission bits of an open file.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) fn chmod_open(file: &File, mode: u32) {
+        file.set_permissions(Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// Takes the list `which` off `rel` beneath the root.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) fn take_list(&self, rel: &str, which: &str) {
+        rustix::fs::removexattr(self.at(rel), which).unwrap();
+    }
+
+    /// Gives an open file the access control list `list`.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) fn set_list_open(file: &File, list: &[u8]) {
+        rustix::fs::fsetxattr(file, ACCESS, list, rustix::fs::XattrFlags::empty()).unwrap();
     }
 
     /// Renames `from` to `to`, for a hook that cannot borrow the scratch.

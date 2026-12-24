@@ -9,7 +9,8 @@ use std::io::{self, ErrorKind};
 
 use super::archive::{ArchiveDir, Filed};
 use super::{
-    DONE, HELD, NOTE, Now, Old, Staged, TMP, Versioning, WriteError, Writer, changed, same, taken,
+    DONE, HELD, NOTE, Now, Old, Staged, TMP, Versioning, WriteError, Writer, changed, check, same,
+    taken,
 };
 use crate::name::{IndexPath, Name};
 use crate::resolver::{Dir, Entry, Kind, Onto, ResolveError, Time, sync_file, write_at};
@@ -154,11 +155,15 @@ impl Writer {
             was: Some(*expect),
             ..self.note(path, now)?
         };
-        let moved = held
-            .dir
-            .sync()
-            .and_then(|()| dir.move_new(name, &held.dir, &held.file, Onto::Hidden));
-        if let Err(e) = moved {
+        let noted = held.dir.sync().map_err(WriteError::from);
+        // Flushes leave time for a change. Seen here, by the change time, which
+        // one of the group or list moves too, the file need not go back.
+        let unchanged = noted.and_then(|()| check(dir, name, Some(expect)));
+        if let Err(why) = unchanged {
+            held.forget();
+            return Err(why);
+        }
+        if let Err(e) = dir.move_new(name, &held.dir, &held.file, Onto::Hidden) {
             let why = match e {
                 ResolveError::NotFound => changed(dir, name),
                 e => e.into(),

@@ -2249,11 +2249,13 @@ system gives a file made there; where it cannot, the group and everyone else get
 It also has that file's POSIX access control list (Linux), and a new file or directory the one that
 its own directory passes on, never the one that `.licketysync` inherited. A list's mask stands in
 the group bits, so where the old file's list cannot be read or given, the group gets nothing; where
-its directory's cannot, or the group a list speaks of, only the owner gets anything. The root of
-another folder within this one is never changed. What is within `.licketysync` is this user's alone,
-checked at each use. While an older file of a path is held there after an error, the path takes no
-change, and a note of this user's that cannot be read stops every change in the folder: that file's
-path is not known.
+its directory's cannot, or the group a list speaks of, only the owner gets anything. An error that
+may pass, such as a full disk, while a list is set is no such refusal. Mode, group and list are
+compared once more just before the move. On such an error or a difference, nothing is placed, and the
+caller tries again. The root of another folder within this one is never changed. What is within
+`.licketysync` is this user's alone, checked at each use. While an older file of a path is held
+there after an error, the path takes no change, and a note of this user's that cannot be read stops
+every change in the folder: that file's path is not known.
 
 Open: (a) where a list or a group could not be kept, its narrowing lasts one replacement, so whoever
 applies a record passes its mode only when it has changed since the one last placed; (b) a scan
@@ -2261,7 +2263,8 @@ reads a list's mask as the group's bits, so whoever turns a scan into records mu
 group really has, or no group bits, else every peer gives its group the mask; (c) where a file's
 group is kept but not its list, someone to whom the list gave less than to everyone else gets what
 they do; (d) on macOS lists are inherited too, into `.licketysync` as well, and a mode does not
-limit them: open until macOS is supported. Enforced by `fs`, `engine` and `app`.
+limit them: open until macOS is supported; (e) a change of rights between that last look and the move
+is not seen. Enforced by `fs`, `engine` and `app`.
 
 **TM-36. Retired.** Was "The phrase derives everything and nothing derives the phrase".
 There is no phrase and no owner key; within a folder, one-way derivation from the write secret is

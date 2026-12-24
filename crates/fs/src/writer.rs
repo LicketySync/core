@@ -11,10 +11,13 @@
 //! 1. checks that the path holds what the caller expects;
 //! 2. gives the new file its mode, group and modification time, and flushes
 //!    it;
-//! 3. notes the path and moves the old file, whatever it is by then, into
-//!    the hidden directory (**held**), and checks it again: a file saved in
-//!    between goes back, and the answer is [`WriteError::Changed`];
-//! 4. moves the new file to the path, never over anything there;
+//! 3. notes the path, looks at the old file again, its group and access
+//!    control list too, and moves it, whatever it is by then, into the hidden
+//!    directory (**held**), and looks once more: a file saved or shared anew
+//!    in between stays or goes back, and the answer is [`WriteError::Changed`];
+//! 4. checks, for what replaces no file, that its directory still passes on
+//!    the same group and list, and moves the new file to the path, never over
+//!    anything there;
 //! 5. marks the old one as never to go back, and flushes its bytes and moves
 //!    it to the archive ([`Versioning::TrashCan`]) or removes it
 //!    ([`Versioning::Off`]).
@@ -67,6 +70,12 @@
 //!   and modification time, and the file kept; one that leaves both as they
 //!   were, or comes in the instant before the removal, is lost with
 //!   versioning off;
+//! - rights taken from the old file through a descriptor or another hard link,
+//!   or a change of what a directory passes on, in the instant between the last
+//!   look and the new one's move do not reach the new one;
+//! - where files move by hard links, another user's file may not go back
+//!   ([`WriteError::Stranded`]) if something changes as it moves or is held, and
+//!   is then archived ([`Why::OtherOwner`]);
 //! - on a file system with neither a no-replace rename nor hard links, no
 //!   file can be placed ([`WriteError::NoSafeMove`]), rather than one be
 //!   overwritten;
@@ -298,6 +307,27 @@ fn check(dir: &Dir, name: &Name, expect: Option<&Entry>) -> Result<Group, WriteE
     }
 }
 
+/// Refuses to place what was given `group` at `name` in `dir` once that is out
+/// of date: `old`, the file it replaces and where that is now, changed or has
+/// another group or list; or, with no `old`, `dir` now passes on others.
+fn still_given(
+    group: &Group,
+    (dir, name): (&Dir, &Name),
+    old: Option<(&Entry, &Dir, &Name)>,
+) -> Result<(), WriteError> {
+    let now = match old {
+        Some((was, dir, name)) => (dir.look(name)?)
+            .filter(|(now, _)| same(was, now))
+            .map(|(_, group)| group),
+        None => Some(dir.group_for_new()?),
+    };
+    if now.as_ref() == Some(group) {
+        Ok(())
+    } else {
+        Err(changed(dir, name))
+    }
+}
+
 /// Changes a folder's files. One at a time may be open on a folder.
 #[derive(Debug)]
 pub struct Writer {
@@ -473,6 +503,7 @@ impl Writer {
     /// bits then are the list's mask, as `chmod` makes them. Where the old
     /// one's cannot be read or given, the group gets nothing; where the
     /// directory's cannot, or the list's group, only its owner gets anything.
+    /// An error that may pass, such as a full disk, is returned instead.
     ///
     /// # Errors
     /// See [`WriteError`]; the staged file comes back with it, to place again,
@@ -539,12 +570,8 @@ impl Writer {
             let _ = tmp.remove_file(&staged.name);
             return Err(e.into());
         }
-        // A long flush leaves time to change who may read the old file.
-        if check(&dir, &name, expect)? != group {
-            return Err(changed(&dir, &name));
-        }
         let whole = staged.entry(&tmp)?;
-        let new = (&tmp, &staged.name, whole);
+        let new = (&tmp, &staged.name, whole, &group);
         self.exchange(new, path, (&dir, &name), expect, versioning, now)
     }
 
@@ -582,10 +609,11 @@ impl Writer {
             return Ok(Placed { entry, old });
         }
         let tmp = self.own(TMP)?;
-        let staged = self.stage_dir(&tmp, mode, &dir.group_for_new()?)?;
+        let group = dir.group_for_new()?;
+        let staged = self.stage_dir(&tmp, mode, &group)?;
         let placed = match tmp.stat(&staged)? {
             Some(whole) => {
-                let new = (&tmp, &staged, whole);
+                let new = (&tmp, &staged, whole, &group);
                 self.exchange(new, path, (&dir, &name), expect, versioning, now)
             }
             None => Err(WriteError::StageChanged),
@@ -598,11 +626,12 @@ impl Writer {
         placed
     }
 
-    /// Steps 3 to 5 of the module's documentation: the staged `new`, whole and
-    /// flushed, takes the place of `expect` at `name` in `dir`.
+    /// Steps 3 to 5 of the module's documentation: the staged `new`, whole,
+    /// flushed and given the group and list with it, takes the place of
+    /// `expect` at `name` in `dir`.
     fn exchange(
         &mut self,
-        (tmp, staged, whole): (&Dir, &Name, Entry),
+        (tmp, staged, whole, group): (&Dir, &Name, Entry, &Group),
         path: &IndexPath,
         (dir, name): (&Dir, &Name),
         expect: Option<&Entry>,
@@ -612,18 +641,25 @@ impl Writer {
         if expect.is_none() {
             self.refuse_unsettled(path)?;
         }
-        let held = expect.map(|expect| self.hold(path, (dir, name), expect, versioning, now));
-        let held = held.transpose()?;
-        let moved = tmp.move_new(staged, dir, name, Onto::Shared);
+        // Only a file that takes a file's place has its group and list.
+        let both_files = |old: &&Entry| old.kind == Kind::File && whole.kind == Kind::File;
+        let old = expect.filter(both_files);
+        let still =
+            |at: &Dir, file: &Name| still_given(group, (dir, name), old.map(|old| (old, at, file)));
+        let held = expect
+            .map(|expect| self.hold(path, (dir, name), expect, versioning, now))
+            .transpose()?;
+        let again = match &held {
+            Some(held) => still(&held.dir, &held.file),
+            None => still(dir, name),
+        };
         let there = || matches!(dir.stat(name), Ok(Some(found)) if found.id == whole.id);
-        if let Err(e) = moved
-            && !there()
-        {
-            let e = if taken(&e) {
-                changed(dir, name)
-            } else {
-                e.into()
-            };
+        let moved = again.and_then(|()| match tmp.move_new(staged, dir, name, Onto::Shared) {
+            Err(_) if there() => Ok(()),
+            Err(e) if taken(&e) => Err(changed(dir, name)),
+            moved => Ok(moved?),
+        });
+        if let Err(e) = moved {
             return Err(match held {
                 Some(held) => self.put_back(&held, dir, name, e),
                 None => e,
@@ -704,12 +740,15 @@ impl Writer {
         if dir.stat(&name)?.is_none() {
             self.refuse_unsettled(path)?;
             let tmp = self.own(TMP)?;
-            let staged = self.stage_dir(&tmp, mode, &dir.group_for_new()?)?;
-            if let Err(e) = tmp.move_new(&staged, &dir, &name, Onto::Shared) {
+            let group = dir.group_for_new()?;
+            let staged = self.stage_dir(&tmp, mode, &group)?;
+            let moved = still_given(&group, (&dir, &name), None)
+                .and_then(|()| Ok(tmp.move_new(&staged, &dir, &name, Onto::Shared)?));
+            if let Err(e) = moved {
                 // The next recovery removes it if this cannot.
                 let _ = tmp.remove_dir(&staged);
                 if dir.stat(&name)?.is_none() {
-                    return Err(e.into());
+                    return Err(e);
                 }
             }
         }

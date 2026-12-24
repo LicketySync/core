@@ -1996,6 +1996,42 @@ fn another_users_file_that_cannot_go_back_is_archived() {
     fault::refuse_flags(false);
 }
 
+/// An edit that leaves the size and the modification time as they were still
+/// changes the change time, which a move would hide: it is seen before that.
+#[test]
+fn an_edit_that_hides_itself_before_the_file_moves_is_seen() {
+    for act in [
+        Act::Replace(Versioning::Off),
+        Act::Remove(Versioning::Off),
+        Act::FileToDir,
+    ] {
+        let scratch = act.scratch();
+        let root = root(&scratch);
+        let (mut writer, _) = Writer::open(Arc::clone(&root), NOW).unwrap();
+        let old = entry(&root, "d/f.txt");
+        let (at, dir) = (scratch.at("d/f.txt"), Arc::clone(&root));
+        let held = scratch.at(&hidden(HELD));
+        let mut edited = false;
+        let hook = move |op| {
+            let noted = !Scratch::is_empty_at(&held);
+            if op == fault::Op::SyncDir && noted && !edited {
+                edited = true;
+                // Until the clock of change times has moved on.
+                while entry(&dir, "d/f.txt").unwrap().ctime == old.unwrap().ctime {
+                    Scratch::edit_unseen(&at, b"own");
+                }
+            }
+            Ok(())
+        };
+        let got = fault::with(hook, || act.run(&mut writer, old.as_ref()));
+        assert!(
+            matches!(got, Err(WriteError::Changed(_))),
+            "{act:?}: {got:?}"
+        );
+        assert_eq!(scratch.read("d/f.txt").as_deref(), Some(&b"own"[..]));
+    }
+}
+
 /// A directory with something in it is never moved or removed, whether that
 /// was there before or put in it as it was moved, when it goes back.
 #[test]

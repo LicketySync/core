@@ -14,6 +14,7 @@ use rustix::io::Errno;
 
 #[cfg(test)]
 use super::super::fault::{self, Op};
+use super::write::refuses_flag;
 
 /// The list of a file or a directory itself.
 const ACCESS: &str = "system.posix_acl_access";
@@ -86,11 +87,13 @@ impl List {
     /// Gives `fd` this list, which a `directory` passes on too, and no
     /// other: one it inherited, or got for another path, goes. With
     /// `group` false, `fd` could not be given the group that the list
-    /// speaks of, and gets none. Returns whether it has the list, `None`
-    /// when there is none to give.
+    /// speaks of, and gets none; nor where the system does not let it have
+    /// one. Returns whether it has the list, `None` when there is none to
+    /// give.
     ///
     /// # Errors
-    /// The refusal to take a list off.
+    /// Any other failure to set the list, such as a full disk, which may pass;
+    /// the refusal to take one off.
     pub(super) fn give(
         &self,
         fd: BorrowedFd<'_>,
@@ -99,8 +102,8 @@ impl List {
     ) -> Result<Option<bool>, Errno> {
         if let Self::Is(list) = self
             && group
-            && set(fd, ACCESS, list).is_ok()
-            && (!directory || set(fd, DEFAULT, list).is_ok())
+            && allowed(set(fd, ACCESS, list))?
+            && (!directory || allowed(set(fd, DEFAULT, list))?)
         {
             return Ok(Some(true));
         }
@@ -109,6 +112,16 @@ impl List {
             clear(fd, DEFAULT)?;
         }
         Ok((*self != Self::None).then_some(false))
+    }
+}
+
+/// Whether a list was set, or refused for good: by a file system that keeps
+/// none, or for want of the right to.
+fn allowed(set: Result<(), Errno>) -> Result<bool, Errno> {
+    match set {
+        Ok(()) => Ok(true),
+        Err(e) if e == Errno::ACCESS || refuses_flag(e) => Ok(false),
+        Err(e) => Err(e),
     }
 }
 
