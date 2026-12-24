@@ -116,6 +116,10 @@ pub(crate) enum Finding {
 pub(crate) struct ChunkBook {
     /// Hashes whose blob is stored (committed, or staged by this handler).
     stored: BTreeSet<CipherHash>,
+    /// The hashes this handler marked stored, each with whether it waited in
+    /// `unread`: what a failed commit undoes ([`Self::undo_staged`]). Empty
+    /// between handlers.
+    staged: BTreeMap<CipherHash, bool>,
     /// Hashes some held record names: what this device may serve (4.6, "a
     /// device holds a chunk for the folder when it has the stored blob and
     /// holds a record of the folder that names its `cipher_hash`").
@@ -171,10 +175,31 @@ impl ChunkBook {
             .max()
     }
 
-    /// Marks `hash` stored (its blob staged).
+    /// Marks `hash` stored, its blob staged by this handler, until the commit
+    /// ([`Self::keep_staged`]) or its failure ([`Self::undo_staged`]).
     pub(crate) fn mark_stored(&mut self, hash: CipherHash) {
-        self.unread.remove(&hash);
-        self.stored.insert(hash);
+        let was_unread = self.unread.remove(&hash);
+        if self.stored.insert(hash) {
+            self.staged.entry(hash).or_insert(was_unread);
+        }
+        self.dirty = true;
+    }
+
+    /// The handler's commit succeeded: what it marked stored is.
+    pub(crate) fn keep_staged(&mut self) {
+        self.staged.clear();
+    }
+
+    /// The handler's commit failed: what it marked stored is not, and waits to
+    /// be read again if it did before. Nothing is read from the storage, which
+    /// may be failing still.
+    pub(crate) fn undo_staged(&mut self) {
+        for (hash, was_unread) in core::mem::take(&mut self.staged) {
+            self.stored.remove(&hash);
+            if was_unread {
+                self.unread.insert(hash);
+            }
+        }
         self.dirty = true;
     }
 
@@ -224,9 +249,9 @@ impl ChunkBook {
                 }
             }
         }
-        for hash in &again {
-            self.mark_stored(*hash);
-        }
+        // Committed already, so no failed commit undoes them.
+        self.stored.extend(&again);
+        self.dirty |= !again.is_empty();
         (again, changed)
     }
 
@@ -237,12 +262,6 @@ impl ChunkBook {
     pub(crate) fn forget(&mut self, hash: &CipherHash) {
         self.stored.remove(hash);
         self.unread.remove(hash);
-        self.dirty = true;
-    }
-
-    /// Replaces the stored set with what storage holds now (after a rollback).
-    pub(crate) fn reset_stored(&mut self, stored: BTreeSet<CipherHash>) {
-        self.stored = stored;
         self.dirty = true;
     }
 
@@ -616,7 +635,7 @@ mod tests {
         book.forget(&s.cipher_hash);
         assert!(!book.ready(&record), "forgotten");
         book.mark_stored(s.cipher_hash);
-        book.reset_stored(BTreeSet::new());
+        book.undo_staged();
         assert!(!book.ready(&record), "rolled back with a failed commit");
         book.mark_stored(s.cipher_hash);
         book.mark_unread(s.cipher_hash);
@@ -943,7 +962,46 @@ mod tests {
         book.mark_stored(hashes[0]);
         book.forget(&hashes[0]);
         assert!(!book.is_stored(&hashes[0]));
-        book.reset_stored([hashes[2]].into_iter().collect());
-        assert_eq!(book.stored().len(), 1);
+        assert_eq!(book.stored().len(), 0);
+    }
+
+    #[test]
+    fn a_failed_commit_undoes_what_its_handler_marked_stored_and_nothing_else() {
+        let keys = write_key(1).chunk_keys();
+        let folder = FolderId([1; 32]);
+        let sealed: Vec<_> = (1..=4u8)
+            .map(|i| seal_chunk(&keys, &[i; 300]).unwrap())
+            .collect();
+        let [old, new, unread, reread] = [0, 1, 2, 3].map(|i: usize| sealed[i].cipher_hash);
+        let mut storage = FakeStorage::default();
+        storage
+            .committed
+            .insert(chunk_key(&folder, &reread), sealed[3].stored.clone());
+        let mut book = ChunkBook::new([old].into_iter().collect());
+        book.mark_unread(reread);
+        book.dirty = false;
+        storage.get_fails = true;
+        assert_eq!(book.reread(&folder, &storage).0, vec![]);
+        assert!(!book.dirty, "nothing changed");
+        storage.get_fails = false;
+        assert_eq!(book.reread(&folder, &storage).0, vec![reread]);
+        assert!(book.dirty, "computed again");
+        book.mark_unread(unread);
+        for h in [old, new, unread] {
+            book.mark_stored(h);
+        }
+        book.forget(&unread);
+        book.mark_stored(unread);
+        assert!(!book.has_unread());
+        book.dirty = false;
+        book.undo_staged();
+        assert!(book.dirty, "computed again");
+        assert_eq!(*book.stored(), [old, reread].into_iter().collect());
+        assert!(book.has_unread(), "its blob still waits to be read again");
+        // What a commit kept, a later failure leaves.
+        book.mark_stored(new);
+        book.keep_staged();
+        book.undo_staged();
+        assert!(book.is_stored(&new));
     }
 }

@@ -156,14 +156,20 @@ impl Engine {
                 continue;
             }
             let (again, gone) = f.book.reread(id, cx.storage());
-            for _ in again {
-                work.chunk_stored(*id);
+            if !again.is_empty() {
+                work.read_again.insert(*id, again.len() as u64);
+                f.recheck_disk = true;
             }
             changed.extend(gone.into_iter().map(|h| (*id, h)));
             work.passes.insert(*id);
         }
         for (folder, hash) in changed {
             self.changed_at_rest(work, folder, hash);
+        }
+        // Judged now, so that this handler's commit puts in place what they
+        // complete.
+        for folder in work.read_again.keys().copied().collect::<Vec<_>>() {
+            self.fresh(cx, work, folder);
         }
     }
 

@@ -17,8 +17,9 @@
 //! pending-free list, beside the chunk blobs phase A staged and the blobs
 //! found changed at rest whose deletion was pending; then one commit. On
 //! success every transaction is committed; on failure they are dropped,
-//! which undoes them exactly, and the folders they changed are paused
-//! (`crate::pause`).
+//! which undoes them exactly, the folders they changed are paused
+//! (`crate::pause`), and the ends of rounds and the cursors that waited for
+//! this commit in any other folder wait for the next.
 
 use std::collections::BTreeSet;
 
@@ -83,6 +84,9 @@ struct Shared<'e> {
     now: crate::runtime::Instant,
     /// `WATERMARK_INTERVAL`, as the timing scales it.
     watermark_interval: core::time::Duration,
+    /// The blobs stored again since they were found changed at rest, and those
+    /// a local write stored: their deletion is not staged.
+    restored: BTreeSet<(FolderId, CipherHash)>,
 }
 
 impl Engine {
@@ -90,9 +94,8 @@ impl Engine {
     /// failure every folder it changed is paused.
     pub(crate) fn commit(&mut self, cx: &mut dyn Context, work: &mut Work) {
         for (folder, ops) in core::mem::take(&mut self.deferred) {
-            for op in ops {
-                work.sync.queue(folder, op);
-            }
+            // An entry with no work in it asks for a commit all the same.
+            work.sync.ops.entry(folder).or_default().extend(ops);
         }
         let result = match work.failed.take() {
             Some(e) => Err(e),
@@ -101,6 +104,9 @@ impl Engine {
         match result {
             Ok(()) => {
                 work.committed = true;
+                for f in self.folders.values_mut() {
+                    f.book.keep_staged();
+                }
                 for (folder, n) in core::mem::take(&mut work.sync.new_chunks) {
                     for _ in 0..n {
                         work.chunk_stored(folder);
@@ -124,6 +130,16 @@ impl Engine {
                 self.failed_commit(cx, work, &changed, e);
             }
         }
+        // Committed long since, so announced whatever became of this commit;
+        // a failed one leaves their paths to apply to the next.
+        for (folder, n) in core::mem::take(&mut work.read_again) {
+            for _ in 0..n {
+                work.chunk_stored(folder);
+            }
+            if !work.committed {
+                self.deferred.entry(folder).or_default();
+            }
+        }
     }
 
     /// Every folder's transaction, the staging and the one commit.
@@ -143,6 +159,11 @@ impl Engine {
             forget,
             ..
         } = self;
+        let restored = forget
+            .iter()
+            .filter(|(f, h)| folders.get(f).is_some_and(|f| f.book.is_stored(h)))
+            .copied()
+            .collect();
         let mut shared = Shared {
             conns,
             sync: &mut work.sync,
@@ -151,6 +172,7 @@ impl Engine {
             clock_us,
             now,
             watermark_interval,
+            restored,
         };
         let mut done: Vec<Done<'_>> = Vec::new();
         let mut staged = work.staged;
@@ -191,7 +213,7 @@ impl Engine {
         // that happens anyway (the `work` module).
         let mut forgotten = Vec::new();
         if staged {
-            forgotten = stage_forgotten(forget, cx)?;
+            forgotten = stage_forgotten(forget, &shared.restored, cx)?;
         }
         let commit = if staged {
             cx.storage().commit()
@@ -248,23 +270,19 @@ impl Engine {
 /// pending, and its marker. Returns what it took from the pending set, to
 /// put back if the commit fails (and every entry is put back then, a blob
 /// stored again in this handler included: its good copy was rolled back with
-/// the rest). A blob stored again since overwrote both, so its deletion
-/// is not staged; such an entry goes only once the commit succeeds.
+/// the rest). A blob stored again since (`restored`) overwrote both, so its
+/// deletion is not staged; such an entry goes only once the commit succeeds.
 fn stage_forgotten(
     forget: &mut BTreeSet<(FolderId, CipherHash)>,
+    restored: &BTreeSet<(FolderId, CipherHash)>,
     cx: &mut dyn Context,
 ) -> Result<Vec<(FolderId, CipherHash)>, StorageError> {
     let taken: Vec<(FolderId, CipherHash)> = core::mem::take(forget).into_iter().collect();
     let storage = cx.storage();
-    let staged = taken.iter().try_for_each(|(f, h)| {
-        // A blob stored again in this handler has a staged put over it;
-        // reading back what is staged tells: if it is there and hashes to
-        // its name, it is the good copy, and nothing is deleted.
-        match storage.get(&crate::store::chunk_key(f, h)) {
-            Ok(Some(blob)) if licketysync_keys::chunk::cipher_hash(&blob) == *h => Ok(()),
-            _ => stage_chunk_delete(storage, f, h),
-        }
-    });
+    let staged = taken
+        .iter()
+        .filter(|blob| !restored.contains(blob))
+        .try_for_each(|(f, h)| stage_chunk_delete(storage, f, h));
     match staged {
         Ok(()) => Ok(taken),
         Err(e) => {
@@ -571,6 +589,7 @@ fn write(
             *n = n.saturating_add(1);
         }
         book.mark_stored(blob.cipher_hash);
+        shared.restored.insert((folder, blob.cipher_hash));
     }
     let held: BTreeSet<RecordHash> = written.records.iter().map(|(h, _)| *h).collect();
     for (hash, seq) in &written.records {
@@ -702,7 +721,8 @@ impl Engine {
     /// judged report their held records skipped (a reply that lost a page
     /// is void up to its last), nothing is pushed, a local write fails, and
     /// every folder the handler meant to change is paused; any other folder
-    /// whose records it skipped is owed a round.
+    /// whose records it skipped is owed a round, and its ends of rounds and
+    /// cursors wait for the next commit.
     fn failed_commit(
         &mut self,
         cx: &mut dyn Context,
@@ -712,25 +732,47 @@ impl Engine {
     ) {
         cx.storage().rollback();
         bump(&mut self.counters.store_failures);
+        // The folders whose resets promise an epoch that was not drawn.
+        let mut not_drawn = changed.clone();
         let cause = crate::issues::StoreFailureCause::of(&e);
         work.chunks_stored.clear();
         work.sync.pushes.clear();
         if work.wrote && !matches!(work.sync.written, Some(Err(_))) {
             work.sync.written = Some(Err(WriteFailure::Store(cause)));
         }
-        // Pages queued but never judged, because a put in phase A failed.
+        // The work no transaction took: a put in phase A failed, or the
+        // transaction of a folder before it. The entry is kept even when
+        // nothing is left in it, since a resumed folder's asks for a commit
+        // by being there. This cannot repeat for ever: each failure pauses a
+        // folder, whose waiting work the next commit drops, or is the resume
+        // probe's, which its own timer paces.
         for (folder, ops) in core::mem::take(&mut work.sync.ops) {
+            let mut wait = Vec::new();
             for op in ops {
-                if let Op::Records {
-                    peer,
-                    page,
-                    records,
-                } = op
-                {
-                    work.sync
-                        .judged
-                        .push(Judged::skipped(peer, folder, page, records.len()));
+                match op {
+                    Op::Records {
+                        peer,
+                        page,
+                        records,
+                    } => {
+                        let skipped = Judged::skipped(peer, folder, page, records.len());
+                        work.sync.judged.push(skipped);
+                    }
+                    // Failed with its handler (above).
+                    Op::Write { .. } => {}
+                    Op::RoundEnded { .. } | Op::CursorAdvanced { .. } => wait.push(op),
+                    // Not drawn later either: its reset goes now, without the
+                    // claim that spends the connection's one redraw (4.5), so
+                    // the peer could force another. The rounds' root checks
+                    // find what a cursor of the old epoch hides.
+                    Op::Redraw => {
+                        not_drawn.insert(folder);
+                    }
                 }
+            }
+            // A folder about to pause would only have it dropped.
+            if !changed.contains(&folder) {
+                self.deferred.entry(folder).or_default().extend(wait);
             }
         }
         for j in &mut work.sync.judged {
@@ -755,20 +797,11 @@ impl Engine {
             }
         }
         for c in self.conns.values_mut() {
-            c.sync.undo_redraws(changed);
+            c.sync.undo_redraws(&not_drawn);
         }
         for folder in changed {
-            self.reset_book(cx, folder);
+            self.undo_folder(folder);
             self.pause(cx, work, *folder, cause);
-        }
-        // Re-reading the markers counts a blob changed at rest as stored
-        // again, since its marker stays until its deletion commits: it is
-        // not, so it lacks and is fetched again.
-        let pending: Vec<(FolderId, CipherHash)> = self.forget.iter().copied().collect();
-        for (folder, hash) in pending {
-            if let Some(f) = self.folders.get_mut(&folder) {
-                f.book.forget(&hash);
-            }
         }
         let skipped: Vec<FolderId> = work.skipped.difference(changed).copied().collect();
         for folder in skipped {
@@ -780,11 +813,11 @@ impl Engine {
         work.failed = Some(e);
     }
 
-    /// The chunks `folder` stores, read again after a rollback.
-    fn reset_book(&mut self, cx: &mut dyn Context, folder: &FolderId) {
-        let stored = crate::store::load_stored_chunks(cx.storage(), folder).unwrap_or_default();
+    /// What the handler changed of `folder` beside its index, undone after a
+    /// rollback.
+    fn undo_folder(&mut self, folder: &FolderId) {
         if let Some(f) = self.folders.get_mut(folder) {
-            f.book.reset_stored(stored);
+            f.book.undo_staged();
             // The transaction that applied paths to the disk was dropped,
             // but the paths it took off `unapplied` were not put back: every
             // path is applied again, as at the open, so no base stays old.

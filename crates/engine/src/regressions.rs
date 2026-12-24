@@ -15,6 +15,7 @@
 
 use core::time::Duration;
 
+use licketysync_index::PeerState;
 use licketysync_keys::chunk::{SealedChunk, seal_chunk};
 use licketysync_keys::records::SignedRecord;
 use licketysync_keys::{CipherHash, DeviceId, FolderId, RecordHash};
@@ -228,8 +229,8 @@ fn a_failed_refetch_commit_never_counts_a_blob_changed_at_rest_as_stored_and_goo
     // Node 0 finds its blob changed at rest after a
     // restart and asks node 1 again; only the handler that stages the good
     // copy fails its commit. The rollback leaves the bad blob and its
-    // marker on disk, and re-reading the markers must not count it as
-    // stored again with its positions still verified.
+    // marker on disk, and undoing what the handler marked must leave it
+    // lacking, though its positions are still verified.
     let mut net = pair();
     let content = vec![4u8; 2500];
     let hash = write(&mut net, 1, "r.bin", &content).unwrap();
@@ -2333,4 +2334,343 @@ fn more_changes_that_wait_for_this_devices_own_versions_than_are_kept_are_all_wr
     }
     assert!(written.iter().eq(paths.iter()), "{written:?}");
     assert!(!net.nodes[0].engine.local_changes_pending());
+}
+
+#[test]
+fn a_scan_that_fails_after_a_failed_commit_forgets_no_stored_chunk() {
+    // The bug: after a failed commit the stored chunks were read again from
+    // the storage, and an error of that read was taken for "nothing stored":
+    // until a restart the device answered "not found" for chunks it held, and
+    // a sole holder could serve none. A failing disk fails both calls.
+    let mut net = three();
+    net.connect(0, 1);
+    let content = vec![7u8; 2500];
+    let hash = write(&mut net, 0, "a.bin", &content).unwrap();
+    net.advance(Duration::from_secs(3));
+    net.disconnect(0, 1);
+    let held = |net: &Net| net.nodes[1].engine.folder(&folder()).unwrap().stored_chunks;
+    let before = held(&net);
+    assert!(!before.is_empty());
+    net.nodes[1].cx.storage.commit_fails = true;
+    net.nodes[1].cx.storage.scan_fails = true;
+    assert!(write(&mut net, 1, "b.bin", &[8u8; 1500]).is_err());
+    assert_eq!(
+        held(&net),
+        before,
+        "what is stored, and nothing rolled back"
+    );
+    net.nodes[1].cx.storage.commit_fails = false;
+    net.nodes[1].cx.storage.scan_fails = false;
+    net.advance(Duration::from_secs(15));
+    // Node 1 is node 2's only source.
+    net.connect(1, 2);
+    net.advance(Duration::from_secs(5));
+    assert_eq!(read(&net, 2, hash), Ok(content));
+    assert_eq!(state(&net, 1), FolderState::UpToDate);
+    assert_eq!(state(&net, 2), FolderState::UpToDate);
+}
+
+/// The two folders of [`two_folders`], in the order one handler's
+/// transactions run.
+fn first_and_later() -> (FolderId, FolderId) {
+    let (a, b) = (folder_key(1, 1).folder_id(), folder_key(2, 1).folder_id());
+    (a.min(b), a.max(b))
+}
+
+fn two_folders(n: u8) -> EngineConfig {
+    config(n, vec![folder_key(1, 1), folder_key(2, 1)])
+}
+
+/// What node 1 keeps of node 0 in `f`.
+fn of_peer(net: &Net, f: &FolderId) -> PeerState {
+    let peer = net.nodes[0].engine.device_id();
+    let folder = net.nodes[1].engine.folders.get(f).unwrap();
+    *folder.index.peer(&peer).unwrap()
+}
+
+/// The next put of a record of `f` at node `i` fails, and nothing else.
+fn fail_a_record_of(net: &mut Net, i: usize, f: &FolderId) {
+    let mut key = crate::store::record_key(f, &RecordHash([0; 32]));
+    key.truncate(key.len() - 32);
+    net.nodes[i].cx.storage.fail_prefix = Some((key, 1));
+}
+
+#[test]
+fn a_cursor_waiting_in_one_folder_survives_a_failed_commit_of_another() {
+    // The bug: a handler's transactions stop at the first that fails, and the
+    // index work queued for the folders after it was dropped, though they are
+    // neither paused nor owed a round. Here a counted push raised the cursor
+    // of the later folder, which waits for the next commit; that handler is a
+    // write in the first folder, whose put fails.
+    let (first, later) = first_and_later();
+    let mut net = Net::new(vec![two_folders(0), two_folders(1)]);
+    net.connect(0, 1);
+    net.advance(Duration::from_secs(5));
+    let before = of_peer(&net, &later);
+    net.with(0, |e, cx| e.mkdir(cx, later, "d", 0)).unwrap();
+    assert_eq!(of_peer(&net, &later).cursor, before.cursor, "it waits");
+    fail_a_record_of(&mut net, 1, &first);
+    let written = net.with(1, |e, cx| e.mkdir(cx, first, "x", 0));
+    assert_eq!(written, Err(WriteFailure::Store(StoreFailureCause::Full)));
+    let state = |net: &Net, f| net.nodes[1].engine.folder(f).unwrap().state;
+    assert!(matches!(state(&net, &first), FolderState::Paused(_)));
+    assert_eq!(state(&net, &later), FolderState::UpToDate);
+    net.advance(Duration::ZERO);
+    assert_eq!(of_peer(&net, &later).cursor, before.cursor + 1);
+    net.advance(Duration::from_secs(15));
+    assert_eq!(state(&net, &first), FolderState::UpToDate);
+}
+
+#[test]
+fn a_rounds_end_waiting_in_one_folder_survives_a_failed_commit_of_another() {
+    // The same, for the end of a round, which the per-peer state, the
+    // cleanups and the chunk frees due wait for.
+    let (first, later) = first_and_later();
+    let mut net = Net::new(vec![two_folders(0), two_folders(1)]);
+    net.connect(0, 1);
+    net.advance(Duration::from_secs(5));
+    let before = of_peer(&net, &later);
+    let op = crate::sync::Op::RoundEnded {
+        peer: PeerId::new(0),
+        device: net.nodes[0].engine.device_id(),
+        caught_up: true,
+        cursor: Some((before.epoch, before.cursor)),
+    };
+    net.nodes[1].engine.defer_op(later, op);
+    fail_a_record_of(&mut net, 1, &first);
+    let written = net.with(1, |e, cx| e.mkdir(cx, first, "x", 0));
+    assert_eq!(written, Err(WriteFailure::Store(StoreFailureCause::Full)));
+    net.advance(Duration::ZERO);
+    assert!(of_peer(&net, &later).round_ended_us > before.round_ended_us);
+}
+
+#[test]
+fn an_epoch_due_in_one_folder_is_not_claimed_after_a_failed_commit_of_another() {
+    // The same, for a reset that draws an epoch: it was sent claiming a new
+    // epoch that was never drawn, which spent the connection's one redraw.
+    // Node 0 comes back from an older copy of its store, so it answers both
+    // folders' requests with such resets, in one handler.
+    let (first, later) = first_and_later();
+    let mut net = Net::new(vec![two_folders(0), two_folders(1)]);
+    net.connect(0, 1);
+    net.advance(Duration::from_secs(5));
+    let snapshot = net.nodes[0].cx.storage.clone();
+    for f in [first, later] {
+        for path in ["a", "b"] {
+            net.with(1, |e, cx| e.mkdir(cx, f, path, 0)).unwrap();
+        }
+    }
+    net.advance(Duration::from_secs(5));
+    // One more round, so that node 1's cursors pass the records node 0 loses.
+    net.disconnect(0, 1);
+    net.connect(0, 1);
+    net.advance(Duration::from_secs(5));
+    net.disconnect(0, 1);
+    net.nodes[0].cx.storage = snapshot;
+    net.restart(0, two_folders(0));
+    let epoch = |net: &Net| {
+        net.nodes[0]
+            .engine
+            .folders
+            .get(&later)
+            .unwrap()
+            .index
+            .epoch()
+    };
+    let old = epoch(&net);
+    net.nodes[0].cx.storage.fail_prefix = Some((crate::store::meta_key(&first), 1));
+    net.connect(0, 1);
+    let state = |net: &Net, f| net.nodes[0].engine.folder(f).unwrap().state;
+    assert!(matches!(state(&net, &first), FolderState::Paused(_)));
+    assert!(!matches!(state(&net, &later), FolderState::Paused(_)));
+    let reset = net.nodes[0].engine.resets_log.iter().find(|r| r.0 == later);
+    assert_eq!(reset, Some(&(later, false)), "no epoch was drawn");
+    net.advance(Duration::from_secs(15));
+    assert_eq!(epoch(&net), old, "nor drawn later, unclaimed");
+    for f in [first, later] {
+        let v = net.nodes[0].engine.folder(&f).unwrap();
+        assert_eq!((v.records.len(), v.state), (2, FolderState::UpToDate));
+    }
+}
+
+#[test]
+fn work_waiting_in_one_folder_survives_a_chunk_of_another_that_could_not_be_stored() {
+    // The same, when phase A's put fails, so that no transaction runs at all.
+    let (first, later) = first_and_later();
+    let mut net = Net::new(vec![two_folders(0), two_folders(1)]);
+    net.connect(0, 1);
+    net.advance(Duration::from_secs(5));
+    let before = of_peer(&net, &later);
+    net.hold = Some(Hold::new(0, 1, MessageType::ChunkReply));
+    net.with(0, |e, cx| e.write_file(cx, first, "a", b"a", 0))
+        .unwrap();
+    net.advance(Duration::from_secs(1));
+    // A cursor of `later` waits when the chunk of `first` comes.
+    let op = crate::sync::Op::CursorAdvanced {
+        device: net.nodes[0].engine.device_id(),
+        epoch: before.epoch,
+        through: before.cursor + 1,
+    };
+    net.nodes[1].engine.defer_op(later, op);
+    net.nodes[1].cx.storage.fail_prefix = Some((b"e/c/".to_vec(), 1));
+    net.release();
+    let state = |net: &Net, f| net.nodes[1].engine.folder(f).unwrap().state;
+    assert!(matches!(state(&net, &first), FolderState::Paused(_)));
+    assert_eq!(state(&net, &later), FolderState::UpToDate);
+    net.advance(Duration::ZERO);
+    assert_eq!(of_peer(&net, &later).cursor, before.cursor + 1);
+}
+
+#[test]
+fn work_that_waits_ends_on_a_disk_that_keeps_failing() {
+    // Work kept for the next commit must not keep a failing device busy: each
+    // failure pauses a folder, whose waiting work goes, until only the resume
+    // probe tries the store.
+    const FOLDERS: u8 = 4;
+    let keys = || (1..=FOLDERS).map(|i| folder_key(i, 1)).collect();
+    let mut net = Net::new(vec![config(0, keys()), config(1, keys())]);
+    net.connect(0, 1);
+    net.advance(Duration::from_secs(5));
+    let device = net.nodes[0].engine.device_id();
+    for i in 1..=FOLDERS {
+        let f = folder_key(i, 1).folder_id();
+        let PeerState { epoch, cursor, .. } = of_peer(&net, &f);
+        let through = cursor + 1;
+        let op = crate::sync::Op::CursorAdvanced {
+            device,
+            epoch,
+            through,
+        };
+        net.nodes[1].engine.defer_op(f, op);
+    }
+    let failures = |net: &Net| net.nodes[1].engine.counters().store_failures;
+    let before = failures(&net);
+    net.nodes[1].cx.storage.fail_prefix = Some((b"e/".to_vec(), u64::MAX));
+    let n = &mut net.nodes[1];
+    n.engine.run(&mut n.cx, |_, _, _| ());
+    net.advance(Duration::ZERO);
+    assert_eq!(failures(&net) - before, u64::from(FOLDERS), "one a folder");
+    net.nodes[1].cx.storage.fail_prefix = None;
+    net.advance(Duration::from_secs(15));
+    assert!(net.nodes[1].engine.deferred.is_empty());
+    for i in 1..=FOLDERS {
+        let v = net.nodes[1].engine.folder(&folder_key(i, 1).folder_id());
+        assert_eq!(v.unwrap().state, FolderState::UpToDate);
+    }
+}
+
+#[test]
+fn a_resumed_folders_commit_still_comes_after_another_folders_failed() {
+    // A folder that resumed asks for a commit by an entry with no work in it,
+    // which a failed commit of another folder must not lose.
+    let (first, later) = first_and_later();
+    let mut net = Net::new(vec![two_folders(0)]);
+    net.advance(Duration::from_secs(5));
+    net.nodes[0].engine.deferred.entry(later).or_default();
+    fail_a_record_of(&mut net, 0, &first);
+    let written = net.with(0, |e, cx| e.mkdir(cx, first, "x", 0));
+    assert!(written.is_err());
+    assert!(net.nodes[0].engine.deferred.contains_key(&later));
+}
+
+#[test]
+fn a_chunk_read_again_is_announced_though_another_folders_commit_failed() {
+    // The bug: a chunk that could not be read is read again on the free tick
+    // and announced, but a failed commit in that handler dropped the
+    // announcement, so a peer told "not found" never asked its only holder
+    // again. Here the commit frees a chunk of a folder node 1 does not have.
+    let (alone, shared) = (folder(), folder_key(2, 1).folder_id());
+    let mut net = Net::new(vec![two_folders(0), config(1, vec![folder_key(2, 1)])]);
+    for content in [b"a", b"b"] {
+        net.with(0, |e, cx| e.write_file(cx, alone, "a", content, 0))
+            .unwrap();
+    }
+    net.with(0, |e, cx| e.write_file(cx, shared, "b", b"kept", 0))
+        .unwrap();
+    net.nodes[0].cx.storage.get_fail_prefix = Some(b"e/c/".to_vec());
+    net.connect(0, 1);
+    net.advance(Duration::from_secs(5));
+    let lacking = |net: &Net| net.nodes[1].engine.folder(&shared).unwrap().lacking.len();
+    assert_eq!(lacking(&net), 1, "its only holder cannot read it");
+    net.nodes[0].cx.storage.get_fail_prefix = None;
+    net.nodes[0].cx.storage.commit_fails = true;
+    net.advance(Duration::from_secs(61));
+    let state = |net: &Net, f| net.nodes[0].engine.folder(f).unwrap().state;
+    assert!(matches!(state(&net, &alone), FolderState::Paused(_)));
+    assert_eq!(state(&net, &shared), FolderState::UpToDate);
+    net.nodes[0].cx.storage.commit_fails = false;
+    net.advance(Duration::from_secs(5));
+    assert_eq!(lacking(&net), 0);
+}
+
+#[test]
+fn a_blob_stored_again_is_not_deleted_when_it_cannot_be_read_back() {
+    // The bug: a blob found changed at rest is deleted with the next commit
+    // unless that commit stores it again, which was told by reading it back,
+    // and an error of that read deleted the good copy, still counted as
+    // stored. Fetched from a peer, then written again on this device.
+    for fetched in [true, false] {
+        let mut net = pair();
+        let hash = write(&mut net, 0, "a.bin", &[5u8; 900]).unwrap();
+        net.advance(Duration::from_secs(3));
+        let key = chunk_key(&folder(), &first_chunk(&net, 1, hash));
+        let good = net.nodes[1].cx.storage.committed[&key].clone();
+        net.nodes[1].cx.storage.flip(&key);
+        net.restart(1, key_config(1));
+        net.nodes[1].cx.storage.get_fail_prefix = Some(key.clone());
+        if fetched {
+            net.connect(0, 1);
+            net.advance(Duration::from_secs(5));
+        } else {
+            write(&mut net, 1, "b.bin", &[5u8; 900]).unwrap();
+        }
+        let committed = &net.nodes[1].cx.storage.committed;
+        assert_eq!(committed.get(&key), Some(&good), "fetched: {fetched}");
+    }
+}
+
+#[test]
+fn a_version_is_in_place_once_its_chunk_reads_again_though_another_folders_commit_failed() {
+    // The bug: a chunk read again was judged for the versions naming it only
+    // after that handler's commit, so one that came while it could not be read
+    // was not put in place until some later commit. `c` shares its chunk with
+    // `b`. It is in place at once or, when the transaction of a folder before
+    // it fails, with the next commit.
+    let (first, later) = first_and_later();
+    for fails in [false, true] {
+        let mut net = Net::new(vec![two_folders(0), two_folders(1)]);
+        net.connect(0, 1);
+        net.with(0, |e, cx| e.write_file(cx, later, "b", b"kept", 0))
+            .unwrap();
+        net.advance(Duration::from_secs(5));
+        net.nodes[1].cx.storage.get_fail_prefix = Some(b"e/c/".to_vec());
+        net.hold = Some(Hold::new(0, 1, MessageType::ChunkReply));
+        net.with(0, |e, cx| e.write_file(cx, later, "c", b"kept", 0))
+            .unwrap();
+        net.advance(Duration::from_secs(5));
+        let placed = |net: &Net| {
+            let files = net.nodes[1].engine.files(&later);
+            let c = files.iter().find(|f| f.path == "c").unwrap();
+            !c.bases.is_empty()
+        };
+        assert!(!placed(&net), "its chunk cannot be read");
+        net.nodes[1].cx.storage.get_fail_prefix = None;
+        if fails {
+            net.nodes[1].cx.storage.fail_prefix = Some((b"e/p/".to_vec(), 1));
+        }
+        let PeerState { epoch, cursor, .. } = of_peer(&net, &first);
+        let op = crate::sync::Op::CursorAdvanced {
+            device: net.nodes[0].engine.device_id(),
+            epoch,
+            through: cursor + 1,
+        };
+        let n = &mut net.nodes[1];
+        n.engine.run(&mut n.cx, |e, cx, w| {
+            w.sync.queue(first, op);
+            e.reread_blobs(cx, w);
+        });
+        assert_eq!(placed(&net), !fails);
+        net.advance(Duration::ZERO);
+        assert!(placed(&net), "failing: {fails}");
+    }
 }

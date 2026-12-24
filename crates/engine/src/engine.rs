@@ -65,10 +65,12 @@ pub struct Engine {
     /// When the chunk patience timer is armed for; once that instant is not
     /// after `now`, the timer is due and is left to fire.
     patience_at: Option<Instant>,
-    /// Index work that phase C brought, waiting for the next commit
-    /// (`crate::sync`), which a handler of its own makes at once. Bounded by
-    /// one handler's phase C: at most a round's end per connection and
-    /// folder, and one cursor per counted push page it judged.
+    /// Index work that phase C brought, or that a failed commit of another
+    /// folder left, waiting for the next commit (`crate::sync`), which a
+    /// handler of its own makes at once. A handler brings at most a round's end
+    /// per connection and folder, and one cursor per counted push page it
+    /// judged; work is left over by at most one failure per folder, since each
+    /// pauses one, and by the resume probe's.
     pub(crate) deferred: BTreeMap<FolderId, Vec<crate::sync::Op>>,
     /// Stored blobs found changed at rest, whose deletion (with their
     /// markers) rides the next commit (the `work` module). Bounded by the

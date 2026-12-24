@@ -108,6 +108,22 @@ changed and why.
     and the removal of its hidden name; where it refuses those too, nothing is moved.
   - The tests stop, refuse, race and answer late every call that changes the disk, fail every flush once,
     and cut the power after every change, with what was not flushed by then missing in many combinations.
+- Engine: after an error of the device's own store, a folder no longer forgets the chunks it holds, and
+  no longer loses the queued work of other folders. The bugs:
+  - After a failed commit the list of stored chunks was read again from the store, and an error of that
+    read was taken for "nothing stored". Until a restart the device then answered "not found" for chunks
+    it had and fetched them again; if it was the only holder, no one could get them. The engine now undoes
+    exactly what the failed handler marked stored and reads nothing.
+  - A handler stops at the first folder whose change cannot be stored. The ends of rounds and the cursors
+    queued for the folders after it were dropped, though those folders were neither paused nor owed a
+    round, and a reset could claim a new epoch that was never drawn. This work now waits for the next
+    commit, and such a reset makes no claim.
+  - A chunk that could be read again was not announced if another folder's commit failed at that moment,
+    so a peer that had been told "not found" never asked for it again.
+  - A version whose chunk could be read again was put in place only with some later commit; it now is at
+    once.
+  - A damaged chunk that had just been fetched again was deleted if reading it back failed. The engine
+    now knows which chunks it stored and does not read them back.
 - Daemon, keys: the key store of `keys.md` §8.2 (TM-6, TM-39), one encrypted file with the device seed
   and each folder's key, whose layout, labels and use of Argon2id the specification now fixes.
   - Its key is kept by the platform's keystore, or made from a passphrase by Argon2id. A new device

@@ -65,6 +65,9 @@ pub(crate) struct Work {
     /// Chunks newly stored per folder: one `chunk_stored` each, on every
     /// connection where the folder is open.
     pub(crate) chunks_stored: BTreeMap<FolderId, u64>,
+    /// Chunks read again on the free tick, per folder: stored before this
+    /// handler, so they join `chunks_stored` even when its commit fails.
+    pub(crate) read_again: BTreeMap<FolderId, u64>,
     /// Connections with replies or chunk answers to send.
     pub(crate) pump: BTreeSet<PeerId>,
     /// Connections whose Status is due.

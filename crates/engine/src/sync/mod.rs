@@ -60,7 +60,8 @@
 //!   pass ([`ConnSync::caught_up`]; `Event::RoundCompleted`); a pause ends
 //!   that until a round ends caught up again. A handler whose commit failed
 //!   pauses every folder it changed and owes a round to every other folder
-//!   whose records it skipped.
+//!   whose records it skipped. The ends of rounds and the cursors that waited
+//!   for that commit in those other folders wait for the next.
 //! - **Durability before transmission.** Nothing that carries a record goes
 //!   out before the commit that holds it: pages are built lazily from the
 //!   committed index, pushes after the commit, a reset that draws an epoch
@@ -275,8 +276,8 @@ impl ConnSync {
         self.replies.keys().next().copied()
     }
 
-    /// A failed commit undid the epoch drawn for a reset of one of
-    /// `folders`: the reset goes without it.
+    /// A failed commit undid the epoch drawn for a reset of one of `folders`,
+    /// or came before it was drawn: the reset goes without it.
     pub(crate) fn undo_redraws(&mut self, folders: &BTreeSet<FolderId>) {
         for (folder, reply) in &mut self.replies {
             if let Serving::Reset { redrew, .. } = &mut reply.serving

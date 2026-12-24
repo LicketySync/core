@@ -116,7 +116,8 @@ fn slot_key(folder: &FolderId, tag: &PathTag, place: &Place) -> Vec<u8> {
     key_of(SLOTS, folder, &id)
 }
 
-fn meta_key(folder: &FolderId) -> Vec<u8> {
+/// `e/m/<f>`.
+pub(crate) fn meta_key(folder: &FolderId) -> Vec<u8> {
     let mut key = META.to_vec();
     key.extend_from_slice(folder.as_bytes());
     key
