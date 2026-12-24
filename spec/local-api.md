@@ -1,0 +1,479 @@
+# LicketySync local API
+
+How the command line and the web GUI talk to the background service on the same computer. Normative
+for `api`, `daemon`, `cli` and the GUI. `threat-model.md` holds the rules (TM-21, TM-39, and TM-6,
+TM-20, TM-25 where cited); this file says how they are met. §9 has the numbers.
+
+## 1. Two listeners
+
+| | Private listener | Browser listener |
+| --- | --- | --- |
+| For | The command line, scripts, a desktop wrapper, an MCP server | The web GUI in a browser on this computer |
+| Is | A Unix socket; on Windows a named pipe | TCP on one loopback address, new each time (§3.2) |
+| Open | While the service runs | Only while a sign-in code or a browser session is alive |
+| Who may connect | The operating system user the service runs as | The same, checked for each connection (§3.2) |
+| Credential | The API token (§2) | A session token (§3) |
+
+Both speak HTTP/1.1 and serve the same `/api/v1/`, except what §5 and §3.1 keep to the private
+listener. The service runs as the person, one for each user, in their own session. Neither accepts
+the other's credential. No setting makes either listen elsewhere: there is no remote access, and no
+request is trusted for the address it came from.
+
+## 2. The private listener
+
+- **Place.** A directory `run/` in the service's data directory, never a shared one such as `/tmp`.
+  It holds the socket `api.sock` (or the pipe's name in `pipe`), the token file `token` and the
+  service's lock.
+- **Unix.** The service creates `run/` with mode 0700 before anything in it. It does not start, and
+  says why, if `run/` is a symlink, belongs to another user, is open to group or others, or gives
+  the socket a path longer than the system allows (about 108 bytes; 104 on macOS). It takes the lock
+  first, so a second service stops, and only the lock's holder replaces a socket left by a crash. It
+  drops a connection whose peer credentials name another user, root included.
+- **Windows.** The pipe's name is random for each start of the service, and `run/` is readable by
+  the user alone. The pipe is created as its first instance, refuses remote clients, is owned by the
+  user's SID and grants access to that SID only. A client checks that the pipe's owner is its own
+  user before it sends a byte, and connects without letting the server impersonate it.
+- **Token.** 32 random bytes, new at each start, in a file only the user can read; sent as
+  `Authorization: Bearer <base64url>`. It keeps out a program that was handed the socket but not the
+  directory, such as a container or a forwarded socket. The file is written whole before the service
+  listens; a client that gets 401 reads it again once.
+- A request that carries an `Origin` header is refused: no browser belongs here.
+
+## 3. The browser listener
+
+### 3.1 Signing in
+
+1. `licketysync open`, which the application menu's entry runs, starts the service if it is not
+   running and waits for it. Then it asks the private listener for a code:
+   `POST /api/v1/sign-in-codes`. The service opens the browser listener if it is closed and answers
+   with its address, its port and a **sign-in code**, 32 random bytes.
+2. It starts the person's default browser at `http://ADDRESS:PORT/#code=<base64url>`. If the service
+   or the browser does not start, it says so, in the terminal or else in a desktop message. It
+   prints the link only to a terminal, for a missing browser: anywhere else it could end up in the
+   system's journal.
+3. The page takes the code from the fragment and removes it from the address with
+   `history.replaceState` before it does anything else, then sends it in the body of
+   `POST /api/v1/session`.
+4. The service spends the code and answers with a **session token**, another 32 random bytes; a
+   random session ID, which is no secret; and a **proof key**, 32 more random bytes, which the page
+   never sends (§3.4). The page keeps all three in `sessionStorage` and sends the token as
+   `Authorization: Bearer <base64url>`.
+
+A code works once. A fragment is never sent in a request or a `Referer`; the browser's history and
+its command line may keep the link, but only with a spent or expired code. The service never logs a
+code, a token or a proof key, and compares codes and tokens in constant time (`suites.md` §4.2).
+
+There are **no cookies**: a browser sends a cookie to every port of the same address, so another
+user's program listening there could receive one. `sessionStorage` belongs to one origin and one tab
+(duplicating the tab, or restoring it, copies it), and no other website can make the browser attach
+what is in it.
+
+### 3.2 What each connection and request must pass
+
+**A new origin each time.** Each time the browser listener opens, it binds a random address in
+127.0.0.0/8, each of the last three bytes from 1 to 254, and a port the operating system chooses,
+taken exclusively on Windows. Browsers keep service workers and cached pages for an origin after the
+program that left them is gone, so at a reused address another user's page could answer in the
+service's place and take the code. **Open:** macOS has only 127.0.0.1 unless an administrator adds
+addresses, so the GUI is not offered there until it has an answer to this.
+
+Then, in this order, the first failure deciding:
+
+1. **The connection's owner.** Before it reads a byte, the service asks the operating system which
+   user owns the *other end* of the connection, and drops it unless that is its own user; dropped
+   connections do not count towards §9's limit. Of the connection's two rows in the system's table,
+   the one that counts is the one whose *local* address and port are the client's and whose *remote*
+   ones are the listener's. On Linux it is read from `/proc/net/tcp`, or `/proc/net/tcp6` for a
+   client using an IPv6 socket, or asked for by socket diagnostics, and only in the established
+   state, since a closed row shows user 0. On Windows the row names a process: the service opens it,
+   checks that it started before the connection was accepted, reads the row again, and takes the
+   process's user. Where the owner cannot be learned, the connection is dropped; on a system with no
+   way to learn it, the GUI is not offered.
+2. **Host** is exactly the listener's `ADDRESS:PORT`. No name is accepted, `localhost` included.
+3. **Origin**, when present, is exactly `http://ADDRESS:PORT`, and it must be present on every
+   method but GET. **Sec-Fetch-Site**, when present, is `same-origin` or `none`.
+4. **The session token**, on every request under `/api/v1/` but `POST /api/v1/session`, which takes
+   the code instead, and `POST /api/v1/session/proof` (§3.4), which must not have it. Outside
+   `/api/` there are only the page's own files, `/` and `/assets/`, which are the same for everyone
+   and say nothing of this device; anything else, `/app` included, is 404.
+
+### 3.3 Response headers
+
+Every response has `Cache-Control: no-store`, `Referrer-Policy: no-referrer`,
+`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+`Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-origin` and
+
+```
+Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self';
+  img-src 'self'; connect-src 'self'; worker-src 'none'; base-uri 'none'; form-action 'none';
+  frame-ancestors 'none'
+```
+
+(on one line). None has an `Access-Control-*` header, and `OPTIONS` is refused, so no other site can
+read an answer or pass a preflight. The policy also forbids inline script and workers of every kind.
+The page loads nothing from any other host.
+
+### 3.4 The session's life
+
+- **It ends** when it has been idle too long (no request but proofs, and no open event stream), at
+  its greatest age, at sign-out (`DELETE /api/v1/session`), when the person ends all of them
+  (`DELETE /api/v1/sessions`, from either listener), when a sign-in passes the limit and it is the
+  one used least recently, and when the service stops: sessions and codes live only in its memory.
+  Its event stream ends with it; a service that stops ends the streams before it releases the port.
+- **The listener closes** when the last session and the last code are gone: it takes no new
+  connection and lets requests under way finish.
+- **One tab has the session.** It has one event stream (§6). A duplicated tab that opens another
+  takes the session over: the first gets `replaced`, forgets the token and the proof key, clears
+  what it shows and says that LicketySync is open in another tab.
+- **When the stream breaks**, or nothing has come on it for three `alive` intervals, the page cannot
+  tell a browser that closed its connections as the computer slept from a service that has stopped,
+  whose port someone else may now hold. It hides its content and blocks input, keeps its state,
+  half-filled forms included, in memory, and sends only the **proof request**:
+  `POST /api/v1/session/proof` with `{session, challenge}`, the session ID and 32 fresh bytes from
+  `crypto.getRandomValues`, and no token. The service answers
+
+  `proof = BLAKE3_keyed(proof_key, challenge)`
+
+  which the page computes too, with the `keys` crate in its WebAssembly, and compares. Only the
+  service can answer, since the page never sends the proof key, not even to a program that took the
+  port and received its token. The page then opens a stream with a second challenge, and shows its
+  content and takes input again only once the stream's first line carries the right proof for that
+  one. A connection that fails is tried again, counting tries and not time, which may pass asleep;
+  anything else, or no right proof after the last try, ends the session for the page: it forgets the
+  token and the proof key, clears everything and says how to open LicketySync again. So does 401 on
+  any request.
+- **A page that loads** with a token in `sessionStorage` starts with the proof request too. A page
+  with neither token nor code shows only how to open LicketySync. No bookmark, typed address or new
+  tab leads back to a session, and after the listener closes such an address reaches nothing, or
+  someone else's program; so the GUI opens none of its views in a new tab and always sends people to
+  the menu entry.
+
+### 3.5 What this does not stop
+
+- A program running as the person can use the API as the person does, except to show a write key
+  (§5), and can read what the person can read (`threat-model.md` §3.12).
+- A browser extension allowed to read the page, or script injected into it, holds the session, and
+  can share, read and change files, not only look (TM-21). §7.3 keeps the browser listener from the
+  usual directories of settings and keys; others that hold programs or scripts, such as `~/bin` or a
+  source tree, stay within reach.
+- After the service stops, another user's program can take the address and answer a reload of an old
+  tab with a page that looks like this one. It gets no working token, but could ask for a folder
+  key, as the real page does when joining.
+- A tunnel or local proxy the person runs (`ssh -L`, `ssh -D`) passes the owner check for whoever
+  uses it; only the token then stands in the way.
+- A token restored with a browser session is on the disk, in the browser's profile, and works until
+  the session ends. A crash dump of the browser can hold it, or a key on show. The service and the
+  command line switch their own core dumps off (`suites.md` §4.3).
+
+## 4. Conventions
+
+- **Bodies** are JSON (`Content-Type: application/json`, required). Times are milliseconds since
+  1970; sizes are bytes; numbers stop at 2^53 − 1.
+- **What stays out of URLs.** Keys, codes, paths, names and folder IDs travel in bodies only. A
+  folder is addressed by `ref`, a random number of at most 53 bits that this device gives it and
+  keeps, which means nothing elsewhere, so browser history (and its sync) never holds a folder ID.
+  The page's own addresses follow the same rule, and its views live in the fragment.
+- **Logs** hold the method, the route's pattern, the status and the time taken, never a body, a
+  header or a full address (TM-6). Buffers that held a key (the proof key included), a code, a token
+  or a passphrase are zeroised.
+- **Text from elsewhere** (device names, file names, folder names) is plain text to be shown as text
+  (TM-20).
+- **Versions.** `v1` only gains: new routes, fields and values. A client ignores fields it does not
+  know and shows a value it does not know as "other". The service refuses a request field it does
+  not know, so a misspelled setting is never silently dropped. Any other change makes `v2`.
+  `GET /api/v1/openapi.json` describes the API and is generated from the code.
+- **Lists** come in pages with `next`, a number to pass as `after`. An entry that is there
+  throughout comes exactly once, whatever changes between pages.
+- **Confirming.** A request marked † first answers 409 `confirm-needed` and changes nothing; the
+  answer lists the `consequences` and gives a `confirm` value bound to the method, the address, the
+  body and the consequences. Repeating the request with `confirm` added to its body acts, unless the
+  consequences are no longer the same kinds for the same folders, which gives a new 409. Counts may
+  change meanwhile. It guards against mistakes, not against a program holding a token.
+- **Editing.** What can be edited has a `revision`. A `PATCH` names the revision it was made from,
+  applies wholly or not at all, and answers 409 `changed-elsewhere` if that is no longer current.
+
+### 4.1 Errors
+
+```
+{"code": "path-in-use", "message": "...", "fix": "...", "page": "path-in-use", "details": {}}
+```
+
+`code` is stable; `message` and `fix` are plain sentences built into the program; `page`, when there
+is one, is the name of a Troubleshooting page, which the client turns into a link to show and
+nothing fetches. No error repeats a key, code, token or passphrase.
+
+| Status | Codes |
+| --- | --- |
+| 400 | `bad-request`, `bad-key` (with the reason of `keys.md` §6.1, §6.2 or §6.3), `bad-path`, `bad-setting` |
+| 401 | `signed-out`: a missing, wrong or expired token or code, or an unknown session |
+| 403 | `wrong-origin` (Host, Origin or Sec-Fetch-Site), `not-allowed-here` (the other listener's), `needs-command-line`, `needs-protection`, `wrong-passphrase`, `prompt-refused` (refused or timed out) |
+| 404, 405 | `not-found`, `wrong-method` (`OPTIONS` included) |
+| 408, 413, 431 | `too-slow`, `too-large` |
+| 409 | `confirm-needed`, `changed-elsewhere`, `setup-unanswered`, `path-in-use`, `folder-exists`, `key-not-held` (a tier above this device's), `key-not-higher` (`raise` with another folder's key or no higher one), `key-store-missing`, `key-store-locked`, `sealed-folder`, `not-offered` (an issue's action), `prompt-open` |
+| 429 | `too-many`: any limit of §9, the engine's limit on folders, or a prompt too soon after a refusal |
+| 500, 501, 503 | `internal`, `store-failed`; `not-supported`; `stopping` |
+
+Problems with the device or a folder are not errors of a request: they are issues (§7.5), with codes
+from the same namespace.
+
+## 5. Showing a key
+
+`POST /api/v1/folders/{ref}/show-key` with `{tier, form}` is the only route that returns a key, and
+only a tier the device holds or can derive. `form` is `string`, `words` (write key only) or `link`,
+the last with `addresses: true` to append this device's addresses, off by default (TM-37). The page
+draws a QR code itself from the string. The client calls it on the person's click or command, never
+ahead of it.
+
+A **read or sealed key** needs nothing more. A **write key** needs the person to pass the operating
+system's prompt, during this request:
+
+| System | Prompt |
+| --- | --- |
+| Linux desktop | polkit, for an action installed with the package that asks for the user's own password and keeps no authorisation |
+| Windows | Windows Hello, or the account's password |
+| macOS | Touch ID or the login password |
+
+- The service itself asks and holds the key until the prompt succeeds; no client can report a
+  success. On Linux it first checks without interaction: a polkit that would allow the action
+  without asking, has no agent to ask with, or does not know the action (which comes with the
+  installed package, so a build run without it has none) counts as no prompt.
+- One prompt at a time for the device. It ends after a time limit, or when the request's connection
+  or session ends, and after a refusal the next must wait. A success serves that one request. The
+  prompt says that LicketySync will show a folder's write key, which gives full control of it.
+- **Without a prompt**, the key store's passphrase stands in, over the private listener only:
+  `licketysync key show` asks for it at the terminal and sends it in the request's `passphrase`,
+  which is refused where there is a prompt. The browser listener answers `needs-command-line`, and
+  the GUI shows the command to run.
+- With neither, the answer is `needs-protection`, with how to set one up; on Linux without the
+  installed package, its `fix` says first that installing the package is the better way.
+
+**The key store** (`keys.md` §8.2) is `open`, `locked` (it needs its passphrase, after each start)
+or `missing` (no platform keystore, and no passphrase set yet). While it is missing, making, joining
+and raising answer `key-store-missing`; while it is locked, every folder's state is `locked` and
+whatever needs a key answers `key-store-locked`. `POST /api/v1/key-store/unlock` and
+`POST /api/v1/key-store/passphrase`, which sets one (the old one is required if there is one), are
+private-listener routes: no browser request may carry a passphrase. Setting one where a platform
+keystore held the store key puts the passphrase in its place, so the store is locked after each
+start from then on, and the command line says so first.
+
+The GUI shows a key only in the page, with TM-39's and TM-42's warnings, and removes it when the
+person leaves the view or after a time limit, longer for words, which people copy by hand. It copies
+a key only when asked, and says that other programs can read the clipboard.
+
+## 6. Events
+
+`GET /api/v1/events` answers with `application/x-ndjson`, one JSON object a line, for as long as it
+is open. An event names what changed, not its new value; the client reads that again:
+
+`{"event":"changed","what":"folders"}`; `what` is `folders` (one was added, removed or renamed),
+`folder` (anything else `GET /folders/{ref}` shows, progress included), `peers`, `waiting`,
+`issues`, `settings` or `service`, with `ref` for `folder`, `peers` and `waiting`.
+
+- The first line, `{"event":"open"}`, comes once the stream is registered, with `proof` when the
+  request had `?challenge=` (§3.4). A client reads everything after that line, each time it opens a
+  stream, so it misses nothing. There is no replay.
+- For each stream the service keeps one mark per thing that changed and limits how often it sends
+  each, so a slow client costs a bounded amount of memory and is never cut off for being slow.
+- `{"event":"alive"}` comes at a fixed interval. `{"event":"replaced"}` ends a browser session's
+  stream when the session opens another.
+
+## 7. Resources
+
+All paths are under `/api/v1`. † needs confirming (§4). To come, each with its feature: restoring
+from the archive, moving a folder or pointing it at a directory that moved, ignore files, lowering a
+key, selective sync, the schedule, history, diagnostics, and a stream of per-path states for
+file-manager icons.
+
+### 7.1 Service
+
+`GET /service`: version, platform, this device's name and ID, the key store's state and whether
+there is a prompt (§5), and whether the setup is answered.
+
+### 7.2 Settings and first-run setup
+
+`GET /settings` returns `revision`, `setup: {answered, ask: [id]}` and the settings. A connectivity
+setting (TM-25 lists them; a release returns only those it has) is
+
+`{id, state, default, effective, restarts}`
+
+where `state` is `on`, `off`, `default` or `unconfirmed`, `default` and `effective` are `on` or
+`off`, and `restarts` says that applying it interrupts connections. The hole-punch level and
+coordinating have their levels in place of `on`. Other settings (device name, archive days, whether
+advanced views show, …) have `value` and `default`.
+
+- **Apply** is `PATCH /settings` with every staged change at once. **Discard** is the client's
+  alone: the service never sees a staged change. `unconfirmed` cannot be set.
+- **First run.** On a new device every connectivity setting is `unconfirmed`, `effective: off`. The
+  setup is answered by a `PATCH` that leaves no shown setting unconfirmed; there is no other way.
+  The service then stores `answered` and never clears it, so that a later new setting is not taken
+  for a setup half done. "Yes" sends `default` for every shown setting. "No" opens the settings
+  screen and sends nothing until the person applies it, which sends every shown setting. Closing
+  either sends nothing. `ask` lists the settings still to ask about: every shown one at first, and
+  after an update only those the release added or made unconfirmed.
+- Until `answered` is true, every route that makes or joins a folder answers `setup-unanswered`.
+- **To every folder.** `POST /settings/{id}/apply-to-folders` † sets that switch to default in every
+  folder; the consequences list each folder where it turns on.
+
+The words that explain each setting live in the `api` crate, so that the GUI and the command line
+say the same.
+
+### 7.3 Folders
+
+| Route | Does |
+| --- | --- |
+| `GET /folders` | The list: `ref`, name, tier, state, size, files, bytes needed, peers connected, waiting, issues |
+| `GET /folders/{ref}` | The same, with its path, folder ID, connectivity switches, change-brake threshold, archive days and `revision` |
+| `PATCH /folders/{ref}` | Applies staged changes to the name (this device's label only), the switches, the threshold and the archive days |
+| `POST /folders` † | Makes a folder, or joins one when the body has `key` |
+| `POST /folders/{ref}/pause`, `/resume` | At once, not staged |
+| `POST /folders/{ref}/raise` | Takes a higher key for a folder already here (`keys.md` §1.3) |
+| `POST /folders/{ref}/unlink` † | Unlinks; files and archive stay (`keys.md` §7.3) |
+| `POST /keys/inspect` | Says what a key, words or link is: tier, whether it has addresses, whether the folder is already here. Keeps nothing and returns no key |
+| `POST /directories` | The subdirectories of a path, for choosing a place; with no path, where to start: the home directory, drives and mounted disks |
+
+- **State** is one of `up-to-date`, `syncing`, `checking`, `paused`, `waiting-for-peers`, `locked`
+  (§5) and `problem`. `by` says whether the `person` or an `issue` paused it, and `issue` names the
+  issue behind a pause or a problem.
+- **Making** takes `path`, `name`, `create` (make the directory if it is missing) and any switches
+  changed from default. **Joining** adds `key`: a key string, 24 words or a link. Confirming is
+  needed only when the directory already holds files; the consequences say how many, and what
+  happens to them (`keys.md` §7.2). A folder already here answers `folder-exists`, and with a higher
+  key the client offers `raise`.
+- **Where a folder may be.** `path` is absolute, and its last component is a directory, not a link;
+  links before it are followed (`/home` is one on some systems). Directories are compared by file
+  ID, not by name. Another folder's root is `path-in-use`; a folder may lie inside another, which
+  then skips it. A directory that is the service's data directory, holds it or lies in it is
+  `bad-path`, or the key store would sync.
+- **From the browser**, `needs-command-line` answers a `path` that is the home directory or holds
+  it, or that is, or lies in, a hidden directory (a component starting with `.`) or one where
+  programs keep the person's settings: `$XDG_CONFIG_HOME`, `~/Library` or `AppData`. Those hold
+  keys, and files that run at sign-in (§3.5).
+- **`POST /directories`** reads through a listing of its own in `fs`, not the resolver, which makes
+  a hidden directory in what it opens and stops at mounted disks (TM-4). It opens the directory
+  asked for, creates and changes nothing, follows no link among the entries, and returns names only;
+  an entry that cannot be chosen says why. A directory with too many entries is cut short and says
+  so.
+- **On Windows**, `POST /directories` and `POST /folders` answer `not-supported` until `fs` can open
+  a folder there.
+
+### 7.4 Peers and waiting files
+
+- `GET /peers`: each device seen in a folder: device ID, name (as it calls itself), whether
+  connected, how (`lan`, `direct`, `relayed`, `tor`), last seen, and the folders it shares.
+- `GET /folders/{ref}/peers`: the same devices for one folder, with its tier as it reports it, how
+  much it has and needs, rates, whether it is paused, its free disk and its protocol version.
+- `GET /folders/{ref}/waiting`: files not in sync, each with its path, one `reason`, the peers
+  concerned, and where they apply the place in the queue, the rate and the next retry; `?issue=`
+  keeps those behind one issue. `POST /folders/{ref}/path-status` with `{path}` gives the same for
+  one path, in sync or not. `path` is missing where this device cannot read it. A sealed folder has
+  no paths to give: its list holds files and bytes for each `reason`, and `path-status` answers
+  `sealed-folder`.
+
+| `reason` | Means |
+| --- | --- |
+| `not-scanned` | Not scanned yet, or waiting for a second scan to agree |
+| `no-peer-has-it` | No connected peer has the contents |
+| `queued` | Behind other files |
+| `slow` | On its way; from whom and how fast |
+| `held` | By the change brake, selective sync, an ignore rule, the schedule or a pause (`by` says which) |
+| `peer-cannot-take` | The peer is paused, full or too old |
+| `cannot-write` | This device cannot write it; names the issue |
+| `cannot-read` | This device cannot read the records at this path |
+
+### 7.5 Issues
+
+`GET /issues`: each has `id`, `code`, `message`, `fix`, `page`, how often and when last, the
+folder's `ref`, path or peer it concerns, and `actions`. One problem is one issue, however many
+files it touches (§7.4 lists them); only conflicts have an issue for each path. An issue goes away
+when its problem does. `licketysync doctor` reads the same list after `POST /checks`, which looks
+for problems now and answers when it has finished.
+
+`POST /issues/{id}/actions/{action}` runs one:
+
+| Action | For |
+| --- | --- |
+| `retry` | Any issue the service retries by itself: now instead |
+| `confirm` †, `undo` † | The change brake's list (`protocol.md` §4.7 item 9), whole or for the `paths` in the body |
+| `keep` with `versions`, `keep-all` | A conflict, whose issue lists the path's versions: a number, device, time and size for each |
+| `dismiss` | An issue that only informs |
+
+`confirm` and `undo` act only on the paths that were on the list when the `confirm` value was given;
+later ones stay on it.
+
+Both conflict actions write the path as `protocol.md` §4.4 ("What becomes of a conflict copy") has
+it, which settles the conflict on every device. `keep-all` leaves the version shown at the path and
+makes every other a file of its own. `keep` puts the first chosen version at the path in the same
+way, then deletes, as the person's own deletion, each copy that was not chosen and the copy of the
+version now at the path; their contents go to the archive. Neither is offered without the write key,
+or while a version is not on this disk.
+
+Codes are lower-case words joined by hyphens, never reused, and each has a Troubleshooting page. The
+`api` crate holds the list; a code enters it with the change that detects the problem.
+
+## 8. The page
+
+The GUI is part of the service's program, so page and service always match. It renders text from
+elsewhere as text nodes only, uses no inline script or style, and keeps in the browser nothing but
+the session's token, ID and proof key: preferences are settings of the service. Its requests use
+fetch mode `cors`: with `same-origin`, some browsers send `Origin: null` under §3.3's referrer
+policy, which §3.2 refuses.
+
+## 9. Limits
+
+| What | Limit |
+| --- | --- |
+| Sign-in code | 60 s; at most 4 at once |
+| Browser sessions | 4; 1 hour idle, 7 days in all |
+| `licketysync open` waiting for the service | 15 s |
+| Trying again for a proof | 10 tries, 1 s apart |
+| Connections | 64 for each listener; more are closed at once; 60 s idle |
+| Request headers, body | 16 KiB, 256 KiB, checked before allocation |
+| Time to send a request | 10 s for the headers, 30 s for the body |
+| Requests at work | 32 for each listener, event streams aside; 1 with a passphrase |
+| Event streams | 1 for each browser session, 16 on the private listener |
+| Events | 4 a second for each thing that changed; `alive` every 30 s |
+| Entries | 500 in a page of a list; 10 000 read from a directory |
+| Write-key prompt | 60 s; 10 s after a refusal |
+| A key on show in the GUI | 2 minutes; words 10 minutes |
+
+A session's idle hour counts only time the computer is awake, so that sleep signs nobody out; every
+other time counts sleep too. Browsers allow a page six connections to one address, which four tabs'
+streams leave room beside.
+
+## 10. Tests
+
+Named after the rule they show, with a fake clock and randomness:
+
+- `tm_21_host`, `tm_21_origin`, `tm_21_fetch_site`: a rebound name, `localhost`, 127.0.0.1, another
+  port, another site, `null` and a missing Origin on a POST are refused, each with a valid token.
+- `tm_21_token_on_every_route`: every route in the generated description answers 401 without a
+  token, with the other listener's and with an ended session's, but the code exchange and the proof.
+- `tm_21_another_user_is_dropped`: a connection whose owner is another user, or unknown, or whose
+  row is not established, gets no byte; the table holds both ends' rows, in both orders, the
+  service's own among them.
+- `tm_21_code_works_once_and_expires`, `tm_21_sessions_end` (idle, age, sign-out, one too many,
+  stop), `tm_21_listener_closes_with_the_last_session`, `tm_21_each_opening_has_a_new_address`.
+- `tm_21_proof`: right for the live session, 401 for an ended or unknown one; a request with a token
+  is refused; a program that has seen the token, the session ID and earlier proofs cannot make one;
+  stopping ends the streams before the port is free; the known-answer vector is shared with the
+  page.
+- `tm_21_run_directory`: a loose mode, another owner or a symlink stops the service. On Windows, the
+  pipe's owner, first instance and refusal of remote clients.
+- `tm_21_browser_folder_places`: §7.3's refusals, on the browser listener only, also through a link.
+- `tm_21_headers`: every response, errors included, has §3.3's and no `Access-Control-*`.
+- `tm_21_nothing_secret_in_logs`: no code, token, proof key, folder key, path or folder ID from a full
+  session is logged.
+- `tm_39_write_key_needs_the_prompt`: refused, timed out, already authorised, connection gone and a
+  second request after a success all return no key.
+- `tm_39_no_passphrase_from_a_browser`; `tm_39_only_show_key_returns_a_key`: no other route's answer
+  holds one.
+- `tm_25_no_answer_makes_no_folder` and the rest of TM-25's, through this API.
+- `confirm` used for another folder, body or route; a brake list that grows before it is confirmed;
+  a stale `revision`; an unknown request field; a list that changes between pages; a second stream
+  on one session; the limits of §9, each one past.
+- In a real browser (Linux and Windows): sign-in leaves no code in the address or in `Referer`; a
+  page on another port can neither read, frame nor call the API; a service worker and a cached page
+  planted at 127.0.0.1 do not touch the next sign-in; the page can start no worker; a stream broken
+  while the session lives resumes with a half-filled form intact, also when the clock jumps 8 hours
+  before the next try; and one that breaks as another program takes the port sends it no token and
+  nothing typed, and clears the page.

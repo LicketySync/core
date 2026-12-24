@@ -664,15 +664,16 @@ for QR codes and links, not for typing: a camera reads it in one go, and the che
 damaged scan or a stray edit. The write key can also be written down as words (§6.2).
 
 Showing a write key in any of these forms, or exporting it, requires the operating system's own user
-authentication on that device (`threat-model.md` TM-39), since it is
-full control of the folder: the platform's prompt (the login password, Windows Hello, Touch ID or a
-phone's PIN or biometrics, polkit on a Linux desktop), or, on a device that has no such prompt, such
-as a headless box, the key store's passphrase (§8.2). The rule fails closed: the prompt or
-the passphrase is asked at that moment, every time; an unlocked key store, a running daemon or a
-local process that holds the local API's token does not count, so nothing exports a write key
-without the person. A device that has neither such a prompt nor a passphrase-protected key store
-refuses to show, export or link a write key until the person sets one of them. A read or sealed key
-is shown on the person's explicit action alone, since neither can change anything.
+authentication on that device (`threat-model.md` TM-39), since it is full control of the folder: the
+platform's prompt (the login password, Windows Hello, Touch ID or a phone's PIN or biometrics,
+polkit on a Linux desktop), or, on a device that has no such prompt, such as a headless box, the key
+store's passphrase (§8.2). The rule fails closed: the prompt or the passphrase is asked at that
+moment, every time; an unlocked key store, a running daemon or a local process that holds the local
+API's token does not count, so nothing exports a write key without the person, but for one case:
+where neither is set up yet, a program running as the person can set the passphrase itself
+(`threat-model.md` TM-39). A device that has neither such a prompt nor a passphrase-protected key
+store refuses to show, export or link a write key until the person sets one of them. A read or
+sealed key is shown on the person's explicit action alone, since neither can change anything.
 
 ### 6.1 Key strings: Bech32m
 
@@ -1016,8 +1017,9 @@ Every label in use, in one place. Adding a label is a change to this table.
 The modes are the ones `suites.md` §2.4 fixes: `derive_key` only from uniformly random key
 material; the labelled hash `H` for identifiers over public data, the identity hashes of §0.3
 included; keyed BLAKE3 where the output must mean nothing without the key, always under a key that
-a `derive_key` label below made for that one use, so keyed uses have no labels of their own; the
-signature prefix `M`. Removed with the issued-keys model:
+a `derive_key` label below made for that one use, so keyed uses have no labels of their own
+(the local API's session proof alone has a random key, made for that one use, `local-api.md` §3.4);
+the signature prefix `M`. Removed with the issued-keys model:
 every `identity/`, `epoch/` and `wrap/` label, `folder/root-seed`, `folder/chunk-hash-key` (now
 `data/chunk-hash-key`), `key/ml-dsa-65`, `key/x-wing`, `hash/id/identity`, `hash/id/key`, the keyed
 `handshake/folder-hint` and `handshake/proof-key` (now the derived hint key and payload key), and

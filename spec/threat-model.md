@@ -62,7 +62,7 @@ design and are listed as leaks in section 5 rather than promised away.
 | Device identity | Device key pair; device ID = hash of its public key | Public to anyone who completes a connection: the DeviceProof proves the key and ID before any folder is named, and the Hello carries the lists (section 5); the name is sent only after a folder has opened on the connection, so only a peer that has opened a folder with the device learns its name | Integrity: a device cannot claim another's ID at the handshake |
 | Local key store | The device seed and one key per folder the device holds | That device | Confidentiality: its theft is the theft of every key in it (section 3.4) |
 | Catalogue (phase 5) | Which folders a person's linked devices hold, and at which tiers | Those linked devices | Confidentiality against everyone else |
-| Local API token | Authenticates the CLI and web UI to the service | The local user | Confidentiality against other local users and web pages |
+| Local API token, sign-in codes and browser sessions | Authenticate the CLI and web UI to the service | The local user | Confidentiality against other local users and web pages |
 | Metadata that leaks | Padded sizes, chunk counts, record counts and rates, timing, the salted folder and announcer hashes on the LAN with each beacon's ports and the bucket of its number of folders, the daily discovery hash, the lookups for it and the stable identifiers a device publishes with it on the DHT, that two addresses talk, device IDs and names, and to whoever completes a connection the libp2p peer ID, the protocols it offers in multistream-select, the device key, the suite, compression, hash and feature lists and limits, and a coarse count of the folders it holds (proof-result timing) | Sealed peers, relays, network observers, as section 5 states | Not protected; documented |
 
 ## 2. Parties and trust boundaries
@@ -85,7 +85,7 @@ holder of one key is trusted alike.
 | The Mainline DHT | Daily discovery hashes with the addresses announcing them; signed address records (BEP 44) under a stable per-device key | Nothing; off until its person turns it on (the guided setup's recommended set turns it on, in client mode), and seeing a peer grants no access | UDP to strangers; client mode unless its person turns server mode on, which the recommended set never does |
 | The browser client's static host (licketysync.app) | Serves the WebAssembly bundle; never sees invite fragments, keys or content | To serve the published bundle; a compromise serves a changed client, which a signed manifest lets the native app or a verifying extension detect | HTTPS; the service worker cache only delays what the host serves |
 | The browser running the client | Keys and plaintext of the folders it joins, in origin-private storage or a chosen directory | As a peer at its key's tier; the browser's origin rules keep other sites out | The browser's same-origin policy |
-| The local API and its clients | The service listens on a Unix socket or named pipe and on localhost HTTP; the CLI and web UI hold the token | The token holder is the local user | Host and Origin checks, the token, socket permissions |
+| The local API and its clients | The service listens on a Unix socket or named pipe and on loopback HTTP; the CLI holds the token and the web UI a session's | A token's holder is the local user | Socket permissions, the connection's owner, Host and Origin checks, the tokens |
 | The operating system | File system, keystore, random number generator, clock, network stack | Fully: it is out of scope (section 3.12) | — |
 
 ## 3. Adversaries
@@ -459,24 +459,26 @@ section 3.10's; the watcher that places watches within it is phase 1 work).
 
 ### 3.7 An attacker on the local network or a web page attacking the local API
 
-The service exposes its API on a Unix socket or named pipe and on localhost HTTP for the web UI. The
-attackers are another user on the same machine, a program on the LAN that resolves a hostname to
-127.0.0.1 (DNS rebinding), and a web page in the user's browser making cross-site requests.
+The service exposes its API on a Unix socket or named pipe and on loopback HTTP for the web UI. The
+attackers are another user on the same machine, a program on the LAN that resolves a hostname to a
+loopback address (DNS rebinding), and a web page in the user's browser making cross-site requests.
 
 Can: send requests to localhost from a page the user has open; rebind a DNS name to the loopback
 address and have the browser send requests with a foreign Host header; try the socket if its
-permissions allow; from another account on the machine, time the chunker's table loads through a
-shared cache and so learn something of the byte values of the files it cuts (section 5).
+permissions allow; from another account on the machine, once the service has stopped, take the
+address the UI had and show an old tab a page that looks like it (TM-21); from another account on
+the machine, time the chunker's table loads through a shared cache and so learn something of the
+byte values of the files it cuts (section 5).
 
 Cannot: have a request acted on without the token, which only the local user's CLI and web UI hold
-and which is required on every request (TM-21, Dorsey 2018); succeed with a rebound hostname, because
-the Host header is checked against the listener's own address and the Origin header against the UI's
-origin (TM-21, Syncthing's host check); read the token from the page, because the UI's origin and the
-browser's same-origin policy keep it out; read key material through the API, which never returns a
-device seed or a derived key and returns a folder key only from the export command the person runs,
-with the operating system's own authentication for a write key (TM-39); inject HTML through
-peer-supplied strings, which render as text (TM-20); reach the native core from the app's web view
-except through the commands its capability lists (TM-27).
+and which every request needs, with TM-21's exceptions (Dorsey 2018); succeed with a rebound
+hostname, because the Host header is checked against the listener's own address and the Origin
+header against the UI's origin (TM-21, Syncthing's host check); read the token from the page,
+because the UI's origin and the browser's same-origin policy keep it out; read key material through
+the API, which never returns a device seed or a derived key and returns a folder key only from the
+export command, with the operating system's own authentication for a write key (TM-39); inject HTML
+through peer-supplied strings, which render as text (TM-20); reach the native core from the app's
+web view except through the commands its capability lists (TM-27).
 
 ### 3.8 A compromised static host for the browser client
 
@@ -705,12 +707,15 @@ system could take for the hidden directory, refuses to follow a symlink at any c
 on the root's mount (by mount ID on Linux 5.8 and later; by device on macOS and older Linux, which
 does not see a bind mount of the root's own file system); the symlink-then-directory sequence (a
 peer sends a symlink, then a directory of the same name, then a file beneath it) is a committed
-test. Stops path traversal and symlink escape through a second code path (Syncthing 2016 traversal;
-CVE-2017-1000420 in versioning). Enforced by `fs`, whose resolver (`Root` and `Dir`) is that
-function, and by `engine`, which has no access to the disk. `.semgrep/project.yml` forbids
-`std::fs::canonicalize` and `read_link` throughout the workspace, the resolver included, which opens
-with no-follow semantics instead. In `fs` and `engine` outside the resolver's files,
-`disk_by_path-only-in-resolver` flags: the functions of `std::fs`, `std::process`,
+test. One listing in `fs` is not the resolver's: the names of a directory's subdirectories, shown to
+the person who is choosing where a folder goes (`local-api.md` §7.3). It is read-only, before any
+folder exists there, follows no link among the entries, may cross mounts, and takes its path from
+the person, never from a peer. Stops path traversal and symlink escape through a second code path
+(Syncthing 2016 traversal; CVE-2017-1000420 in versioning). Enforced by `fs`, whose resolver (`Root`
+and `Dir`) is that function, and by `engine`, which has no access to the disk.
+`.semgrep/project.yml` forbids `std::fs::canonicalize` and `read_link` throughout the workspace, the
+resolver included, which opens with no-follow semantics instead. In `fs` and `engine` outside the
+resolver's files, `disk_by_path-only-in-resolver` flags: the functions of `std::fs`, `std::process`,
 `std::os::{unix,windows,wasi}::fs`, `rustix::fs`, `rustix::net` and `rustix::process`; `File`'s
 opening functions (also as a value of `<File>`), `OpenOptions`, `DirBuilder`, rustix's `Dir`,
 `std::os::unix::net`'s types, `std::process::Command` and `std::env::set_current_dir`; `Path`'s and
@@ -721,11 +726,11 @@ that names `std::fs`, `std::process`, `std::os` or one of its modules but `std::
 and, as text, the same calls inside a macro's arguments and with raw identifiers.
 `resolver_re-exports-only-its-own-types` keeps the resolver's files from re-exporting anything but
 their own types. One other file of `fs` reads by a path: `procfs.rs` (and its tests), which reads
-Linux's `/proc` for the watch budget and no folder's disk; `procfs-reads-only-under-proc` refuses any
-absolute path in it but `/proc` and what lies beneath. Left to review, with TM-8: a macro that builds such a call from parts; a
-dependency, or another crate, that opens a path or re-exports one of those modules; `Path`'s
-functions called through a type alias or a re-export the rule cannot see; and a function of `std`
-outside those modules that takes a path.
+Linux's `/proc` for the watch budget and no folder's disk; `procfs-reads-only-under-proc` refuses
+any absolute path in it but `/proc` and what lies beneath. Left to review, with TM-8: a macro that
+builds such a call from parts; a dependency, or another crate, that opens a path or re-exports one
+of those modules; `Path`'s functions called through a type alias or a re-export the rule cannot see;
+and a function of `std` outside those modules that takes a path.
 
 **TM-5. Cryptography comes only from `suites.md`.** No primitive, combiner, key derivation, padding
 scheme or random generator whose output reaches a key, a nonce, an identifier or any byte a peer
@@ -1029,12 +1034,28 @@ it, so that it cannot reorder the text around it. Stops peer-controlled names re
 (Syncthing CVE-2022-46165). Enforced by `app` and `web`; reviewed in `cli` (terminal escape sequences
 are stripped).
 
-**TM-21. The local API checks Host and Origin and requires the token on every request.** The
-localhost listener accepts a request only if its Host header names the listener's own address, its
-Origin header, when present, is the UI's origin, and the token is present and correct, carried in a
-request header and never in the URL; the socket or named pipe is created with permissions for the
-owning user only. Stops DNS rebinding and cross-site requests against the local API (Dorsey 2018;
-Syncthing's host check). Enforced by `daemon`.
+**TM-21. The local API serves only the local user, checks Host and Origin and requires a token on
+every request.** `local-api.md` has the details. The command line's socket or named pipe is open to
+the owning user only, by permissions and by the peer's credentials. The browser's listener is open
+only while someone is signed in or signing in, each time at a random address in 127.0.0.0/8 and a
+new port, so that nothing an earlier program left in the browser for that origin can answer in its
+place. It drops a connection whose other end belongs to another user, or to one it cannot learn,
+before reading from it, and accepts a request only if its Host header is exactly the listener's
+address and its Origin header, when present, the UI's origin. A token must be present and correct on
+every request but those for the page's own static files, which say nothing of the device, the one
+that exchanges a sign-in code, and the one by which the page has the service prove that it still
+holds the session. Tokens travel in a request header, never in a URL and never in a cookie, which a
+browser would send to every port of the address. The browser gets its token for a sign-in code that
+`licketysync open` puts in the link's fragment and that works once, within a minute. Tokens live no
+longer than the service runs, and a browser's ends sooner, idle, by age or at sign-out. No answer
+allows another origin (no CORS), a frame or a worker. Residuals: once the service stops, another
+user's program can take its address and show an old tab a page that looks like the UI, which could
+ask for a folder key; and a browser extension allowed to read the page, or script injected into it,
+holds the session, with which it can share the person's directories, take read keys and join
+directories to folders of its own, so that it reads and changes files, though the browser's listener
+refuses the home directory itself and the directories of hidden files and settings. Stops DNS
+rebinding, cross-site requests and other local users against the local API (Dorsey 2018; Syncthing's
+host check). Enforced by `daemon`, and by the UI for what it does when its connection breaks.
 
 **TM-22. Bounded per-peer tables tied to the connection.** Every table keyed by peer or request
 (pending chunks, reservations, registrations, in-flight requests, have-query state, proof hints, the
@@ -2115,22 +2136,27 @@ share again (TM-42).
 local API returns a folder key, as a key string, words or QR code, only from its key-export command,
 which the CLI and the UI call on the person's explicit action. Showing or exporting a write key, and
 sending one to a linked device, also requires the operating system's own user authentication on that
-device, since it is full control of the folder; on a device that
-has no such prompt, such as a headless box, the key store's passphrase stands in for it (`keys.md`
-§6). The rule fails closed: the prompt or the passphrase is asked at that moment, every
-time, and an unlocked key store, a running daemon or a local process holding the API token does not
-count, so nothing can export a write key without the person; a device that has neither a prompt nor
-a passphrase-protected store refuses to show, export or link a write key until the person sets one
-of them. A read or sealed key needs the explicit action only, since neither can change anything.
-The MCP server never calls the export (plan, AI access); no endpoint returns a device seed or a
-derived key; a linked-device transfer confirms on
-the sending device; and the app says, wherever it shows a key, that a key once given cannot be taken
-back (TM-42). The write key's 24 words look like a cryptocurrency wallet's recovery phrase (the same
-BIP39 list and length): a person may take them for one, and a program that hunts for wallet phrases
-on disks and clipboards will take them too, so the app labels them, wherever it shows them, as one
-folder's write key, to be kept as secret as a wallet phrase and typed nowhere else. Stops a local
-process or page with the token, an agent, or a log reader obtaining keys. Enforced by `daemon`,
-`cli`, `app`.
+device, since it is full control of the folder; on a device that has no such prompt, such as a
+headless box, the key store's passphrase stands in for it (`keys.md` §6). The rule fails closed: the
+prompt or the passphrase is asked at that moment, every time, and an unlocked key store, a running
+daemon or a local process holding the API token does not count, so nothing can export a write key
+without the person, but for the residual below; a device that has neither a prompt nor a
+passphrase-protected store refuses to show, export or link a write key until the person sets one of
+them. A read or sealed key needs the explicit action only, since neither can change anything. The
+service itself asks the prompt and releases the key for that one request; a system that would allow
+it without asking the person has no prompt in this sense; and the passphrase is accepted only where
+there is no prompt, and only from the command line (`local-api.md` §5). The MCP server never calls
+the export (plan, AI access); no endpoint returns a device seed or a derived key; a linked-device
+transfer confirms on the sending device; and the app says, wherever it shows a key, that a key once
+given cannot be taken back (TM-42). The write key's 24 words look like a cryptocurrency wallet's
+recovery phrase (the same BIP39 list and length): a person may take them for one, and a program that
+hunts for wallet phrases on disks and clipboards will take them too, so the app labels them,
+wherever it shows them, as one folder's write key, to be kept as secret as a wallet phrase and typed
+nowhere else. Stops a local process or page with a token, or an agent, obtaining a write key, and a
+log reader obtaining any. Residuals: a process or page with a token can get read and sealed keys
+without the person; and on a device with neither prompt nor passphrase, a process with the command
+line's token can set a passphrase and then use it to get a write key. Enforced by `daemon`, `cli`,
+`app`.
 
 **TM-40. Versions are ordered by version vectors, never by wall clocks; deletions are forgotten only
 by a signed watermark; and no record or peer is refused for its clock.** No ordering decision and no

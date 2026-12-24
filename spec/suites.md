@@ -240,7 +240,9 @@ portable Rust code. Its unsafe and foreign code is accepted and shows in cargo-g
   else can, so the hint and the proof key are secret from everyone without a key to the folder (a
   network observer, a relay, a connected peer with no key), from whom they hide which folder the
   other side is proving; the sealed payload that opens under the proof key is what admits a peer.
-  The drafts keyed both with the folder ID, which every person who ever saw a key string knew.
+  The drafts keyed both with the folder ID, which every person who ever saw a key string knew. One
+  key is random instead of derived, made for its one use: the key of the local API's session proof
+  (`local-api.md` §3.4).
 - **`derive_key` for every purpose key, from uniformly random key material only.**
   `derive_key(label, material)` with a registered label and 32 bytes of uniformly random material: a
   write secret, a data key, an access key, a device seed, a link secret. Every key in the system

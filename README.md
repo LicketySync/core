@@ -23,7 +23,9 @@ Licensed under the Mozilla Public License 2.0.
   their derivations, key strings and words, signed records, encryption of
   contents and names, the handshake's folder proof, and unlinking and sharing
   again), [`spec/protocol.md`](spec/protocol.md) (wire protocol, handshake,
-  messages, index records and how peers exchange them) and
+  messages, index records and how peers exchange them),
+  [`spec/local-api.md`](spec/local-api.md) (how the command line and the web GUI
+  talk to the service, and how a browser signs in) and
   [`spec/allowed-hosts.txt`](spec/allowed-hosts.txt) (the host allow-list).
 - How work is done: [`CONTRIBUTING.md`](CONTRIBUTING.md) and the CI in `.github/workflows/`.
 - Reporting a vulnerability: [`SECURITY.md`](SECURITY.md).

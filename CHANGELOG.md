@@ -5,6 +5,21 @@ changed and why.
 
 ## Unreleased
 
+- Specs: the local API for the command line and the web GUI (`spec/local-api.md`, new; TM-4, TM-21 and
+  TM-39 follow). Nothing said how a browser first gets its token.
+  - `licketysync open` hands the browser a one-time code in the link's fragment, exchanged for a
+    session whose token goes in a header: browsers send a cookie to every port of an address.
+  - The browser listener opens at a new random loopback address each time, because a page that another
+    user's program had left in the browser at a reused one took the code. macOS has only 127.0.0.1, so
+    it still needs an answer.
+  - Only connections from the same user are accepted, since other users can read the code from the
+    browser's command line.
+  - A page that loses its connection waits for the service to prove itself, so that sleep alone signs
+    nobody out and a program that took the port gets nothing typed.
+  - A write key needs the operating system's prompt, or on the command line the passphrase; TM-39 and
+    `keys.md` 6 now say what a program running as the person can still take.
+  - A folder may not hold the service's own data or, from the browser, be the home directory or lie
+    among settings and hidden files.
 - Dependencies, CI: the weekly stay-current refresh of 2026-12-24: the crates, actions and tools below
   move to their newest release published before 2026-12-17; what is held back or left is listed.
   - `rustls` 0.23.49 (2026-12-11), and `net`'s floor with it, changes who picks the key exchange. The
