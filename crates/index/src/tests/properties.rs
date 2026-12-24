@@ -1305,9 +1305,29 @@ fn k2(d: &Dev, seed: u64) -> Result<(), String> {
     Ok(())
 }
 
-/// What the store holds, opened again, is what memory holds (per-peer state
-/// aside, which an open ages).
+/// The base slots by path, which plan a tree delete, are the base slots, each
+/// at its record's path; and what the store holds, opened again, is what
+/// memory holds (per-peer state aside, which an open ages).
 fn store_matches(d: &Dev) -> Result<(), String> {
+    let by_path: BTreeMap<_, _> =
+        d.ix.s
+            .base_slots_at_or_beneath("")
+            .map(|(path, slot, h)| (slot.clone(), (path.to_owned(), *h)))
+            .collect();
+    let slots: BTreeMap<_, _> =
+        d.ix.s
+            .bases
+            .iter()
+            .map(|(slot, h)| {
+                (
+                    slot.clone(),
+                    (d.ix.s.base_meta(h).unwrap().path.clone(), *h),
+                )
+            })
+            .collect();
+    if by_path != slots {
+        return Err("the base slots by path are not the base slots".into());
+    }
     let strip = |ix: &crate::Index| -> String {
         let mut fp = Vec::new();
         ix.fingerprint(&mut |b| fp.extend_from_slice(b));

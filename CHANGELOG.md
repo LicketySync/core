@@ -22,6 +22,12 @@ changed and why.
     page has no use for: the one call into BLAKE3 outside `keys` (`suites.md` 2.4, `deny.toml` and the
     Semgrep rule name it).
   - `serde_json`, with `itoa` and `zmij` beneath it, becomes a production dependency.
+- Index: a tree delete written on this device is planned from the base slots at or beneath its
+  directory, found by path, as the records a received one covers already are. It walked every base in
+  the folder and copied each one's metadata, so deleting many directories at once cost the number of
+  directories times the number of files. In a folder of 20 000 files, a batch of 100 tree deletes takes
+  0.16 s where it took 0.83 s. What it writes is the same. The property tests now check that the base
+  slots by path are the base slots.
 - Index: code written more than once is written once, with nothing changed in what it does: how a write
   and a cleanup are held, the faults a record names, a write's report of what it dropped, and how a
   base kept only as a base is forgotten. The open no longer looks for a repeated record a second time.

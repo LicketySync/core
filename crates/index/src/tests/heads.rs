@@ -1106,6 +1106,41 @@ fn the_base_slots_beneath_a_directory_are_read_by_range() {
     );
 }
 
+/// A tree delete this device writes reads the base slots at or beneath its
+/// directory, not every one in the folder, and still covers what lies there,
+/// a record kept only as a base included.
+#[test]
+fn a_tree_delete_written_here_reads_only_the_bases_beneath_it() {
+    let mut w = Dev::writer(1);
+    for p in ["d", "d/a", "d/b", "d-x", "d0", "e/a", "e/b"] {
+        w.put(p, 1);
+    }
+    // A later version from another device replaces `d/a`'s base, which stays
+    // kept only as a base.
+    let old = w.ix.current("d/a").unwrap().hash;
+    let mut other = Dev::writer(2);
+    other.take_all(&w);
+    other.apply_all();
+    let new = other.put("d/a", 2);
+    w.take(&other, &[new]);
+    assert!(w.ix.s.base_only.contains_key(&old), "kept only as a base");
+
+    let _ = w.ix.s.beneath_read.take();
+    let written = w.tree_delete("d");
+    assert_eq!(w.ix.s.beneath_read.take(), 6, "three file IDs, a slot each");
+    let cleanup = w.signed(&written.records[1].0).clone();
+    let cleanup = licketysync_protocol::record::Record::parse(cleanup, w.ix.verifier()).unwrap();
+    let named = &cleanup.groups()[0].forget;
+    assert_eq!(named.len(), 3, "d, d/b and the old d/a");
+    assert!(named.contains(&old) && !named.contains(&new));
+    assert_eq!(w.heads("d/a"), [new], "not on this disk, so not deleted");
+    assert!(
+        ["d-x", "d0", "e/a", "e/b"]
+            .iter()
+            .all(|p| w.heads(p).len() == 1)
+    );
+}
+
 /// 4.4 "Judging a tree delete without a walk" (`protocol.md` 8 item 7): a tree
 /// delete over 20 000 held files judged with at most two queries per vector
 /// entry and no walk, obsolete or not as a walk would judge it; one at `d`

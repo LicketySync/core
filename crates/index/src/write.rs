@@ -42,7 +42,7 @@ use licketysync_keys::{DeviceId, PathTag, RandomFill, RecordHash};
 use licketysync_protocol::limits::{MAX_COUNTER, MAX_REPLACES};
 use licketysync_protocol::record::{
     Applied, Chunk, CleanupDraft, Dot, DraftError, Group, IndexDraft, Kind, Meta, PathError,
-    Record, Vector, WriterFault, at_or_beneath, check_path,
+    Record, Vector, WriterFault, check_path,
 };
 
 use crate::index::{Accepted, Seq, Txn};
@@ -556,19 +556,24 @@ impl Txn<'_> {
         })
     }
 
-    /// What a tree delete at `dir` with `vector` covers, held (through the
-    /// index by path, 4.4 "Judging a tree delete without a walk") or kept as a
-    /// base, at or beneath it.
-    fn covered_set(&self, dir: &str, vector: &Vector) -> Vec<RecordHash> {
+    /// What a tree delete at `dir` with `vector` covers at or beneath it: the
+    /// records held there, through the index by path (4.4 "Judging a tree
+    /// delete without a walk"), and the bases there (`beneath`), which hold
+    /// every record kept only as a base, since one is kept so only while it
+    /// stands in a slot.
+    fn covered_set(
+        &self,
+        dir: &str,
+        vector: &Vector,
+        beneath: &[((PathTag, Place), RecordHash, Meta)],
+    ) -> Vec<RecordHash> {
         let mut covers: BTreeSet<RecordHash> =
             self.ix.s.covered_beneath(dir, vector).into_iter().collect();
         covers.extend(
-            self.ix
-                .s
-                .base_only
+            beneath
                 .iter()
-                .filter(|(_, b)| at_or_beneath(&b.meta.path, dir) && vector.covers(&b.meta.dot))
-                .map(|(h, _)| *h),
+                .filter(|(_, _, m)| vector.covers(&m.dot))
+                .map(|(_, h, _)| *h),
         );
         covers.into_iter().collect()
     }
@@ -602,10 +607,8 @@ impl Txn<'_> {
         let beneath: Vec<((PathTag, Place), RecordHash, Meta)> = self
             .ix
             .s
-            .bases
-            .iter()
-            .filter_map(|(slot, h)| Some((slot.clone(), *h, self.ix.s.base_meta(h)?.clone())))
-            .filter(|(_, _, m)| at_or_beneath(&m.path, &dir))
+            .base_slots_at_or_beneath(&dir)
+            .filter_map(|(_, slot, h)| Some((slot.clone(), *h, self.ix.s.base_meta(h)?.clone())))
             .collect();
         // The twins of those bases, on the disk as much as they are (4.4,
         // "The vector and names of a new record": without them, two identical
@@ -636,7 +639,7 @@ impl Txn<'_> {
         let mut replaces: Vec<RecordHash> = named.into_iter().map(|(h, _)| h).collect();
         let overflow = self.name_faults(&tag, &mut replaces);
         let tomb_paths = tombstone_paths(&beneath, &twins, &vector, &dir);
-        let covers = self.covered_set(&dir, &vector);
+        let covers = self.covered_set(&dir, &vector, &beneath);
         let clears = beneath.iter().map(|(slot, _, _)| slot.clone()).collect();
         plans.push(Plan {
             order: Order::TreeDelete,
