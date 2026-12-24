@@ -46,7 +46,7 @@ pub trait Subject {
     /// stands, and reports.
     fn news(&mut self, files: &mut Self::Files) -> Vec<DiskEvent>;
 
-    /// The system refuses to let the file at `path` be read, or no longer
+    /// The system refuses to let the file at `path` be read or changed, or no longer
     /// does; `false` if this subject cannot arrange it.
     fn deny(&mut self, files: &mut Self::Files, path: &str, denied: bool) -> bool;
 
@@ -749,13 +749,29 @@ fn report_after_refusal<T: Subject>(b: &mut Bench<'_, T>) -> Verdict {
     let denied = Outcome::Cannot(Refusal::Denied);
     let now = b.found("a")?;
     same("read", &b.read("a", now.stamp, 0, 3)?, &denied)?;
+    refused_and_reported(b, a.size)?;
+    // A change refused is reported again too.
+    let files = b.files.as_mut().ok_or("no disk")?;
+    b.subject.deny(files, "a", true);
+    let old = b.found("a")?.stamp;
+    b.reported()?;
+    let archive = Action::Archive {
+        path: "a".into(),
+        old,
+    };
+    same("archive", &b.get(archive)?, &denied)?;
+    refused_and_reported(b, a.size)
+}
+
+/// Nothing is reported of `a`, which was refused, until it no longer is.
+fn refused_and_reported<T: Subject>(b: &mut Bench<'_, T>, size: u64) -> Verdict {
     same("reports", &b.reported()?.get("a"), &None)?;
     let files = b.files.as_mut().ok_or("no disk")?;
     b.subject.deny(files, "a", false);
     let told = b.reported()?;
     let now = b.seen("a")?;
     same("the report", &told.get("a").copied(), &Some(now))?;
-    same("the file", &b.found("a")?.size, &a.size)
+    same("the file", &b.found("a")?.size, &size)
 }
 
 fn rescan<T: Subject>(b: &mut Bench<'_, T>) -> Verdict {

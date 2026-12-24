@@ -125,7 +125,7 @@ pub enum DiskFault {
     Io,
     /// Nothing is changed ([`Refusal::ReadOnly`]).
     ReadOnly,
-    /// No file can be read ([`Refusal::Denied`]).
+    /// No file can be read, and no path changed ([`Refusal::Denied`]).
     Denied,
     /// The folders are gone, as on a drive taken out ([`Trouble::Gone`]).
     Gone,
@@ -463,6 +463,9 @@ impl SimDisk {
                     self.told
                         .retain(|t, _| t.0 != at.0 || !beneath(&t.1, &at.1));
                 }
+            }
+            Outcome::Cannot(Refusal::Denied) => {
+                self.refused.insert(at.clone());
             }
             // The change is made, or may be, with the directories above it.
             Outcome::Done(_) | Outcome::Later(_) if changing => {
@@ -982,6 +985,9 @@ impl SimDisk {
         if let Some(fault) = self.write_fault().filter(|_| !removing) {
             return Err(fault);
         }
+        if self.fault == Some(DiskFault::Denied) {
+            return Err(Outcome::Cannot(Refusal::Denied));
+        }
         if let Some(New::File { temp, size, .. }) = change.new
             && self
                 .live
@@ -1053,7 +1059,6 @@ impl SimDisk {
 
     fn read(&mut self, at: &At, stamp: Stamp, offset: u64, len: u32) -> Outcome {
         if self.fault == Some(DiskFault::Denied) {
-            self.refused.insert(at.clone());
             return Outcome::Cannot(Refusal::Denied);
         }
         match self.live.files.get(at) {
