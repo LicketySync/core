@@ -4,7 +4,7 @@
 # when the binaries contact nothing). Comment lines, the join-link prefix (below),
 # loopback, unspecified and the RFC 5737 documentation addresses are skipped; no
 # other URL on the project's own domains is. This catches accidents, not
-# adversaries; the two reviewers do the latter. Known limits: names ending in one
+# adversaries; the reviewers do the latter. Known limits: names ending in one
 # of six top-level domains; string literals on one line in .rs files, so not
 # Cargo.toml, included data files, IPv6 or hosts assembled from pieces; a line that
 # starts with a block comment is skipped whole; a version string with four numbers

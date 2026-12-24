@@ -2714,17 +2714,18 @@ comment and the test name, and list the numbers in the changelog entry. Never ci
 re-cited in the change that touches it. If your change needs a rule this file lacks, propose the new
 TM number in your report; do not add it yourself.
 
-For the two reviewers of every change: section 4 is the checklist for the "security" line of the
-review. Read the requirements whose enforcing crate or reviewed-in layer your diff touches, and
-confirm each is still true after the change, with a test that would fail if it were not.
+For the correctness reviewer of a change, or its only reviewer (`CONTRIBUTING.md`, "Review
+checklist", has the roles): section 4 is the checklist for the threat-model line of the review. Read
+the requirements whose enforcing crate or reviewed-in layer your diff touches, and confirm each is
+still true after the change, with a test that would fail if it were not.
 
-For the security-reviewer pass (every change touching `keys`, `protocol`, file paths or the local
-API, and every phase gate): work from sections 3 and 4 together. For each adversary in section 3
-whose "Can" list the change could widen or whose "Cannot" list it could weaken, name the TM numbers
-that carry the promise and check the change against each. The pass ends with a plain-language summary
-for the owner: what the change does, what it risks, how to try it by hand. A finding blocks the
-commit until it is fixed and re-reviewed, or the reviewer agrees it is not one; "the plan says so" is
-not a defence against a finding, it is a reason to raise the conflict.
+For the security-reviewer pass (every change touching `keys`, cryptography, `protocol`, file paths
+or the local API, and every phase gate): work from sections 3 and 4 together. For each adversary in
+section 3 whose "Can" list the change could widen or whose "Cannot" list it could weaken, name the
+TM numbers that carry the promise and check the change against each. The pass ends with a
+plain-language summary for the owner: what the change does, what it risks, how to try it by hand. A
+finding blocks the commit until it is fixed and re-reviewed, or the reviewer agrees it is not one;
+"the plan says so" is not a defence against a finding, it is a reason to raise the conflict.
 
 For every phase gate: the gate's reviewer walks every live requirement (TM-1 to TM-43 less the five
 retired) against the code that exists and records, per requirement, enforced, partly enforced (with

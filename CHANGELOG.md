@@ -82,6 +82,10 @@ changed and why.
     page has no use for: the one call into BLAKE3 outside `keys` (`suites.md` 2.4, `deny.toml` and the
     Semgrep rule name it).
   - `serde_json`, with `itoa` and `zmij` beneath it, becomes a production dependency.
+- Contributing: the two reviewers of a change now have different roles, correctness and tests and
+  quality, since reviewers with the same list tend to miss the same things. Cryptography and code
+  that can delete or overwrite a person's files get a second correctness reviewer; a small, low-risk
+  change, such as docs, gets one reviewer. `CONTRIBUTING.md` has each role's list.
 - Index: a tree delete written on this device is planned from the base slots at or beneath its
   directory, found by path, as the records a received one covers already are. It walked every base in
   the folder and copied each one's metadata, so deleting many directories at once cost the number of

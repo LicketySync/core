@@ -4,10 +4,12 @@ LicketySync is built by one owner and a set of agents under the rules in the
 plan's "Engineering practice" section. The short version:
 
 - There are no pull requests for our own changes. Every change is written by one
-  agent, reviewed by two other agents in fresh contexts that read every changed
-  file in full, and then committed to `main`. The author never reviews their own
-  change. Dependabot's weekly update pull requests are the one exception: CI runs
-  on them, without its macOS jobs, and an agent reviews the diff and the
+  agent, reviewed by other agents in fresh contexts that read every changed file
+  in full, and then committed to `main`. The author never reviews their own
+  change. Each reviewer has a role of its own ("Review checklist", below): one
+  for correctness and one for tests and quality, on every change but a small,
+  low-risk one. Dependabot's weekly update pull requests are the one exception:
+  CI runs on them, without its macOS jobs, and an agent reviews the diff and the
   `supply-chain/` delta, then merges. When an update changes cargo-geiger's
   counts, the geiger job fails and prints the new lines; the reviewing agent
   reads the cause in the report, and only then commits those lines to
@@ -27,9 +29,9 @@ plan's "Engineering practice" section. The short version:
   push. The push triggers return before 1.0: each reduced workflow has a
   `REDUCED-CI` comment, and `release.yml` refuses a tag of version 1.0 or later
   while one is left (`ci/release-ready.sh`).
-- Anything touching keys, the protocol, file paths or the local API also gets a
-  security-reviewer pass against `spec/threat-model.md`, citing the TM numbers it
-  touches, and cryptography is checked against `spec/suites.md`.
+- Anything touching keys, cryptography, the protocol, file paths or the local API
+  also gets a security-reviewer pass against `spec/threat-model.md`, citing the
+  TM numbers it touches, and cryptography is checked against `spec/suites.md`.
 - Every review ends with a plain-language summary for the owner: what the
   change does, what it risks, how to try it by hand.
 - No `unwrap`, `expect` or `panic` outside tests; no `TODO` without an issue
@@ -54,21 +56,42 @@ plan's "Engineering practice" section. The short version:
 ## Review checklist
 
 Each reviewer works in a fresh context with only the diff, every changed file in
-full, the tests, the threat model and the plan, and walks this list:
+full, the tests, the threat model and the plan, and does not see another
+reviewer's report. Each has one role and walks that role's list. Reviewers with
+the same instructions tend to miss the same things, so the roles differ:
+
+| Change | Reviewers |
+| --- | --- |
+| Any change not named below | correctness; tests and quality |
+| Touches keys, cryptography, the protocol, file paths or the local API | the same two, and security |
+| Cryptography, or code that can delete or overwrite a person's files | the reviewers above, and a second correctness reviewer with the same instructions |
+| Small and low-risk, such as docs (never a change to what a spec requires, nor to code the two rows above name) | one, who walks the first two lists |
+
+**Correctness** tries to break the change:
 
 - Correct at the edges: empty, huge, concurrent, offline, clock skew.
-- Idiomatic Rust: typed errors; no `unwrap`/`expect` outside tests; no panic
-  reachable from untrusted input.
-- Dead code gone, including branches no caller reaches and features that lost
-  their last user.
+- No crash: no panic reachable from untrusted input.
+- Every peer byte treated as untrusted; no host contacted that
+  `spec/allowed-hosts.txt` does not list.
+- Checked against `spec/threat-model.md` (cite the TM numbers the diff touches);
+  cryptography only as `spec/suites.md` allows.
+
+**Tests and quality** checks that a mistake would be caught, and that the code
+is worth keeping:
+
 - Tests exercise behaviour, cover failure paths as fully as success, are
   deterministic, and fail if the change is reverted.
-- Security: checked against `spec/threat-model.md` (cite the TM numbers the diff
-  touches); cryptography only as `spec/suites.md` allows; every peer byte treated
-  as untrusted; no host contacted that `spec/allowed-hosts.txt` does not list.
+- Idiomatic Rust: typed errors; no `unwrap`/`expect` outside tests.
+- Dead code gone, including branches no caller reaches and features that lost
+  their last user.
+- No duplicate code, across crates as well as within one; no needless slow
+  spots; each piece in the crate and file that should own it.
 - Docs and `CHANGELOG.md` updated.
-- Touches keys, protocol, paths or the API? The security-reviewer pass is
-  recorded in the commit message.
+- Touches keys, cryptography, the protocol, file paths or the local API? The
+  security-reviewer pass is recorded in the commit message.
+
+**Security** works from `spec/threat-model.md` sections 3 and 4, as its section 6
+says, and checks cryptography against `spec/suites.md`.
 
 A finding blocks the commit until it is fixed and re-reviewed, or the reviewer
 agrees it is not one.

@@ -14,7 +14,7 @@
 # bootstrap.sh in the parent directory. Other downloads are not this check's to
 # see: cargo retries its own, and so does taiki-e/install-action, and the
 # Codecov upload has continue-on-error. It catches accidents, not adversaries;
-# the two reviewers do the latter. Usage: ci/check-downloads.sh [repo-root]
+# the reviewers do the latter. Usage: ci/check-downloads.sh [repo-root]
 # (defaults to this repository, not the current directory). Exit 1 on a hit.
 # Run by gate.sh and CI; tested by ci/test-download.sh.
 set -euo pipefail
