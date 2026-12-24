@@ -48,8 +48,10 @@
 //!
 //! [`conformance`] is the suite any other implementation runs too.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::rc::Rc;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::{Rc, Weak};
 
 use licketysync_engine::disk::{
     Action, Delay, Disk, Displaced, FILE_ID_LEN, FileId, Found, MAX_READ, New, Old, Outcome,
@@ -323,7 +325,9 @@ pub struct SimDisk {
     fault: Option<DiskFault>,
     /// Names that differ only in case are one file's.
     case_blind: bool,
-    /// Every path ever touched, there or gone: what a start reports.
+    /// The folders it was given.
+    folders: BTreeSet<FolderId>,
+    /// Every path touched or asked for since the start, there or gone.
     known: BTreeSet<At>,
     /// The paths refused for want of permission.
     refused: BTreeSet<At>,
@@ -336,8 +340,34 @@ pub struct SimDisk {
     now_ns: i64,
 }
 
+thread_local! {
+    /// The contents in use on this thread's disks, by a hash.
+    static CONTENTS: RefCell<BTreeMap<u64, Weak<Vec<u8>>>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+/// `content`, or the same bytes already in use: a scenario ends with a copy of
+/// every file on every peer, which are gigabytes if each is its own.
+fn shared(content: Rc<Vec<u8>>) -> Rc<Vec<u8>> {
+    let mut hasher = DefaultHasher::new();
+    content.hash(&mut hasher);
+    CONTENTS.with_borrow_mut(|all| {
+        let known = all.entry(hasher.finish()).or_default();
+        if let Some(same) = known.upgrade().filter(|c| *c == content) {
+            return same;
+        }
+        *known = Rc::downgrade(&content);
+        content
+    })
+}
+
 impl Disk for SimDisk {
     fn ask(&mut self, ticket: Ticket, request: Request) {
+        if self.folders.insert(request.folder) {
+            self.news.push(News::Folder(request.folder, self.trouble()));
+        }
+        if let Some((at, _)) = about(&request) {
+            self.known.insert(at);
+        }
         self.queues
             .entry(request.folder)
             .or_default()
@@ -402,13 +432,12 @@ impl SimDisk {
 
     /// Says how each folder stands.
     fn say_folders(&mut self) {
-        let folders: BTreeSet<FolderId> = self.known.iter().map(|at| at.0).collect();
         let trouble = self.trouble();
-        self.news
-            .extend(folders.into_iter().map(|f| News::Folder(f, trouble)));
+        let folders = self.folders.iter();
+        self.news.extend(folders.map(|f| News::Folder(*f, trouble)));
     }
 
-    /// Reports every path, there or gone.
+    /// Reports every path, there or gone since the start.
     fn say_paths(&mut self) {
         self.known.extend(self.live.files.keys().cloned());
         self.told.clear();
@@ -456,7 +485,7 @@ impl SimDisk {
 
     /// `at` changed: it is reported.
     fn say(&mut self, at: At) {
-        if !self.known.iter().any(|k| k.0 == at.0) {
+        if self.folders.insert(at.0) {
             self.news.push(News::Folder(at.0, self.trouble()));
         }
         self.known.insert(at.clone());
@@ -517,7 +546,7 @@ impl SimDisk {
         };
         Node {
             kind,
-            content: Rc::new(content),
+            content: shared(Rc::new(content)),
             mtime_ns: self.now_ns,
             mode,
             id,
@@ -664,6 +693,7 @@ impl SimDisk {
     pub fn crash(&mut self) {
         self.queues.clear();
         self.news.clear();
+        self.known.clear();
         self.told.clear();
         self.refused.clear();
     }
@@ -1010,7 +1040,8 @@ impl SimDisk {
         let old = self.live.held.get(at).filter(|o| o.kind == Some(kind));
         node.mode = mode.or(old.map(|o| o.mode)).unwrap_or(node.mode);
         if let Some(New::File { temp, mtime_ns, .. }) = change.new {
-            node.content = self.live.temps.remove(&(at.0, temp)).unwrap_or_default();
+            let content = self.live.temps.remove(&(at.0, temp));
+            node.content = shared(content.unwrap_or_default());
             node.mtime_ns = mtime_ns;
         }
         node.synced = true;
@@ -1041,21 +1072,17 @@ impl SimDisk {
         if let Some(fault) = self.write_fault() {
             return fault;
         }
-        let mut content = match self.live.temps.get(&temp) {
-            Some(t) => t.as_ref().clone(),
-            None => Vec::new(),
-        };
         let from = usize::try_from(offset).unwrap_or(usize::MAX);
         let end = from.saturating_add(bytes.len());
         if end > MAX_FILE {
             return Outcome::Cannot(Refusal::TooLarge);
         }
+        // No state to go back to after a power cut: a start clears these files.
+        let content = Rc::make_mut(self.live.temps.entry(temp).or_default());
         content.resize(content.len().max(end), 0);
         if let Some(to) = content.get_mut(from..end) {
             to.copy_from_slice(bytes);
         }
-        self.live.temps.insert(temp, Rc::new(content));
-        self.changed();
         Outcome::Done(None)
     }
 }

@@ -44,6 +44,7 @@ use crate::issues::{Issue, IssueKind, Subject, bump};
 use crate::pacing::{chunk_estimate, within_budget};
 use crate::runtime::{Context, PeerId};
 use crate::store::{chunk_key, stage_chunk};
+use crate::sync::disk::slots;
 use crate::work::Work;
 
 /// The most steps one pass drive takes on one connection before it counts an
@@ -83,6 +84,15 @@ impl Engine {
         if grew {
             work.passes.insert(folder);
         }
+        for record in f.book.take_ready() {
+            let Some(path) = f.index.path_of(&record) else {
+                continue;
+            };
+            let (slots, _) = slots(&f.index, &f.book, &f.disk.aside, path);
+            for slot in slots.iter().filter(|s| !s.settled()) {
+                f.disk.take_up(slot);
+            }
+        }
         self.raise_findings(work, folder, &findings);
     }
 
@@ -121,7 +131,7 @@ impl Engine {
     /// A stored blob changed at rest (TM-10): no longer stored, so it lacks
     /// and is fetched again; its deletion, with its marker, rides the next
     /// commit (the `work` module); an issue naming the chunk, never a record.
-    fn changed_at_rest(&mut self, work: &mut Work, folder: FolderId, hash: CipherHash) {
+    pub(crate) fn changed_at_rest(&mut self, work: &mut Work, folder: FolderId, hash: CipherHash) {
         if let Some(f) = self.folders.get_mut(&folder) {
             f.book.forget(&hash);
         }
@@ -137,7 +147,7 @@ impl Engine {
     /// A stored blob could not be read: forgotten as stored, so that it
     /// lacks and is fetched again, which overwrites it, and read again on
     /// the free tick ([`Engine::reread_blobs`]).
-    fn blob_unread(&mut self, work: &mut Work, folder: FolderId, hash: CipherHash) {
+    pub(crate) fn blob_unread(&mut self, work: &mut Work, folder: FolderId, hash: CipherHash) {
         if let Some(f) = self.folders.get_mut(&folder) {
             f.book.mark_unread(hash);
         }
@@ -158,7 +168,6 @@ impl Engine {
             let (again, gone) = f.book.reread(id, cx.storage());
             if !again.is_empty() {
                 work.read_again.insert(*id, again.len() as u64);
-                f.recheck_disk = true;
             }
             changed.extend(gone.into_iter().map(|h| (*id, h)));
             work.passes.insert(*id);

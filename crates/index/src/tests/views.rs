@@ -223,6 +223,11 @@ fn bases_beneath_lists_the_slots_there_with_heads_or_without() {
         "the root: every slot"
     );
     assert_eq!(slots(&d, "dir/a").len(), 2);
+    let live = |d: &Dev, dir: &str| d.ix.live_bases_beneath(dir).count();
+    assert_eq!(
+        (live(&d, "dir"), live(&d, "dir/a"), live(&d, "di")),
+        (4, 2, 0)
+    );
     assert!(slots(&d, "di").is_empty() && slots(&d, "nothing").is_empty());
     // Another writer's tree delete of `dir`, from what it took and applied:
     // here it drops `dir/a` and `dir/b/c`, whose slots stay, kept only as

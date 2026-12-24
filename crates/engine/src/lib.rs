@@ -87,6 +87,7 @@ mod local;
 mod open;
 mod pacing;
 mod pause;
+mod place;
 pub mod runtime;
 mod status;
 mod store;

@@ -447,6 +447,8 @@ fn holding_a_tree_delete_reads_what_it_drops_not_the_twenty_thousand_files_left_
             ..crate::testkit::FakeCx::default()
         },
     };
+    // Its files answer nothing, or a start would look at every one.
+    n.cx.files.by_hand = true;
     n.engine.on_start(&mut n.cx);
     net.nodes.push(n);
     let f = folder();
@@ -1533,6 +1535,8 @@ fn a_write_the_index_refuses_reports_its_refusal_though_its_handlers_commit_fail
     assert_eq!(net.nodes[1].engine.high_water(&f1), Some(max));
     net.connect(0, 1);
     net.advance(Duration::from_secs(2));
+    // Putting `d` in place would commit too.
+    net.nodes[1].cx.files.by_hand = true;
     net.with(0, |e, cx| e.mkdir(cx, f2, "d", 0)).unwrap();
     assert!(
         !net.nodes[1].engine.deferred.is_empty(),
@@ -1617,11 +1621,10 @@ fn a_cleanup_refused_at_the_counter_ceiling_raises_the_issue_to_share_the_folder
 }
 
 #[test]
-fn a_version_becomes_its_paths_base_in_the_handler_that_stores_its_last_chunk() {
-    // The `disk` module and item 1: a path whose heads are not all on the
-    // disk is applied again as their chunks arrive, so a version received
-    // is its path's base, its file in place, in the handler that stores and
-    // verifies its last chunk.
+fn a_version_is_put_in_place_once_its_last_chunk_is_stored_and_only_then_is_its_base() {
+    // The `disk` and `place` modules and item 1: the handler that stores and
+    // verifies a version's last chunk asks for its path, and the version is
+    // the path's base once its file is in place.
     let mut net = pair();
     net.hold = Some(Hold::new(0, 1, MessageType::ChunkReply));
     let h = write(&mut net, 0, "p.txt", b"hello there").unwrap();
@@ -1633,6 +1636,13 @@ fn a_version_becomes_its_paths_base_in_the_handler_that_stores_its_last_chunk() 
     );
     net.release_unsettled();
     assert!(stored(&net, 1, &chunks_of(&net, 1, &h)[0]));
+    assert_eq!(file(&net, 1, "p.txt").unwrap().bases, vec![]);
+    let asked = &net.nodes[1].cx.files.asked;
+    let look = crate::disk::Action::Look {
+        path: "p.txt".into(),
+    };
+    assert_eq!(asked.front().map(|(_, r)| &r.action), Some(&look));
+    net.advance(Duration::ZERO);
     assert_eq!(
         file(&net, 1, "p.txt").unwrap().bases,
         vec![(Place::Path, h)]

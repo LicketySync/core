@@ -631,8 +631,11 @@ fn reports<T: Subject>(b: &mut Bench<'_, T>) -> Verdict {
     let told = paths(news);
     let a = b.seen("a")?;
     same("a", &told.get("a").copied(), &Some(a))?;
+    // It need not say what went: the engine looks at what it knows of.
     for path in ["d", "d/b", "e"] {
-        same(path, &told.get(path).copied(), &Some(Seen::Absent))?;
+        let told = told.get(path).copied().unwrap_or(Seen::Absent);
+        same(path, &told, &Seen::Absent)?;
+        same(path, &b.seen(path)?, &Seen::Absent)?;
     }
     Ok(())
 }
@@ -724,7 +727,15 @@ fn reports_of_what_a_link_hid<T: Subject>(b: &mut Bench<'_, T>) -> Verdict {
             same(path, &told.get(path).copied(), &Some(Seen::Absent))?;
         }
     }
-    Ok(())
+    // After a start the disk knows of it only because it was asked.
+    b.edit(Edit::Link { path: "d".into() })?;
+    let files = b.files.take().ok_or("no disk")?;
+    b.files = Some(b.subject.restart(files, Vec::new()));
+    b.reported()?;
+    same("hidden", &b.seen("d/gone")?, &Seen::Unseen)?;
+    b.edit(Edit::Delete { path: "d".into() })?;
+    let told = b.reported()?;
+    same("asked", &told.get("d/gone").copied(), &Some(Seen::Absent))
 }
 
 fn report_after_refusal<T: Subject>(b: &mut Bench<'_, T>) -> Verdict {
@@ -758,8 +769,8 @@ fn rescan<T: Subject>(b: &mut Bench<'_, T>) -> Verdict {
     same("rescan", &done, &Outcome::Done(None))?;
     let told = b.reported()?;
     for (path, want) in [("b", true), ("c", false), ("d", true)] {
-        let here = told.get(path).map(|s| matches!(s, Seen::Here(_)));
-        same(path, &here, &Some(want))?;
+        let here = told.get(path).is_some_and(|s| matches!(s, Seen::Here(_)));
+        same(path, &here, &want)?;
     }
     same("a path before it", &told.get("a"), &None)
 }

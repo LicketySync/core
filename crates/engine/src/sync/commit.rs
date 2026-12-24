@@ -23,14 +23,15 @@
 
 use std::collections::BTreeSet;
 
-use licketysync_index::{Arrival, Change, ChangeSet, Pending, Txn, WriteError};
+use licketysync_index::{Arrival, Change, ChangeSet, Pending, Place, Txn, WriteError};
 use licketysync_keys::chunk::SealedChunk;
 use licketysync_keys::{CipherHash, FolderId, RecordHash};
 use licketysync_protocol::Cause;
 use licketysync_protocol::connection::{Judgement, Page};
 use licketysync_protocol::record::Record;
 
-use super::{Judged, Op, SyncWork};
+use super::disk::OnDisk;
+use super::{Judged, Op, Placed, SyncWork};
 use crate::chunks::ChunkBook;
 use crate::conn::Conn;
 use crate::engine::{Engine, tick};
@@ -178,10 +179,7 @@ impl Engine {
         let mut staged = work.staged;
         for (id, f) in folders.iter_mut() {
             let ops = shared.sync.ops.remove(id).unwrap_or_default();
-            let recheck =
-                core::mem::take(&mut f.recheck_disk) || work.chunks_stored.contains_key(id);
-            if ops.is_empty() && !f.free_due && !recheck && f.open_changes.is_none() && !f.check_due
-            {
+            if ops.is_empty() && !f.free_due && f.open_changes.is_none() && !f.check_due {
                 continue;
             }
             if f.held_paused() || !f.credentialed() {
@@ -311,7 +309,7 @@ fn run_folder<'f>(
         id,
         index,
         book,
-        unapplied,
+        disk,
         record_keys,
         pending_free,
         free_due,
@@ -335,6 +333,8 @@ fn run_folder<'f>(
                 blobs,
                 target,
             } => {
+                // A copy that a person deleted is seen to be gone.
+                disk.due.extend(promoted(&changes));
                 match write(
                     &mut txn,
                     &changes,
@@ -391,6 +391,7 @@ fn run_folder<'f>(
                 epoch,
                 through,
             } => txn.cursor_advanced(device, epoch, through),
+            Op::Placed(files) => placed(&mut txn, disk, files, &mut paths),
             Op::Redraw => txn.redraw_epoch(&mut |b: &mut [u8]| cx.fill_random(b)),
         }
     }
@@ -404,8 +405,8 @@ fn run_folder<'f>(
     });
     let moved = txn.watermark_moved();
     if record_keys.is_some() {
-        let touched = super::disk::apply(&mut txn, book, unapplied, paths, shared.counters);
-        shared.sync.touched.insert(folder, touched);
+        super::disk::apply(&mut txn, book, disk, &paths, shared.counters);
+        shared.sync.touched.insert(folder, paths);
     }
     let (changes, pending): (ChangeSet, Pending<'f>) = txn.finish();
     if !changes.is_empty() || !changes.freed.is_empty() {
@@ -493,6 +494,35 @@ fn check_watermark(
             not_signed(&e, shared);
             Check::Made
         }
+    }
+}
+
+/// The paths of the conflict copies that `changes` make files of their own.
+fn promoted(changes: &[Change]) -> impl Iterator<Item = String> + '_ {
+    changes.iter().filter_map(|c| match c {
+        Change::Promote { to, .. } => Some(to.path.clone()),
+        _ => None,
+    })
+}
+
+/// The bases of `files`, which are in place, follow. A base that moved
+/// meanwhile, or a record gone since, leaves its file to be looked at again.
+fn placed(txn: &mut Txn<'_>, disk: &mut OnDisk, files: Vec<Placed>, paths: &mut BTreeSet<String>) {
+    for p in files {
+        let bases = txn.index().bases(&p.path);
+        let is = bases.iter().find(|(place, _)| *place == p.place);
+        let still = is.map(|(_, record)| *record) == p.was;
+        let file = p.file().to_owned();
+        let copy_gone = p.place != Place::Path && p.now.is_none();
+        if !still || txn.set_base(&p.path, p.place, p.now).is_err() {
+            disk.due.insert(file);
+        } else {
+            disk.left.remove(&file);
+            if copy_gone {
+                disk.forget_copy(&file);
+            }
+        }
+        paths.insert(p.path);
     }
 }
 
@@ -761,6 +791,13 @@ impl Engine {
                     // Failed with its handler (above).
                     Op::Write { .. } => {}
                     Op::RoundEnded { .. } | Op::CursorAdvanced { .. } => wait.push(op),
+                    // The files are there; their next look finds them so.
+                    Op::Placed(placed) => {
+                        if let Some(f) = self.folders.get_mut(&folder) {
+                            let files = placed.iter().map(|p| p.file().to_owned());
+                            f.disk.due.extend(files);
+                        }
+                    }
                     // Not drawn later either: its reset goes now, without the
                     // claim that spends the connection's one redraw (4.5), so
                     // the peer could force another. The rounds' root checks
@@ -814,15 +851,11 @@ impl Engine {
     }
 
     /// What the handler changed of `folder` beside its index, undone after a
-    /// rollback.
+    /// rollback. Its files need nothing: the folder pauses, and every one is
+    /// looked at when it resumes.
     fn undo_folder(&mut self, folder: &FolderId) {
         if let Some(f) = self.folders.get_mut(folder) {
             f.book.undo_staged();
-            // The transaction that applied paths to the disk was dropped,
-            // but the paths it took off `unapplied` were not put back: every
-            // path is applied again, as at the open, so no base stays old.
-            f.unapplied = f.index.paths().map(str::to_owned).collect();
-            f.recheck_disk = true;
         }
     }
 

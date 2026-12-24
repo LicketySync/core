@@ -210,6 +210,9 @@ pub(crate) struct State {
     /// The file IDs with a base slot, by path: the slots at or beneath a
     /// directory are a range, never a walk of every slot.
     base_paths: BTreeMap<String, PathTag>,
+    /// The places at each path whose base is no deletion, so that what is on
+    /// the disk beneath a directory is found past no deletion.
+    live_bases: BTreeMap<String, BTreeSet<crate::Place>>,
     /// Each file ID with a base slot: its path and how many slots it has.
     base_tags: BTreeMap<PathTag, (String, usize)>,
     /// Records kept only as bases.
@@ -763,6 +766,7 @@ impl State {
         }
         log(undo.as_deref_mut(), Undo::Base(slot.clone(), old));
         if hash.is_none() {
+            self.base_lives(&slot, None);
             self.base_slot_removed(&slot.0);
         }
         if let Some(o) = old
@@ -776,7 +780,6 @@ impl State {
         }
         if let Some(h) = hash {
             let tag = slot.0;
-            self.slots_of.entry(h).or_default().insert(slot);
             if !self.held.contains_key(&h)
                 && !self.base_only.contains_key(&h)
                 && let Some(b) = base
@@ -786,7 +789,37 @@ impl State {
             if old.is_none() {
                 self.base_slot_added(tag, &h);
             }
+            self.base_lives(&slot, Some(&h));
+            self.slots_of.entry(h).or_default().insert(slot);
         }
+    }
+
+    /// Notes whether the base slot `slot`, now of `hash`, is no deletion's.
+    fn base_lives(&mut self, slot: &BaseSlot, hash: Option<&RecordHash>) {
+        let live = hash
+            .and_then(|h| self.base_meta(h))
+            .is_some_and(|m| !m.deleted);
+        let Some((path, _)) = self.base_tags.get(&slot.0) else {
+            return;
+        };
+        if live {
+            let places = self.live_bases.entry(path.clone()).or_default();
+            places.insert(slot.1.clone());
+        } else if let Some(places) = self.live_bases.get_mut(path) {
+            places.remove(&slot.1);
+            if places.is_empty() {
+                self.live_bases.remove(path);
+            }
+        }
+    }
+
+    /// The base slots at `dir` and beneath it whose base is no deletion.
+    pub(crate) fn live_bases_at_or_beneath<'a>(
+        &'a self,
+        dir: &str,
+    ) -> impl Iterator<Item = (&'a str, &'a crate::Place)> + use<'a> {
+        let paths = at_or_beneath(&self.live_bases, dir);
+        paths.flat_map(|(path, places)| places.iter().map(move |p| (path.as_str(), p)))
     }
 
     /// Counts a new base slot at `tag`, whose record is `hash`: the first
@@ -913,9 +946,15 @@ impl State {
                     // its record is held or kept as a base again by now,
                     // the later entries being undone first.
                     match (now, old) {
-                        (Some(_), None) => self.base_slot_removed(&slot.0),
+                        (Some(_), None) => {
+                            self.base_lives(&slot, None);
+                            self.base_slot_removed(&slot.0);
+                        }
                         (None, Some(o)) => self.base_slot_added(slot.0, &o),
                         _ => {}
+                    }
+                    if let Some(o) = &old {
+                        self.base_lives(&slot, Some(o));
                     }
                     if let Some(n) = now {
                         remove_from_set(&mut self.slots_of, &n, &slot);

@@ -53,12 +53,12 @@
 //!
 //! # On the disk
 //!
-//! A version counts as on the (simulated) disk only while every chunk it
-//! names is stored and has verified for it, that is no pair of it is
-//! corrupt, and its size checked ([`ChunkBook::ready`]): a chunk stored
-//! because another record it satisfies names it puts nothing of this one in
-//! place, and one forgotten after it verified (changed at rest, unread,
-//! rolled back) takes the version off the disk until it is stored again.
+//! A version is put on the disk only while every chunk it names is stored and
+//! has verified for it, that is no pair of it is corrupt, and its size checked
+//! ([`ChunkBook::ready`]): a chunk stored because another record it satisfies
+//! names it puts nothing of this one in place, and with one forgotten after it
+//! verified (changed at rest, unread, rolled back) the version is not ready
+//! until it is stored again.
 //!
 //! # Bounds
 //!
@@ -132,6 +132,9 @@ pub(crate) struct ChunkBook {
     /// Hashes whose stored blob could not be read, forgotten as stored and
     /// read again on the free tick. Bounded by the chunks stored.
     unread: BTreeSet<CipherHash>,
+    /// Records some chunk of which was stored or judged since the last
+    /// [`ChunkBook::take_ready`].
+    advanced: BTreeSet<RecordHash>,
     lacking: BTreeSet<CipherHash>,
     bytes_needed: u64,
     /// The index changed since the last refresh.
@@ -182,7 +185,14 @@ impl ChunkBook {
         if self.stored.insert(hash) {
             self.staged.entry(hash).or_insert(was_unread);
         }
+        self.advance(&hash);
         self.dirty = true;
+    }
+
+    /// `hash` is stored: the records that name it may be ready.
+    fn advance(&mut self, hash: &CipherHash) {
+        let naming = self.naming.get(hash).into_iter().flatten();
+        self.advanced.extend(naming.map(|(record, _)| *record));
     }
 
     /// The handler's commit succeeded: what it marked stored is.
@@ -201,6 +211,12 @@ impl ChunkBook {
             }
         }
         self.dirty = true;
+    }
+
+    /// The records that became [ready](ChunkBook::ready) since the last call.
+    pub(crate) fn take_ready(&mut self) -> Vec<RecordHash> {
+        let advanced = core::mem::take(&mut self.advanced);
+        advanced.into_iter().filter(|r| self.ready(r)).collect()
     }
 
     /// Whether every chunk `record` names is stored and has verified for
@@ -251,6 +267,9 @@ impl ChunkBook {
         }
         // Committed already, so no failed commit undoes them.
         self.stored.extend(&again);
+        for hash in &again {
+            self.advance(hash);
+        }
         self.dirty |= !again.is_empty();
         (again, changed)
     }
@@ -451,6 +470,7 @@ impl ChunkBook {
             };
             if let Some(len) = judge_position(p, blob, keys) {
                 p.verified = Some(len);
+                self.advanced.insert(record);
                 satisfied = true;
                 findings.extend(self.check_size(&record));
             } else {

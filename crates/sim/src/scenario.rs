@@ -270,7 +270,11 @@ pub struct Scenario<P> {
     watch: bool,
     wall_epoch: u64,
     max_events: u64,
+    hands: Hands,
 }
+
+/// What the peers' people did to their files since the last call.
+pub type Hands = Box<dyn Fn() -> Vec<(PeerId, FolderId, Edit)>>;
 
 impl<P: Peer> Scenario<P> {
     /// `peers` peers with ids `0..peers`, built by `factory`, over the default
@@ -292,6 +296,7 @@ impl<P: Peer> Scenario<P> {
             watch: false,
             wall_epoch: DEFAULT_WALL_EPOCH,
             max_events: DEFAULT_MAX_EVENTS,
+            hands: Box::new(Vec::new),
         }
     }
 
@@ -375,6 +380,17 @@ impl<P: Peer> Scenario<P> {
         self
     }
 
+    /// Asks `hands` after every handler for the edits made in it, which are on
+    /// the peers' files before anything else happens.
+    #[must_use]
+    pub fn edited_by(
+        mut self,
+        hands: impl Fn() -> Vec<(PeerId, FolderId, Edit)> + 'static,
+    ) -> Self {
+        self.hands = Box::new(hands);
+        self
+    }
+
     /// Starts every peer at time zero, connects each pair, schedules the
     /// faults and returns the simulation ready to run.
     #[must_use]
@@ -388,6 +404,7 @@ impl<P: Peer> Scenario<P> {
             queue: BinaryHeap::new(),
             nodes: BTreeMap::new(),
             factory: self.factory,
+            hands: self.hands,
             network: self.network,
             links: Links::default(),
             predicate: self.predicate,
@@ -934,6 +951,7 @@ pub struct Sim<P> {
     queue: BinaryHeap<Reverse<Scheduled>>,
     nodes: BTreeMap<PeerId, Node<P>>,
     factory: Factory<P>,
+    hands: Hands,
     network: NetworkConfig,
     links: Links,
     predicate: Predicate<P>,
@@ -1411,6 +1429,9 @@ impl<P: Peer> Sim<P> {
     fn apply(&mut self, id: PeerId, effects: Vec<Effect>) {
         for effect in effects {
             self.apply_effect(id, effect);
+        }
+        for (peer, folder, edit) in (self.hands)() {
+            self.edit_files(peer, folder, edit);
         }
     }
 

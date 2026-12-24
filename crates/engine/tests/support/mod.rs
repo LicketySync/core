@@ -17,11 +17,14 @@
 
 pub(crate) mod peers;
 
+use core::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use licketysync_engine::{Engine, FolderState};
 use licketysync_keys::FolderId;
-use licketysync_sim::scenario::Sim;
+use licketysync_sim::member::Ledger;
+use licketysync_sim::scenario::{Scenario, Sim};
 
 use peers::TestPeer;
 
@@ -50,8 +53,18 @@ pub(crate) fn records_print(engine: &Engine, folder: &FolderId) -> Vec<u8> {
     out
 }
 
+/// `scenario` where each member's steps are done to its files too.
+pub(crate) fn with_files(
+    scenario: Scenario<TestPeer>,
+    ledger: &Rc<RefCell<Ledger>>,
+) -> Scenario<TestPeer> {
+    let ledger = Rc::clone(ledger);
+    scenario.edited_by(move || core::mem::take(&mut ledger.borrow_mut().hands))
+}
+
 /// Converged when every member (an outsider's included) has finished its
-/// workload, has no staged writes and every folder Up to date with nothing
+/// workload, has no staged writes, its files as its records say, and every
+/// folder Up to date with nothing
 /// lacking, and every member of a folder holds the same records as the
 /// others (the heads follow from the records at every read and write
 /// holder).
@@ -66,7 +79,10 @@ pub(crate) fn honest_converged(sim: &Sim<TestPeer>) -> bool {
             return false;
         };
         any = true;
-        if !m.done() || sim.storage(id).is_none_or(|s| s.staged_len() != 0) {
+        if !m.done()
+            || sim.storage(id).is_none_or(|s| s.staged_len() != 0)
+            || e.local_changes_pending()
+        {
             return false;
         }
         for folder in e.folder_ids() {

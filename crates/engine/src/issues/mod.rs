@@ -99,15 +99,18 @@ pub enum IssueKind {
     /// same directory as a new folder, which has new keys, and give those to
     /// the people it was shared with.
     CounterExhausted,
-    /// The disk refuses to let this device read a file a scan found, for want
-    /// of permission say (`crate::disk::Refusal`): its content is not synced
-    /// until the disk reports it again. One entry per folder, naming no path
-    /// (TM-6).
+    /// The disk refuses to let this device read a file a scan found, or put a
+    /// version in its place, for want of permission say
+    /// (`crate::disk::Refusal`): it is not synced until the disk reports the
+    /// path again. One entry per folder, naming no path (TM-6).
     DiskRefused,
     /// A file a scan found is too large to write down
     /// (`WriteFailure::TooLarge`): its content is not synced. One entry per
     /// folder, naming no path (TM-6).
     FileTooLarge,
+    /// The disk is full: what others changed in the folder waits until there is
+    /// room.
+    DiskFull,
     /// The disk has not answered for a minute, as one on a drive that hangs:
     /// no change made in the folder is synced until it does.
     DiskStalled,

@@ -15,16 +15,12 @@
 //!
 //! # What the engine uses today
 //!
-//! Reports, how a folder stands, [`Action::Look`], [`Action::Read`] and
-//! [`Action::Rescan`]: a change a person makes on the disk becomes a record
-//! (`crate::local`). It keeps no stamp over a restart and compares no
-//! [`FileId`]. The versions that arrive from
-//! peers are not placed through it yet: [`Action::Fill`], [`Action::Place`],
-//! [`Action::Archive`] and [`Action::Remove`] are what `crate::sync::disk`
-//! will ask for, and until then a folder's bases say what is on the simulated
-//! disk. So nothing may run the engine on a person's folder yet: a version a
-//! peer replaced would still be in the file, and a report of that file would
-//! write the old content over the new.
+//! All of it: a change a person makes on the disk becomes a record
+//! (`crate::local`), and the versions that arrive from peers are put in place
+//! (`crate::place`). It keeps no stamp over a restart, compares no [`FileId`]
+//! and always says [`Displaced::Archive`]. Nothing may run it on a person's
+//! folder yet: only the simulator has a disk of this kind, and a peer's
+//! deletions pass no brake (TM-35).
 //!
 //! # States of a path
 //!
@@ -97,11 +93,11 @@
 //!    put there since). Missing directories above it are made. A file it
 //!    replaced is in the archive, its bytes durable, or gone for
 //!    [`Displaced::Discard`], or held out of sight until it can be. (A program
-//!    that still has it open goes on writing to it there.) With no mode given, what replaces its own
-//!    kind keeps the mode that was there, and anything else gets the
-//!    system's default for a new one. An alias of another file (another case
-//!    or Unicode form of its name) and a directory that is not empty are
-//!    [`Refusal::Occupied`], never written over.
+//!    that still has it open goes on writing to it there.) With no mode
+//!    given, what replaces its own kind keeps the mode that was there, and
+//!    anything else gets the system's default for a new one. An alias of
+//!    another file (another case or Unicode form of its name) and a directory
+//!    that is not empty are [`Refusal::Occupied`], never written over.
 //! 7. **Archive and Remove** take a file away under the same check, durably
 //!    before `Done`. `Remove` keeps no copy: it is for a file whose folder
 //!    keeps no archive, and for a directory, which goes only when empty
@@ -121,11 +117,14 @@
 //!    the first scan reports.
 //! 10. **Temporary files** ([`Action::Fill`]) are never reported as paths,
 //!     are named by the record they are for, and go once placed and when
-//!     dropped ([`Action::Drop`]), or with the process at the latest.
+//!     dropped ([`Action::Drop`]), or with the process at the latest. One that
+//!     lost any of its bytes is [`Refusal::Incomplete`], whatever its size.
 //! 11. **Reports are hints.** One says what was at a path when the disk
 //!     looked; the file may differ since. After each start the disk reports
-//!     every path there is, and every path it ever reported that is gone: what
-//!     the last instance had heard and not yet written down ended with it. A
+//!     every path there is: what the last instance had heard and not yet
+//!     written down ended with it. It keeps no list of the paths there were:
+//!     after each start, and after a rescan, the engine looks at every path it
+//!     holds something for. A
 //!     change made later is reported at least once by a look made after it,
 //!     best a second after the path's last change and at most ten after its
 //!     first, so that a file saved without pause costs one read in ten
@@ -139,18 +138,22 @@
 //!       directory moved away and back, or a link in its place for a moment,
 //!       brings its files back unchanged;
 //!     - when what hid paths goes (a link, a mount, a nested folder), every
-//!       path ever reported beneath it is reported, those now gone too.
+//!       path it reported or was asked for beneath it since the start is
+//!       reported, those now gone too.
 //!
 //!     Reports may overtake each other and the answers. A path whose
-//!     look or read was answered [`Outcome::Cannot`] is reported again once
-//!     that may have passed, though the file itself did not change: the engine
-//!     asks no more until then.
+//!     look, read or change was answered [`Outcome::Cannot`] is reported again
+//!     once that may have passed, though the file itself did not change: the
+//!     engine asks no more until then. One whose cause no event tells of is
+//!     tried again by the disk itself, from its own list of them. A refused
+//!     [`Action::Fill`] names no path, and the engine asks again itself.
 //! 12. **The folder itself.** Before anything else of a folder after a start,
 //!     and whenever it changes, the disk says how the folder stands
 //!     ([`DiskEvent::Folder`]). With its root or its marker gone, unmounted or
 //!     another's ([`Trouble::Gone`]) nothing in it is `Absent`: a look is
 //!     answered `Later` ([`Delay::Gone`]), as is every other request, and
-//!     nothing is reported. Once it is back, every path is, as after a start.
+//!     nothing is reported. Once it is back, every path is, as after a start, and the
+//!     engine looks at those it holds something for.
 //!
 //! # What the engine promises
 //!
@@ -336,8 +339,8 @@ pub enum Action {
         /// it, and only an empty one goes.
         old: Stamp,
     },
-    /// Reports again every path from `from` on, in ascending order of their
-    /// bytes, as after a start (item 11): the engine heard of more than it
+    /// Reports again every path there is from `from` on, in ascending order of
+    /// their bytes, as after a start (item 11): the engine heard of more than it
     /// keeps. [`Outcome::Done`] with no stamp, and then the reports.
     Rescan {
         /// The first path to report.

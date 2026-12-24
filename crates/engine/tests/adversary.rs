@@ -102,6 +102,7 @@ fn setup_in(
         ))
     };
     let scenario = Scenario::new(seed, 3, factory).converged_when(support::honest_converged);
+    let scenario = support::with_files(scenario, &ledger);
     Setup {
         sim: scene(scenario).build(),
         ledger,

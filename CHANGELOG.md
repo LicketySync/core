@@ -240,6 +240,33 @@ changed and why.
     and the removal of its hidden name; where it refuses those too, nothing is moved.
   - The tests stop, refuse, race and answer late every call that changes the disk, fail every flush once,
     and cut the power after every change, with what was not flushed by then missing in many combinations.
+- Engine, simulator: the engine puts what other devices changed on the disk (`engine::place`;
+  `protocol.md` 4.4 "Bases", 4.7; TM-35). Until now it only read a folder's files, and a version that
+  arrived was in the store alone. Still in the simulator only: no real disk is behind the interface yet,
+  and a peer's deletions pass no brake.
+  - A file is written beside its place chunk by chunk, each checked again as it is opened, and then
+    takes the place of the old one in one step. What it replaces, or a deletion takes away, goes to the
+    archive.
+  - A file changed by hand is never replaced unseen. The path is looked at first, each change names the
+    state it expects, and a person's change is written down before anything takes its place; then both
+    versions are kept as a conflict. A device whose key cannot write puts the new version there, and the
+    person's file is in the archive.
+  - A path's base moves only once its file is in place, so a crash, a power cut or a failed commit in
+    between leaves something the next look settles. What the engine left at a path whose base could not
+    follow is remembered, or it would be taken for a person's change, or stay after a deletion.
+  - Conflict copies are files like any other: one deleted by hand stays gone, and one edited by hand
+    becomes a file of its own. The copy of a private file is private too.
+  - A directory the engine made for a file goes with the last file in it; one a person made is recorded
+    and stays. A file that a person puts where a directory was deletes what was in it on every device:
+    before, those files stayed there and kept the new one out.
+  - A full disk raises an issue, what was half written goes, and a minute later it is tried again. A
+    long file being written gives way to a person's changes, and one half written when its drive went is
+    written from its start.
+  - A path the disk refuses raises an issue and waits until the disk reports it again, which the
+    interface now promises for a refused change as for a refused look or read. It holds up no other path.
+  - The interface loses what nothing used, among it reading a temporary file back.
+  - Every engine scenario now ends with each peer's files compared with what its engine says is there,
+    byte for byte.
 - Engine: after an error of the device's own store, a folder no longer forgets the chunks it holds, and
   no longer loses the queued work of other folders. The bugs:
   - After a failed commit the list of stored chunks was read again from the store, and an error of that
@@ -593,8 +620,7 @@ changed and why.
   - cargo-geiger: the daemon's count rises by one function, 133 expressions and six methods, all in
     `rusqlite`; `net`'s by 21 expressions, all in `if-addrs` (reading the hardware address).
 - Engine, simulator: the engine reads a folder's files through a disk interface (`engine::disk`), so a
-  change made by hand on a disk becomes a record. The versions peers send are not placed through it
-  yet, so nothing may run the engine on a person's folder.
+  change made by hand on a disk becomes a record.
   - A path counts as deleted only when it is known to be gone. Replacing a folder by a link to another
     drive deletes nothing on any device: what lies beneath the link cannot be seen, which is an answer
     of its own. With the whole folder gone or unmounted nothing is said of its paths, and the engine

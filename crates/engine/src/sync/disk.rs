@@ -2,19 +2,22 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The simulator's disk, as bases (`protocol.md` 4.4, "Bases"; 4.7 item 6).
+//! What a folder's files are to hold (`protocol.md` 4.4, "Bases"; 4.7 item
+//! 6), by the records held; `crate::place` puts it there.
 //!
-//! Phase 0 has no file system: a read or write holder's disk is, per path,
-//! the version whose content it has put there, which is the record the
-//! engine names to the index as that path's base. A version is **on the
-//! disk** once every chunk it names is stored and has verified for it and
-//! its size checked (a directory, a tombstone and an empty file at once),
-//! and only then does the engine name it:
+//! What the disk of a read or write holder holds is, per path, the version
+//! the engine names to the index as that path's base, and it names one only
+//! once its file is in place ([`Op::Placed`](super::Op::Placed)), or if the
+//! disk need not change for it: a deletion of what is not there, or a version
+//! with the same content (its file keeps the modification time it has). A
+//! version is **ready** once every chunk it names is stored and has verified
+//! for it and its size checked (a directory, a tombstone and an empty file at
+//! once), and only then is it put in place:
 //!
 //! - the path's first head in display order (its version, or the tombstone
 //!   it was removed for) is the base of the path itself (`Place::Path`);
 //! - each conflict copy is the base of a copy beside the path
-//!   (`Place::Copy`), named by [`copy_name`], added once it is on the disk;
+//!   (`Place::Copy`), named by [`copy_name`], added once it is ready;
 //!   a copy slot goes once it no longer holds the copy it is for. Of the
 //!   copies that share one name (two of one path kept whole, whose record
 //!   hashes share their first four bytes), the first in display order has
@@ -44,29 +47,32 @@
 //!   its check (b′) skip each path with no heads and an opaque record.
 //!
 //! The paths applied are those whose heads a record changed, those of the
-//! base slots a local write cleared (`Written::paths`) and those still
-//! arriving, never what else lies beneath a tree delete (TM-22).
+//! base slots a local write cleared (`Written::paths`) and those of the files
+//! placed, never what else lies beneath a tree delete (TM-22). A record that
+//! becomes ready later has its own files seen to, and no others
+//! (`Engine::fresh`).
 //!
 //! Until a version is on the disk the old one stays the base, so the file
 //! there stays as it was (4.7 item 1), and a local write is built from that
 //! old base: the version still arriving and the write are then both heads,
 //! a conflict, never one written over the other (4.4, "Why it is safe" 9).
-//! A path whose heads are not all on the disk stays in the folder's
-//! `unapplied` set and is applied again as its chunks arrive. Writes need
-//! none of this: the index makes each record it writes the base of its path.
-//! A local write still applies the paths of the base slots it cleared
+//! Writes need none of this: the index makes each record it writes the base of
+//! its path. A local write still applies the paths of the base slots it cleared
 //! (`Written::paths`).
 
 use core::fmt::Write as _;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
-use licketysync_index::{Place, Txn};
+use licketysync_index::{FileContent, Head, Index, PathView, Place, Txn};
 use licketysync_keys::RecordHash;
+use licketysync_keys::chunk::PlainHash;
 use licketysync_protocol::limits::{MAX_NAME_BYTES, MAX_PATH_BYTES};
+use licketysync_protocol::record::Kind;
 
 use crate::chunks::ChunkBook;
 use crate::issues::{Counters, bump};
+use crate::write::same_hashes;
 
 /// The bytes of the record hash a shortened copy name shows, as 32 hex
 /// digits: copies of two records then share a shortened name only if their
@@ -154,145 +160,298 @@ fn prefix(s: &str, max: usize) -> &str {
     s.get(..end).unwrap_or_default()
 }
 
-/// Whether `record`'s content is on the disk: it names no chunk, or every
-/// chunk it names is stored and has verified for it and its size checked
-/// (`ChunkBook::ready`; a chunk stored for another record it fails for puts
-/// nothing of this one in place).
-fn on_disk(txn: &Txn<'_>, book: &ChunkBook, record: &RecordHash) -> bool {
-    txn.index()
-        .file(record)
-        .is_none_or(|f| f.chunks.is_empty() || book.ready(record))
+/// What a file's place on the disk holds, as far as a record can say.
+#[derive(Clone)]
+pub(crate) enum State {
+    /// Nothing.
+    Nothing,
+    /// A directory.
+    Directory,
+    /// A file with chunks of these plaintext hashes.
+    File(Vec<PlainHash>),
 }
 
-/// Names `path`'s bases from its heads (module documentation). Whether
-/// every head is on the disk; `moved` is set if a base changed.
-fn apply_path(
-    txn: &mut Txn<'_>,
+impl State {
+    fn of(deleted: bool, kind: Kind, hashes: Vec<PlainHash>) -> Self {
+        match kind {
+            _ if deleted => Self::Nothing,
+            Kind::Directory => Self::Directory,
+            Kind::File => Self::File(hashes),
+        }
+    }
+
+    /// Whether the two are the same on a disk.
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Nothing, Self::Nothing) | (Self::Directory, Self::Directory) => true,
+            (Self::File(a), Self::File(b)) => same_hashes(a, b),
+            _ => false,
+        }
+    }
+}
+
+/// A version as the disk is to hold it.
+#[derive(Clone)]
+pub(crate) struct Version {
+    pub(crate) record: RecordHash,
+    pub(crate) state: State,
+    pub(crate) size: u64,
+    pub(crate) mtime_ns: i64,
+}
+
+/// One base slot of a path: the version its file holds, and the one it is to
+/// hold, the same while there is nothing to do or that one is still arriving.
+pub(crate) struct Slot {
+    pub(crate) path: String,
+    pub(crate) place: Place,
+    pub(crate) base: Option<Version>,
+    pub(crate) now: Option<Version>,
+}
+
+/// The path of the file of the slot `place` of `path`.
+pub(crate) fn file<'a>(path: &'a str, place: &'a Place) -> &'a str {
+    match place {
+        Place::Path => path,
+        Place::Copy(name) => name,
+    }
+}
+
+/// What a slot with `version` holds.
+pub(crate) fn state(version: Option<&Version>) -> &State {
+    version.map_or(&State::Nothing, |v| &v.state)
+}
+
+impl Slot {
+    /// The path of its file.
+    pub(crate) fn file(&self) -> &str {
+        file(&self.path, &self.place)
+    }
+
+    /// Whether its base is the version it is to hold.
+    pub(crate) fn settled(&self) -> bool {
+        let record = |v: &Option<Version>| v.as_ref().map(|v| v.record);
+        record(&self.base) == record(&self.now)
+    }
+}
+
+/// What the engine keeps of a folder's files beside their bases.
+#[derive(Default)]
+pub(crate) struct OnDisk {
+    /// Files that may not hold what they are to, for `crate::place` to take.
+    pub(crate) due: BTreeSet<String>,
+    /// The path that each conflict copy on the disk, or to be put there, is
+    /// beside, by the copy's name.
+    pub(crate) copies: BTreeMap<String, String>,
+    /// The permission bits of the file whose version is to be put at a copy
+    /// name, by that name, and the version: the copy of a private file stays
+    /// private. `None` until that file is seen. Bounded by `copies`.
+    pub(crate) modes: BTreeMap<String, (RecordHash, Option<u32>)>,
+    /// What the engine's last change of a path left there, or may have, while
+    /// its base does not say so: its record may be replaced before the base
+    /// follows. Bounded by the paths held.
+    pub(crate) left: BTreeMap<String, State>,
+    /// Files not looked at since the program started or the folder resumed: the
+    /// last change of one may have been made and its base not have followed.
+    /// Bounded by the paths held.
+    pub(crate) unsure: BTreeSet<String>,
+    /// Paths where a file a person changed is in the way of a version of this
+    /// device's own, which goes to its copy name for that
+    /// (`Engine::set_aside`).
+    pub(crate) aside: BTreeSet<String>,
+}
+
+/// The slots of `path` (module documentation), and the number of its conflict
+/// copies that have no place on the disk.
+pub(crate) fn slots(
+    index: &Index,
     book: &ChunkBook,
+    aside: &BTreeSet<String>,
     path: &str,
-    counters: &mut Counters,
-    moved: &mut bool,
-) -> bool {
-    #[cfg(test)]
-    {
-        counters.paths_applied += 1;
+) -> (Vec<Slot>, u64) {
+    let mut bases: BTreeMap<Place, Version> = BTreeMap::new();
+    for (place, _) in index.bases(path) {
+        if let Some(b) = index.base(path, place.clone()) {
+            let version = Version {
+                record: b.hash,
+                state: State::of(b.deleted, b.kind, b.plain_hashes),
+                size: b.size,
+                mtime_ns: 0,
+            };
+            bases.insert(place, version);
+        }
     }
-    let Some(view) = txn.index().path(path) else {
-        return true;
-    };
-    let bases = txn.index().bases(path);
-    let mut set = |txn: &mut Txn<'_>, place: Place, record: Option<RecordHash>| {
-        *moved = true;
-        if txn.set_base(path, place, record).is_err() {
-            counters.bug();
+    let mut now = bases.clone();
+    let mut unplaced = 0;
+    if let Some(view) = index.path(path) {
+        if view.heads.is_empty() && view.opaque.is_empty() {
+            // Its one slot is the greatest tree delete held there, or none,
+            // the same on every device that holds the same records.
+            now = view.trees.last().map_or_else(BTreeMap::new, |tree| {
+                let removed = Version {
+                    record: *tree,
+                    state: State::Nothing,
+                    size: 0,
+                    mtime_ns: 0,
+                };
+                BTreeMap::from([(Place::Path, removed)])
+            });
+        } else if !view.heads.is_empty() {
+            unplaced = heads_now(index, book, &view, aside.contains(path), &mut now);
         }
-    };
-    if view.heads.is_empty() {
-        if !view.opaque.is_empty() {
-            // Its live records are all opaque: the disk there is left as it
-            // is (4.4, "Heads, display order and conflicts").
-            return true;
-        }
-        // A path with no heads: its one slot is the greatest tree delete
-        // held there, or none, the same on every device that holds the
-        // same records.
-        let want = view.trees.last().copied();
-        for (place, record) in &bases {
-            if !(*place == Place::Path && Some(*record) == want) {
-                set(txn, place.clone(), None);
-            }
-        }
-        if let Some(tree) = want
-            && !bases.contains(&(Place::Path, tree))
-        {
-            set(txn, Place::Path, Some(tree));
-        }
-        return true;
     }
-    let mut done = true;
-    if let Some(first) = view.current.or_else(|| view.heads.first().map(|h| h.hash)) {
-        if on_disk(txn, book, &first) {
-            if !bases.contains(&(Place::Path, first)) {
-                set(txn, Place::Path, Some(first));
-            }
-        } else {
-            done = false;
-        }
+    let places: BTreeSet<Place> = bases.keys().chain(now.keys()).cloned().collect();
+    let slots = places.into_iter().map(|place| Slot {
+        path: path.to_owned(),
+        base: bases.remove(&place),
+        now: now.remove(&place),
+        place,
+    });
+    (slots.collect(), unplaced)
+}
+
+/// Makes `now`, the bases of a path with heads, what its slots are to hold;
+/// the number of its copies with no place on the disk.
+fn heads_now(
+    index: &Index,
+    book: &ChunkBook,
+    view: &PathView,
+    aside: bool,
+    now: &mut BTreeMap<Place, Version>,
+) -> u64 {
+    // `None` while its content is not all here: some chunk it names is not
+    // stored or did not verify for it, or its size is wrong
+    // (`ChunkBook::ready`).
+    let arrived = |head: &Head| {
+        let content = index.file(&head.hash);
+        let here = |c: &FileContent| c.chunks.is_empty() || book.ready(&head.hash);
+        content.as_ref().is_none_or(here).then(|| Version {
+            record: head.hash,
+            state: State::of(
+                head.tombstone,
+                head.kind,
+                content.map(|c| c.plain_hashes).unwrap_or_default(),
+            ),
+            size: head.size,
+            mtime_ns: head.mtime_ns,
+        })
+    };
+    let first = view.heads.first();
+    let shown = now.get(&Place::Path).map(|v| v.record);
+    if let Some(version) = first.and_then(arrived) {
+        now.insert(Place::Path, version);
     }
     // Each name's slot is for the first conflict copy in display order that
     // has the name, on every device alike. A copy that no name fits, or whose
     // name a copy before it has, has no place on the disk: no write covers
     // it (`crate::write`), and it is counted.
-    let mut slots: BTreeMap<String, RecordHash> = BTreeMap::new();
+    let mut names: BTreeMap<String, &Head> = BTreeMap::new();
     let mut unplaced = 0;
-    for c in &view.conflict_copies {
-        match copy_name(path, c).map(|name| slots.entry(name)) {
+    let copies = view.heads.iter();
+    for c in copies.filter(|h| view.conflict_copies.contains(&h.hash)) {
+        match copy_name(&view.path, &c.hash).map(|name| names.entry(name)) {
             Some(Entry::Vacant(slot)) => {
-                slot.insert(*c);
+                slot.insert(c);
             }
             _ => bump(&mut unplaced),
         }
     }
+    if aside
+        && let Some(first) = first
+        && shown != Some(first.hash)
+        && let Some(name) = copy_name(&view.path, &first.hash)
+    {
+        names.entry(name).or_insert(first);
+    }
     // A copy slot goes only once it no longer holds the copy it is for,
     // whether or not that copy's chunks are stored now (one forgotten after
-    // it verified comes again); a new one is added only once its copy is on
-    // the disk.
-    for (place, record) in &bases {
-        if let Place::Copy(name) = place
-            && slots.get(name) != Some(record)
+    // it verified comes again); a new one is added only once its copy has
+    // arrived.
+    now.retain(|place, version| match place {
+        Place::Copy(name) => names.get(name).is_some_and(|h| h.hash == version.record),
+        Place::Path => true,
+    });
+    for (name, head) in names {
+        if let Entry::Vacant(slot) = now.entry(Place::Copy(name))
+            && let Some(version) = arrived(head)
         {
-            set(txn, place.clone(), None);
+            slot.insert(version);
         }
     }
-    for (name, c) in &slots {
-        let place = Place::Copy(name.clone());
-        if bases.contains(&(place.clone(), *c)) {
-            continue;
-        }
-        if on_disk(txn, book, c) {
-            set(txn, place, Some(*c));
-        } else {
-            done = false;
-        }
-    }
-    counters.copies_unplaced = counters.copies_unplaced.saturating_add(unplaced);
-    done
+    unplaced
 }
 
-/// Applies to the disk, in one handler's transaction, every path whose
-/// heads changed (each record's `Accepted::paths` or `Written::paths`: a
-/// tree delete's own directory and the paths where it dropped records among
-/// them), the paths of the base slots a local write cleared (its
-/// `Written::paths` too) and every path still arriving (module
-/// documentation). What it reads is those paths, never what else lies
-/// beneath a tree delete (TM-22). Returns `paths`, and each path still
-/// arriving whose bases changed.
+/// Names `path`'s bases where the disk need not change for it, and has
+/// `crate::place` see to every other file of it that is not what it is to be
+/// (module documentation).
+fn apply_path(
+    txn: &mut Txn<'_>,
+    book: &ChunkBook,
+    disk: &mut OnDisk,
+    path: &str,
+    counters: &mut Counters,
+) {
+    #[cfg(test)]
+    {
+        counters.paths_applied += 1;
+    }
+    let (slots, unplaced) = slots(txn.index(), book, &disk.aside, path);
+    counters.copies_unplaced = counters.copies_unplaced.saturating_add(unplaced);
+    if slots.iter().any(|s| s.place == Place::Path && s.settled()) {
+        disk.aside.remove(path);
+    }
+    if disk.copies.contains_key(path) {
+        // The conflict copy of this name may have waited for it.
+        disk.due.insert(path.to_owned());
+    }
+    for slot in slots {
+        if slot.settled() {
+            continue;
+        }
+        let same = state(slot.base.as_ref()).is(state(slot.now.as_ref()));
+        let file = slot.file();
+        if same && !disk.left.contains_key(file) && !disk.unsure.contains(file) {
+            let record = slot.now.map(|v| v.record);
+            if txn.set_base(path, slot.place, record).is_err() {
+                counters.bug();
+            }
+        } else {
+            disk.take_up(&slot);
+        }
+    }
+}
+
+impl OnDisk {
+    /// The file of `slot` is to be seen to.
+    pub(crate) fn take_up(&mut self, slot: &Slot) {
+        if let Place::Copy(name) = &slot.place {
+            self.copies.insert(name.clone(), slot.path.clone());
+        }
+        self.due.insert(slot.file().to_owned());
+    }
+
+    /// No conflict copy is at `name`, or is to be.
+    pub(crate) fn forget_copy(&mut self, name: &str) {
+        self.copies.remove(name);
+        self.modes.remove(name);
+    }
+}
+
+/// Applies, in one handler's transaction, every path whose heads changed
+/// (each record's `Accepted::paths` or `Written::paths`: a tree delete's own
+/// directory and the paths where it dropped records among them), the paths of
+/// the base slots a local write cleared (its `Written::paths` too) and those
+/// of the files placed. What it reads is those paths, never what else lies
+/// beneath a tree delete (TM-22).
 pub(crate) fn apply(
     txn: &mut Txn<'_>,
     book: &ChunkBook,
-    unapplied: &mut BTreeSet<String>,
-    mut paths: BTreeSet<String>,
+    disk: &mut OnDisk,
+    paths: &BTreeSet<String>,
     counters: &mut Counters,
-) -> BTreeSet<String> {
-    let mut arriving = core::mem::take(unapplied);
-    let mut moved = false;
-    for path in &paths {
-        arriving.remove(path);
-        if !apply_path(txn, book, path, counters, &mut moved) {
-            unapplied.insert(path.clone());
-        }
+) {
+    for path in paths {
+        apply_path(txn, book, disk, path, counters);
     }
-    for path in arriving {
-        moved = false;
-        let done = apply_path(txn, book, &path, counters, &mut moved);
-        if moved {
-            paths.insert(path.clone());
-        }
-        if !done {
-            unapplied.insert(path);
-        }
-    }
-    paths
 }
 
 #[cfg(test)]

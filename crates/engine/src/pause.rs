@@ -101,7 +101,6 @@ impl Engine {
             .filter_map(|(id, f)| {
                 f.paused.take()?;
                 f.book.dirty = true;
-                f.recheck_disk = true;
                 (!f.held_paused()).then_some(*id)
             })
             .collect();
@@ -110,6 +109,8 @@ impl Engine {
             // What waited while it was paused (its bases, the open's
             // changes, chunk frees) commits in a handler of its own at once.
             self.deferred.entry(folder).or_default();
+            // What was to be placed or committed when it paused.
+            self.look_at_all(folder, "");
             self.hold_paused(cx, work, folder, false);
         }
     }

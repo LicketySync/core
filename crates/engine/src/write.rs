@@ -257,7 +257,7 @@ fn at_most_max_chunks<'d>(
 
 /// Whether two files' chunks are the same, each hash compared in constant
 /// time.
-fn same_hashes(a: &[PlainHash], b: &[PlainHash]) -> bool {
+pub(crate) fn same_hashes(a: &[PlainHash], b: &[PlainHash]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(a, b)| bool::from(a.ct_eq(b)))
 }
 
@@ -600,6 +600,29 @@ impl Engine {
                 let Some(head) = heads.iter().find(|h| h.hash == record) else {
                     continue;
                 };
+                // Still at the path too, whose base the write covers.
+                if f.index.current(path).is_some_and(|b| b.hash == record) {
+                    continue;
+                }
+                // A person who changed the copy made it a file of its own
+                // already, which stays as it is.
+                if let Some(own) = f.index.current(&name).filter(|b| !b.deleted) {
+                    out.push(Change::Promote {
+                        from: path.to_owned(),
+                        copy: name.clone(),
+                        to: Put {
+                            path: name,
+                            kind: own.kind,
+                            size: own.size,
+                            mtime_ns: own.mtime_ns,
+                            mode: 0,
+                            chunks: own.chunks,
+                            plain_hashes: own.plain_hashes,
+                            deleted: false,
+                        },
+                    });
+                    continue;
+                }
                 let content = f.index.file(&record);
                 out.push(Change::Promote {
                     from: path.to_owned(),
@@ -639,6 +662,19 @@ impl Engine {
             return at_most_max_chunks(content.chunks(len.max(1)));
         }
         cut(chunker, content)
+    }
+
+    /// The plaintext hashes of the chunks of a file that holds `content`.
+    pub(crate) fn plain_hashes(
+        &mut self,
+        folder: FolderId,
+        content: &[u8],
+    ) -> Result<Vec<PlainHash>, WriteFailure> {
+        let pieces = self.pieces(folder, content)?;
+        let f = self.folders.get(&folder);
+        let keys = f.and_then(|f| f.chunk_keys.as_ref());
+        let keys = keys.ok_or(WriteFailure::NotWriteKey)?;
+        Ok(pieces.iter().map(|p| keys.plain_hash(p)).collect())
     }
 
     /// Whether the base of `path` is a file of the content `pieces`, by their

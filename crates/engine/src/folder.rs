@@ -48,6 +48,7 @@ use licketysync_keys::{CipherHash, FolderId, Tier};
 use crate::chunks::ChunkBook;
 use crate::issues::StoreFailureCause;
 use crate::runtime::Instant;
+use crate::sync::disk::OnDisk;
 
 /// The most state transitions a folder keeps: the first of the instance
 /// (Checking) and the latest after it.
@@ -173,10 +174,9 @@ pub(crate) struct Folder {
     pub(crate) open: OpenCounts,
     pub(crate) state: FolderState,
     pub(crate) transitions: Transitions,
-    /// Paths whose heads are not all on the (simulated) disk yet: their
-    /// content is still arriving, so their bases lag (the `sync::disk`
-    /// module). Bounded by the paths held.
-    pub(crate) unapplied: BTreeSet<String>,
+    /// What is kept of its files beside their bases. Bounded by the paths
+    /// held.
+    pub(crate) disk: OnDisk,
     /// Chunks that no held record named when their record went, persisted,
     /// freed at the end of the next round (4.7 item 1). Bounded by the
     /// chunks the folder stores.
@@ -184,9 +184,6 @@ pub(crate) struct Folder {
     /// A round ended, or a minute passed with no connection open: the next
     /// commit frees what is pending.
     pub(crate) free_due: bool,
-    /// The next commit applies the `unapplied` paths again: chunks may have
-    /// arrived, or the folder opened or resumed.
-    pub(crate) recheck_disk: bool,
     /// What the open changed (records dropped or renumbered, repairs, the
     /// first epoch), staged with the folder's next transaction and kept
     /// until a commit carries it, so that a failed one loses nothing of it.

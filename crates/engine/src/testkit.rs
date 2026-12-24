@@ -21,7 +21,7 @@
 
 use core::cell::Cell;
 use core::time::Duration;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 use licketysync_index::{Change, Index, Put};
 use licketysync_keys::records::SignedRecord;
@@ -34,12 +34,16 @@ use licketysync_protocol::limits::MAX_MESSAGE_SIZE;
 use licketysync_protocol::messages::{ChunkReply, ChunkRequest};
 
 use crate::config::EngineConfig;
-use crate::disk::{Disk, Request, Ticket};
+use crate::disk::{Disk, DiskEvent, Request, Ticket};
 use crate::engine::Engine;
 use crate::runtime::{
     Clock, Context, Entry, Instant, Peer, PeerChannel, PeerId, Randomness, SendError, Storage,
     StorageError, TimerId, Timers, Transport,
 };
+
+mod files;
+
+pub(crate) use files::{Content, Files, Upset};
 
 /// The fixed seed every property test of this crate runs from in the gate,
 /// so that the gate is deterministic; the keys, protocol and index crates'
@@ -294,8 +298,8 @@ pub(crate) struct FakeCx {
     /// The instant of the last clock read, and the reads made at it
     /// ([`MAX_READS_AT_ONE_INSTANT`]).
     pub(crate) reads: Cell<(u64, u64)>,
-    /// What was asked of the disk and not yet answered: a test answers.
-    pub(crate) asked: VecDeque<(Ticket, Request)>,
+    /// Its files, which hold what was asked of them and not yet answered.
+    pub(crate) files: Files,
 }
 
 impl Clock for FakeCx {
@@ -374,7 +378,7 @@ impl Randomness for FakeCx {
 
 impl Disk for FakeCx {
     fn ask(&mut self, ticket: Ticket, request: Request) {
-        self.asked.push_back((ticket, request));
+        self.files.asked.push_back((ticket, request));
     }
 }
 
@@ -392,6 +396,19 @@ impl Context for FakeCx {
 pub(crate) struct Node {
     pub(crate) engine: Engine,
     pub(crate) cx: FakeCx,
+}
+
+impl Node {
+    /// Its files answer all they are asked; whether they were asked.
+    fn use_files(&mut self) -> bool {
+        let mut any = false;
+        while let Some((ticket, outcome)) = self.cx.files.answer() {
+            any = true;
+            let answer = DiskEvent::Answer { ticket, outcome };
+            self.engine.on_disk(&mut self.cx, answer);
+        }
+        any
+    }
 }
 
 /// The bytes one stream holds back, from the first that carries a frame of
@@ -608,7 +625,8 @@ impl Net {
         n.cx.storage.staged.clear();
         n.cx.timers.clear();
         n.cx.outbox.clear();
-        n.cx.asked.clear();
+        n.cx.files.asked.clear();
+        n.cx.files.temps.clear();
         n.engine = Engine::new(config).unwrap();
         n.engine.on_start(&mut n.cx);
     }
@@ -669,6 +687,7 @@ impl Net {
                     }
                 }
                 self.hang_ups(i);
+                moved |= self.nodes[i].use_files();
             }
             if !moved {
                 return;
@@ -749,6 +768,7 @@ impl Net {
     pub(crate) fn with<R>(&mut self, i: usize, f: impl FnOnce(&mut Engine, &mut FakeCx) -> R) -> R {
         let n = &mut self.nodes[i];
         let r = f(&mut n.engine, &mut n.cx);
+        n.cx.files.follow(&n.engine, &n.cx.storage);
         self.settle();
         r
     }

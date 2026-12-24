@@ -449,7 +449,9 @@ impl Plan {
             let cut = cuts.get(&id).cloned().unwrap_or_default();
             Member::new(config, id, folder, steps, cut, Rc::clone(&shared))
         };
+        let edited = Rc::clone(&ledger);
         let scenario = Scenario::new(seed, peers, factory)
+            .edited_by(move || core::mem::take(&mut edited.borrow_mut().hands))
             .converged_when(oracle::converged)
             .watch_first_converged(true);
         Run {
@@ -1005,11 +1007,11 @@ fn clones_expect(run: &Run) -> Result<(), String> {
         let conflicts: Vec<String> = e
             .files(&folder)
             .into_iter()
-            .filter(|f| f.heads.len() > 1)
+            .filter(|f| !f.conflict_copies.is_empty())
             .map(|f| f.path)
             .collect();
         if conflicts != [CLONE_PATH] {
-            return Err(format!("{id}: {} conflicts, not the one", conflicts.len()));
+            return Err(format!("{id}: the conflicts are {conflicts:?}"));
         }
     }
     Ok(())
@@ -1392,8 +1394,7 @@ fn expiry_expect(run: &Run) -> Result<(), String> {
 }
 
 /// Three peers' files edited by hand ([`Fault::Edit`]), each peer only its own
-/// paths, since a peer's versions are not placed on another's files yet. The
-/// engine reads every change through the simulated disk: peer 0 crashes while
+/// paths, and every one put on the others' files. The engine reads every change through the simulated disk: peer 0 crashes while
 /// it reads and is edited while it is down, peer 1's files fail for two
 /// seconds, first every request and then for want of permission, and peer 2
 /// loses power, its whole folder for two seconds, and power again. Nobody syncs
@@ -1614,8 +1615,11 @@ fn held(run: &Run, peer: PeerId) -> Result<Files, String> {
     };
     let mut files = Files::new();
     for file in engine.files(&folder) {
-        let [head] = file.heads.as_slice() else {
+        if !file.conflict_copies.is_empty() {
             return Err(format!("{peer}: {} is a conflict", file.path));
+        }
+        let Some(head) = file.heads.first() else {
+            continue;
         };
         if head.tombstone {
             continue;
@@ -1725,19 +1729,17 @@ fn random_edits(name: &'static str, seed: u64, links: bool) -> Run {
 /// every peer's engine holds at that path, and the engines hold nothing else
 /// but what a link hides.
 fn random_edits_expect(run: &Run) -> Result<(), String> {
-    let folder = run.folder();
-    let want = on_disks(run)?;
+    let hidden = |path: &String| {
+        let at = (run.folder(), path.clone());
+        let disks = run.world.ids().into_iter();
+        let mut disks = disks.filter_map(|id| run.sim.disk(id));
+        disks.any(|d| matches!(d.look(&at), Seen::Foreign | Seen::Unseen))
+    };
+    let mut want = on_disks(run)?;
+    want.retain(|path, _| !hidden(path));
     for peer in run.world.ids() {
         let mut have = held(run, peer)?;
-        have.retain(|path, _| {
-            let at = (folder, path.clone());
-            let mut disks = run
-                .world
-                .ids()
-                .into_iter()
-                .filter_map(|id| run.sim.disk(id));
-            !disks.any(|d| matches!(d.look(&at), Seen::Foreign | Seen::Unseen))
-        });
+        have.retain(|path, _| !hidden(path));
         same_files(peer, &have, &want)?;
     }
     Ok(())
@@ -2028,7 +2030,7 @@ mod tests {
                     e.folder(&id).is_some_and(|v| {
                         v.state == licketysync_engine::FolderState::UpToDate && v.lacking.is_empty()
                     })
-                })
+                }) && !e.local_changes_pending()
             })
         };
         for mut run in [drops(0), chaos(0)] {

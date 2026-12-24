@@ -45,7 +45,7 @@ use crate::issues::bump;
 /// corrupt, its own counter ahead, the open limit, its counter exhausted, a
 /// file the disk refuses, a file too large, a disk that does not answer and
 /// the four troubles of the folder on it.
-const LOCAL_KINDS: usize = 16;
+const LOCAL_KINDS: usize = 17;
 
 /// The most local and folder-health entries the list holds: one per local
 /// kind for each of the most folders a config holds.
@@ -115,6 +115,7 @@ impl Issue {
             | IssueKind::DiskRefused
             | IssueKind::FileTooLarge
             | IssueKind::DiskStalled
+            | IssueKind::DiskFull
             | IssueKind::DiskTrouble(_) => IssueClass::Local,
         }
     }
@@ -499,6 +500,7 @@ mod tests {
             IssueKind::DiskRefused,
             IssueKind::FileTooLarge,
             IssueKind::DiskStalled,
+            IssueKind::DiskFull,
             IssueKind::DiskTrouble(Trouble::Gone),
             IssueKind::DiskTrouble(Trouble::NotPrivate),
             IssueKind::DiskTrouble(Trouble::ReadOnly),

@@ -24,7 +24,7 @@
 //!   `Connection::notes_mut`), the ends of rounds with their cleanups, the
 //!   cursors, an epoch drawn for a reset, the chunk frees due, a write
 //!   holder's check for a watermark (`crate::watermark`), and the bases of
-//!   every path whose content is now on the (simulated) disk (`disk`).
+//!   every file put in place, or that needs no change (`disk`).
 //!   Each transaction's change set is staged with the handler's chunk blobs,
 //!   then one storage commit; the transactions are then committed, or, if the
 //!   commit failed, dropped, which undoes them exactly with nothing rebuilt.
@@ -74,7 +74,7 @@ mod serve;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use licketysync_index::{Change, RecordsReply, SinceReply};
+use licketysync_index::{Change, Place, RecordsReply, SinceReply};
 use licketysync_keys::chunk::SealedChunk;
 use licketysync_keys::{DeviceId, FolderId, RecordHash};
 use licketysync_protocol::Cause;
@@ -115,8 +115,37 @@ pub(crate) enum Op {
         epoch: u64,
         through: u64,
     },
+    /// Files put in place: their bases follow (`crate::place`).
+    Placed(Vec<Placed>),
     /// A reset that draws a new epoch is to be served (4.5).
     Redraw,
+}
+
+/// The base slot `place` of `path`, whose file held the version `was` and
+/// now holds `now`.
+#[derive(Clone)]
+pub(crate) struct Placed {
+    pub(crate) path: String,
+    pub(crate) place: Place,
+    pub(crate) was: Option<RecordHash>,
+    pub(crate) now: Option<RecordHash>,
+}
+
+/// Prints no path (TM-6).
+impl core::fmt::Debug for Placed {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Placed")
+            .field("was", &self.was)
+            .field("now", &self.now)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Placed {
+    /// The path of its file.
+    pub(crate) fn file(&self) -> &str {
+        disk::file(&self.path, &self.place)
+    }
 }
 
 /// The judgements of one `IndexRecords` page, for `Connection::judged`.

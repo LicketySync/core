@@ -2125,6 +2125,7 @@ fn a_twin_of_this_devices_on_its_disk_does_not_refuse_a_write_before_the_shown_o
     let shown = net
         .with(1, |e, cx| e.write_file(cx, f, "t.txt", b"same", 2))
         .unwrap();
+    net.nodes[0].cx.files.by_hand = true;
     net.connect(0, 1);
     let v = file(&net, 0, "t.txt").unwrap();
     assert_eq!(v.current, Some(shown), "the other's version shown");
@@ -2197,7 +2198,7 @@ fn found_on_disk(net: &mut Net, path: &str, len: usize) -> Option<crate::LocalCh
         size: len as u64,
         mtime_ns: 7,
         mode: None,
-        stamp: crate::disk::Stamp([1; crate::disk::STAMP_LEN]),
+        stamp: crate::disk::Stamp([len as u8; crate::disk::STAMP_LEN]),
         id: None,
     };
     let event = crate::disk::DiskEvent::Report {
@@ -2210,7 +2211,7 @@ fn found_on_disk(net: &mut Net, path: &str, len: usize) -> Option<crate::LocalCh
 
 /// Answers node 0's read with `bytes`.
 fn hand_over(net: &mut Net, bytes: &[u8]) -> Option<crate::LocalChange> {
-    let (ticket, request) = net.nodes[0].cx.asked.pop_front().unwrap();
+    let (ticket, request) = net.nodes[0].cx.files.asked.pop_front().unwrap();
     assert!(matches!(request.action, crate::disk::Action::Read { .. }));
     let event = crate::disk::DiskEvent::Answer {
         ticket,
@@ -2237,6 +2238,8 @@ fn a_forged_version_of_this_devices_makes_it_look_at_no_file_again_and_again() {
     let records = [other, own];
     plant_files(&mut net, 0, &records, core::slice::from_ref(&a));
     plant_files(&mut net, 1, &records, &[a, b]);
+    net.advance(Duration::ZERO);
+    net.nodes[0].cx.files.by_hand = true;
     // The file as it is: no record, no refusal, nothing left to do.
     assert_eq!(found_on_disk(&mut net, "t.txt", 5), None);
     assert_eq!(hand_over(&mut net, b"first"), None);
@@ -2246,13 +2249,14 @@ fn a_forged_version_of_this_devices_makes_it_look_at_no_file_again_and_again() {
     let refused = hand_over(&mut net, b"mine").unwrap();
     assert_eq!(refused.result, Err(WriteFailure::OwnVersionNotOnDisk));
     net.advance(Duration::from_secs(600));
-    assert!(net.nodes[0].cx.asked.is_empty(), "no polling");
+    assert!(net.nodes[0].cx.files.asked.is_empty(), "no polling");
     assert!(net.nodes[0].engine.local_changes_pending());
     // Its content comes after all, and the change is taken up at once.
     net.connect(0, 1);
     net.advance(Duration::from_secs(70));
     let asked: Vec<&str> = net.nodes[0]
         .cx
+        .files
         .asked
         .iter()
         .map(|(_, r)| r.action.name())
@@ -2265,6 +2269,7 @@ fn an_unchanged_file_is_not_sealed_and_its_stored_chunks_are_not_read() {
     // The bug: every start sealed each file and read its stored chunks back;
     // one found changed at rest was reported and then left as it was.
     let mut net = Net::new(vec![key_config(0)]);
+    net.nodes[0].cx.files.by_hand = true;
     let content = [5u8; 900];
     let r = write(&mut net, 0, "a.bin", &content).unwrap();
     let chunk = first_chunk(&net, 0, r);
@@ -2292,25 +2297,45 @@ fn more_changes_that_wait_for_this_devices_own_versions_than_are_kept_are_all_wr
     for (n, path) in (0u64..).zip(paths) {
         let of = |s: &str| format!("{s} of {path}").into_bytes();
         let other = DeviceId([0x55; 32]);
-        let (r, c) = crafted_file(path, other, PLANTED + 10 * n, 1 << 30, &of("first"));
-        let (own, d) = crafted_file(path, device_of(0), PLANTED + 10 * n + 1, 0, &of("own"));
+        // By turns, the one shown and the conflict copy.
+        let (one, two) = if n % 2 == 0 {
+            (1 << 30, 0)
+        } else {
+            (0, 1 << 30)
+        };
+        let (r, c) = crafted_file(path, other, PLANTED + 10 * n, one, &of("first"));
+        let (own, d) = crafted_file(path, device_of(0), PLANTED + 10 * n + 1, two, &of("own"));
         records.extend([r, own]);
         here.push(c.clone());
         there.extend([c, d]);
     }
     plant_files(&mut net, 0, &records, &here);
     plant_files(&mut net, 1, &records, &there);
+    net.advance(Duration::ZERO);
+    net.nodes[0].cx.files.by_hand = true;
     for path in paths {
         assert_eq!(found_on_disk(&mut net, path, 4), None);
         let refused = hand_over(&mut net, b"mine").unwrap();
         assert_eq!(refused.result, Err(WriteFailure::OwnVersionNotOnDisk));
     }
     net.advance(Duration::from_secs(600));
-    assert!(net.nodes[0].cx.asked.is_empty(), "no polling, no rescan");
+    assert!(
+        net.nodes[0].cx.files.asked.is_empty(),
+        "no polling, no rescan"
+    );
     net.connect(0, 1);
     net.advance(Duration::from_secs(70));
     let mut written = std::collections::BTreeSet::new();
-    while let Some((ticket, request)) = net.nodes[0].cx.asked.pop_front() {
+    let mut copies = std::collections::BTreeSet::new();
+    while let Some((ticket, request)) = net.nodes[0].cx.files.asked.pop_front() {
+        if let crate::disk::Action::Place { path, new, .. } = &request.action {
+            copies.insert(path.clone());
+            if let crate::disk::New::File { mode, .. } = new
+                && path.contains("(conflict")
+            {
+                assert_eq!(*mode, Some(0o600), "nobody knows its own");
+            }
+        }
         let found = crate::disk::Found {
             kind: Kind::File,
             size: 4,
@@ -2320,19 +2345,35 @@ fn more_changes_that_wait_for_this_devices_own_versions_than_are_kept_are_all_wr
             id: None,
         };
         let outcome = match request.action {
-            crate::disk::Action::Look { .. } => {
+            crate::disk::Action::Look { path } if paths.contains(&path.as_str()) => {
                 crate::disk::Outcome::Seen(crate::disk::Seen::Here(found))
             }
+            crate::disk::Action::Look { .. } => {
+                crate::disk::Outcome::Seen(crate::disk::Seen::Absent)
+            }
+            crate::disk::Action::Place { .. } => crate::disk::Outcome::Done(Some(found.stamp)),
             crate::disk::Action::Read { .. } => crate::disk::Outcome::Bytes(b"mine".to_vec()),
             _ => crate::disk::Outcome::Done(None),
         };
         let event = crate::disk::DiskEvent::Answer { ticket, outcome };
         if let Some(change) = net.with(0, |e, cx| e.disk_event(cx, event)) {
+            // The content that came gets a copy name first.
+            if change.result == Err(WriteFailure::OwnVersionNotOnDisk) {
+                continue;
+            }
             assert!(change.result.is_ok());
-            written.insert(change.path);
+            if paths.contains(&change.path.as_str()) {
+                written.insert(change.path);
+            }
         }
     }
     assert!(written.iter().eq(paths.iter()), "{written:?}");
+    // This device's own versions are at their copy names, not the person's
+    // files replaced.
+    for path in paths {
+        let copy = format!("{path} (conflict");
+        assert!(copies.iter().any(|c| c.starts_with(&copy)), "{copies:?}");
+    }
     assert!(!net.nodes[0].engine.local_changes_pending());
 }
 
@@ -2407,6 +2448,8 @@ fn a_cursor_waiting_in_one_folder_survives_a_failed_commit_of_another() {
     net.connect(0, 1);
     net.advance(Duration::from_secs(5));
     let before = of_peer(&net, &later);
+    // Putting `d` in place would commit too.
+    net.nodes[1].cx.files.by_hand = true;
     net.with(0, |e, cx| e.mkdir(cx, later, "d", 0)).unwrap();
     assert_eq!(of_peer(&net, &later).cursor, before.cursor, "it waits");
     fail_a_record_of(&mut net, 1, &first);
@@ -2467,6 +2510,7 @@ fn an_epoch_due_in_one_folder_is_not_claimed_after_a_failed_commit_of_another() 
     net.advance(Duration::from_secs(5));
     net.disconnect(0, 1);
     net.nodes[0].cx.storage = snapshot;
+    net.nodes[0].cx.files = crate::testkit::Files::default();
     net.restart(0, two_folders(0));
     let epoch = |net: &Net| {
         net.nodes[0]
@@ -2634,8 +2678,8 @@ fn a_version_is_in_place_once_its_chunk_reads_again_though_another_folders_commi
     // The bug: a chunk read again was judged for the versions naming it only
     // after that handler's commit, so one that came while it could not be read
     // was not put in place until some later commit. `c` shares its chunk with
-    // `b`. It is in place at once or, when the transaction of a folder before
-    // it fails, with the next commit.
+    // `b`. It is seen to at once, though the transaction of a folder before it
+    // fails.
     let (first, later) = first_and_later();
     for fails in [false, true] {
         let mut net = Net::new(vec![two_folders(0), two_folders(1)]);
@@ -2669,7 +2713,9 @@ fn a_version_is_in_place_once_its_chunk_reads_again_though_another_folders_commi
             w.sync.queue(first, op);
             e.reread_blobs(cx, w);
         });
-        assert_eq!(placed(&net), !fails);
+        let asked = net.nodes[1].cx.files.asked.front().map(|(_, r)| &r.action);
+        let look = crate::disk::Action::Look { path: "c".into() };
+        assert_eq!(asked, Some(&look), "at once, failing: {fails}");
         net.advance(Duration::ZERO);
         assert!(placed(&net), "failing: {fails}");
     }

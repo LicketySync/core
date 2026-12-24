@@ -44,6 +44,7 @@ use crate::folder::{Folder, FolderState, Health, OpenCounts, Transitions};
 use crate::issues::{Issue, IssueKind, Subject, open_subject};
 use crate::runtime::Context;
 use crate::store::{Loaded, load, load_stored_chunks};
+use crate::sync::disk::OnDisk;
 use crate::work::Work;
 
 impl Engine {
@@ -130,7 +131,6 @@ impl Engine {
             Health::Unreadable => self.raise_error(id, IssueKind::Unreadable),
             Health::Usable => {}
         }
-        let unapplied = index.paths().map(str::to_owned).collect();
         let open_changes = (health == Health::Usable
             && (!changes.is_empty() || !changes.freed.is_empty()))
         .then_some(changes);
@@ -151,15 +151,16 @@ impl Engine {
                 open,
                 state: FolderState::Checking,
                 transitions,
-                unapplied,
+                disk: OnDisk::default(),
                 free_due: !pending_free.is_empty(),
                 pending_free,
-                recheck_disk: true,
                 open_changes,
                 check_due: tier == licketysync_keys::Tier::Write && health == Health::Usable,
                 signed_at: None,
             },
         );
+        self.look_at_all(id, "");
+        self.made_before(id);
     }
 
     fn raise_error(&mut self, folder: licketysync_keys::FolderId, kind: IssueKind) {

@@ -112,6 +112,8 @@ pub struct Current {
     pub kind: Kind,
     /// Bytes of content.
     pub size: u64,
+    /// Its modification time.
+    pub mtime_ns: i64,
     /// The chunks.
     pub chunks: Vec<Chunk>,
     /// The plaintext hashes.
@@ -294,6 +296,15 @@ impl Index {
             .map(|(path, slot, hash)| (path, &slot.1, hash))
     }
 
+    /// The base slots at `dir` itself and beneath it whose base is no
+    /// deletion, ascending by path, past none that is.
+    pub fn live_bases_beneath<'a>(
+        &'a self,
+        dir: &str,
+    ) -> impl Iterator<Item = (&'a str, &'a Place)> + use<'a> {
+        self.s.live_bases_at_or_beneath(dir)
+    }
+
     /// Whether one of `hashes` is an applied record held that is not a tree
     /// delete.
     fn holds_a_version(&self, hashes: &BTreeSet<RecordHash>) -> bool {
@@ -354,18 +365,32 @@ impl Index {
         })
     }
 
+    /// The path of an applied record held.
+    #[must_use]
+    pub fn path_of(&self, hash: &RecordHash) -> Option<&str> {
+        let meta = self.s.held.get(hash)?.meta()?;
+        Some(meta.path.as_str())
+    }
+
     /// The base at `path` (its `Place::Path` slot), for a rename's content
     /// and the kind a delete takes.
     #[must_use]
     pub fn current(&self, path: &str) -> Option<Current> {
+        self.base(path, Place::Path)
+    }
+
+    /// The base in the slot `place` of `path`, held or kept only as a base.
+    #[must_use]
+    pub fn base(&self, path: &str, place: Place) -> Option<Current> {
         let tag = self.keys.as_ref()?.path_tag(path);
-        let hash = *self.s.bases.get(&(tag, Place::Path))?;
+        let hash = *self.s.bases.get(&(tag, place))?;
         let m = self.s.base_meta(&hash)?;
         let record = self.s.base_record(&hash)?;
         Some(Current {
             hash,
             kind: m.kind,
             size: m.size,
+            mtime_ns: m.mtime_ns,
             chunks: record.chunks().to_vec(),
             plain_hashes: m.plain_hashes.clone(),
             deleted: m.deleted,

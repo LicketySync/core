@@ -788,5 +788,7 @@ fn a_version_received_becomes_its_paths_base_once_its_chunks_are_on_disk() {
     let p = files.iter().find(|f| f.path == "p.txt").unwrap();
     assert_eq!(p.bases, vec![(crate::inspect::Place::Path, h)]);
     let f = net.nodes[1].engine.folders.get(&folder()).unwrap();
-    assert!(f.unapplied.is_empty(), "nothing left to apply");
+    assert!(f.disk.due.is_empty(), "nothing left to place");
+    let on_disk = net.nodes[1].cx.files.content(&folder(), "p.txt");
+    assert_eq!(on_disk, Some(&Some(b"hello there".to_vec())));
 }

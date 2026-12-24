@@ -25,7 +25,9 @@
 //! plants one); (b′) what each has on its disk, its bases, matching its heads
 //! (each path's base its first head, each conflict copy in its copy slot, no
 //! base at a path without heads but a tree delete's own) and the same on
-//! every read and write holder, every path checked: (b) refuses opaque
+//! every read and write holder, and its files holding, byte for byte, just
+//! those bases and the directories they are in (what a person replaced by a
+//! link aside), every path checked: (b) refuses opaque
 //! records in every gate scenario, so (b′) needs no carve-out (a future
 //! scenario that plants them must make (b′) skip each path with no heads and
 //! an opaque record, the `protocol.md` 4.4 residual, where the engine leaves
@@ -46,6 +48,7 @@ use core::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use licketysync_engine::disk::Seen;
 use licketysync_engine::inspect::{
     FolderView, Place, RecordState, conflict_copy_name, stored_blob,
 };
@@ -53,6 +56,7 @@ use licketysync_engine::runtime::PeerId;
 use licketysync_engine::{Engine, FolderState, Issue, IssueKind};
 use licketysync_keys::chunk::cipher_hash;
 use licketysync_keys::{CipherHash, FolderId, RecordHash, Tier};
+use licketysync_protocol::record::Kind;
 
 use crate::member::{Ledger, Member};
 use crate::scenario::Sim;
@@ -207,6 +211,7 @@ pub fn check(
         check_heads(sim, folder, views)?;
         check_bases(sim, folder, views)?;
         check_chunks(sim, ledger, folder, views)?;
+        check_files(sim, folder, views)?;
     }
     Ok(())
 }
@@ -361,13 +366,20 @@ fn check_bases(
             let mut expected =
                 expected_bases(&f.path, f.heads.first().map(|h| h.hash), &f.conflict_copies);
             let mut bases = f.bases.clone();
+            let at = (*folder, f.path.clone());
+            let look = sim.disk(*peer).map(|d| d.look(&at));
+            if matches!(look, Some(Seen::Foreign | Seen::Unseen)) {
+                // A link is in the way, so its base stays what it was.
+                bases.clone_from(&expected);
+            }
             expected.sort();
             bases.sort();
             if bases != expected {
                 let (have, want) = (bases.len(), expected.len());
                 return Err(format!(
-                    "{peer}: the disk at a path of {folder} is not its heads \
-                     ({have} bases, {want} expected)"
+                    "{peer}: the disk at {} is not its heads \
+                     ({have} bases, {want} expected)",
+                    f.path
                 ));
             }
             disk.push((f.path, bases));
@@ -406,6 +418,65 @@ fn check_bases(
                 ));
             }
             Some(_) => {}
+        }
+    }
+    Ok(())
+}
+
+/// (b′): each read and write holder's files hold just what its bases say.
+fn check_files(
+    sim: &Sim<Member>,
+    folder: &FolderId,
+    views: &[(PeerId, FolderView)],
+) -> Result<(), String> {
+    for (peer, v) in views {
+        let engine = sim.peer(*peer).and_then(Member::engine);
+        let (Some(e), Some(storage), Some(disk)) = (engine, sim.storage(*peer), sim.disk(*peer))
+        else {
+            continue;
+        };
+        if v.tier == Tier::Sealed {
+            continue;
+        }
+        let mut want: BTreeMap<String, Option<Vec<u8>>> = BTreeMap::new();
+        for f in e.files(folder) {
+            for (place, record) in &f.bases {
+                let Some(head) = f.heads.iter().find(|h| h.hash == *record) else {
+                    continue;
+                };
+                if head.tombstone {
+                    continue;
+                }
+                let bytes = head
+                    .is_file()
+                    .then(|| e.read_file(storage, folder, record))
+                    .transpose()
+                    .map_err(|e| format!("{peer}: base {record} does not read back: {e:?}"))?;
+                let path = match place {
+                    Place::Path => f.path.clone(),
+                    Place::Copy(name) => name.clone(),
+                };
+                want.insert(path, bytes);
+            }
+        }
+        for (path, bytes) in &want {
+            let at = (*folder, path.clone());
+            let holds = match disk.look(&at) {
+                Seen::Foreign | Seen::Unseen => true,
+                Seen::Absent => false,
+                Seen::Here(_) => disk.content(&at) == bytes.as_deref(),
+            };
+            if !holds {
+                return Err(format!("{peer}: the file at {path} is not its base"));
+            }
+        }
+        for (_, path) in disk.paths().filter(|at| at.0 == *folder) {
+            let within = || want.keys().any(|p| p.starts_with(&format!("{path}/")));
+            let look = disk.look(&(*folder, path.clone()));
+            let directory = matches!(look, Seen::Here(f) if f.kind == Kind::Directory);
+            if !want.contains_key(path) && look != Seen::Foreign && !(directory && within()) {
+                return Err(format!("{peer}: {path} is on the disk and is no base"));
+            }
         }
     }
     Ok(())

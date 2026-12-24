@@ -24,7 +24,7 @@ use core::time::Duration;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use licketysync_engine::runtime::{Context, Instant, Peer, PeerId, TimerId};
+use licketysync_engine::runtime::{Context, DiskEvent, Instant, Peer, PeerId, TimerId};
 use licketysync_keys::SetDigest;
 use licketysync_keys::chunk::{PlainHash, seal_chunk};
 use licketysync_keys::device::{DeviceKey, Libp2pIdentity};
@@ -946,6 +946,9 @@ impl Peer for TestPeer {
             s.decoders.remove(&peer);
         }
         self.peer().on_disconnected(cx, peer);
+    }
+    fn on_disk(&mut self, cx: &mut dyn Context, event: DiskEvent) {
+        self.peer().on_disk(cx, event);
     }
     fn on_stop(&mut self, cx: &mut dyn Context) {
         self.peer().on_stop(cx);

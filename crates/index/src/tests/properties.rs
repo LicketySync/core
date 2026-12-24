@@ -1359,6 +1359,14 @@ fn store_matches(d: &Dev) -> Result<(), String> {
     if strip(&d.ix) != strip(&ix) {
         return Err("the store differs from memory".into());
     }
+    let all = d.ix.bases_beneath("");
+    let live = all.filter(|(_, _, h)| d.ix.s.base_meta(h).is_some_and(|m| !m.deleted));
+    if !live
+        .map(|(p, place, _)| (p, place))
+        .eq(d.ix.live_bases_beneath(""))
+    {
+        return Err("the live bases are not those of the bases".into());
+    }
     Ok(())
 }
 

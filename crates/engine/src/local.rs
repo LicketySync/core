@@ -50,7 +50,10 @@
 //! touches it, and all of them once those kept are done. A
 //! file the disk refuses ([`Outcome::Cannot`]) raises an issue and waits for
 //! its next report, which the disk owes once it may be read. After a restart
-//! the disk reports again what it finds. What is refused for good waits for
+//! the disk reports again what it finds, and the engine looks at every path it
+//! has a base for, or a file deleted while the program was off would stay on
+//! every other device; it does so too once a folder that was gone is back, and
+//! after a rescan. What is refused for good waits for
 //! that, or for the file's next change: a file too large, a path no record can
 //! hold, a folder whose key cannot write or that is not usable or has no
 //! counter left, and a failure of the engine's own.
@@ -68,9 +71,13 @@ use licketysync_keys::{FolderId, RecordHash};
 use licketysync_protocol::limits::{MAX_CHUNK_PLAINTEXT, MAX_CHUNKS};
 use licketysync_protocol::record::Kind;
 
-use crate::disk::{Action, DiskEvent, Found, MAX_READ, Outcome, Request, Seen, Ticket, Trouble};
+use crate::disk::{
+    Action, DiskEvent, Found, MAX_READ, Outcome, Request, Seen, Stamp, Ticket, Trouble,
+};
 use crate::engine::Engine;
 use crate::issues::{Issue, IssueKind, Subject, bump};
+use crate::place::made::Made;
+use crate::place::{Change, FULL_RETRY, Filling, Temp, Tidying};
 use crate::runtime::{Context, Instant};
 use crate::timers::Purpose;
 use crate::work::Work;
@@ -94,13 +101,17 @@ pub(crate) const MAX_WAITING: usize = if cfg!(test) { 256 } else { 65_536 };
 /// this device's own; fewer in the unit tests, which pass it.
 pub(crate) const MAX_BLOCKED: usize = if cfg!(test) { 2 } else { 65_536 };
 
+/// The most bytes of a file that is read beside others: of those longer, one
+/// is held at a time on the device (TM-22).
+pub(crate) const MAX_SHORT: u64 = 16 << 20;
+
 /// The largest file read from the disk: 256 MiB, since it is held whole.
 pub(crate) const MAX_LOCAL_FILE: u64 = 256 << 20;
 
 const _: () = assert!(MAX_LOCAL_FILE <= MAX_CHUNKS as u64 * MAX_CHUNK_PLAINTEXT as u64);
 
 /// A path of a folder.
-type At = (FolderId, String);
+pub(crate) type At = (FolderId, String);
 
 /// The changes on the disk not yet written down (module documentation).
 #[derive(Default)]
@@ -114,12 +125,40 @@ pub(crate) struct Local {
 
 /// One folder's.
 #[derive(Default)]
-struct Pending {
+pub(crate) struct Pending {
     asked: Option<Asked>,
     /// Paths to look at, each when its turn comes.
     waiting: BTreeSet<String>,
+    /// Paths whose file may not hold what it is to (`crate::place`), or may
+    /// have gone while the program was off, which no report says. Bounded by
+    /// the paths held.
+    pub(crate) due: BTreeSet<String>,
+    /// The next turn is one of `due`'s, if both have a path.
+    due_next: bool,
+    /// The path of `due` last asked for: the turn goes to the one after it.
+    last_due: String,
+    /// The state each file had when it was last found to hold a version, made
+    /// it, or was put in place, and that version: it need not be read again.
+    /// Bounded by the bases.
+    pub(crate) known: BTreeMap<String, (Stamp, RecordHash)>,
+    /// The temporary file there is, not yet in place.
+    pub(crate) temp: Option<Temp>,
+    /// The path whose file is half written: it goes on before another starts.
+    pub(crate) resume: Option<String>,
+    /// When the disk last had no room, and the files that wait for some.
+    pub(crate) full: Option<Instant>,
+    pub(crate) for_room: BTreeSet<String>,
+    /// The directories there only for what is beneath them: the engine made
+    /// them, or could not remove them. Any other is a person's.
+    pub(crate) made: Made,
+    /// Directories the disk reported that were there before anything was placed
+    /// beneath them, until they are written down: at most [`MAX_WAITING`],
+    /// past which an empty one may be taken for the engine's.
+    pub(crate) reported: BTreeSet<String>,
+    /// Paths where a version cannot be put until something changes.
+    pub(crate) stuck: BTreeSet<String>,
     /// Paths to look at once the retry timer fires.
-    later: BTreeSet<String>,
+    pub(crate) later: BTreeSet<String>,
     /// Paths to look at once no version of this device's own there is off its
     /// disk.
     blocked: BTreeSet<String>,
@@ -131,8 +170,8 @@ struct Pending {
     forgotten: Option<String>,
     /// The disk could not rescan: ask again once the retry timer fires.
     rescan_later: bool,
-    /// The disk says the folder is gone for now.
-    gone: bool,
+    /// What the disk says is wrong with the folder.
+    pub(crate) trouble: Option<Trouble>,
 }
 
 /// The one request outstanding for a folder.
@@ -144,7 +183,7 @@ struct Asked {
     what: What,
 }
 
-enum What {
+pub(crate) enum What {
     /// What is at a path.
     Look(String),
     /// The file being read and its bytes so far.
@@ -153,15 +192,62 @@ enum What {
     GivenUp(String),
     /// Every path from this one on.
     Rescan(String),
+    /// A chunk of a file to be put in place.
+    Fill(Box<Filling>),
+    /// A path changed.
+    Change(Change),
+    /// The temporary file dropped; then this path takes its turn again.
+    Drop(Option<String>),
+    /// A directory that may have nothing left in it.
+    Tidy(Box<Tidying>),
 }
 
 impl Pending {
+    fn gone(&self) -> bool {
+        self.trouble == Some(Trouble::Gone)
+    }
+
+    /// What there is of the file being written may have lost bytes.
+    pub(crate) fn doubt_temp(&mut self) {
+        if let Some(temp) = &mut self.temp {
+            temp.doubt();
+        }
+        self.due.extend(self.resume.take());
+    }
+
+    /// Whether the directory at `path` is there only for what is beneath it.
+    pub(crate) fn is_ours(&self, path: &str) -> bool {
+        self.made.contains(path) && !self.reported.contains(path)
+    }
+
+    /// Something changed at `path`: what is stuck there, above or beneath it
+    /// may go on.
+    fn unstick(&mut self, path: &str) {
+        if self.stuck.is_empty() {
+            return;
+        }
+        let dir = format!("{path}/");
+        let beneath = self.stuck.range::<String, _>(&dir..);
+        let mut free: Vec<String> = beneath
+            .take_while(|p| p.starts_with(&dir))
+            .cloned()
+            .collect();
+        let above = path.match_indices('/').filter_map(|(i, _)| path.get(..i));
+        free.extend(above.chain([path]).map(str::to_owned));
+        for path in free {
+            if self.stuck.remove(&path) {
+                self.due.insert(path);
+            }
+        }
+    }
+
     /// `path` is to be looked at when its turn comes.
     fn wait(&mut self, path: String) {
         self.waiting.insert(path);
         if self.names() > MAX_WAITING
             && let Some(last) = self.waiting.pop_last()
         {
+            self.reported.remove(&last);
             least(&mut self.forgotten, last);
         }
     }
@@ -187,14 +273,58 @@ impl Pending {
         self.blocked.remove(path) || self.blocked_from.as_deref().is_some_and(|f| f <= path)
     }
 
-    /// The next path in turn.
+    /// The next path to look at: one reported and one due take turns.
     fn next(&mut self) -> Option<String> {
-        let after = (Bound::Excluded(&self.last), Bound::Unbounded);
-        let next = self.waiting.range::<String, _>(after).next();
-        let path = next.or_else(|| self.waiting.first())?.clone();
-        self.waiting.remove(&path);
-        self.last.clone_from(&path);
+        let mut found = None;
+        if self.due_next || self.waiting.is_empty() {
+            self.due_next = false;
+            found = self.resume.take();
+            found = found.or_else(|| after(&mut self.due, &mut self.last_due));
+            if let Some(path) = &found {
+                self.waiting.remove(path);
+                self.blocked.remove(path);
+            }
+        }
+        if found.is_none() {
+            self.due_next = true;
+            found = self.next_waiting();
+        }
+        let path = found?;
+        self.due.remove(&path);
+        self.stuck.remove(&path);
         Some(path)
+    }
+
+    /// Whether a path that was reported waits for its turn.
+    pub(crate) fn reports_wait(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
+    /// The next path in turn of those reported.
+    fn next_waiting(&mut self) -> Option<String> {
+        after(&mut self.waiting, &mut self.last)
+    }
+
+    /// No directory is at `path`: what was known of the files beneath it says
+    /// nothing of one that comes back there, which may be a person's by then.
+    pub(crate) fn nothing_beneath(&mut self, path: &str) {
+        let dir = format!("{path}/");
+        let beneath = |p: &&String| p.starts_with(&dir);
+        let files = self.known.range::<String, _>(&dir..).map(|(p, _)| p);
+        let files: Vec<String> = files.take_while(beneath).cloned().collect();
+        for file in &files {
+            self.known.remove(file);
+        }
+        self.made.gone(path);
+    }
+
+    /// Whether the temporary file is of no use: nothing is left to be done.
+    fn spare_temp(&self) -> bool {
+        self.temp.is_some()
+            && self.resume.is_none()
+            && self.due.is_empty()
+            && self.waiting.is_empty()
+            && self.later.is_empty()
     }
 
     /// Whether what was forgotten is to be asked for again now: there is room
@@ -205,7 +335,7 @@ impl Pending {
 
     /// Whether something waits for the retry timer.
     fn retries(&self) -> bool {
-        !self.later.is_empty() || self.rescan_later || self.on_time()
+        !self.for_room.is_empty() || !self.later.is_empty() || self.rescan_later || self.on_time()
     }
 
     /// Whether a request is outstanding that is not overdue.
@@ -216,11 +346,24 @@ impl Pending {
     fn idle(&self) -> bool {
         self.asked.is_none()
             && self.waiting.is_empty()
+            && self.due.is_empty()
             && self.later.is_empty()
+            && self.for_room.is_empty()
+            && self.resume.is_none()
             && self.blocked.is_empty()
             && self.blocked_from.is_none()
             && self.forgotten.is_none()
     }
+}
+
+/// Takes the path of `paths` after `last`, or the first one if there is none.
+fn after(paths: &mut BTreeSet<String>, last: &mut String) -> Option<String> {
+    let rest = (Bound::Excluded(&*last), Bound::Unbounded);
+    let next = paths.range::<String, _>(rest).next();
+    let path = next.or_else(|| paths.first())?.clone();
+    paths.remove(&path);
+    last.clone_from(&path);
+    Some(path)
 }
 
 /// Lowers `to` to `path`, if that is less.
@@ -231,13 +374,20 @@ fn least(to: &mut Option<String>, path: String) {
 }
 
 impl Local {
-    fn pending(&mut self, folder: FolderId) -> &mut Pending {
+    pub(crate) fn pending(&mut self, folder: FolderId) -> &mut Pending {
         self.folders.entry(folder).or_default()
     }
 
     /// Whether another request may be made.
-    fn has_room(&self) -> bool {
+    pub(crate) fn has_room(&self) -> bool {
         self.folders.values().filter(|p| p.on_time()).count() < MAX_ASKED
+    }
+
+    /// Whether a long file is being read.
+    fn holds_long(&self) -> bool {
+        let asked = self.folders.values().filter_map(|p| p.asked.as_ref());
+        let mut reads = asked.map(|a| &a.what);
+        reads.any(|w| matches!(w, What::Read(_, found, _) if found.size > MAX_SHORT))
     }
 }
 
@@ -283,7 +433,16 @@ impl Engine {
             }
             DiskEvent::Folder { folder, trouble } => {
                 if self.folders.contains_key(&folder) {
-                    self.local.pending(folder).gone = trouble == Some(Trouble::Gone);
+                    let pending = self.local.pending(folder);
+                    let was_gone = pending.gone();
+                    pending.trouble = trouble;
+                    pending.doubt_temp();
+                    if trouble.is_none() {
+                        pending.due.append(&mut pending.stuck);
+                    }
+                    if was_gone && !pending.gone() {
+                        self.look_at_all(folder, "");
+                    }
                     if let Some(trouble) = trouble {
                         self.raise_local(folder, IssueKind::DiskTrouble(trouble));
                     }
@@ -310,18 +469,27 @@ impl Engine {
         let paused = f.held_paused();
         let room = self.local.has_room();
         let pending = self.local.pending(at.0);
-        if paused || !room || pending.gone || pending.asked.is_some() {
+        let directory = matches!(seen, Seen::Here(f) if f.kind == Kind::Directory);
+        let room_for_it = pending.reported.len() < MAX_WAITING;
+        if directory && room_for_it && !pending.made.contains(&at.1) {
+            pending.reported.insert(at.1.clone());
+        } else {
+            pending.reported.remove(&at.1);
+        }
+        pending.unstick(&at.1);
+        if paused || !room || pending.gone() || pending.asked.is_some() {
             pending.wait(at.1);
             return None;
         }
         pending.last.clone_from(&at.1);
         pending.waiting.remove(&at.1);
+        pending.due.remove(&at.1);
         if pending.later.remove(&at.1) | pending.blocked.remove(&at.1) {
             // An old report must not settle a change still to be written down.
             self.ask(cx, at.0, What::Look(at.1));
             return None;
         }
-        self.local_seen(cx, at, seen, false)
+        self.seen_at(cx, at, seen, false)
     }
 
     /// The retry timer fired: every path that waited for it is looked at, and
@@ -332,6 +500,11 @@ impl Engine {
         for (folder, p) in &mut self.local.folders {
             p.waiting.append(&mut p.later);
             p.rescan_later = false;
+            if p.full
+                .is_none_or(|t| now.saturating_duration_since(t) >= FULL_RETRY)
+            {
+                p.due.append(&mut p.for_room);
+            }
             if let Some(a) = p.asked.as_mut().filter(|a| !a.overdue)
                 && now.saturating_duration_since(a.since) >= OVERDUE
             {
@@ -352,7 +525,19 @@ impl Engine {
     /// be on the disk at a path the commit touched, takes its turn again if
     /// that has passed.
     pub(crate) fn unblock_local(&mut self, cx: &mut dyn Context, work: &Work) {
+        self.take_due();
         for (folder, paths) in &work.sync.touched {
+            if let Some(pending) = self.local.folders.get_mut(folder) {
+                let f = self.folders.get(folder);
+                let current = |path: &str| f.and_then(|f| f.index.current(path));
+                for path in paths {
+                    pending.unstick(path);
+                    // Only what is beneath it keeps it from now on.
+                    if pending.made.contains(path) && current(path).is_none_or(|b| b.deleted) {
+                        pending.due.insert(path.clone());
+                    }
+                }
+            }
             if self.local.folders.get(folder).is_none_or(Pending::idle) {
                 continue;
             }
@@ -377,13 +562,24 @@ impl Engine {
         self.next_local(cx);
     }
 
+    /// The files that may not hold what they are to wait for their turn.
+    fn take_due(&mut self) {
+        for (folder, f) in &mut self.folders {
+            if !f.disk.due.is_empty() {
+                self.local.pending(*folder).due.append(&mut f.disk.due);
+            }
+        }
+    }
+
     /// Asks for the next path of each folder in turn, as many as may be, and
     /// arms the retry timer if anything waits for it.
     fn next_local(&mut self, cx: &mut dyn Context) {
+        self.take_due();
         while self.local.has_room() {
             let ready = |(id, p): (&FolderId, &Pending)| {
-                let free = p.asked.is_none() && !p.gone;
-                let work = !p.waiting.is_empty() || p.rescans();
+                let free = p.asked.is_none() && !p.gone();
+                let paths = !p.waiting.is_empty() || !p.due.is_empty() || p.resume.is_some();
+                let work = paths || p.rescans() || p.spare_temp();
                 let open = self.folders.get(id).is_some_and(|f| !f.held_paused());
                 (free && work && open).then_some(*id)
             };
@@ -397,6 +593,10 @@ impl Engine {
             };
             self.local.turn = Some(folder);
             let pending = self.local.pending(folder);
+            if pending.spare_temp() && !pending.rescans() {
+                self.drop_temp(cx, folder, None);
+                continue;
+            }
             let from = pending.rescans().then(|| pending.forgotten.take());
             let what = match from.flatten() {
                 Some(from) => What::Rescan(from),
@@ -413,7 +613,7 @@ impl Engine {
     }
 
     /// Asks for `what`: of a file being read, the next piece.
-    fn ask(&mut self, cx: &mut dyn Context, folder: FolderId, what: What) {
+    pub(crate) fn ask(&mut self, cx: &mut dyn Context, folder: FolderId, what: What) {
         let action = match &what {
             What::Look(path) | What::GivenUp(path) => Action::Look { path: path.clone() },
             What::Rescan(from) => Action::Rescan { from: from.clone() },
@@ -427,78 +627,45 @@ impl Engine {
                     len: u32::try_from(left).map_or(MAX_READ, |n| n.min(MAX_READ)),
                 }
             }
+            // Asked for with their actions (`crate::place`).
+            What::Fill(_) | What::Change(_) | What::Drop(_) | What::Tidy(_) => {
+                self.counters.bug();
+                return;
+            }
         };
+        self.request(cx, folder, what, action);
+    }
+
+    /// Asks for `action`, whose answer is for `what`.
+    pub(crate) fn request(
+        &mut self,
+        cx: &mut dyn Context,
+        folder: FolderId,
+        what: What,
+        action: Action,
+    ) {
         self.local.last += 1;
         let ticket = Ticket(self.local.last);
-        self.local.pending(folder).asked = Some(Asked {
+        let asked = Asked {
             ticket,
             since: cx.now(),
             overdue: false,
             what,
-        });
+        };
+        if self.local.pending(folder).asked.replace(asked).is_some() {
+            // One request at a time: the other's answer would find nothing.
+            self.counters.bug();
+        }
         cx.disk().ask(ticket, Request { folder, action });
     }
 
-    /// What is at a path: a change is written at once, or its file asked for.
-    /// Without `looked`, a report says so, and a change with nothing to read
-    /// is looked at first.
-    fn local_seen(
-        &mut self,
-        cx: &mut dyn Context,
-        at: At,
-        seen: Seen,
-        looked: bool,
-    ) -> Option<LocalChange> {
-        let base = self
-            .folders
-            .get(&at.0)
-            .and_then(|f| f.index.current(&at.1))
-            .filter(|b| !b.deleted)
-            .map(|b| b.kind);
-        let (edit, found) = match seen {
-            Seen::Foreign | Seen::Unseen => return None,
-            Seen::Absent => {
-                base?;
-                (Edit::Delete { path: &at.1 }, None)
-            }
-            Seen::Here(d) if d.kind == Kind::Directory => {
-                if base == Some(Kind::Directory) {
-                    return None;
-                }
-                (Edit::Mkdir { path: &at.1 }, Some(d))
-            }
-            Seen::Here(f) => (file(&at.1, &[]), Some(f)),
-        };
-        // Nothing is asked for a write that would be refused.
-        let size = found.map_or(0, |f| f.size);
-        let allowed = self.refuse_up_front(at.0, &edit).and_then(|()| {
-            if size > MAX_LOCAL_FILE {
-                return Err(WriteFailure::TooLarge);
-            }
-            Ok(())
-        });
-        if let Err(why) = allowed {
-            bump(&mut self.counters.writes_refused);
-            return Some(self.local_refused(at, why));
+    /// Reads the file at `at`, or waits while another long one is held.
+    pub(crate) fn read(&mut self, cx: &mut dyn Context, at: At, found: Found) {
+        if found.size > MAX_SHORT && self.local.holds_long() {
+            self.local.pending(at.0).later.insert(at.1);
+            return;
         }
-        if let Some(found) = found.filter(|f| f.kind == Kind::File && f.size > 0) {
-            self.ask(cx, at.0, What::Read(at.1, found, Vec::new()));
-            return None;
-        }
-        if !looked {
-            self.ask(cx, at.0, What::Look(at.1));
-            return None;
-        }
-        let mtime_ns = found.map_or_else(
-            || {
-                i64::try_from(cx.wall_time_us())
-                    .unwrap_or(i64::MAX)
-                    .saturating_mul(1_000)
-            },
-            |f| f.mtime_ns,
-        );
-        let written = self.write_unless_same(cx, at.0, edit, mtime_ns);
-        self.local_written(at, written)
+        self.ask(cx, at.0, What::Read(at.1, found, Vec::new()));
     }
 
     /// The answer to what was asked.
@@ -516,7 +683,25 @@ impl Engine {
                 self.local.pending(folder).wait(path);
                 return None;
             }
-            (What::Rescan(_), Outcome::Done(_)) => return None,
+            (What::Fill(filling), outcome) => {
+                self.filled(cx, folder, *filling, outcome);
+                return None;
+            }
+            (What::Change(change), outcome) => {
+                return self.change_answered(cx, folder, change, outcome);
+            }
+            (What::Tidy(tidying), outcome) => {
+                self.tidied(cx, folder, *tidying, &outcome);
+                return None;
+            }
+            (What::Drop(path), _) => {
+                self.local.pending(folder).due.extend(path);
+                return None;
+            }
+            (What::Rescan(from), Outcome::Done(_)) => {
+                self.look_at_all(folder, &from);
+                return None;
+            }
             (What::Rescan(from), outcome) => {
                 if !matches!(outcome, Outcome::Later(_)) {
                     self.counters.bug();
@@ -531,7 +716,7 @@ impl Engine {
                 return None;
             }
             (What::Look(path), Outcome::Seen(seen)) => {
-                return self.local_seen(cx, (folder, path), seen, true);
+                return self.seen_at(cx, (folder, path), seen, true);
             }
             (What::Read(path, found, mut bytes), Outcome::Bytes(more)) => {
                 let left = found.size.saturating_sub(bytes.len() as u64);
@@ -542,16 +727,20 @@ impl Engine {
                         self.ask(cx, folder, What::Read(path, found, bytes));
                         return None;
                     }
-                    let edit = file(&path, &bytes);
-                    let written = self.write_unless_same(cx, folder, edit, found.mtime_ns);
-                    return self.local_written((folder, path), written);
+                    return self.read_whole(cx, (folder, path), found, &bytes);
                 }
                 // Its size is not what the disk said: it changed.
                 path
             }
-            (What::Look(_) | What::Read(..), Outcome::Cannot(_)) => {
+            (What::Look(path) | What::Read(path, ..), Outcome::Cannot(_)) => {
+                self.local.pending(folder).reported.remove(&path);
                 bump(&mut self.counters.disk_refusals);
-                self.raise_local(folder, IssueKind::DiskRefused);
+                let at = (folder, path);
+                if self.unsettled(&at) {
+                    self.stick(at);
+                } else {
+                    self.raise_local(folder, IssueKind::DiskRefused);
+                }
                 return None;
             }
             (What::Read(path, ..), Outcome::Changed(_))
@@ -567,7 +756,7 @@ impl Engine {
     }
 
     /// What a write came to; `None` when it was no change.
-    fn local_written(
+    pub(crate) fn local_written(
         &mut self,
         at: At,
         written: Result<Option<RecordHash>, WriteFailure>,
@@ -584,7 +773,7 @@ impl Engine {
     }
 
     /// A change refused, kept to be looked at again if that can help.
-    fn local_refused(&mut self, (folder, path): At, why: WriteFailure) -> LocalChange {
+    pub(crate) fn local_refused(&mut self, (folder, path): At, why: WriteFailure) -> LocalChange {
         match why {
             WriteFailure::Paused | WriteFailure::Store(_) => {
                 self.local.pending(folder).later.insert(path.clone());
@@ -592,6 +781,9 @@ impl Engine {
             WriteFailure::OwnVersionNotOnDisk => {
                 // The same handler may have committed what it waits for.
                 let refused = self.promotions(folder, &file(&path, &[])).is_err();
+                if refused {
+                    self.set_aside(&(folder, path.clone()));
+                }
                 let p = self.local.pending(folder);
                 if refused {
                     p.block(path.clone());
@@ -609,7 +801,7 @@ impl Engine {
         }
     }
 
-    fn raise_local(&mut self, folder: FolderId, kind: IssueKind) {
+    pub(crate) fn raise_local(&mut self, folder: FolderId, kind: IssueKind) {
         self.issues.raise(Issue {
             folder: Some(folder),
             kind,
@@ -619,7 +811,7 @@ impl Engine {
 }
 
 /// The write of a file found on the disk.
-const fn file<'a>(path: &'a str, content: &'a [u8]) -> Edit<'a> {
+pub(crate) const fn file<'a>(path: &'a str, content: &'a [u8]) -> Edit<'a> {
     Edit::File {
         path,
         content,
@@ -658,8 +850,15 @@ mod tests {
         Seen::Here(found(Kind::File, bytes.len(), version))
     }
 
+    /// One node whose disk the test answers for.
+    fn by_hand(keys: Vec<licketysync_keys::FolderKey>) -> Net {
+        let mut net = Net::new(vec![config(0, keys)]);
+        net.nodes[0].cx.files.by_hand = true;
+        net
+    }
+
     fn one(tier: u8) -> Net {
-        Net::new(vec![config(0, vec![folder_key(1, tier)])])
+        by_hand(vec![folder_key(1, tier)])
     }
 
     fn report(net: &mut Net, path: &str, seen: Seen) -> Option<LocalChange> {
@@ -674,13 +873,13 @@ mod tests {
     /// Reports `seen` at `path`, which a look then finds still there.
     fn there(net: &mut Net, path: &str, seen: Seen) -> Option<LocalChange> {
         assert_eq!(report(net, path, seen), None);
-        assert_eq!(net.nodes[0].cx.asked[0].1.action, look(path));
+        assert_eq!(net.nodes[0].cx.files.asked[0].1.action, look(path));
         answer(net, Outcome::Seen(seen))
     }
 
     /// The one request outstanding, taken.
     fn asked(net: &mut Net) -> (Ticket, Action) {
-        let queue = &mut net.nodes[0].cx.asked;
+        let queue = &mut net.nodes[0].cx.files.asked;
         assert_eq!(queue.len(), 1, "one path at a time");
         let (ticket, request) = queue.pop_front().unwrap();
         assert_eq!(request.folder, folder());
@@ -696,7 +895,7 @@ mod tests {
     }
 
     fn idle(net: &Net) -> bool {
-        net.nodes[0].cx.asked.is_empty() && !net.nodes[0].engine.local_changes_pending()
+        net.nodes[0].cx.files.asked.is_empty() && !net.nodes[0].engine.local_changes_pending()
     }
 
     fn look(path: &str) -> Action {
@@ -724,7 +923,7 @@ mod tests {
     fn a_file_a_scan_found_is_read_by_version_in_pieces_and_written() {
         let mut net = one(1);
         let bytes = noise(1, MAX_READ as usize + 10);
-        net.nodes[0].cx.asked.clear();
+        net.nodes[0].cx.files.asked.clear();
         assert_eq!(report(&mut net, "a", file_of(&bytes, 3)), None);
         let split = MAX_READ as usize;
         for (offset, piece) in [(0, &bytes[..split]), (split, &bytes[split..])] {
@@ -803,9 +1002,9 @@ mod tests {
             let mut net = one(1);
             let first = save(&mut net, "a", b"one", 2).unwrap().result;
             assert_eq!(report(&mut net, "a", old), None);
-            assert_eq!(net.nodes[0].cx.asked[0].1.action, look("a"));
+            assert_eq!(net.nodes[0].cx.files.asked[0].1.action, look("a"));
+            // It is as it was written down, so it is not read again.
             assert_eq!(answer(&mut net, Outcome::Seen(file_of(b"one", 2))), None);
-            assert_eq!(answer(&mut net, Outcome::Bytes(b"one".to_vec())), None);
             let files = net.nodes[0].engine.files(&folder());
             assert_eq!(files[0].current, first.ok(), "{old:?}");
             assert!(idle(&net));
@@ -835,7 +1034,7 @@ mod tests {
         assert_eq!(report(&mut net, "b", file_of(b"older", 2)), None);
         let first = answer(&mut net, Outcome::Bytes(b"one".to_vec())).unwrap();
         assert_eq!(first.path, "a");
-        assert_eq!(net.nodes[0].cx.asked[0].1.action, look("b"));
+        assert_eq!(net.nodes[0].cx.files.asked[0].1.action, look("b"));
         assert_eq!(answer(&mut net, Outcome::Seen(file_of(b"new", 3))), None);
         let second = answer(&mut net, Outcome::Bytes(b"new".to_vec())).unwrap();
         assert_eq!(
@@ -859,12 +1058,12 @@ mod tests {
             let mut net = one(1);
             assert_eq!(report(&mut net, "a", file_of(b"one", 1)), None);
             assert_eq!(answer(&mut net, outcome), None);
-            assert!(net.nodes[0].cx.asked.is_empty(), "not at once");
+            assert!(net.nodes[0].cx.files.asked.is_empty(), "not at once");
             assert!(net.nodes[0].engine.local_changes_pending());
             net.advance(LOCAL_RETRY.checked_sub(Duration::from_nanos(1)).unwrap());
-            assert!(net.nodes[0].cx.asked.is_empty());
+            assert!(net.nodes[0].cx.files.asked.is_empty());
             net.advance(Duration::from_nanos(1));
-            assert_eq!(net.nodes[0].cx.asked[0].1.action, look("a"));
+            assert_eq!(net.nodes[0].cx.files.asked[0].1.action, look("a"));
             assert_eq!(answer(&mut net, Outcome::Later(Delay::Io)), None);
             net.advance(LOCAL_RETRY);
             assert_eq!(answer(&mut net, Outcome::Seen(file_of(b"new", 2))), None);
@@ -915,7 +1114,10 @@ mod tests {
         assert_eq!(answer(&mut net, Outcome::Bytes(first.to_vec())), None);
         let more = [rest, b"!"].concat();
         assert_eq!(answer(&mut net, Outcome::Bytes(more)), None);
-        assert!(net.nodes[0].cx.asked.is_empty(), "it asks for no more");
+        assert!(
+            net.nodes[0].cx.files.asked.is_empty(),
+            "it asks for no more"
+        );
         assert_eq!(content(&net, "a"), None);
         assert!(
             net.nodes[0].engine.local_changes_pending(),
@@ -933,12 +1135,12 @@ mod tests {
         for _ in 0..20 {
             net.advance(LOCAL_RETRY);
             assert_eq!(report(&mut net, "a", file_of(b"one", 1)), None);
-            assert!(net.nodes[0].cx.asked.is_empty());
+            assert!(net.nodes[0].cx.files.asked.is_empty());
         }
         assert!(net.nodes[0].engine.local_changes_pending());
         net.nodes[0].cx.storage.commit_fails = false;
         for _ in 0..20 {
-            if !net.nodes[0].cx.asked.is_empty() {
+            if !net.nodes[0].cx.files.asked.is_empty() {
                 break;
             }
             net.advance(LOCAL_RETRY);
@@ -982,7 +1184,11 @@ mod tests {
         assert_eq!(report(&mut net, "a", file_of(b"one", 1)), None);
         net.with(0, |e, cx| e.on_disk(cx, stray(Ticket(9))));
         assert_eq!(bugs(&net), 2);
-        assert_eq!(net.nodes[0].cx.asked.len(), 1, "what was asked stands");
+        assert_eq!(
+            net.nodes[0].cx.files.asked.len(),
+            1,
+            "what was asked stands"
+        );
         assert_eq!(answer(&mut net, Outcome::Done(None)), None);
         assert_eq!(bugs(&net), 3);
         assert!(
@@ -1011,7 +1217,7 @@ mod tests {
     /// Five folders of one device, more than it asks for at once.
     fn five() -> (Net, Vec<FolderId>) {
         let keys: Vec<_> = (1..=5).map(|n| folder_key(n, 1)).collect();
-        let net = Net::new(vec![config(0, keys)]);
+        let net = by_hand(keys);
         let folders = net.nodes[0].engine.folder_ids().collect();
         (net, folders)
     }
@@ -1025,6 +1231,7 @@ mod tests {
     fn asked_folders(net: &Net) -> Vec<FolderId> {
         net.nodes[0]
             .cx
+            .files
             .asked
             .iter()
             .map(|(_, r)| r.folder)
@@ -1059,16 +1266,33 @@ mod tests {
             "the last one's turn"
         );
         // An answer that comes after all is no bug: the file is read afresh.
-        let (ticket, request) = net.nodes[0].cx.asked.pop_front().unwrap();
+        let (ticket, request) = net.nodes[0].cx.files.asked.pop_front().unwrap();
         let answer = DiskEvent::Answer {
             ticket,
             outcome: Outcome::Bytes(b"one".to_vec()),
         };
         assert_eq!(net.with(0, |e, cx| e.disk_event(cx, answer)), None);
-        let last = net.nodes[0].cx.asked.back().unwrap();
+        let last = net.nodes[0].cx.files.asked.back().unwrap();
         assert_eq!(last.1.folder, request.folder);
         assert!(matches!(last.1.action, Action::Look { .. }));
         assert_eq!(bugs(&net), 0);
+    }
+
+    #[test]
+    fn one_long_file_is_held_in_memory_at_a_time() {
+        let (mut net, ids) = five();
+        let sized = |size| {
+            let Seen::Here(found) = file_of(b"one", 1) else {
+                panic!("a file");
+            };
+            Seen::Here(Found { size, ..found })
+        };
+        for (id, size) in ids.iter().zip([MAX_SHORT, MAX_SHORT + 1, MAX_SHORT + 1]) {
+            report_in(&mut net, *id, "a", sized(size));
+        }
+        assert_eq!(asked_folders(&net), &ids[..2], "a short one and a long one");
+        report_in(&mut net, ids[3], "a", sized(MAX_SHORT));
+        assert_eq!(asked_folders(&net), [ids[0], ids[1], ids[3]]);
     }
 
     #[test]
@@ -1080,7 +1304,7 @@ mod tests {
         for n in 1..5 {
             assert_eq!(report(&mut net, "a", file_of(b"x", n)), None);
             answer(&mut net, Outcome::Bytes(vec![b'0' + n - 1]));
-            let Action::Look { path } = net.nodes[0].cx.asked[0].1.action.clone() else {
+            let Action::Look { path } = net.nodes[0].cx.files.asked[0].1.action.clone() else {
                 panic!("not a look");
             };
             assert_eq!(answer(&mut net, Outcome::Seen(file_of(b"x", n))), None);
@@ -1093,7 +1317,7 @@ mod tests {
     /// [`Outcome::Later`] and nothing else is there, until one is a rescan,
     /// whose first path it returns, or none is left.
     fn until_rescan(net: &mut Net, busy: &str, looked: &mut Vec<String>) -> Option<String> {
-        while let Some((ticket, request)) = net.nodes[0].cx.asked.pop_front() {
+        while let Some((ticket, request)) = net.nodes[0].cx.files.asked.pop_front() {
             let outcome = match request.action {
                 Action::Rescan { from } => {
                     let done = Outcome::Done(None);
@@ -1116,6 +1340,52 @@ mod tests {
             });
         }
         None
+    }
+
+    #[test]
+    fn a_file_deleted_or_changed_while_the_program_was_off_is_noticed() {
+        // No report says what went: the disk keeps no list of what there was.
+        let mut net = one(1);
+        for (path, bytes) in [("a", b"one"), ("b", b"two"), ("c", b"ten")] {
+            assert!(save(&mut net, path, bytes, 1).unwrap().result.is_ok());
+        }
+        net.restart(0, config(0, vec![folder_key(1, 1)]));
+        assert!(net.nodes[0].engine.local_changes_pending());
+        assert_eq!(net.nodes[0].cx.files.asked[0].1.action, look("a"));
+        let gone = answer(&mut net, Outcome::Seen(Seen::Absent)).unwrap();
+        assert!(gone.path == "a" && gone.result.is_ok());
+        // Unchanged: read, and a report of it is not read again.
+        assert_eq!(answer(&mut net, Outcome::Seen(file_of(b"two", 1))), None);
+        assert_eq!(answer(&mut net, Outcome::Bytes(b"two".to_vec())), None);
+        assert_eq!(net.nodes[0].cx.files.asked[0].1.action, look("c"));
+        assert_eq!(report(&mut net, "b", file_of(b"two", 1)), None);
+        assert_eq!(answer(&mut net, Outcome::Seen(file_of(b"new", 2))), None);
+        assert!(answer(&mut net, Outcome::Bytes(b"new".to_vec())).is_some());
+        assert_eq!(answer(&mut net, Outcome::Seen(file_of(b"two", 1))), None);
+        assert!(idle(&net));
+        assert_eq!(content(&net, "a"), None);
+        assert_eq!(content(&net, "c"), Some(b"new".to_vec()));
+        assert_eq!(bugs(&net), 0);
+    }
+
+    #[test]
+    fn without_a_write_key_an_unchanged_file_is_no_refused_change() {
+        let mut net = Net::new(vec![
+            config(0, vec![folder_key(1, 2)]),
+            config(1, vec![folder_key(1, 1)]),
+        ]);
+        let write = |e: &mut Engine, cx: &mut crate::testkit::FakeCx| {
+            e.write_file(cx, folder(), "a", b"one", 1)
+        };
+        net.with(1, write).unwrap();
+        net.connect(0, 1);
+        assert_eq!(content(&net, "a"), Some(b"one".to_vec()));
+        net.nodes[0].cx.files.by_hand = true;
+        assert_eq!(save(&mut net, "a", b"one", 1), None);
+        assert_eq!(net.nodes[0].engine.counters().writes_refused, 0);
+        let refused = save(&mut net, "a", b"two", 2).unwrap();
+        assert_eq!(refused.result, Err(WriteFailure::NotWriteKey));
+        assert!(idle(&net));
     }
 
     #[test]
@@ -1159,10 +1429,10 @@ mod tests {
         assert_eq!(report(&mut net, "a", Seen::Absent), None);
         let rescan = Action::Rescan { from: "m".into() };
         for answered in [Outcome::Later(Delay::Io), Outcome::Done(None)] {
-            assert_eq!(net.nodes[0].cx.asked[0].1.action, rescan);
+            assert_eq!(net.nodes[0].cx.files.asked[0].1.action, rescan);
             assert!(net.nodes[0].engine.local_changes_pending());
             assert_eq!(answer(&mut net, answered), None);
-            assert!(net.nodes[0].cx.asked.is_empty(), "not at once");
+            assert!(net.nodes[0].cx.files.asked.is_empty(), "not at once");
             net.advance(LOCAL_RETRY);
         }
         assert!(idle(&net));
@@ -1173,7 +1443,7 @@ mod tests {
     fn overdue_looks_answered_together_start_no_more_reads_than_may_be() {
         // The bug: each went on to its read, whatever was outstanding.
         let keys: Vec<_> = (1..=9).map(|n| folder_key(n, 1)).collect();
-        let mut net = Net::new(vec![config(0, keys)]);
+        let mut net = by_hand(keys);
         let ids: Vec<_> = net.nodes[0].engine.folder_ids().collect();
         for id in &ids {
             let empty = file_of(b"", 1);
@@ -1183,7 +1453,7 @@ mod tests {
         net.advance(OVERDUE);
         net.advance(OVERDUE);
         assert_eq!(asked_folders(&net).len(), ids.len());
-        let looks: Vec<_> = net.nodes[0].cx.asked.drain(..).collect();
+        let looks: Vec<_> = net.nodes[0].cx.files.asked.drain(..).collect();
         for (ticket, _) in looks {
             let outcome = Outcome::Seen(file_of(b"one", 1));
             net.with(0, |e, cx| {
@@ -1211,7 +1481,7 @@ mod tests {
         assert_eq!(answer(&mut net, Outcome::Later(Delay::Gone)), None);
         assert_eq!(report(&mut net, "a", Seen::Absent), None);
         net.advance(OVERDUE);
-        assert!(net.nodes[0].cx.asked.is_empty());
+        assert!(net.nodes[0].cx.files.asked.is_empty());
         assert_eq!(content(&net, "a"), Some(b"one".to_vec()));
         let issues = net.nodes[0].engine.issues().list();
         assert_eq!(issues[0].kind, IssueKind::DiskTrouble(Trouble::Gone));

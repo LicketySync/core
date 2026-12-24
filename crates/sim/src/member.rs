@@ -33,6 +33,7 @@ use core::time::Duration;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use crate::disk::Edit;
 use licketysync_engine::runtime::{Context, DiskEvent, Peer, PeerId, TimerId};
 use licketysync_engine::{
     ConfigError, Engine, EngineConfig, FolderState, HARNESS_TIMERS, Issue, WriteFailure,
@@ -127,6 +128,10 @@ pub struct Ledger {
     pub counters: BTreeMap<(PeerId, u64), RecordHash>,
     /// Each counter a member gave to two different records.
     pub counters_reused: Vec<(PeerId, u64)>,
+    /// What the members' people did to their files, for the simulator to do
+    /// ([`crate::scenario::Scenario::edited_by`]): a step's write is told to
+    /// the engine and is on the files at once.
+    pub hands: Vec<(PeerId, FolderId, Edit)>,
     /// The steps whose write failed for the store, by peer: a store whose
     /// failed commit reached the disk (`FailureMode::PersistsThenFails`)
     /// leaves such a step done, which the next start finds.
@@ -326,6 +331,7 @@ impl Member {
                     Action::Rename { to, .. } => to,
                 };
                 self.record(&folder, path, hash, bytes);
+                self.edit_files(folder, &step.action);
                 self.ledger
                     .borrow_mut()
                     .unconfirmed
@@ -352,6 +358,30 @@ impl Member {
                 self.advance(cx);
             }
         }
+    }
+
+    /// Has the simulator do what `action` does to this member's files, on the
+    /// disk to stay, as what the engine has written down is.
+    fn edit_files(&self, folder: FolderId, action: &Action) {
+        let delete = |path: &String| Edit::Delete { path: path.clone() };
+        let edits = match action {
+            Action::Write { path, content } => vec![
+                delete(path),
+                Edit::Write {
+                    path: path.clone(),
+                    content: content.clone(),
+                },
+            ],
+            Action::Delete { path } => vec![delete(path)],
+            Action::Rename { from, to } => vec![Edit::Rename {
+                from: from.clone(),
+                to: to.clone(),
+            }],
+            Action::Mkdir { path } => vec![Edit::Mkdir { path: path.clone() }],
+        };
+        let edits = edits.into_iter().chain([Edit::Sync]);
+        let hands = &mut self.ledger.borrow_mut().hands;
+        hands.extend(edits.map(|edit| (self.peer, folder, edit)));
     }
 
     /// Enters a record this member wrote into the ledger: its bytes, its path
@@ -406,6 +436,11 @@ impl Member {
                 .engine()
                 .and_then(|e| e.read_file(&*cx.storage(), &folder, &hash).ok());
             if kept.as_ref() == Some(content) {
+                let action = Action::Write {
+                    path: path.clone(),
+                    content: content.clone(),
+                };
+                self.edit_files(folder, &action);
                 self.record(&folder, path, hash, content.clone());
             }
         }
