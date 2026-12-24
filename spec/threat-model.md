@@ -803,15 +803,16 @@ the repository outside the target directory that exists, or that need not when r
 (a rule's target is the .d itself). It fails when a workspace crate read, resolved as rustc resolved
 it, any file but one the rules scan outside the vendored tree, an untracked compiled artifact under
 the target directory, or a compiled crate outside the repository (each known by its name and
-signature together, and by not being UTF-8, which rustc reads every source as), when a file it names
-is missing, and when git lists a file under the target directory in any case. Each .d holds only its
+signature together, and by not being UTF-8, which rustc reads every source as), when a name leads
+through `/proc` or `/dev`, or is relative in a crate outside the workspace being built (rustc's own
+directory decides what those are), when a file it names is missing, and when git lists a file under the target directory in any case. Each .d holds only its
 build's cfg; the check runs after the gate's builds (dev with all features, and a release check with
 default features and `-D warnings`), CI's (the same on Linux, tests with all features on Linux,
 Windows and macOS, and net with default features for Android and iOS) and `release.yml`'s release
-build. cargo-geiger's count is a report that CI publishes and reviewers read, and `ci/geiger.sh` (CI
+build; `ci/ui.sh` runs it on what the web GUI's builds left in `ui/target`. cargo-geiger's count is a report that CI publishes and reviewers read, and `ci/geiger.sh` (CI
 and `gate.sh`) fails when any of a crate's five used unsafe counts (functions, expressions, impls,
 traits, methods) differs from `ci/geiger-baseline.txt`, until a reviewed change to that file accepts
-the new counts. CI scans in full, main daily and every pull request; `gate.sh` skips the scan
+the new counts; the count does not cover `ui/`'s dependencies. CI scans in full, main daily and every pull request; `gate.sh` skips the scan
 when the inputs `ci/geiger.sh` lists are those of a scan that passed. The gate catches a change in
 the unsafe code the build uses when its listing covers the change; otherwise CI catches it on main,
 where it is fixed forward. Left to review, with TM-8 (cargo-vet): a dependency's macro that wraps

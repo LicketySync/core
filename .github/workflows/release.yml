@@ -59,9 +59,37 @@ jobs:
           persist-credentials: false
       - run: ci/release-ready.sh "$GITHUB_REF"
 
+  # The web GUI, ui/, a workspace of its own for wasm32: ci/ui.sh, as gate.sh
+  # runs it, checks its dependencies against its own supply-chain/, tests it and
+  # builds it. Nothing is built for a release before it passes.
+  # No cache, as in the build job.
+  ui:
+    name: web GUI (ui/)
+    needs: ready
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.100.1
+          components: rustfmt,clippy
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-deny@0.22.3,cargo-audit@0.23.0
+          fallback: none
+      - run: cargo install cargo-vet --version 0.10.5 --locked
+      - run: cargo install wasm-bindgen-cli --version 0.2.129 --locked
+      - run: ci/ui.sh
+
   build:
     name: build (${{ matrix.target }})
-    needs: ready
+    needs: [ready, ui]
     strategy:
       matrix:
         # Each target builds on a runner of its own architecture, so neither

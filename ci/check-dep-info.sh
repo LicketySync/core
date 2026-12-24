@@ -17,7 +17,7 @@
 # strictly: a comment, `target: deps` or `path:` and nothing else (a name with
 # a line break or other control character fails), escaped spaces unescaped.
 # Every file it names must be, resolved as rustc resolved it (from the
-# repository's root, symbolic links followed, no lexical shortcut):
+# workspace's root, symbolic links followed, no lexical shortcut):
 # - one the word rule scans (ci/scope.py's trusted: not under the vendored
 #   tree, part of which the extern rule leaves out), not a symbolic link;
 # - under the target directory, not listed by git (in any case), and a
@@ -29,7 +29,11 @@
 #   signature), the toolchain's.
 # A compiled artifact must also not be UTF-8, which rustc reads every source
 # as; real ones stop decoding within their first 12 KB.
-# A source in cargo's registry, a git checkout or the toolchain fails. Other
+# A source in cargo's registry, a git checkout or the toolchain fails. So does
+# what depends on rustc's own process, which this one is not: a name whose
+# resolution passes through /proc or /dev, and a relative name in the .d of a
+# crate of this repository outside the workspace, for which cargo runs rustc
+# in that crate's directory and names its sources in full. Other
 # crates' .d files are not judged. A file a workspace crate's
 # .d names that no longer exists fails, in CI (CI set) in every .d; locally
 # only in the newest .d of each crate and kind (by modification time, per
@@ -37,14 +41,24 @@
 # files of earlier builds, which are skipped and counted. CI's rust-cache
 # keeps no workspace crate's build (cache-workspace-crates: false), so its .d
 # files are all this run's.
-# Usage: ci/check-dep-info.sh [repo-root] [target-dir]. The target directory
-# defaults to $CARGO_TARGET_DIR, else <repo-root>/target. Exit 1 on any file
+# Usage: ci/check-dep-info.sh [--workspace dir] [repo-root] [target-dir]. The
+# workspace, a directory in the repository, defaults to its root; ui/ is one of
+# its own (ci/ui.sh). Cargo runs rustc in the workspace's root, so relative
+# names are from there. The target directory defaults to $CARGO_TARGET_DIR, else
+# target in the workspace. Exit 1 on any file
 # outside, a missing file as above, a malformed line, or when no workspace
 # crate's .d is found (nothing was built there). Needs git and Python 3
 # (python3, else python, as on Windows).
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
+workspace=.
+if [ "${1:-}" = --workspace ]; then
+  workspace=${2:?--workspace needs a directory}
+  shift 2
+fi
 cd "${1:-$here/..}"
+root=$PWD
+cd "$workspace"
 target=${2:-${CARGO_TARGET_DIR:-$PWD/target}}
 # The first of python3 and python that runs Python 3 (on Windows, python3 can
 # be a stand-in that only offers to install it).
@@ -59,8 +73,8 @@ if [ -z "$py" ]; then
   echo "ci/check-dep-info.sh needs Python 3" >&2
   exit 1
 fi
-"$py" -I - "$here" "$PWD" "$target" <<'PY'
-import codecs, importlib.util, os, re, subprocess, sys
+"$py" -I - "$here" "$root" "$target" "$PWD" <<'PY'
+import codecs, functools, importlib.util, os, re, subprocess, sys
 
 sys.dont_write_bytecode = True
 # ci/scope.py, loaded by its path: no directory joins the import path, so no
@@ -69,12 +83,12 @@ spec = importlib.util.spec_from_file_location("scope", os.path.join(sys.argv[1],
 scope = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(scope)
 
-root, target = (os.path.realpath(a) for a in sys.argv[2:4])
+root, target, workspace = (os.path.realpath(a) for a in sys.argv[2:5])
 strict = bool(os.environ.get("CI"))
 control = re.compile(r"[\x00-\x1f\x7f]")
 
 listing = subprocess.run(["git", "ls-files", "-z", "-co", "--exclude-standard"],
-                         check=True, capture_output=True).stdout
+                         cwd=root, check=True, capture_output=True).stdout
 listed = {p.decode("utf-8", "surrogateescape") for p in listing.split(b"\0") if p}
 scanned = {p for p in listed if scope.trusted(p)}
 # Compared in any case, as macOS and Windows open them.
@@ -152,6 +166,34 @@ def allowed(raw, real):
     return compiled(real, (".rlib", ".rmeta"))
 
 
+@functools.lru_cache(maxsize=None)
+def of_the_process(path):
+    """Whether resolving the path passes through /proc or /dev, by its own
+    components or a symbolic link's: what lies there depends on the process."""
+    if os.name == "nt":
+        return False
+    at, todo, links = "/", path.split("/")[::-1], 0
+    while todo:
+        part = todo.pop()
+        if part in ("", "."):
+            continue
+        if part == "..":
+            at = os.path.dirname(at)
+            continue
+        at = os.path.join(at, part)
+        # In any case, as macOS opens them.
+        if under(at.lower(), "/proc") or under(at.lower(), "/dev"):
+            return True
+        if os.path.islink(at):
+            links += 1
+            if links > 40:
+                return True
+            to = os.readlink(at)
+            todo.extend(to.split("/")[::-1])
+            at = "/" if to.startswith("/") else os.path.dirname(at)
+    return False
+
+
 class Malformed(Exception):
     pass
 
@@ -203,7 +245,7 @@ def itself(text, dfile):
         cut = line.find(": ")
         if cut <= 0 or control.search(line[:cut]):
             continue
-        t = os.path.join(root, line[:cut].replace("\\ ", " "))
+        t = os.path.join(workspace, line[:cut].replace("\\ ", " "))
         if os.path.normcase(os.path.realpath(t)) == me:
             return True
     return False
@@ -214,10 +256,10 @@ def ours(text, dfile):
     tool's depfile is told apart before it is held to rustc's form: it names a
     file in this repository outside the target directory that exists, or that
     need not when the .d is rustc's (another tool's relative names are not
-    from the root; a deleted crate's .d is still judged)."""
+    from the workspace's root; a deleted crate's .d is still judged)."""
     rustc = itself(text, dfile)
     for p in deps(text, False):
-        real = os.path.realpath(os.path.join(root, p))
+        real = os.path.realpath(os.path.join(workspace, p))
         if under(real, root) and not under(real, target) and (rustc or os.path.lexists(real)):
             return True
     return False
@@ -244,7 +286,7 @@ for d, _, names in os.walk(target):
             continue
         entries = []
         for p in dict.fromkeys(listed_deps):
-            raw = os.path.join(root, p)
+            raw = os.path.join(workspace, p)
             entries.append((p, raw, os.path.realpath(raw)))
         key = (d, re.sub(r"-[0-9a-f]{16}$", "", n[:-2]))
         crates.append((key, os.path.getmtime(dfile), dfile, entries))
@@ -256,7 +298,20 @@ for key, mtime, dfile, _ in crates:
 stale_files = stale_entries = 0
 for key, _, dfile, entries in crates:
     missing = 0
+    # Clippy adds the root's clippy.toml, in full, to every crate's.
+    elsewhere = any(os.path.isabs(p) and under(real, root) and not under(real, workspace)
+                    and not under(real, target)
+                    and shown(real) not in ("clippy.toml", ".clippy.toml") for p, _, real in entries)
     for p, raw, real in entries:
+        if of_the_process(raw):
+            print(f"== {shown(dfile)}: read {p}, through /proc or /dev")
+            bad = True
+            continue
+        # Clippy also adds the crate's own Cargo.toml; the rules scan every one.
+        if elsewhere and not os.path.isabs(p) and p != "Cargo.toml":
+            print(f"== {shown(dfile)}: names {p}, relative, in a crate outside the workspace")
+            bad = True
+            continue
         if not os.path.lexists(raw):
             missing += 1
             if strict or newest[key][1] == dfile:

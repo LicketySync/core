@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- LicketySync's logo, Zippy the Folder Buddy, simplified for small sizes: no smile, two speed lines, a bolder outline. -->
+  <rect width="512" height="512" rx="104" fill="#9CC9FF"/>
+  <g transform="translate(257 261) scale(1.13) translate(-257 -261)">
+    <g fill="none" stroke="#2A2135" stroke-linecap="round" stroke-width="40">
+      <path d="M118 224H156"/>
+      <path d="M104 300H156"/>
+    </g>
+    <g transform="translate(304 261) skewX(-10) translate(-304 -261)" stroke="#2A2135" stroke-width="26" stroke-linejoin="round">
+      <path fill="#FF7A5C" d="M226 360A30 30 0 0 1 196 330V186A24 24 0 0 1 220 162H272C284 162 291 167 297 175L306 187C310 193 315 196 323 196H382A30 30 0 0 1 412 226V330A30 30 0 0 1 382 360Z"/>
+      <rect x="196" y="236" width="216" height="124" rx="30" fill="#FFC94A"/>
+      <circle cx="310" cy="290" r="20" fill="#2A2135" stroke="none"/>
+      <circle cx="364" cy="290" r="20" fill="#2A2135" stroke="none"/>
+    </g>
+  </g>
+</svg>

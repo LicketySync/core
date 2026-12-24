@@ -1,0 +1,725 @@
+
+# cargo-vet config file
+
+[cargo-vet]
+version = "0.10"
+
+[imports.bytecode-alliance]
+url = "https://raw.githubusercontent.com/bytecodealliance/wasmtime/main/supply-chain/audits.toml"
+
+[imports.google]
+url = "https://raw.githubusercontent.com/google/supply-chain/main/audits.toml"
+
+[imports.isrg]
+url = "https://raw.githubusercontent.com/divviup/libprio-rs/main/supply-chain/audits.toml"
+
+[imports.mozilla]
+url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
+
+[imports.zcash]
+url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/audits.toml"
+
+[[exemptions.aho-corasick]]
+version = "1.1.5"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath regex, regex-automata. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.any_spawner]]
+version = "0.3.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath leptos, leptos_server, reactive_graph, tachys. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.anyhow]]
+version = "1.0.105"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath leptos_hot_reload. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.arrayvec]]
+version = "0.7.9"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath blake3. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.async-lock]]
+version = "3.5.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath reactive_graph. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.async-once-cell]]
+version = "0.5.4"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath wasm_split_helpers. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.async-trait]]
+version = "0.1.92"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath tachys. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.attribute-derive]]
+version = "0.11.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath leptos_macro. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.attribute-derive-macro]]
+version = "0.11.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath attribute-derive. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.blake3]]
+version = "1.8.9"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath licketysync-api. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.bytes]]
+version = "1.12.2"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath http, server_fn. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.cc]]
+version = "1.14.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath blake3. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.cfg-if]]
+version = "1.0.5"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath blake3, getrandom, js-sys, leptos and others. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.codee]]
+version = "0.3.5"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath leptos_server. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.collection_literals]]
+version = "1.0.3"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath attribute-derive-macro. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.config]]
+version = "0.15.27"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath leptos_config. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.const-str]]
+version = "1.1.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath server_fn. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.const_format]]
+version = "0.2.37"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath server_fn, server_fn_macro. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.const_format_proc_macros]]
+version = "0.2.37"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath const_format. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.const_str_slice_concat]]
+version = "0.1.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath tachys. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.constant_time_eq]]
+version = "0.6.2"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath blake3. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.convert_case]]
+version = "0.6.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath config, convert_case_extras, leptos_macro, reactive_stores_macro and others. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.convert_case]]
+version = "0.11.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath config, convert_case_extras, leptos_macro, reactive_stores_macro and others. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.convert_case_extras]]
+version = "0.2.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath leptos_macro. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.cpufeatures]]
+version = "0.2.2"
+criteria = "safe-to-deploy"
+notes = "Not built: the version the imported audits of the cpufeatures in ui/Cargo.lock start from, each covering only the changes since the one before. Not audited itself."
+
+[[exemptions.crypto-common]]
+version = "0.1.7"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath digest. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.derive-where]]
+version = "1.7.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath rstml. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.digest]]
+version = "0.9.0"
+criteria = "safe-to-deploy"
+notes = "Not built: the version the imported audits of the digest in ui/Cargo.lock start from, each covering only the changes since the one before. Not audited itself."
+
+[[exemptions.drain_filter_polyfill]]
+version = "0.1.3"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath tachys. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.either]]
+version = "1.19.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath itertools. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.either_of]]
+version = "0.1.9"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath leptos, tachys. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.equivalent]]
+version = "1.0.3"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath indexmap. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.erased]]
+version = "0.1.2"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath tachys. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.event-listener]]
+version = "5.4.2"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath async-lock, event-listener-strategy. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.event-listener-strategy]]
+version = "0.5.4"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath async-lock. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.find-msvc-tools]]
+version = "0.1.18"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath cc. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.futures-task]]
+version = "0.3.21"
+criteria = "safe-to-deploy"
+notes = "Not built: the version the imported audits of the futures-task in ui/Cargo.lock start from, each covering only the changes since the one before. Not audited itself."
+
+[[exemptions.futures-util]]
+version = "0.3.21"
+criteria = "safe-to-deploy"
+notes = "Not built: the version the imported audits of the futures-util in ui/Cargo.lock start from, each covering only the changes since the one before. Not audited itself."
+
+[[exemptions.generic-array]]
+version = "0.14.5"
+criteria = "safe-to-deploy"
+notes = "Not built: the version the imported audits of the generic-array in ui/Cargo.lock start from, each covering only the changes since the one before. Not audited itself."
+
+[[exemptions.getrandom]]
+version = "0.2.2"
+criteria = "safe-to-deploy"
+notes = "The version the audits of getrandom 0.4.4 start from: the system's random numbers beneath leptos and uuid. Exempted in core's store too. Not covered by the imported audits at this version."
+
+[[exemptions.gloo-net]]
+version = "0.6.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath server_fn. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.gloo-utils]]
+version = "0.2.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath gloo-net. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.guardian]]
+version = "1.3.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath reactive_graph, reactive_stores. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.hashbrown]]
+version = "0.14.2"
+criteria = "safe-to-deploy"
+notes = "The version the audits of hashbrown 0.17.2 start from: hash maps beneath indexmap. Exempted in core's store too. Not covered by the imported audits at this version."
+
+[[exemptions.html-escape]]
+version = "0.2.15"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath leptos_macro, tachys. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.http]]
+version = "1.6.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath gloo-net, server_fn. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.hydration_context]]
+version = "0.3.2"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath leptos, leptos_server, reactive_graph. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.idna]]
+version = "0.4.0"
+criteria = "safe-to-deploy"
+notes = "Not built: the version the imported audits of the idna in ui/Cargo.lock start from, each covering only the changes since the one before. Not audited itself."
+
+[[exemptions.idna_adapter]]
+version = "1.0.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath idna. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.indexmap]]
+version = "2.15.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath leptos_hot_reload, reactive_graph, reactive_stores, tachys and others. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.interpolator]]
+version = "0.5.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath attribute-derive-macro. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.itertools]]
+version = "0.10.3"
+criteria = "safe-to-deploy"
+notes = "Not built: the version the imported audits of the itertools in ui/Cargo.lock start from, each covering only the changes since the one before. Not audited itself."
+
+[[exemptions.itoa]]
+version = "1.0.19"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath http, serde_json. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.js-sys]]
+version = "0.3.106"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath getrandom, gloo-net, gloo-utils, leptos_dom and others. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.konst]]
+version = "0.2.20"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath const_format. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.konst_macro_rules]]
+version = "0.2.19"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath konst. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.leptos]]
+version = "0.8.23"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath licketysync-ui. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.leptos_config]]
+version = "0.8.10"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath leptos. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.leptos_dom]]
+version = "0.8.8"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath leptos. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.leptos_hot_reload]]
+version = "0.8.7"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath leptos, leptos_macro. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.leptos_macro]]
+version = "0.8.20"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath leptos. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.leptos_server]]
+version = "0.8.8"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath leptos. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.libc]]
+version = "0.2.191"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath cpufeatures, getrandom. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.manyhow]]
+version = "0.14.1"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath attribute-derive, attribute-derive-macro. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.manyhow-macros]]
+version = "0.14.1"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath manyhow. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.memchr]]
+version = "2.8.4"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath aho-corasick, futures-util, regex, regex-automata and others. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.next_tuple]]
+version = "0.1.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath tachys. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.oco_ref]]
+version = "0.2.1"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath leptos, tachys. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.once_cell]]
+version = "1.12.0"
+criteria = "safe-to-deploy"
+notes = "Not built: the version the imported audits of the once_cell in ui/Cargo.lock start from, each covering only the changes since the one before. Not audited itself."
+
+[[exemptions.or_poisoned]]
+version = "0.1.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath hydration_context, leptos, leptos_dom, leptos_hot_reload and others. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.paste]]
+version = "1.0.10"
+criteria = "safe-to-deploy"
+notes = "Not built: the version the imported audits of the paste in ui/Cargo.lock start from, each covering only the changes since the one before. Not audited itself."
+
+[[exemptions.pathdiff]]
+version = "0.2.3"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath config. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.pin-project]]
+version = "1.2.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath gloo-net. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.pin-project-internal]]
+version = "1.2.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath pin-project. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.pin-project-lite]]
+version = "0.2.19"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath async-lock, either_of, event-listener, event-listener-strategy and others. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.prettyplease]]
+version = "0.3.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath leptos_macro. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.proc-macro-utils]]
+version = "0.10.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath attribute-derive-macro, manyhow-macros, quote-use-macros. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.proc-macro2]]
+version = "1.0.107"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath async-trait, attribute-derive, attribute-derive-macro, const_format_proc_macros and others. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.proc-macro2-diagnostics]]
+version = "0.11.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath rstml. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.qrcodegen]]
+version = "1.8.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath licketysync-ui. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.quote-use]]
+version = "0.9.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath attribute-derive-macro. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.quote-use-macros]]
+version = "0.9.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath quote-use. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.r-efi]]
+version = "7.2.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath getrandom. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.reactive_graph]]
+version = "0.2.16"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath leptos, leptos_dom, leptos_server, reactive_stores and others. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.reactive_stores]]
+version = "0.4.4"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath tachys. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.reactive_stores_macro]]
+version = "0.4.4"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath reactive_stores. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.regex]]
+version = "1.13.2"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath leptos_config. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.regex-automata]]
+version = "0.4.19"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath regex. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.regex-syntax]]
+version = "0.8.12"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath regex, regex-automata. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.rstml]]
+version = "0.13.1"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath leptos_hot_reload, leptos_macro. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.rustc-hash]]
+version = "2.1.5"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath leptos, reactive_graph, reactive_stores, tachys. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.rustversion]]
+version = "1.0.23"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath constant_time_eq, server_fn, wasm-bindgen. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.same-file]]
+version = "1.0.6"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath walkdir. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.send_wrapper]]
+version = "0.6.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath leptos, leptos_dom, leptos_server, reactive_graph and others. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.serde]]
+version = "1.0.230"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath codee, gloo-net, gloo-utils, hydration_context and others. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.serde_core]]
+version = "1.0.230"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath config, serde, serde_json, serde_spanned and others. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.serde_derive]]
+version = "1.0.230"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath serde, serde_core. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.serde_json]]
+version = "1.0.149"
+criteria = "safe-to-deploy"
+notes = "Not built: the version the imported audits of the serde_json in ui/Cargo.lock start from, each covering only the changes since the one before. Not audited itself."
+
+[[exemptions.serde_qs]]
+version = "0.15.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath leptos, server_fn. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.serde_spanned]]
+version = "1.1.3"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath toml. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.server_fn]]
+version = "0.8.13"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath leptos, leptos_server. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.server_fn_macro]]
+version = "0.8.12"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath leptos_macro, server_fn_macro_default. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.server_fn_macro_default]]
+version = "0.8.6"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath server_fn. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.slab]]
+version = "0.4.12"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath futures-util. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.slotmap]]
+version = "1.1.1"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath leptos, reactive_graph, tachys. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.smallvec]]
+version = "1.16.6"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath idna, proc-macro-utils. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.syn]]
+version = "2.0.119"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath async-trait, attribute-derive, attribute-derive-macro, derive-where and others. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.syn]]
+version = "3.0.10"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath async-trait, attribute-derive, attribute-derive-macro, derive-where and others. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.tachys]]
+version = "0.2.19"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath leptos, leptos_dom, leptos_server. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.thiserror]]
+version = "1.0.30"
+criteria = "safe-to-deploy"
+notes = "Not built: the version the imported audits of the thiserror in ui/Cargo.lock start from, each covering only the changes since the one before. Not audited itself."
+
+[[exemptions.thiserror]]
+version = "2.0.21"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath any_spawner, codee, gloo-net, leptos and others. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.thiserror-impl]]
+version = "1.0.30"
+criteria = "safe-to-deploy"
+notes = "Not built: the version the imported audits of the thiserror-impl in ui/Cargo.lock start from, each covering only the changes since the one before. Not audited itself."
+
+[[exemptions.thiserror-impl]]
+version = "2.0.21"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath thiserror. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.throw_error]]
+version = "0.3.1"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath hydration_context, leptos, server_fn, tachys. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.tokio]]
+version = "1.54.2"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath wasm-bindgen-futures. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.toml]]
+version = "1.2.3+spec-1.1.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath config. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.toml_datetime]]
+version = "1.1.3+spec-1.1.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath toml. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.toml_parser]]
+version = "1.1.7+spec-1.1.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath toml. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.toml_writer]]
+version = "1.2.0+spec-1.1.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath toml. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.typed-builder]]
+version = "0.23.2"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath leptos, leptos_config. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.typed-builder-macro]]
+version = "0.23.2"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath leptos, typed-builder. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.typenum]]
+version = "1.15.0"
+criteria = "safe-to-deploy"
+notes = "Not built: the version the imported audits of the typenum in ui/Cargo.lock start from, each covering only the changes since the one before. Not audited itself."
+
+[[exemptions.unicode-ident]]
+version = "1.0.27"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath proc-macro2, syn, wasm-bindgen-shared. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.url]]
+version = "2.5.9"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath server_fn. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.uuid]]
+version = "1.29.3"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath leptos_macro. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.version_check]]
+version = "0.9.5"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath generic-array, proc-macro2-diagnostics, slotmap. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.walkdir]]
+version = "2.5.1"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath leptos_hot_reload. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.wasm-bindgen]]
+version = "0.2.129"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath getrandom, gloo-net, gloo-utils, js-sys and others. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.wasm-bindgen-futures]]
+version = "0.4.79"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath any_spawner, gloo-net, leptos, licketysync-ui and others. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.wasm-bindgen-macro]]
+version = "0.2.99"
+criteria = "safe-to-deploy"
+notes = "Not built: the version the imported audits of the wasm-bindgen-macro in ui/Cargo.lock start from, each covering only the changes since the one before. Not audited itself."
+
+[[exemptions.wasm-bindgen-macro-support]]
+version = "0.2.129"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath wasm-bindgen-macro. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.wasm-bindgen-shared]]
+version = "0.2.100"
+criteria = "safe-to-deploy"
+notes = "Not built: the version the imported audits of the wasm-bindgen-shared in ui/Cargo.lock start from, each covering only the changes since the one before. Not audited itself."
+
+[[exemptions.wasm-streams]]
+version = "0.5.0"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath server_fn. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.wasm_split_helpers]]
+version = "0.2.3"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath leptos. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.wasm_split_macros]]
+version = "0.2.2"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath wasm_split_helpers. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.web-sys]]
+version = "0.3.106"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath gloo-net, gloo-utils, leptos, leptos_dom and others. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.winapi-util]]
+version = "0.1.9"
+criteria = "safe-to-deploy"
+notes = "Not built: the version the imported audits of the winapi-util in ui/Cargo.lock start from, each covering only the changes since the one before. Not audited itself."
+
+[[exemptions.windows-sys]]
+version = "0.61.2"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath winapi-util. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.winnow]]
+version = "1.0.5"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath config, toml, toml_parser. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.xxhash-rust]]
+version = "0.8.21"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath server_fn, server_fn_macro. Not audited: neither the imported audits nor ours cover this version."
+
+[[exemptions.zmij]]
+version = "1.0.23"
+criteria = "safe-to-deploy"
+notes = "In the web GUI's graph (ui/) beneath serde_json. Not audited: neither the imported audits nor ours cover this version."

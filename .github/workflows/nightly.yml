@@ -37,10 +37,11 @@ jobs:
           tool: cargo-audit@0.23.0
           fallback: none
       - run: cargo audit
-      # fuzz/ and browser-tests/webtransport are workspaces of their own, with
-      # their own lockfiles.
+      # fuzz/, browser-tests/webtransport and ui/ are workspaces of their own,
+      # with their own lockfiles.
       - run: cargo audit --file fuzz/Cargo.lock
       - run: cargo audit --file browser-tests/webtransport/Cargo.lock
+      - run: cargo audit --file ui/Cargo.lock
 
   # One job per fuzz target, so that 30 minutes each fits GitHub's 6 h job
   # limit however many decoders there are. cargo-fuzz from crates.io:

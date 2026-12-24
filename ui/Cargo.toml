@@ -1,0 +1,71 @@
+# The web GUI: a page the service serves to this computer's browser
+# (../spec/local-api.md). A workspace of its own, like browser-tests/webtransport:
+# core's lockfile pins an older wasm-bindgen beneath libp2p, and this one needs
+# the version of the pinned wasm-bindgen-cli. Built by build.sh.
+[workspace]
+resolver = "2"
+
+[package]
+name = "licketysync-ui"
+description = "LicketySync's web GUI."
+version = "0.0.1"
+edition = "2024"
+license = "MPL-2.0"
+repository = "https://github.com/licketysync/core"
+rust-version = "1.89"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+licketysync-api = { path = "../crates/api" }
+leptos = { version = "=0.8.23", default-features = false, features = ["csr"] }
+serde = "1"
+serde_json = "1"
+zeroize = "1"
+# Draws the QR code of a folder key; no dependencies of its own.
+qrcodegen = "=1.8.0"
+# Kept at the version of the pinned wasm-bindgen-cli (../gate.sh).
+wasm-bindgen = "=0.2.129"
+wasm-bindgen-futures = "=0.4.79"
+js-sys = "=0.3.106"
+web-sys = { version = "=0.3.106", features = [
+  "AbortController", "AbortSignal", "Clipboard", "Crypto", "Document", "Element", "Event",
+  "Headers", "History", "HtmlDialogElement", "HtmlElement", "HtmlInputElement",
+  "HtmlSelectElement", "HtmlTextAreaElement", "Location", "Navigator", "ReadableStream",
+  "ReadableStreamDefaultReader", "ReferrerPolicy", "RequestCache", "RequestCredentials",
+  "RequestInit", "RequestMode", "RequestRedirect", "Response", "Storage", "Window", "console",
+] }
+
+# The same policy as core's (../Cargo.toml).
+[lints.rust]
+unsafe_code = "forbid"
+dead_code = "deny"
+unused = { level = "deny", priority = -1 }
+unreachable_pub = "warn"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "warn"
+todo = "deny"
+dbg_macro = "deny"
+print_stdout = "warn"
+print_stderr = "warn"
+# Leptos components are functions named like types, and take their
+# properties by value.
+must_use_candidate = "allow"
+needless_pass_by_value = "allow"
+
+# Small before fast: the page is downloaded from the service's own program,
+# and the program carries it.
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

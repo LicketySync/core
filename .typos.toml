@@ -5,6 +5,8 @@ extend-ignore-re = ["(?i)licketysync", "Padm[eé]", "FastCDC", "Noise_XX", "UPnP
 [default.extend-words]
 # Python's root-certificate package, which the Codecov CLI bundles.
 certifi = "certifi"
+# A crate of ICU4X, beneath the web GUI's Leptos.
+writeable = "writeable"
 
 [files]
 # fuzz/seeds holds raw bytes, in which any two letters can stand together.

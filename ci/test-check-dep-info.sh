@@ -4,8 +4,7 @@
 # target directory, each with a module whose path attribute a macro assembles
 # from tokens passed one at a time, which no text rule sees; the check must
 # fail on the file each reads: one outside crates/, a registry source, a Rust
-# source named .rmeta, one reached through /proc/self/cwd/.. (resolved as
-# rustc resolved it), a name with a line break, a new file in the vendored
+# source named .rmeta, one reached through /proc/self/cwd/.., a name with a line break, a new file in the vendored
 # tree, and, in a release build only, a module under
 # #[cfg(not(debug_assertions))]; and must pass a name with a space. Other
 # cases feed the check made-up .d files: what a workspace crate may name
@@ -19,7 +18,10 @@
 # .dll, rustc's metadata named .so and a Rust source dressed as a .dll; outside
 # the repository a toolchain source, a git checkout's source, Rust sources
 # named .rlib and .rmeta and a UTF-8 file with rustc's metadata header; a file
-# elsewhere; a symbolic link; a .d under examples/; and no .d at all. Each case
+# elsewhere; a symbolic link; a .d under examples/; and no .d at all. A workspace of its
+# own in the repository, as ui/ is, is checked from its own root;
+# a crate outside it, for which rustc runs elsewhere, must not hide a file
+# behind a decoy that only the check sees. Each case
 # asserts the exit code and a line. Run by gate.sh and CI's clippy job; needs
 # rustc, git and python3.
 set -euo pipefail
@@ -79,6 +81,7 @@ RS
 }
 d=target/debug/deps/toy-0000000000000000.d
 read_line() { echo "== $d: read $1, which the project rules do not scan"; }
+process_line() { echo "== $d: read $1, through /proc or /dev"; }
 ok_line() { echo "== dep-info: the $1 files of workspace crates name only scanned files"; }
 hidden='pub fn hidden() -> u8 {
     2
@@ -121,8 +124,8 @@ if [ -d /proc/self ]; then
   assembled "$t" "/proc/self/cwd/../proc/notes.txt"
   printf '%s\n' "$hidden" > "$t/notes.txt"
   build "$t"
-  check "a path through /proc/self/cwd/.., resolved as rustc resolved it" "$t" 1 \
-    "$(read_line /proc/self/cwd/../proc/notes.txt)"
+  check "a path through /proc/self/cwd/.." "$t" 1 \
+    "$(process_line /proc/self/cwd/../proc/notes.txt)"
 fi
 t="$tmp/line-break"
 repo "$t"
@@ -344,6 +347,92 @@ repo "$t"
 ln -s lib.rs "$t/crates/toy/src/link.rs"
 made_up "$t" "$d" crates/toy/src/link.rs
 check "a symbolic link" "$t" 1 "$(read_line crates/toy/src/link.rs)"
+
+# A workspace of its own in the repository, whose crate also names one of the
+# repository's: rustc's names are from the workspace's root.
+t="$tmp/workspace"
+repo "$t"
+mkdir -p "$t/page/src" "$t/page/target/debug/deps"
+printf 'target/\n' > "$t/.gitignore"
+printf 'pub fn f() {}\n' > "$t/crates/toy/src/lib.rs"
+printf 'pub mod inner;\n' > "$t/page/src/lib.rs"
+printf 'pub fn g() {}\n' > "$t/page/src/inner.rs"
+printf 'notes\n' > "$t/page/notes.txt"
+page() {
+  (cd "$t/page" && "$tmo" 120 rustc --edition 2024 --crate-type lib --crate-name page \
+    --emit dep-info=target/debug/deps/page-0000000000000000.d,metadata=target/debug/deps/libpage-0000000000000000.rmeta \
+    src/lib.rs)
+}
+# in_page <case> <expected exit> <line>: check, with --workspace page.
+in_page() {
+  local rc=0
+  git -C "$t" add -A
+  "$tmo" 120 env CI=true "$here/check-dep-info.sh" --workspace page "$t" > "$t.out" 2>&1 || rc=$?
+  if [ "$rc" = "$2" ] && grep -qxF -- "$3" "$t.out"; then
+    echo "ok   $1"
+  else
+    echo "FAIL $1: exit $rc (expected $2), or no line \`$3\`; it printed:"
+    sed 's/^/  /' "$t.out"
+    fails=$((fails + 1))
+  fi
+}
+page
+printf '%s: %s\n' "$t/page/target/debug/deps/toy-0000000000000000.d" "$t/crates/toy/src/lib.rs" \
+  > "$t/page/target/debug/deps/toy-0000000000000000.d"
+in_page "a workspace of its own, and a crate of the repository beside it" 0 "$(ok_line 2)"
+printf 'pub mod inner;\npub const NOTES: &str = include_str!("../notes.txt");\n' > "$t/page/src/lib.rs"
+page
+in_page "a workspace of its own reading an unscanned file" 1 \
+  "== page/target/debug/deps/page-0000000000000000.d: read src/../notes.txt, which the project rules do not scan"
+
+# The page's build of the repository's toy, for which cargo runs rustc in the
+# toy's directory. Through /proc/self/cwd rustc reads the unscanned
+# decoy/crates/x.txt; from the page's root the same name is the repository's
+# own crates/x.txt, which is scanned.
+page_toy=page/target/debug/deps/toy-0000000000000000.d
+if [ -d /proc/self ]; then
+  t="$tmp/decoy"
+  repo "$t"
+  mkdir -p "$t/page/target/debug/deps" "$t/decoy/crates"
+  printf 'target/\n' > "$t/.gitignore"
+  assembled "$t" "/proc/self/cwd/../../decoy/crates/x.txt"
+  printf '%s\n' "$hidden" | tee "$t/crates/x.txt" > "$t/decoy/crates/x.txt"
+  (cd "$t/crates/toy" && "$tmo" 120 rustc --edition 2024 --crate-type lib --crate-name toy \
+    --emit "dep-info=$t/$page_toy,metadata=$t/page/target/debug/deps/libtoy-0000000000000000.rmeta" \
+    "$t/crates/toy/src/lib.rs")
+  in_page "a crate outside the workspace, reading past a decoy" 1 \
+    "== $page_toy: read /proc/self/cwd/../../decoy/crates/x.txt, through /proc or /dev"
+fi
+t="$tmp/relative-outside"
+repo "$t"
+mkdir -p "$t/page/target/debug/deps" "$t/page/crates"
+printf 'target/\n' > "$t/.gitignore"
+printf 'pub fn f() {}\n' | tee "$t/crates/toy/src/lib.rs" > "$t/page/x.rs"
+printf '%s: %s x.rs\n' "$t/$page_toy" "$t/crates/toy/src/lib.rs" > "$t/$page_toy"
+in_page "a relative name in a crate outside the workspace" 1 \
+  "== $page_toy: names x.rs, relative, in a crate outside the workspace"
+
+# What clippy adds to every crate's: the root's clippy.toml, in full, and the
+# crate's Cargo.toml.
+t="$tmp/clippy"
+repo "$t"
+mkdir -p "$t/page/target/debug/deps" "$t/page/src"
+printf 'target/\n' > "$t/.gitignore"
+touch "$t/clippy.toml" "$t/page/Cargo.toml"
+printf 'pub fn f() {}\n' | tee "$t/crates/toy/src/lib.rs" > "$t/page/src/lib.rs"
+printf '%s: %s Cargo.toml %s\n' "$t/$page_toy" "$t/clippy.toml" "$t/crates/toy/src/lib.rs" > "$t/$page_toy"
+page_page=page/target/debug/deps/page-0000000000000000.d
+printf '%s: %s src/lib.rs Cargo.toml\n' "$t/$page_page" "$t/clippy.toml" > "$t/$page_page"
+in_page "what clippy adds, in the workspace and outside it" 0 "$(ok_line 2)"
+
+# Other ways to /proc and /dev, each to a scanned file.
+if [ -d /proc/self ]; then
+  ln -s /proc/self/cwd "$tmp/elsewhere/cwd"
+  for p in //proc/self/cwd /usr/../proc/self/cwd "$tmp/elsewhere/cwd" /dev/../proc/self/cwd; do
+    t="$tmp/made-up-$((n + 1))"
+    fails_on "a scanned file through $p" "$(process_line "$p/crates/toy/src/lib.rs")" "$p/crates/toy/src/lib.rs"
+  done
+fi
 
 # Nothing built: no workspace crate's .d.
 t="$tmp/empty"

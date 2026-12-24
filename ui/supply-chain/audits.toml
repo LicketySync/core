@@ -1,0 +1,32 @@
+
+# cargo-vet audits file
+
+[[audits.cpufeatures]]
+who = "LicketySync maintainers"
+criteria = "safe-to-deploy"
+delta = "0.3.1 -> 0.3.2"
+notes = "A new build script runs rustc --print target-features and writes OUT_DIR/feature_cfg.rs, compiled in with include!: one macro_rules that sends the feature names this rustc does not know to run-time detection, no unsafe code. x86 detection is rewritten: it checks the highest CPUID leaf, the vendor's errata and, through XGETBV, that the OS saves the registers; aarch64 on Linux and Android also reads AT_HWCAP2 and refuses the later features on the Exynos 9810; on Apple a failed sysctl reads as absent instead of panicking. The unsafe code is those probes (CPUID, XGETBV, getauxval, sysctlbyname, cpucfg) and, new, Android's __system_property_get, reading ro.arch into a PROP_VALUE_MAX buffer. No I/O at run time and no new dependency."
+
+[[audits.form_urlencoded]]
+who = "LicketySync maintainers"
+criteria = "safe-to-deploy"
+delta = "1.2.2 -> 1.2.3"
+notes = "Serializer::for_suffix clamps start_position to the target's length with .min(len) instead of panicking; the percent-encoding requirement rises from 2.3.0 to 2.3.2. No new unsafe code, I/O, build script or new dependency."
+
+[[audits.getrandom]]
+who = "LicketySync maintainers"
+criteria = "safe-to-deploy"
+delta = "0.4.3 -> 0.4.4"
+notes = "On Linux only the spelling of INT_MAX changes. macOS moves from getentropy to CCRandomGenerateBytes and Redox to the getrandom backend; the error constants are in one place; r-efi moves to 7 for UEFI. The new unsafe code is those system calls. No build script change that affects this project's targets."
+
+[[audits.hashbrown]]
+who = "LicketySync maintainers"
+criteria = "safe-to-deploy"
+delta = "0.17.1 -> 0.17.2"
+notes = "RawTable::into_allocation reads the allocator out of a ManuallyDrop once, so an empty table no longer leaks it; the probe sequence uses wrapping arithmetic; a transmute helper replaced by ptr::without_provenance_mut; the rest mechanical (cfg_select!, size_of, lints). No I/O, build script or new dependency."
+
+[[audits.zeroize]]
+who = "LicketySync maintainers"
+criteria = "safe-to-deploy"
+delta = "1.9.1 -> 1.9.2"
+notes = "On x86, x86_64, aarch64, arm, arm64ec, riscv, loongarch64 and s390x, slices and flat types are cleared with a plain fill or ptr::write_bytes followed by the existing inline-asm optimization barrier instead of per-element volatile writes; other targets keep volatile writes, and without asm the barrier is core::hint::black_box; new unsafe in zeroize_byte_ptr and a copy of core's as_chunks_mut; a public zeroize_bytes. No I/O, build script or new normal dependency."

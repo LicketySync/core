@@ -23,7 +23,7 @@ ignore = [
   # libp2p-tcp and libp2p-quic use on Linux to watch interfaces. No if-watch
   # release moves to netlink-packet-core 0.9; dropped from this
   # list when one does (TM-8).
-  { id = "RUSTSEC-2024-0436", reason = "paste: unmaintained build-time proc macro beneath if-watch's netlink crates; no maintained path yet" },
+  { id = "RUSTSEC-2024-0436", reason = "paste: unmaintained build-time proc macro beneath if-watch's netlink crates and, in ui/, Leptos; no maintained path yet" },
 ]
 
 [licenses]
@@ -42,6 +42,10 @@ allow = [
   "0BSD",
 ]
 confidence-threshold = 0.9
+exceptions = [
+  # Permissive, and compatible with the MPL; only the web GUI (ui/) has it.
+  { crate = "xxhash-rust", allow = ["BSL-1.0"] },
+]
 
 [bans]
 multiple-versions = "warn"
@@ -108,7 +112,7 @@ deny = [
   # WebTransport listener (feature `webtransport`, proposed; for review): Noise's SHA-256 in
   # snow on wasm32 (its RustCrypto resolver; ring on native), and
   # wtransport's certificate hash (the WebTransport certhash).
-  { crate = "sha2", wrappers = ["ed25519-dalek", "libp2p-identity", "snow", "wtransport"], reason = "Ed25519's SHA-512 through ed25519-dalek; SHA-256 inside libp2p-identity, snow (Noise) and wtransport (the certificate hash)" },
+  { crate = "sha2", wrappers = ["ed25519-dalek", "libp2p-identity", "snow", "wasm_split_macros", "wtransport"], reason = "Ed25519's SHA-512 through ed25519-dalek; SHA-256 inside libp2p-identity, snow (Noise) and wtransport (the certificate hash), and inside the build-time macro wasm_split_macros beneath Leptos (ui/), which names functions with it" },
   # libp2p-identity's `Keypair::derive_secret`, HKDF-SHA256 over the
   # identity's secret key, which libp2p-quic calls once for QUIC's stateless
   # reset key (suites.md 2.6, the transport).

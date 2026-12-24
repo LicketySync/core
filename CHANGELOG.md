@@ -5,6 +5,32 @@ changed and why.
 
 ## Unreleased
 
+- Web GUI: the new `ui/` holds the page people use LicketySync with (Leptos, compiled to WebAssembly):
+  sign-in, folders, setup, Add folder, Share, Join a folder, Issues and Settings
+  (`spec/local-api.md`; TM-20, TM-21, TM-25, TM-39, TM-42).
+  - Past signing in, the session's token is sent only after the service proves itself; while the
+    connection is checked the page is hidden, keeps what is half typed and ends its requests, and when
+    it ends nothing of it stays. A new sign-in link opened in the same tab signs in again.
+  - Views live in the address's fragment and hold no name, path or key, since browsers keep addresses
+    and titles in their history.
+  - A key, its words or QR code is asked for only when a button says so, and leaves the page with
+    the view, when its time is up, or when the page stops.
+  - Names and paths from elsewhere are isolated from the words around them, and the characters that
+    could turn those words or end the isolation are shown as a mark.
+  - Changed settings wait for Apply, across views too, also when made or taken back while Apply is
+    under way, and one button stages the recommended connections again. A number that does not fit
+    holds Apply back.
+  - Types, limits and words come from the `api` crate. Nothing is loaded from elsewhere, and nothing
+    is inline: the page works under the service's strictest policy.
+  - It is a workspace of its own, since it compiles only for the browser: `ui/build.sh` builds it. New
+    there: Leptos, and `qrcodegen` for the QR codes, which has no dependencies.
+  - The program does not carry the page yet: only the stand-in service shows it, from a directory.
+  - The gate, CI (daily, by hand, on pull requests and before a release) and Dependabot cover `ui/`
+    (`ci/ui.sh`), and the nightly audit reads its lockfile; tests in a real Chrome
+    (`ui/tests/browser.mjs`) are run by hand. `ci/check-dep-info.sh` takes a workspace's directory, so
+    that it checks what the GUI's builds read too, and refuses names that depend on rustc's own
+    process (TM-7). `deny.toml` lets a build-time macro of Leptos use SHA-256, and `xxhash-rust` its
+    Boost licence.
 - Daemon, keys: the key store of `keys.md` §8.2 (TM-6, TM-39), one encrypted file with the device seed
   and each folder's key, whose layout, labels and use of Argon2id the specification now fixes.
   - Its key is kept by the platform's keystore, or made from a passphrase by Argon2id. A new device

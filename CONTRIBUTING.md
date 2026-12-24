@@ -127,8 +127,11 @@ group. The groups:
    deny-checked and vetted against its own `supply-chain/`; its code formatted
    and clippy pedantic on wasm32; `ci/check-vendored.sh` (the vendored
    libp2p-webtransport-websys is the copy `vendor/SHA256SUMS` lists) and
-   `ci/check-wasm-bindgen.sh` (its wasm-bindgen is the pinned
-   wasm-bindgen-cli's).
+   `ci/check-wasm-bindgen.sh` (its wasm-bindgen, and the web GUI's, is the
+   pinned wasm-bindgen-cli's). Then **the web GUI**, `ui/`, another workspace
+   (`ci/ui.sh`): the same checks against its own `supply-chain/`, clippy for
+   the host too, its tests, and its build. `ui/tests/browser.mjs`, its tests in
+   a real Chrome, are run by hand.
 5. **Unused dependencies and the fuzz targets**: `cargo udeps` on the pinned
    nightly; `fuzz/Cargo.lock` current (`cargo fetch --locked`), and every fuzz
    target compiles (`cargo check` on `fuzz/`).
@@ -164,7 +167,7 @@ group. The groups:
    too.
 9. **What the builds read**, last: a release `cargo check`, then every file
    rustc read for a workspace crate is one the Semgrep rules scan
-   (`ci/check-dep-info.sh`). Locally a file named only by an older .d of a
+   (`ci/check-dep-info.sh`; `ci/ui.sh` runs it for `ui/`). Locally a file named only by an older .d of a
    crate, from an earlier build, is skipped; if the newest names one that is
    gone, rebuild, or remove the stale files with `cargo clean -p <crate>`.
 
@@ -231,8 +234,8 @@ one with `option_env!` can be given the other case's output. Nothing LicketySync
 builds depends on that today, and CI builds without sccache. To rebuild past it:
 stop the server and clear the cache as above, then run a plain `cargo clean` in
 each workspace that built the crate (in this one it also empties
-`target/llvm-cov-target` and `target/geiger`; `browser-tests/webtransport` is a
-workspace of its own), or `cargo clean -p <crate>` with that build's
+`target/llvm-cov-target` and `target/geiger`; `browser-tests/webtransport` and
+`ui` are workspaces of their own), or `cargo clean -p <crate>` with that build's
 `--manifest-path`, `--target-dir`, `--target` and `--profile`, since cargo does
 not rebuild a crate when only the cache or the wrapper changes. While such a
 variable is set to the empty string, run `gate.sh` and `ci/mutants.sh` with
@@ -345,10 +348,10 @@ change:
   (`ci/chrome-install.sh` says how to take them), and its
   wasm-bindgen-cli, which moves in the same change as
   `browser-tests/webtransport`'s `wasm-bindgen`, `wasm-bindgen-futures`,
-  `wasm-bindgen-test`, `js-sys` and `web-sys`: Dependabot skips those crates
-  there (`dependabot.yml`), since `wasm-bindgen-test-runner` refuses a module
-  built against another wasm-bindgen, and `ci/check-wasm-bindgen.sh` (gate.sh
-  and CI's `deps` job) fails unless the test crate's `Cargo.toml` requires
+  `wasm-bindgen-test`, `js-sys` and `web-sys`, and `ui/`'s: Dependabot skips
+  those crates in both (`dependabot.yml`), since `wasm-bindgen` and
+  `wasm-bindgen-test-runner` refuse a module built against another wasm-bindgen, and `ci/check-wasm-bindgen.sh` (gate.sh
+  and CI's `deps` job) fails unless each one's `Cargo.toml` requires
   exactly the CLI's version of `wasm-bindgen` and its `Cargo.lock` holds it;
 - cargo-geiger, which moves only with the baseline's counts;
 - site's zola, in its `pages.yml` (site has no `pins.env`);
@@ -357,15 +360,14 @@ change:
   newer release to move to; a bump pins the commit `v1` names that day;
 - transitive crates, which Dependabot skips: `cargo update` here, in
   `fuzz/` (whose `Cargo.lock` the fuzz jobs build from with `--locked`
-  checked) and in `browser-tests/webtransport` (the browser test crate,
-  with its own `supply-chain/` store), taking back with `cargo update
+  checked), in `browser-tests/webtransport` (the browser test crate) and in
+  `ui/` (the web GUI), each with its own `supply-chain/` store, taking back with `cargo update
   --precise` any version younger than 7 days, then `cargo deny`, `cargo audit`
-  (and `cargo audit --file` on the other two lockfiles), `cargo vet` in both
-  stores and the geiger baseline as for any dependency change. `cargo vet
-  prune` runs in one store at a time: an exemption that only the other
-  workspace's graph uses looks unused to it, so prune neither store from the
-  other's workspace (the browser workspace's exemptions live in its own
-  store, `browser-tests/webtransport/supply-chain/`, for that reason). One
+  (and `cargo audit --file` on the other three lockfiles), `cargo vet` in all
+  three stores and the geiger baseline as for any dependency change. `cargo vet
+  prune` runs in one store at a time: an exemption that only another
+  workspace's graph uses looks unused to it, so prune no store from another's
+  workspace (each of the two has a store of its own for that reason). One
   exception: `idna_adapter`, idna's
   back end chosen by its version, stays on its 1.0 line, the ASCII-only one
   (`crates/net/Cargo.toml` requires `~1.0`, `deny.toml` bans the ICU4X back

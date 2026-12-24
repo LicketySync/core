@@ -1,0 +1,555 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// What only a real browser shows (local-api.md 10): the page against the
+// stand-in service, in Chrome.
+//   ui/build.sh
+//   cargo build -p licketysync-daemon --features stand-in --example stand_in
+//   STAND_IN=target/debug/examples/stand_in node --test ui/tests/browser.mjs
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import { chrome, standIn } from "./chrome.mjs";
+
+let browser;
+before(async () => { browser = await chrome(); });
+after(() => browser.close());
+
+async function signedIn(t, ...options) {
+  const service = await standIn(...options);
+  t.after(service.stop);
+  const page = await browser.tab(service.link);
+  await page.until(`document.querySelector(".folder, .empty")`, "the folders");
+  return { service, page };
+}
+
+test("signing in leaves no code in the address or in a request", async (t) => {
+  const { service, page } = await signedIn(t);
+  const code = service.link.split("#code=")[1];
+  const seen = await page.run(`return {
+    address: location.href, length: history.length, kept: Object.keys(sessionStorage),
+    local: localStorage.length, cookie: document.cookie, title: document.title }`);
+  assert.ok(!seen.address.includes(code));
+  assert.deepEqual(seen.kept, ["session"]);
+  assert.equal(seen.local, 0);
+  assert.equal(seen.cookie, "");
+  const host = new URL(service.link).host;
+  for (const request of page.requests) {
+    assert.equal(new URL(request.url).host, host, "nothing from elsewhere");
+    assert.ok(!request.url.includes(code));
+    assert.ok(!request.headers.Referer);
+  }
+  // The same link again is a used one.
+  const again = await browser.tab(service.link);
+  await again.says("This link was used already");
+  // Nothing broke the policy or failed; only the used code was refused.
+  assert.deepEqual(page.problems, []);
+});
+
+test("a reload keeps the session, and its token goes out only after a proof", async (t) => {
+  const { service, page } = await signedIn(t);
+  page.requests.length = 0;
+  await page.call("Page.reload");
+  await page.until(`document.querySelector(".folders")`, "the folders");
+  const calls = page.requests.filter((r) => r.url.includes("/api/"));
+  assert.ok(calls[0].url.endsWith("/api/v1/session/proof"));
+  assert.ok(!calls[0].headers.Authorization);
+  assert.ok(calls[1].url.includes("/api/v1/events?challenge="));
+});
+
+test("a broken stream hides the page and keeps what is half filled in", async (t) => {
+  const { service, page } = await signedIn(t);
+  await page.click("Add folder");
+  await page.until(`document.querySelector("form")`, "the form");
+  await page.fill("Which folder?", "/home/robin/Recipes");
+  page.requests.length = 0;
+  // The service stands still, as seen from a computer that slept.
+  service.signal("SIGSTOP");
+  await page.until(`document.body.innerText.includes("Checking the connection")`, "the check", 90_000);
+  assert.equal(await page.run(`return document.querySelector(".frame").checkVisibility()`), false);
+  service.signal("SIGCONT");
+  await page.until(`document.querySelector(".frame").checkVisibility()`, "the page again");
+  const text = await page.run(`return document.querySelector("form input").value`);
+  assert.equal(text, "/home/robin/Recipes");
+  for (const request of page.requests.filter((r) => r.url.endsWith("/session/proof"))) {
+    assert.ok(!request.headers.Authorization);
+  }
+});
+
+test("a service that stops leaves nothing of it on the page", async (t) => {
+  const { service, page } = await signedIn(t);
+  await page.until(`document.querySelector(".folders")`, "the folders");
+  page.requests.length = 0;
+  await service.stop();
+  await page.until(`document.body.innerText.includes("This page is closed")`, "the end", 20_000);
+  assert.equal(await page.run(`return sessionStorage.length`), 0);
+  assert.equal(await page.run(`return document.querySelector(".frame")`), null);
+  for (const request of page.requests) {
+    assert.ok(!request.headers.Authorization, `${request.url} after the end`);
+  }
+});
+
+test("a duplicated tab takes the session over", async (t) => {
+  const { service, page } = await signedIn(t);
+  const kept = await page.run(`return sessionStorage.getItem("session")`);
+  const other = await browser.tab(new URL("/assets/favicon.svg", service.link).href);
+  await other.until(`location.pathname === "/assets/favicon.svg"`);
+  await other.run(`sessionStorage.setItem("session", ${JSON.stringify(kept)})`);
+  await other.go(new URL("/", service.link).href);
+  await other.until(`document.querySelector(".folders")`, "the folders");
+  await page.says("open in another tab");
+  assert.equal(await page.run(`return sessionStorage.length`), 0);
+});
+
+test("the setup is answered with one click, and nothing before it", async (t) => {
+  const { service, page } = await signedIn(t, "--fresh");
+  await page.click("Answer it");
+  await page.says("Welcome to LicketySync");
+  assert.ok(page.requests.every((r) => r.method !== "PATCH"));
+  await page.click("Yes, use the recommended settings");
+  await page.says("No folders yet");
+  const answer = page.requests.find((r) => r.method === "PATCH");
+  const { connectivity } = JSON.parse(answer.postData);
+  assert.ok(connectivity.length > 0);
+  assert.ok(connectivity.every((change) => change.state === "default"));
+  assert.deepEqual(page.problems, []);
+});
+
+test("settings wait for Apply, and Discard sends nothing", async (t) => {
+  const { service, page } = await signedIn(t);
+  await page.click("Settings");
+  await page.until(`document.querySelector("form, .settings")`, "the settings");
+  await page.fill("Name", "Attic");
+  await page.says("1 change not applied yet.");
+  await page.click("Discard");
+  await page.until(`!document.body.innerText.includes("not applied yet")`);
+  assert.ok(page.requests.every((r) => r.method !== "PATCH"));
+  await page.fill("Name", "Attic");
+  await page.click("Apply");
+  await page.says("Applied.");
+  const answer = page.requests.find((r) => r.method === "PATCH");
+  const { revision, ...rest } = JSON.parse(answer.postData);
+  assert.equal(typeof revision, "number");
+  assert.deepEqual(rest, { device_name: "Attic" });
+});
+
+test("a key is on the page only while it is asked for", async (t) => {
+  const { service, page } = await signedIn(t);
+  await page.run(`document.querySelector(".folder a[href$='/share']").click()`);
+  await page.until(`document.querySelector(".tier")`, "the keys");
+  await page.run(`[...document.querySelectorAll(".tier")]
+    .find((t) => t.innerText.includes("Read key")).click()`);
+  const asked = () => page.requests.filter((r) => r.url.endsWith("/show-key"));
+  assert.equal(asked().length, 0, "never ahead of the click");
+  // The key as text comes first.
+  await page.click("Show the key");
+  await page.until(`document.querySelector(".key-text")?.innerText`, "the key");
+  assert.equal(asked().length, 1);
+  // The keyboard goes to the key, and back to the button.
+  await page.until(`document.activeElement.className === "key-shown"`, "the key's focus");
+  await page.click("Hide it now");
+  await page.until(`document.activeElement.innerText === "Show the key"`, "the button's focus");
+  await page.click("Show the key");
+  await page.until(`document.querySelector(".key-text")?.innerText`, "the key");
+  await page.click("QR code");
+  await page.until(`!document.querySelector(".key-text")`, "no key");
+});
+
+// From the next page load on, `change` gets each answer of the service whose
+// address ends with `path`, and gives what the page sees in its place.
+async function answers(page, path, change) {
+  await page.call("Page.addScriptToEvaluateOnNewDocument", { source: `{
+    const send = window.fetch;
+    window.fetch = async (...request) => {
+      const answer = await send(...request);
+      if (!new URL(answer.url).pathname.endsWith(${JSON.stringify(path)})) return answer;
+      const seen = (${change})(await answer.json());
+      return new Response(JSON.stringify(seen), { status: answer.status });
+    };
+  }` });
+  await page.call("Page.reload");
+  await page.until(`document.querySelector("h1")`, "a view");
+}
+
+// Requests to an address that ends with `path` stay without an answer;
+// window.held has their signals.
+const hold = (page, path) => page.run(`
+  const send = window.fetch;
+  window.held = [];
+  window.fetch = (to, options) => {
+    if (!String(to).endsWith(${JSON.stringify(path)})) return send(to, options);
+    window.held.push(options.signal);
+    return new Promise((_, failed) =>
+      options.signal.addEventListener("abort", () => failed(options.signal.reason)));
+  };`);
+
+test("a new link in an open tab signs in again and leaves no code", async (t) => {
+  const { service, page } = await signedIn(t);
+  await page.run(`window.same = true; location.hash = "#/settings"`);
+  await page.until(`document.querySelector(".settings")`, "the settings");
+  const old = await page.run(`return sessionStorage.getItem("session")`);
+  const link = await service.newLink();
+  await page.run(`location.hash = ${JSON.stringify(new URL(link).hash)}`);
+  await page.until(`document.querySelector(".folders") && sessionStorage.getItem("session")`);
+  assert.notEqual(await page.run(`return sessionStorage.getItem("session")`), old);
+  assert.ok(!(await page.run(`return location.href`)).includes("code"));
+  // On a page that is closed, too, while another tab keeps the service open.
+  const closed = await browser.tab(new URL("/", service.link).href);
+  await closed.says("Open LicketySync from the menu");
+  const next = await service.newLink();
+  await closed.run(`location.hash = ${JSON.stringify(new URL(next).hash)}`);
+  await closed.until(`document.querySelector(".folders")`, "the folders");
+  assert.ok(!(await closed.run(`return location.href`)).includes("code"));
+});
+
+test("a page whose program does not load leaves no code in the address", async (t) => {
+  const service = await standIn();
+  t.after(service.stop);
+  const page = await browser.tab();
+  await page.call("Network.setBlockedURLs", { urls: ["*ui_bg.wasm"] });
+  await page.go(service.link);
+  await page.says("This page has stopped working");
+  assert.ok(!(await page.run(`return location.href`)).includes("code"));
+});
+
+test("a page that stops takes a key off the page with everything else", async (t) => {
+  const { service, page } = await signedIn(t);
+  await page.run(`document.querySelector(".folder a[href$='/share']").click()`);
+  await page.until(`document.querySelector(".tier")`, "the keys");
+  await page.run(`[...document.querySelectorAll(".tier")]
+    .find((t) => t.innerText.includes("Read key")).click()`);
+  await page.click("Show the key");
+  await page.until(`document.querySelector(".key-text")?.innerText`, "the key");
+  // Without random numbers the page cannot check the service, and stops.
+  await page.run(`crypto.getRandomValues = () => { throw new Error("none"); }`);
+  await service.stop();
+  await page.says("This page has stopped working");
+  assert.deepEqual(await page.run(`return [...document.body.children].map((e) => e.id)`), ["stopped"]);
+});
+
+test("a request ends with the view that asked for a key, and with the session", async (t) => {
+  const { service, page } = await signedIn(t);
+  await page.run(`document.querySelector(".folder a[href$='/share']").click()`);
+  await page.until(`document.querySelector(".tier")`, "the keys");
+  await hold(page, "/show-key");
+  await page.click("Show the key");
+  await page.until(`window.held.length === 1`, "the request");
+  assert.equal(await page.run(`return window.held[0].aborted`), false);
+  await page.run(`location.hash = "#/issues"`);
+  await page.until(`window.held[0].aborted`, "the request's end");
+  await hold(page, "/checks");
+  await page.click("Check now");
+  await page.until(`window.held.length === 1`, "the request");
+  await page.click("Settings");
+  await page.click("Sign out");
+  await page.says("You are signed out");
+  assert.ok(await page.run(`return window.held[0].aborted`));
+});
+
+test("a change taken back while Apply is under way stays staged", async (t) => {
+  const { page } = await signedIn(t);
+  await page.click("Settings");
+  await page.until(`document.querySelector(".settings")`, "the settings");
+  const pick = (option) => page.run(`[...document.querySelectorAll(".setting")]
+    .find((s) => s.querySelector("h3").innerText === "Use public relays")
+    .querySelectorAll(".choice-option input")[${option}].click()`);
+  const picked = () => page.run(`return [...[...document.querySelectorAll(".setting")]
+    .find((s) => s.querySelector("h3").innerText === "Use public relays")
+    .querySelectorAll(".choice-option input")].findIndex((i) => i.checked)`);
+  const before = await picked();
+  await page.run(`
+    const send = window.fetch;
+    window.fetch = async (to, options) => {
+      const answer = await send(to, options);
+      if (options?.method === "PATCH") await new Promise((go) => { window.letGo = go; });
+      return answer;
+    };`);
+  await pick(before === 1 ? 2 : 1);
+  await page.fill("Name", "Attic");
+  await page.click("Apply");
+  await page.until(`window.letGo`, "the held answer");
+  await pick(before);
+  await page.fill("Name", "Kitchen laptop");
+  await page.run(`window.letGo()`);
+  await page.says("Applied.");
+  await page.says("2 changes not applied yet.");
+  assert.equal(await picked(), before);
+  await page.click("Discard");
+  assert.notEqual(await picked(), before);
+});
+
+test("Enter that ends a word of an input method chooses nothing", async (t) => {
+  const { page } = await signedIn(t);
+  await page.click("Add folder");
+  await page.click("Choose…");
+  await page.until(`document.querySelector(".entry")`, "places");
+  await page.run(`document.querySelector(".entry").click()`);
+  await page.until(`document.querySelector("dialog .field input")`, "the name field");
+  const enter = (composing) => page.run(`
+    const field = document.querySelector("dialog .field input");
+    const event = new KeyboardEvent("keydown",
+      { key: "Enter", isComposing: ${composing}, bubbles: true, cancelable: true });
+    field.dispatchEvent(event);
+    return event.defaultPrevented`);
+  assert.equal(await enter(true), false);
+  assert.equal(await enter(false), true);
+});
+
+test("a number that does not fit holds back Apply and says why", async (t) => {
+  const { service, page } = await signedIn(t);
+  await page.click("Settings");
+  await page.until(`document.querySelector(".settings")`, "the settings");
+  await page.fill("Name", "Attic");
+  const days = "Keep replaced and deleted files for";
+  await page.fill(days, "12");
+  await page.says("2 changes not applied yet.");
+  for (const wrong of ["", "ten", "3651", "-1"]) {
+    await page.fill(days, wrong);
+    await page.says("Type a whole number from 0 to 3,650.");
+    await page.says("1 change not applied yet.");
+    await page.run(`[...document.querySelectorAll("button")]
+      .find((b) => b.innerText === "Apply").click()`);
+  }
+  assert.ok(page.requests.every((r) => r.method !== "PATCH"));
+  await page.fill(days, "3650");
+  await page.click("Apply");
+  await page.says("Applied.");
+  const [answer] = page.requests.filter((r) => r.method === "PATCH");
+  assert.equal(JSON.parse(answer.postData).archive_days, 3650);
+});
+
+test("one button stages the recommended connections, and Apply sends them", async (t) => {
+  const { service, page } = await signedIn(t);
+  await page.click("Settings");
+  await page.until(`document.querySelector(".settings")`, "the settings");
+  await page.run(`for (const s of document.querySelectorAll(".setting"))
+    s.querySelectorAll("input")[1].click()`);
+  await page.click("Apply");
+  await page.says("Applied.");
+  await page.until(`!document.querySelector(".apply")`);
+  const count = await page.run(`return document.querySelectorAll(".setting").length`);
+  await page.click("Back to the recommended settings");
+  await page.says(`${count} changes not applied yet.`);
+  await page.click("Apply");
+  await page.until(`!document.querySelector(".apply")`);
+  const sent = page.requests.filter((r) => r.method === "PATCH").at(-1);
+  const { connectivity } = JSON.parse(sent.postData);
+  assert.equal(connectivity.length, count);
+  assert.ok(connectivity.every((change) => change.state === "default"));
+});
+
+test("a question names the action, and goes with its view", async (t) => {
+  const { service, page } = await signedIn(t);
+  await page.run(`location.hash = "#/issues"`);
+  await page.until(`document.querySelector(".issue")`, "the issues");
+  const ask = async () => {
+    await page.click("No, bring the files back");
+    await page.until(`document.querySelector("dialog[open]")`, "the question");
+  };
+  await ask();
+  assert.deepEqual(await page.run(`
+    const dialog = document.querySelector("dialog");
+    return [dialog.querySelector("h2").innerText,
+      ...[...dialog.querySelectorAll("button")].map((b) => b.innerText)]`),
+    ["Bring the files back?", "Cancel", "Bring them back"]);
+  await page.run(`location.hash = "#/"`);
+  await page.until(`document.querySelector(".folders")`, "the folders");
+  assert.equal(await page.run(`return document.querySelector("dialog")`), null);
+  await page.run(`location.hash = "#/issues"`);
+  await ask();
+  await page.click("Bring them back");
+  await page.says("Done.");
+});
+
+test("a file name in an issue cannot turn the words around it", async (t) => {
+  const { service, page } = await signedIn(t);
+  await answers(page, "/issues", `(list) => {
+    const issue = list.items.find((i) => i.path && i.message.includes(i.path));
+    const path = "a\\u202egpj.exe\\u2069\\u202e";
+    issue.message = issue.message.replace(issue.path, () => path);
+    issue.path = path;
+    return list;
+  }`);
+  await page.run(`location.hash = "#/issues"`);
+  await page.until(`document.querySelector(".issue h2 bdi")`, "the name on its own");
+  const [name, all] = await page.run(`return [
+    document.querySelector(".issue h2 bdi").textContent, document.body.innerText]`);
+  assert.equal(name, "a\ufffdgpj.exe\ufffd\ufffd");
+  assert.ok(!/[\u202a-\u202e\u2066-\u2069]/.test(all));
+});
+
+test("a conflict says what happens to the versions left out", async (t) => {
+  const { page } = await signedIn(t);
+  await page.run(`location.hash = "#/issues"`);
+  await page.says("go to the archive, so you can still get them back");
+  const folder = await page.run(`return document.querySelector(".kept")
+    .closest(".issue").querySelector("a").hash.split("/")[2]`);
+  await answers(page, `/folders/${folder}`, `(detail) => detail.archive_days
+    ? { ...detail, archive_days: { ...detail.archive_days, value: 0 } } : detail`);
+  await page.says("are deleted and cannot be brought back");
+  assert.ok(!(await page.run(`return document.body.innerText`)).includes("go to the archive"));
+});
+
+test("a device without keys shows no ID", async (t) => {
+  const { page } = await signedIn(t);
+  await page.run(`location.hash = "#/settings"`);
+  await page.click("Show advanced details");
+  await page.click("Apply");
+  await page.says("Device ID");
+  await answers(page, "/service", `({ device_id, ...service }) => service`);
+  await page.says("LicketySync 0.");
+  assert.ok(!(await page.run(`return document.body.innerText`)).includes("Device ID"));
+});
+
+test("folder keys that are locked are said on every view", async (t) => {
+  const { page } = await signedIn(t, "--locked");
+  for (const view of ["#/", "#/settings", "#/issues"]) {
+    await page.run(`location.hash = ${JSON.stringify(view)}`);
+    await page.says("Your folder keys are locked");
+    await page.says("licketysync unlock");
+  }
+  assert.equal(await page.run(`return document.querySelector("[type=password]")`), null);
+  await answers(page, "/service", `(service) => ({ ...service, key_store_lock: "keyring" })`);
+  await page.says("this computer's keyring");
+  assert.ok(!(await page.run(`return document.querySelector(".note-keys").innerText`))
+    .includes("passphrase"));
+});
+
+test("a folder's changes are still there after a look elsewhere", async (t) => {
+  const { service, page } = await signedIn(t);
+  const folder = await page.run(`
+    return document.querySelector(".folder h2 a").getAttribute("href")`);
+  const open = async (view) => {
+    await page.run(`location.hash = ${JSON.stringify(view)}`);
+    await page.until(`document.querySelector("#heading")`, "a view");
+  };
+  await open(folder);
+  await page.says("This folder’s settings");
+  await page.fill("Name", "Holidays");
+  await page.says("1 change not applied yet.");
+  await open("#/");
+  await page.until(`document.querySelector(".folders")`, "the folders");
+  await open(folder);
+  await page.says("1 change not applied yet.");
+  await page.click("Apply");
+  await page.says("Applied.");
+  await page.until(`!document.querySelector(".apply")`);
+});
+
+test("only a folder that can send changes offers to hold them back", async (t) => {
+  const { service, page } = await signedIn(t);
+  const folders = await page.run(`return [...document.querySelectorAll(".folder h2 a")]
+    .map((a) => a.getAttribute("href"))`);
+  const seen = new Set();
+  for (const folder of folders) {
+    await page.run(`location.hash = ${JSON.stringify(folder)}`);
+    await page.until(`document.querySelector(".about") && location.hash === ${JSON.stringify(folder)}`);
+    await page.says("This folder’s settings");
+    await new Promise((done) => setTimeout(done, 200));
+    const [text, writes] = await page.run(`return [
+      document.querySelector("main").innerText,
+      document.querySelector(".about").innerText.includes("write key")]`);
+    assert.equal(text.includes("before sending many changes"), writes);
+    seen.add(writes);
+  }
+  assert.equal(seen.size, 2, "a folder of each kind");
+});
+
+test("the chooser offers no place that cannot be a folder", async (t) => {
+  const { service, page } = await signedIn(t);
+  await page.click("Add folder");
+  await page.click("Choose…");
+  await page.until(`document.querySelector(".entry")`, "places");
+  assert.equal(await page.run(`return document.querySelectorAll("form form, form dialog form").length`), 0);
+  const use = `[...document.querySelectorAll("dialog button")]
+    .find((b) => b.innerText === "Use this place")`;
+  // The person's own directory is one a browser cannot choose.
+  await page.run(`[...document.querySelectorAll(".entry")]
+    .find((e) => e.querySelector(".fine") && !e.ariaDisabled).click()`);
+  await page.until(`${use}.ariaDisabled === "true" && document.querySelector(".chooser-here bdi")`);
+  await page.run(`${use}.click()`);
+  assert.ok(await page.run(`return document.querySelector("dialog[open]") !== null`));
+  // Enter in the name field uses the new folder, and does not send the form.
+  await page.fill("Or make a new folder here", "Fresh");
+  await page.run(`const field = [...document.querySelectorAll("dialog input")].at(-1);
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }))`);
+  await page.until(`!document.querySelector("dialog")`, "the place");
+  assert.ok((await page.run(`return document.querySelector("form input").value`)).endsWith("/Fresh"));
+  assert.ok(page.requests.every((r) => !(r.method === "POST" && r.url.endsWith("/folders"))));
+});
+
+test("a list of places that cannot be read is not an empty one", async (t) => {
+  const { service, page } = await signedIn(t);
+  await page.click("Add folder");
+  await page.run(`const send = window.fetch;
+    window.fetch = (to, options) => String(to).endsWith("/directories")
+      ? Promise.resolve(new Response("{}", { status: 500 })) : send(to, options);`);
+  await page.click("Choose…");
+  await page.until(`document.querySelector("dialog .note-bad")`, "why");
+  assert.ok(!(await page.run(`return document.body.innerText`)).includes("No folders in here"));
+});
+
+test("the same words said twice stay as long as the second time asks", async (t) => {
+  const { service, page } = await signedIn(t);
+  await page.run(`location.hash = "#/issues"`);
+  const said = `document.querySelector(".notice p")`;
+  await page.click("Check now");
+  await page.until(said, "Checked.");
+  await new Promise((done) => setTimeout(done, 3000));
+  await page.click("Check now");
+  await new Promise((done) => setTimeout(done, 3000));
+  assert.ok(await page.run(`return Boolean(${said})`));
+});
+
+test("the setup says what strangers see, and leaves other changes staged", async (t) => {
+  const { service, page } = await signedIn(t, "--fresh");
+  await page.click("Settings");
+  await page.until(`document.querySelector(".settings")`, "the settings");
+  await page.fill("Name", "Attic");
+  await page.says("1 change not applied yet.");
+  await page.run(`location.hash = "#/setup"`);
+  await page.says("strangers’ computers on the internet see this device’s internet address");
+  await page.click("Yes, use the recommended settings");
+  await page.says("No folders yet");
+  await page.click("Settings");
+  await page.says("1 change not applied yet.");
+});
+
+test("the key a person brings moves the keyboard on", async (t) => {
+  const { service, page } = await signedIn(t);
+  await page.run(`document.querySelector(".folder a[href$='/share']").click()`);
+  await page.until(`document.querySelector(".tier")`, "the keys");
+  await page.run(`[...document.querySelectorAll(".tier")]
+    .find((t) => t.innerText.includes("Read key")).click()`);
+  await page.click("Show the key");
+  await page.until(`document.querySelector(".key-text")?.innerText`, "the key");
+  const key = await page.run(`return document.querySelector(".key-text").innerText`);
+  await page.run(`location.hash = "#/join"`);
+  await page.until(`document.querySelector("textarea")`, "the field");
+  await page.fill("Link, key or 24 words", key);
+  await page.click("Continue");
+  await page.until(`document.activeElement.id === "join-known"`, "the key's note");
+  await page.click("Use another");
+  await page.until(`document.activeElement.id === "join-key"`, "the field");
+});
+
+test("nothing is wider than a small phone", async (t) => {
+  const { service, page } = await signedIn(t);
+  await page.size(360, 740);
+  const folder = await page.run(`
+    return document.querySelector(".folder h2 a").getAttribute("href")`);
+  for (const view of ["#/", "#/add", "#/join", "#/issues", "#/settings", folder, `${folder}/share`]) {
+    await page.run(`location.hash = ${JSON.stringify(view)}`);
+    await page.until(`document.querySelector("#heading")`, "a view");
+    await new Promise((done) => setTimeout(done, 300));
+    if (view === "#/add") {
+      await page.click("Choose…");
+      await page.until(`document.querySelector(".entry")`, "places");
+    }
+    const wide = await page.run(`
+      const all = [...document.querySelectorAll("main *")].filter((e) => e.checkVisibility());
+      return all.filter((e) => e.getBoundingClientRect().right > 361)
+        .map((e) => e.className || e.tagName).slice(0, 5)`);
+    assert.deepEqual(wide, [], view);
+  }
+});

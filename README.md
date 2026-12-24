@@ -46,6 +46,16 @@ Licensed under the Mozilla Public License 2.0.
 | `licketysync-sim` | Deterministic multi-peer simulator: seeded clock, network and storage with fault injection, and the engine's gate scenarios with the oracle that checks they converge |
 | `licketysync-decrypt` | Placeholder: the offline decrypt and verify tool |
 
+The web GUI is in `ui/`, a workspace of its own (Leptos, for WebAssembly).
+`ui/build.sh` builds it into `ui/dist/`. The program does not carry it yet. To
+look at it with made-up folders:
+
+    cargo run -p licketysync-daemon --features stand-in --example stand_in -- \
+      --data-dir "$(mktemp -d)" --page ui/dist
+
+and open the link it prints. `ui/tests/browser.mjs` says how to run the tests
+that need Chrome.
+
 ## Status
 
 Now: phase 1, "LAN sync from the command line". Its gate: two Linux machines

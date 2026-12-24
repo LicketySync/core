@@ -160,21 +160,23 @@ need_line() {
 need_tool cargo-nextest "$CARGO_NEXTEST" "cargo-nextest@$CARGO_NEXTEST" $wf/ci.yml
 need_tool cargo-llvm-cov "$CARGO_LLVM_COV" "cargo-llvm-cov@$CARGO_LLVM_COV" $wf/ci.yml
 need_tool cargo-udeps "$CARGO_UDEPS" "cargo-udeps@$CARGO_UDEPS" $wf/ci.yml
-need_tool cargo-deny "$CARGO_DENY" "cargo-deny@$CARGO_DENY" $wf/ci.yml
-need_tool cargo-audit "$CARGO_AUDIT" "cargo-audit@$CARGO_AUDIT" $wf/ci.yml $wf/nightly.yml
+need_tool cargo-deny "$CARGO_DENY" "cargo-deny@$CARGO_DENY" $wf/ci.yml $wf/release.yml
+need_tool cargo-audit "$CARGO_AUDIT" "cargo-audit@$CARGO_AUDIT" $wf/ci.yml $wf/nightly.yml $wf/release.yml
 need_tool cargo-machete "$CARGO_MACHETE" "cargo-machete@$CARGO_MACHETE" $wf/ci.yml
-need_tool cargo-vet "$CARGO_VET" "cargo install cargo-vet --version $CARGO_VET --locked" $wf/ci.yml
+need_tool cargo-vet "$CARGO_VET" "cargo install cargo-vet --version $CARGO_VET --locked" $wf/ci.yml $wf/release.yml
 need_tool cargo-geiger "$CARGO_GEIGER" \
   "cargo install cargo-geiger --version $CARGO_GEIGER --locked --features vendored-openssl" $wf/ci.yml
 need_tool typos-cli "$TYPOS" "typos@$TYPOS" $wf/ci.yml
 need_tool cargo-mutants "$CARGO_MUTANTS" "cargo-mutants@$CARGO_MUTANTS" $wf/mutants.yml
 need_tool cargo-fuzz "$CARGO_FUZZ" "cargo install cargo-fuzz --version $CARGO_FUZZ --locked" $wf/nightly.yml
 need_tool cargo-careful "$CARGO_CAREFUL" "cargo-careful@$CARGO_CAREFUL" $wf/nightly.yml
-# nightly.yml's webtransport-chrome job (the gate does not run it): its
-# wasm-bindgen-cli, which must be the version the browser test crate's
-# wasm-bindgen pins (ci/check-wasm-bindgen.sh, below and in CI, checks that).
-need_installs wasm-bindgen-cli "$WASM_BINDGEN_CLI" \
-  "cargo install wasm-bindgen-cli --version $WASM_BINDGEN_CLI --locked" $wf/nightly.yml
+# wasm-bindgen-cli builds the web GUI here (ci/ui.sh) and in CI, and runs
+# nightly.yml's webtransport-chrome job. It must be the version that the web GUI
+# and the browser test crate pin wasm-bindgen to (ci/check-wasm-bindgen.sh, below
+# and in CI, checks that).
+need_tool wasm-bindgen-cli "$WASM_BINDGEN_CLI" \
+  "cargo install wasm-bindgen-cli --version $WASM_BINDGEN_CLI --locked" \
+  $wf/ci.yml $wf/nightly.yml $wf/release.yml
 # release.yml's tools, which the gate does not run.
 need_installs cargo-auditable "$CARGO_AUDITABLE" "cargo-auditable@$CARGO_AUDITABLE" $wf/release.yml
 need_installs cargo-cyclonedx "$CARGO_CYCLONEDX" "cargo-cyclonedx@$CARGO_CYCLONEDX" $wf/release.yml
@@ -269,6 +271,8 @@ step cargo clippy --manifest-path browser-tests/webtransport/Cargo.toml \
   --target wasm32-unknown-unknown --all-targets -- -D warnings -W clippy::pedantic
 step ci/check-vendored.sh
 step ci/check-wasm-bindgen.sh
+# ui/, the web GUI, a workspace of its own too.
+step ci/ui.sh
 step cargo "+$RUST_NIGHTLY" udeps --workspace --all-targets
 # fuzz/Cargo.lock, which nightly.yml's fuzz jobs build from, is current (fuzz/ is
 # a workspace of its own).

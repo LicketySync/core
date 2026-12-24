@@ -390,9 +390,36 @@ jobs:
       - run: cargo deny --manifest-path browser-tests/webtransport/Cargo.toml --config deny.toml check
       - run: cargo vet --locked --manifest-path browser-tests/webtransport/Cargo.toml
       - run: ci/check-vendored.sh
-      # The test crate's wasm-bindgen is WASM_BINDGEN_CLI, the CLI the nightly
-      # webtransport-chrome job installs, so a mismatch fails here first.
+      # The test crate's wasm-bindgen, and ui/'s, is WASM_BINDGEN_CLI, the CLI
+      # the nightly webtransport-chrome job and the ui job install, so a mismatch
+      # fails here first.
       - run: ci/check-wasm-bindgen.sh
+
+  # The web GUI, ui/, a workspace of its own for wasm32: ci/ui.sh, as gate.sh
+  # runs it, checks its dependencies against its own supply-chain/, tests it and
+  # builds it. release.yml runs it before a release too. No rust-cache: it
+  # keeps crates/api's build, a path dependency from outside ui/, and an old .d
+  # file of it could fail ci/check-dep-info.sh.
+  ui:
+    name: web GUI (ui/)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.100.1
+          components: rustfmt,clippy
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-deny@0.22.3,cargo-audit@0.23.0
+          fallback: none
+      - run: cargo install cargo-vet --version 0.10.5 --locked
+      - run: cargo install wasm-bindgen-cli --version 0.2.129 --locked
+      - run: ci/ui.sh
 
   udeps:
     name: cargo-udeps (nightly)
