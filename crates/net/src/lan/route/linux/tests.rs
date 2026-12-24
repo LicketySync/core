@@ -20,10 +20,12 @@ fn query() -> Query {
             Address {
                 ip: Ipv4Addr::new(192, 168, 1, 7).into(),
                 prefix_len: 24,
+                temporary: false,
             },
             Address {
                 ip: Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 7).into(),
                 prefix_len: 64,
+                temporary: false,
             },
         ],
         source: None,

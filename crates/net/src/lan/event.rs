@@ -11,7 +11,7 @@ use std::net::IpAddr;
 use libp2p_identity::PeerId;
 use libp2p_swarm::ConnectionId;
 use licketysync_keys::FolderId;
-use licketysync_protocol::lan::Transport;
+use licketysync_protocol::lan::{Transport, Via};
 #[cfg(doc)]
 use licketysync_protocol::limits::{HELLO_TIMEOUT, PROOF_TIMEOUT};
 
@@ -24,8 +24,11 @@ pub enum Trouble {
     Open,
     /// Receiving.
     Receive,
-    /// Sending on this interface.
+    /// Broadcasting on this interface.
     Send(u32),
+    /// Multicast DNS on this interface: joining a group or sending to it. The
+    /// other carrier goes on.
+    Multicast(u32),
     /// Reading the interfaces.
     Interfaces,
     /// Hearing of the links' changes ([`links`](super::links)); until it works,
@@ -61,14 +64,22 @@ pub enum Event {
     /// [`Watch`](crate::interfaces::Watch)
     /// ([`follow_interfaces`](crate::node::Behaviour::follow_interfaces)).
     Stopped,
-    /// A beacon went out on this interface.
+    /// A beacon went out on this interface by broadcast.
     Announced {
+        /// The interface.
+        interface: u32,
+    },
+    /// A message went out on this interface by multicast DNS: a beacon, a query,
+    /// a probe or a goodbye.
+    Multicast {
         /// The interface.
         interface: u32,
     },
     /// A beacon that names a folder of this device's came. Every other
     /// datagram only counts ([`Behaviour::dropped`](super::Behaviour::dropped)).
     Heard {
+        /// The carrier it came by.
+        via: Via,
         /// The interface it came on.
         interface: u32,
         /// Its source.

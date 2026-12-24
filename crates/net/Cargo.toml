@@ -57,10 +57,11 @@ libp2p-memory-connection-limits = "0.6.0"
 
 # LAN discovery on Linux (`lan`): a datagram's interface, destination and TTL
 # as control messages, the time the device slept, the links' changes and the
-# route to an address before it is dialed. Both already beneath libp2p's
-# if-watch, at these versions.
+# route to an address before it is dialed; and a socket with address reuse in a
+# multicast group. All already beneath libp2p or tokio, at these versions.
 [target.'cfg(target_os = "linux")'.dependencies]
 nix = { version = "0.30.1", default-features = false, features = ["net", "time", "uio"] }
+socket2 = { version = "0.6.7", features = ["all"] }
 rtnetlink = { version = "0.20.0", default-features = false, features = ["tokio_socket"] }
 
 # LAN discovery on Windows (`lan`, `interfaces`): the calls no crate has a safe

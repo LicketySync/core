@@ -150,6 +150,7 @@ mod tests {
             held: vec![Address {
                 ip: Ipv4Addr::new(192, 168, 1, 7).into(),
                 prefix_len: 24,
+                temporary: false,
             }],
             source: None,
             address: Ipv4Addr::new(192, 168, 1, 9).into(),

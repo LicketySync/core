@@ -14,6 +14,8 @@
     reason = "test code"
 )]
 
+mod mdns;
+
 use core::cell::Cell;
 use std::net::SocketAddrV4;
 
@@ -120,8 +122,17 @@ fn device(n: u16) -> Discovery {
     let address = LinkAddress::new(host(7), 24).unwrap();
     d.set_own_addresses([host(7)].into());
     d.set_folders(at(0), folders(n), &mut rng);
-    d.link_changed(at(0), LAN, vec![address], &mut rng);
+    d.link_changed(at(0), LAN, wired(vec![address]), &mut rng);
     d
+}
+
+/// An interface that takes broadcast alone.
+fn wired(addresses: Vec<LinkAddress>) -> Link {
+    Link {
+        addresses,
+        broadcast: true,
+        multicast: false,
+    }
 }
 
 /// A beacon of `SENDER` for `folders`, made at the Unix `minute`.
@@ -137,6 +148,7 @@ fn beacon(folders: &[FolderId], salt: u64) -> Vec<u8> {
 
 fn datagram(source: IpAddr, payload: &[u8]) -> Datagram<'_> {
     Datagram {
+        via: Via::Broadcast,
         interface: LAN,
         source,
         destination: host(255),
@@ -262,10 +274,10 @@ fn an_event_triggers_a_round_within_2_s_but_6_s_after_the_last_beacon() {
             "same folders" => d.set_folders(at(now), folders(1), &mut rng),
             "ports" => d.set_ports(at(now), Ports::new(5, 6).unwrap(), &mut rng),
             "same ports" => d.set_ports(at(now), ports(), &mut rng),
-            "addresses" => d.link_changed(at(now), LAN, vec![address], &mut rng),
+            "addresses" => d.link_changed(at(now), LAN, wired(vec![address]), &mut rng),
             _ => {
                 d.link_down(LAN);
-                d.link_changed(at(now), LAN, vec![address], &mut rng);
+                d.link_changed(at(now), LAN, wired(vec![address]), &mut rng);
             }
         }
         let sent = sent(&mut d, LAN, now, first + 60_000);
@@ -306,7 +318,7 @@ fn repeated_events_do_not_put_a_round_off() {
 fn the_rounds_of_two_interfaces_are_drawn_apart_under_other_salts() {
     let mut d = device(1);
     let other = LinkAddress::new(v4([10, 0, 0, 7]), 24).unwrap();
-    d.link_changed(at(0), 2, vec![other], &mut seeded(8));
+    d.link_changed(at(0), 2, wired(vec![other]), &mut seeded(8));
     let mut both = d.clone();
     let one = sent(&mut d, 1, 0, 600_000);
     let two = sent(&mut both, 2, 0, 600_000);
@@ -372,7 +384,7 @@ fn an_interface_broadcasts_once_to_each_prefix() {
         (ip("fd00::7"), 64),
     ];
     let addresses = addresses.map(|(address, len)| LinkAddress::new(address, len).unwrap());
-    d.link_changed(at(0), LAN, addresses.to_vec(), &mut seeded(2));
+    d.link_changed(at(0), LAN, wired(addresses.to_vec()), &mut seeded(2));
     let sent = sent(&mut d, LAN, 0, 2_000);
     let to: Vec<IpAddr> = sent[0]
         .1
@@ -397,7 +409,7 @@ fn a_flapping_interface_keeps_its_spacing() {
         // Down and up every 3 s.
         if step % 30 == 0 {
             d.link_down(LAN);
-            d.link_changed(now, LAN, vec![address], &mut rng);
+            d.link_changed(now, LAN, wired(vec![address]), &mut rng);
         }
         if !d.poll(now, &mut rng).announce.is_empty() {
             beacons.push(step * 100);
@@ -415,13 +427,13 @@ fn an_interface_that_went_down_is_forgotten_once_it_spaces_no_beacon() {
     let mut d = device(1);
     let mut rng = seeded(10);
     let address = LinkAddress::new(host(7), 24).unwrap();
-    d.link_changed(at(0), 2, vec![address], &mut rng);
+    d.link_changed(at(0), 2, wired(vec![address]), &mut rng);
     let last = sent(&mut d, 2, 0, 2_000)[0].0;
     d.link_down(2);
     // Another interface's events, which clear out what is of no more use.
-    d.link_changed(at(last + 5_999), 3, vec![address], &mut rng);
+    d.link_changed(at(last + 5_999), 3, wired(vec![address]), &mut rng);
     assert_eq!(d.announcer.len(), 3);
-    d.link_changed(at(last + 6_000), 3, vec![address], &mut rng);
+    d.link_changed(at(last + 6_000), 3, wired(vec![address]), &mut rng);
     assert_eq!(d.announcer.len(), 2);
     // Those still up keep their rounds however long ago their last beacon was.
     let later = sent(&mut d, LAN, last + 6_000, last + 60_000);
@@ -995,7 +1007,12 @@ fn tm_22_a_flapping_link_starts_no_more_than_sixteen_dials_in_a_minute() {
         for (_, dial) in dials {
             d.dial_ended(at(now + 1_000), dial.address, DialEnd::GivenUp);
         }
-        d.link_changed(at(now + 1_000), LAN, vec![address], &mut seeded(bounce));
+        d.link_changed(
+            at(now + 1_000),
+            LAN,
+            wired(vec![address]),
+            &mut seeded(bounce),
+        );
     }
     assert!(started.len() > 2 * MAX_STARTS, "{started:?}");
     for minute in started.windows(MAX_STARTS + 1) {
@@ -1076,7 +1093,8 @@ fn a_seventeenth_candidate_drops_the_oldest_and_a_fifth_beacon_the_oldest_kept()
 
     let mut dialer = Dialer::new();
     let mut links = Links::default();
-    links.set(LAN, vec![LinkAddress::new(host(7), 24).unwrap()]);
+    let link = wired(vec![LinkAddress::new(host(7), 24).unwrap()]);
+    links.set(LAN, link);
     for n in 0..5u16 {
         let port = Ports::new(1_000 + n, 0).unwrap();
         let bytes = beacon_at(&[folder(n)], EPOCH / 60, u64::from(n), port);
@@ -1103,7 +1121,7 @@ fn a_candidate_no_longer_on_link_or_with_no_folder_left_is_not_dialed() {
         let mut rng = seeded(1);
         match event {
             "down" => d.link_down(LAN),
-            "moved" => d.link_changed(at(2_000), LAN, vec![other], &mut rng),
+            "moved" => d.link_changed(at(2_000), LAN, wired(vec![other]), &mut rng),
             "own" => d.set_own_addresses([host(7), host(8)].into()),
             _ => d.set_folders(at(2_000), [folder(1)].into(), &mut rng),
         }
@@ -1167,13 +1185,13 @@ fn a_candidate_does_not_follow_the_device_to_another_network_with_the_same_addre
             offered(&mut d, now, [8]);
         }
         d.link_down(LAN);
-        d.link_changed(at(now), LAN, vec![address], &mut rng);
+        d.link_changed(at(now), LAN, wired(vec![address]), &mut rng);
         assert_eq!(dials(&mut d, now, now + 700_000), [], "{backed_off}");
     }
     // One heard on another interface stays.
     let mut d = device(1);
     let other = LinkAddress::new(v4([10, 0, 0, 7]), 24).unwrap();
-    d.link_changed(at(0), 2, vec![other], &mut rng);
+    d.link_changed(at(0), 2, wired(vec![other]), &mut rng);
     offered(&mut d, 0, [8]);
     d.link_down(2);
     assert_eq!(dials(&mut d, 0, 1_000).len(), 1);
@@ -1183,10 +1201,8 @@ fn a_candidate_does_not_follow_the_device_to_another_network_with_the_same_addre
 fn the_backoffs_of_257_addresses_forget_the_oldest() {
     let mut dialer = Dialer::new();
     let mut links = Links::default();
-    links.set(
-        LAN,
-        vec![LinkAddress::new(v4([10, 0, 255, 1]), 16).unwrap()],
-    );
+    let address = LinkAddress::new(v4([10, 0, 255, 1]), 16).unwrap();
+    links.set(LAN, wired(vec![address]));
     let bytes = beacon(&[folder(0)], 1);
     let kept = Beacon::decode(&bytes).unwrap();
     for n in 0..=u16::try_from(MAX_BACKOFFS).unwrap() {
@@ -1212,7 +1228,7 @@ fn device_of_16(n: u16, rng: &mut RandomFill<'_>) -> Discovery {
     let mut d = Discovery::new(HEARER, ports());
     d.set_own_addresses([own].into());
     let address = LinkAddress::new(own, 16).unwrap();
-    d.link_changed(at(0), LAN, vec![address], rng);
+    d.link_changed(at(0), LAN, wired(vec![address]), rng);
     d.set_folders(at(0), folders(n), rng);
     d
 }
@@ -1381,7 +1397,7 @@ proptest! {
                         d.dial_ended(at(now), address, DialEnd::GivenUp);
                     }
                     let address = LinkAddress::new(host(7), 24).unwrap();
-                    d.link_changed(at(now), LAN, vec![address], &mut rng);
+                    d.link_changed(at(now), LAN, wired(vec![address]), &mut rng);
                 }
             }
             let actions = d.poll(at(now), &mut rng);

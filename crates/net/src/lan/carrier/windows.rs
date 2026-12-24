@@ -2,32 +2,47 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! What the carrier's sockets do in Windows' own way: a datagram's interface,
+//! What the carriers' sockets do in Windows' own way: a datagram's interface,
 //! destination and TTL come and go as Winsock's control messages.
 
 use std::io;
-use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
-use std::os::windows::io::AsSocket as _;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+use std::os::windows::io::AsSocket;
 
-use licketysync_net_windows::{self as native, Datagram};
-use licketysync_protocol::lan::Broadcast;
+use licketysync_net_windows as native;
 use socket2::{Domain, Socket, Type};
 
-use super::Received;
+use super::sockets::Raw;
+
+/// Has `socket`, an IPv6 one if `v6`, tell of each datagram what the listener
+/// checks.
+pub(super) fn describe(socket: &Socket, v6: bool) -> io::Result<()> {
+    native::describe(socket.as_socket(), v6)
+}
+
+/// The address to bind a socket for multicast DNS to: Windows binds none to a
+/// group.
+pub(super) fn mdns_address(_interface: u32, v6: bool, port: u16) -> SocketAddr {
+    if v6 {
+        (Ipv6Addr::UNSPECIFIED, port).into()
+    } else {
+        (Ipv4Addr::UNSPECIFIED, port).into()
+    }
+}
+
+/// Has `socket` hear only the group it joins, on the interface it joins it on:
+/// always so on Windows.
+#[allow(clippy::unnecessary_wraps, reason = "Linux may refuse")]
+pub(super) fn hear_only_joined(_socket: &Socket, _v6: bool) -> io::Result<()> {
+    Ok(())
+}
 
 /// The receiving socket.
 pub(super) struct Receiver(native::Receiver<tokio::net::UdpSocket>);
 
 impl Receiver {
-    /// Opens it on `port`: what it reports of each datagram is asked for before
-    /// it is bound, so that no datagram comes without.
-    pub(super) fn open(port: u16) -> io::Result<Self> {
-        let socket = Socket::new(Domain::IPV4, Type::DGRAM, None)?;
-        socket.set_nonblocking(true)?;
-        socket.set_reuse_address(true)?;
-        native::describe(socket.as_socket())?;
-        socket.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port).into())?;
-        let socket = tokio::net::UdpSocket::from_std(socket.into())?;
+    /// Receives with `socket`, which [`describe`] has set up.
+    pub(super) fn new(socket: tokio::net::UdpSocket) -> io::Result<Self> {
         Ok(Self(native::Receiver::new(socket)?))
     }
 
@@ -35,10 +50,14 @@ impl Receiver {
         self.0.socket()
     }
 
-    /// One datagram, or `None` for one cut short or without what the listener
-    /// checks.
-    pub(super) fn receive(&self, buffer: &mut [u8]) -> io::Result<Option<Received>> {
-        Ok(self.0.receive(buffer)?.and_then(described))
+    /// One datagram, or `None` for one cut short.
+    pub(super) fn receive(&self, buffer: &mut [u8]) -> io::Result<Option<Raw>> {
+        Ok(self.0.receive(buffer)?.map(|datagram| Raw {
+            source: Some(datagram.source),
+            info: datagram.info,
+            ttl: datagram.ttl,
+            len: datagram.len,
+        }))
     }
 }
 
@@ -46,66 +65,18 @@ impl Receiver {
 pub(super) fn on_a_random_port() -> io::Result<UdpSocket> {
     let socket = Socket::new(Domain::IPV4, Type::DGRAM, None)?;
     native::randomize_port(socket.as_socket())?;
-    socket.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0).into())?;
+    socket.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)).into())?;
     Ok(socket.into())
 }
 
-/// Sends `payload` by `sender`, out of `interface` and between the addresses of
-/// `broadcast`.
+/// Sends `payload` to `to` by `socket`, out of `interface` and from its address
+/// `from`.
 pub(super) fn send(
-    sender: &UdpSocket,
+    socket: &impl AsSocket,
     interface: u32,
-    broadcast: &Broadcast,
+    from: IpAddr,
+    to: SocketAddr,
     payload: &[u8],
 ) -> io::Result<()> {
-    let socket = sender.as_socket();
-    native::send(socket, payload, interface, broadcast.from, broadcast.to)
-}
-
-/// What the system reported of a datagram, or `None` where a part is missing or
-/// makes no sense.
-fn described(datagram: Datagram) -> Option<Received> {
-    let (destination, interface) = datagram.info.filter(|(_, interface)| *interface != 0)?;
-    Some(Received {
-        interface,
-        source: datagram.source.into(),
-        destination: destination.into(),
-        hop_limit: u8::try_from(datagram.ttl?).ok()?,
-        len: datagram.len,
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_datagram_is_described_only_in_full() {
-        let source = Ipv4Addr::new(192, 168, 1, 9);
-        let destination = Ipv4Addr::new(192, 168, 1, 255);
-        let whole = Datagram {
-            source,
-            info: Some((destination, 18)),
-            ttl: Some(255),
-            len: 105,
-        };
-        let expected = Received {
-            interface: 18,
-            source: source.into(),
-            destination: destination.into(),
-            hop_limit: 255,
-            len: 105,
-        };
-        assert_eq!(described(whole), Some(expected));
-        let with = |info, ttl| Datagram { info, ttl, ..whole };
-        for (datagram, missing) in [
-            (with(None, Some(255)), "its interface and destination"),
-            (with(Some((destination, 0)), Some(255)), "an interface: 0"),
-            (with(whole.info, None), "its TTL"),
-            (with(whole.info, Some(256)), "a TTL: 256"),
-            (with(whole.info, Some(-1)), "a TTL: -1"),
-        ] {
-            assert_eq!(described(datagram), None, "without {missing}");
-        }
-    }
+    native::send(socket.as_socket(), payload, interface, from, to)
 }

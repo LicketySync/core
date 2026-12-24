@@ -14,6 +14,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 pub struct LinkAddress {
     ip: IpAddr,
     prefix_len: u8,
+    temporary: bool,
 }
 
 impl LinkAddress {
@@ -21,7 +22,22 @@ impl LinkAddress {
     /// bits than the address has.
     #[must_use]
     pub fn new(ip: IpAddr, prefix_len: u8) -> Option<Self> {
-        (prefix_len <= width(ip)).then_some(Self { ip, prefix_len })
+        (prefix_len <= width(ip)).then_some(Self {
+            ip,
+            prefix_len,
+            temporary: false,
+        })
+    }
+
+    /// The same address, one of IPv6 that the system made at random, replaces
+    /// within days and still prefers (RFC 8981): the only kind the mDNS carrier
+    /// lists. Any other may be the device's on every network it joins.
+    #[must_use]
+    pub fn as_temporary(self) -> Self {
+        Self {
+            temporary: true,
+            ..self
+        }
     }
 
     /// The address.
@@ -40,6 +56,16 @@ impl LinkAddress {
         };
         let last = Ipv4Addr::from(u32::from(ip) | host_mask_v4(self.prefix_len));
         (self.prefix_len < 31 && !last.is_broadcast()).then_some(last)
+    }
+
+    /// The address with its host bits zero.
+    fn network(self) -> IpAddr {
+        match self.ip {
+            IpAddr::V4(ip) => Ipv4Addr::from(u32::from(ip) & !host_mask_v4(self.prefix_len)).into(),
+            IpAddr::V6(ip) => {
+                Ipv6Addr::from(u128::from(ip) & !host_mask_v6(self.prefix_len)).into()
+            }
+        }
     }
 
     /// Whether `ip` lies in this address's prefix, one shorter than /16
@@ -75,6 +101,68 @@ impl LinkAddress {
     }
 }
 
+/// The most IPv6 addresses the mDNS carrier lists for an interface.
+const MAX_LISTED_V6: usize = 4;
+
+/// A beacon interface: its addresses and the carriers it takes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Link {
+    /// The addresses it holds, in ascending order.
+    pub addresses: Vec<LinkAddress>,
+    /// Whether it can send IPv4 broadcasts.
+    pub broadcast: bool,
+    /// Whether it can multicast.
+    pub multicast: bool,
+}
+
+impl Link {
+    /// The first IPv4 address, a link-local one only where there is no other.
+    fn ipv4(&self) -> Option<IpAddr> {
+        let all = self.addresses.iter().filter_map(|a| match a.ip {
+            IpAddr::V4(ip) => Some(ip),
+            IpAddr::V6(_) => None,
+        });
+        all.min_by_key(Ipv4Addr::is_link_local).map(IpAddr::V4)
+    }
+
+    /// The addresses the mDNS carrier sends from, one for each group it uses:
+    /// an IPv4 address to 224.0.0.251, and the IPv6 link-local address to
+    /// `ff02::fb`. None on an interface with link-local IPv6 addresses alone,
+    /// where phase 1 can dial nobody.
+    #[must_use]
+    pub fn mdns_sources(&self) -> Vec<IpAddr> {
+        let mut all = self.addresses.iter().map(|a| a.ip);
+        if !self.multicast || all.all(is_v6_link_local) {
+            return Vec::new();
+        }
+        let mut all = self.addresses.iter().map(|a| a.ip);
+        let link_local = all.find(|ip| is_v6_link_local(*ip));
+        self.ipv4().into_iter().chain(link_local).collect()
+    }
+
+    /// The addresses the mDNS carrier lists for others to dial: one of IPv4 and
+    /// at most four temporary ones of IPv6.
+    pub(crate) fn listed(&self) -> Vec<IpAddr> {
+        let temporary = self.addresses.iter().filter(|a| a.temporary);
+        let temporary = temporary.map(|a| a.ip).filter(|ip| !is_v6_link_local(*ip));
+        self.ipv4()
+            .into_iter()
+            .chain(temporary.take(MAX_LISTED_V6))
+            .collect()
+    }
+
+    /// The prefixes of its addresses but the link-local ones, which are the
+    /// same on every network.
+    pub(crate) fn networks(&self) -> BTreeSet<(IpAddr, u8)> {
+        let routable = |a: &&LinkAddress| match a.ip {
+            IpAddr::V4(ip) => !ip.is_link_local(),
+            ip @ IpAddr::V6(_) => !is_v6_link_local(ip),
+        };
+        let all = self.addresses.iter().filter(routable);
+        all.map(|a| (a.network(), a.prefix_len)).collect()
+    }
+}
+
 /// The bits of an address of `ip`'s family.
 fn width(ip: IpAddr) -> u8 {
     if ip.is_ipv4() { 32 } else { 128 }
@@ -100,14 +188,21 @@ pub(crate) fn is_v6_link_local(ip: IpAddr) -> bool {
 /// holds on any interface.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Links {
-    links: BTreeMap<u32, Vec<LinkAddress>>,
+    links: BTreeMap<u32, Link>,
     own: BTreeSet<IpAddr>,
 }
 
 impl Links {
-    /// Beacon interface `interface` holds `addresses`.
-    pub(crate) fn set(&mut self, interface: u32, addresses: Vec<LinkAddress>) {
-        self.links.insert(interface, addresses);
+    /// Beacon interface `interface` is `link`.
+    pub(crate) fn set(&mut self, interface: u32, link: Link) {
+        self.links.insert(interface, link);
+    }
+
+    /// Every beacon interface.
+    pub(crate) fn all(&self) -> impl Iterator<Item = (u32, &Link)> {
+        self.links
+            .iter()
+            .map(|(interface, link)| (*interface, link))
     }
 
     /// `interface` is a beacon interface no longer.
@@ -122,21 +217,38 @@ impl Links {
         changed
     }
 
-    /// The addresses of `interface`, or `None` when it is no beacon interface.
-    pub(crate) fn get(&self, interface: u32) -> Option<&[LinkAddress]> {
-        self.links.get(&interface).map(Vec::as_slice)
+    /// The beacon interface `interface`, or `None` when it is none.
+    pub(crate) fn get(&self, interface: u32) -> Option<&Link> {
+        self.links.get(&interface)
+    }
+
+    /// The addresses of `interface`, none when it is no beacon interface.
+    fn addresses(&self, interface: u32) -> &[LinkAddress] {
+        self.get(interface)
+            .map_or(&[][..], |link| &link.addresses[..])
+    }
+
+    /// The directed broadcast addresses of `interface`, each with the address
+    /// it is for; none where it cannot broadcast.
+    pub(crate) fn broadcasts(&self, interface: u32) -> impl Iterator<Item = (Ipv4Addr, Ipv4Addr)> {
+        let link = self.get(interface).filter(|link| link.broadcast);
+        let addresses = link.into_iter().flat_map(|link| &link.addresses);
+        addresses.filter_map(|a| match a.ip {
+            IpAddr::V4(from) => a.broadcast().map(|to| (from, to)),
+            IpAddr::V6(_) => None,
+        })
     }
 
     /// Whether `ip` is an address of the device's own: one of `interface`'s, or
     /// one it holds on any other.
     pub(crate) fn is_own(&self, interface: u32, ip: IpAddr) -> bool {
-        let here = self.get(interface).unwrap_or_default();
+        let here = self.addresses(interface);
         self.own.contains(&ip) || here.iter().any(|a| a.ip == ip)
     }
 
     /// Whether `ip` is on-link for `interface`.
     pub(crate) fn on_link(&self, interface: u32, ip: IpAddr) -> bool {
-        let Some(addresses) = self.get(interface) else {
+        let Some(Link { addresses, .. }) = self.get(interface) else {
             return false;
         };
         let unusable = ip.is_loopback()
@@ -179,7 +291,11 @@ mod tests {
         let mut links = Links::default();
         links.set_own(addresses.iter().map(|(ip, _)| *ip).collect());
         let addresses = addresses.iter().map(|(ip, len)| address(*ip, *len));
-        links.set(1, addresses.collect());
+        let link = Link {
+            addresses: addresses.collect(),
+            ..Link::default()
+        };
+        links.set(1, link);
         links
     }
 

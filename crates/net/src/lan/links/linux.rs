@@ -49,11 +49,12 @@ impl Reports {
 }
 
 impl Links for Reports {
-    fn ask(&mut self) {
+    fn ask(&mut self) -> bool {
         let links = self.handle.link().get().execute();
         let counts = links.try_filter_map(|link| async move { Ok(count(&link)) });
         let counts = counts.try_collect().map_err(io::Error::other);
         self.asked = Some(counts.boxed());
+        true
     }
 
     fn poll_seen(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<Seen>> {

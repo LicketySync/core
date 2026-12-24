@@ -8,8 +8,6 @@ use std::net::SocketAddrV4;
 
 use super::*;
 
-const MINUTE: Duration = Duration::from_secs(60);
-
 #[tokio::test(start_paused = true)]
 async fn tm_25_the_service_follows_its_folders() {
     let fake = Fake::new();
@@ -37,7 +35,8 @@ async fn tm_25_the_service_follows_its_folders() {
     fake.world(|w| {
         assert_eq!((w.opened, w.open), (1, 0), "the sockets are closed");
         assert_eq!((w.links_opened, w.links_open), (1, 0), "and netlink's");
-        assert_eq!((w.listed, w.sent.len()), (listed, 0));
+        let once_more = listed + 1;
+        assert_eq!((w.listed, w.sent.len()), (once_more, 0), "for the goodbyes");
     });
 
     lan.set_folders(folders(&[2]));
@@ -46,7 +45,7 @@ async fn tm_25_the_service_follows_its_folders() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn only_a_link_that_is_up_and_broadcasts_carries_beacons() {
+async fn only_a_link_that_is_up_and_broadcasts_carries_broadcasts() {
     let fake = Fake::new();
     let at = |n| Ipv4Addr::new(10, 0, n, 1);
     let silent = Kind::Link {
@@ -203,6 +202,25 @@ async fn tm_22_a_flood_is_read_a_little_at_a_time() {
     assert!(told(&out).contains(&"announced 2".to_owned()));
 }
 
+/// TM-22: on a slow machine too, where reading them takes longer than the rest.
+#[tokio::test(start_paused = true)]
+async fn tm_22_the_rest_begins_once_the_datagrams_are_read() {
+    let fake = Fake::new();
+    let mut lan = fake.service();
+    lan.set_folders(folders(&[1]));
+    during(&mut lan, Duration::from_secs(3)).await;
+    fake.world(|w| {
+        w.arriving.extend((0..10_000).map(|_| Ok(None)));
+        w.reading_takes = Duration::from_millis(1);
+    });
+    fake.fetches(Ok(None));
+    let turn = Duration::from_millis(1) * u32::try_from(MAX_PER_WAKE).unwrap();
+    during(&mut lan, turn + REST / 2).await;
+    assert_eq!(fake.world(|w| w.received), MAX_PER_WAKE);
+    during(&mut lan, REST).await;
+    assert_eq!(fake.world(|w| w.received), 2 * MAX_PER_WAKE);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_datagram_reaches_the_listener_as_it_came() {
     let fake = Fake::new();
@@ -212,6 +230,7 @@ async fn a_datagram_reaches_the_listener_as_it_came() {
     let good = beacon(PEER, (5_000, 0), &[1], 1);
     let sent = |change: fn(&mut Received)| {
         let mut received = Received {
+            via: Via::Broadcast,
             interface: LAN,
             source: THEIRS.into(),
             destination: EVERYONE.into(),
@@ -370,6 +389,7 @@ async fn an_interface_is_in_trouble_while_one_of_its_prefixes_is() {
             w.interfaces[0].addresses.push(Address {
                 ip: second.into(),
                 prefix_len: 24,
+                temporary: false,
             });
             w.refused_from = Some(refused);
         });

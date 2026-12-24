@@ -65,16 +65,16 @@ that need Chrome.
 Now: phase 1, "LAN sync from the command line". Its gate: two Linux machines
 pass the fault-test suite. Every gate scenario on the simulator ends with the
 same records on every peer and the same files on every read and write peer.
-The libp2p transports connect two peers, a test tool on two Linux machines finds
-the other by broadcast, the daemon has its SQLite store and the local API's
-server, and the fs crate its resolver and safe writes, but nothing syncs on a real
-disk or over a real network yet, and there is nothing to install.
+The libp2p transports connect two peers, a test tool on two machines (Linux or
+Windows) finds the other by broadcast and by multicast DNS, the daemon has its
+SQLite store and the local API's server, and the fs crate its resolver and safe
+writes, but nothing syncs on a real disk or over a real network yet, and there is
+nothing to install.
 
-Phase 1 builds, by the plan's roadmap: the folder keys in use, LAN discovery (by
-broadcast on Linux so far; mDNS), QUIC, scanning and watching the disk, the
-change brake, the Trash can archive, conflicts and ignore files on a real disk, and a
-per-path sync status. It also builds the engine side of the relay, coordinator
-and unreadable-copy spec change, the guided setup's starting values, the
-handling of device problems, the QUIC limits required before 1.0 and the
-mutation-testing mandate. The roadmap and the later phases' gates are in the
-plan.
+Phase 1 builds, by the plan's roadmap: the folder keys in use, LAN discovery in
+the daemon, QUIC, scanning and watching the disk, the change brake, the Trash
+can archive, conflicts and ignore files on a real disk, and a per-path sync
+status. It also builds the engine side of the relay, coordinator and
+unreadable-copy spec change, the guided setup's starting values, the handling of
+device problems, the QUIC limits required before 1.0 and the mutation-testing
+mandate. The roadmap and the later phases' gates are in the plan.

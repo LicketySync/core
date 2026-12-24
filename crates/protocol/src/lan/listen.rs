@@ -4,7 +4,7 @@
 
 //! What a device takes from the beacons it hears (`protocol.md` 3.7, "The
 //! listener"): steps 4 to 8, for every carrier. Steps 1 to 3 are the
-//! carrier's; [`super::Discovery::receive`] has the broadcast carrier's.
+//! carrier's, in [`super::Discovery::receive`].
 
 use core::time::Duration;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -41,8 +41,8 @@ const IN_ALL: Rate = Rate {
 pub enum Dropped {
     /// No folder has LAN discovery on.
     Stopped,
-    /// Step 1: not from a beacon interface, not to its broadcast address, or
-    /// of no beacon's length.
+    /// Step 1: not from a beacon interface, not to its broadcast address or the
+    /// mDNS group, of no beacon's length, or with no plain DNS header.
     Datagram,
     /// Step 2: from an address of the device's own. The system hands a device
     /// its own broadcasts, so this rises with each round it sends.
@@ -50,8 +50,11 @@ pub enum Dropped {
     /// Step 2: from any other address not on-link, or with a hop limit other
     /// than 255 or none reported.
     Source,
-    /// Step 3: not a beacon.
+    /// Step 3: not a beacon, or no DNS message.
     Form,
+    /// Step 3: an mDNS message with no beacon: a query, a goodbye, or another
+    /// service's.
+    NoBeacon,
     /// Step 4: a beacon heard before from the same device's addresses.
     Copy,
     /// Step 4: a beacon heard before from another address.

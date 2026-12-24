@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The broadcast carrier's sockets (`protocol.md` 3.7, "Broadcast carrier").
+//! The sockets of the broadcast and the mDNS carrier (`protocol.md` 3.7).
 //!
 //! [`Carrier`] is what the service sends and receives with; [`System`] opens
 //! the operating system's, on Linux and Windows. Elsewhere it answers
@@ -13,7 +13,7 @@ use std::io;
 use std::net::IpAddr;
 use std::task::{Context, Poll};
 
-use licketysync_protocol::lan::Broadcast;
+use licketysync_protocol::lan::{Broadcast, Via};
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -26,19 +26,21 @@ mod windows;
 /// buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Received {
+    /// The carrier.
+    pub via: Via,
     /// The interface it arrived on.
     pub interface: u32,
     /// Its source address.
     pub source: IpAddr,
     /// The destination address in its IP header.
     pub destination: IpAddr,
-    /// Its IP TTL.
+    /// Its IP TTL or hop limit.
     pub hop_limit: u8,
     /// The bytes of its payload.
     pub len: usize,
 }
 
-/// Open sockets of the broadcast carrier; dropping it closes them.
+/// Open sockets of both carriers; dropping it closes them.
 pub trait Carrier: Send {
     /// The next datagram, its payload at the start of `buffer`. `None` stands
     /// for one that was dropped: longer than `buffer`, or without its
@@ -59,6 +61,25 @@ pub trait Carrier: Send {
     /// # Errors
     /// When the system refuses it, a full queue included.
     fn send(&mut self, interface: u32, broadcast: &Broadcast, payload: &[u8]) -> io::Result<()>;
+
+    /// From now on, hears and sends multicast DNS on `interface` in the groups
+    /// that the addresses `from` are for
+    /// ([`Link::mdns_sources`](licketysync_protocol::lan::Link::mdns_sources)),
+    /// and in no other.
+    ///
+    /// # Errors
+    /// When the system refuses a group; the other still works, and calling this
+    /// again tries only what failed.
+    fn join(&mut self, interface: u32, from: &[IpAddr]) -> io::Result<()>;
+
+    /// Sends `payload` out of `interface` to the mDNS group of the address
+    /// `from`, from there and the port of multicast DNS, with IP TTL or hop
+    /// limit 255. It never waits.
+    ///
+    /// # Errors
+    /// [`io::ErrorKind::NotConnected`] in a group not joined; or when the system
+    /// refuses it, a full queue included.
+    fn multicast(&mut self, interface: u32, from: IpAddr, payload: &[u8]) -> io::Result<()>;
 }
 
 /// What opens a [`Carrier`].
@@ -72,7 +93,8 @@ pub trait OpenCarrier: Send {
 }
 
 /// The operating system's sockets, listening on
-/// [`BEACON_PORT`](licketysync_protocol::lan::BEACON_PORT).
+/// [`BEACON_PORT`](licketysync_protocol::lan::BEACON_PORT) and, where joined, on
+/// [`MDNS_PORT`](licketysync_protocol::lan::MDNS_PORT).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct System;
 
@@ -86,7 +108,7 @@ impl OpenCarrier for System {
     fn open(&mut self) -> io::Result<Box<dyn Carrier>> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "LAN discovery by broadcast is not supported on this system yet",
+            "LAN discovery is not supported on this system yet",
         ))
     }
 }

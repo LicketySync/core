@@ -60,7 +60,9 @@ impl Reports {
 }
 
 impl Links for Reports {
-    fn ask(&mut self) {}
+    fn ask(&mut self) -> bool {
+        false
+    }
 
     fn poll_seen(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<Seen>> {
         let mut heard = lock(&self.heard);

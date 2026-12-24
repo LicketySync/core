@@ -2,11 +2,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! A TEST TOOL: two machines on one LAN find each other by broadcast beacons,
-//! connect and exchange a few bytes. On each machine, with another seed byte:
+//! A TEST TOOL: two machines on one LAN find each other by beacons, connect and
+//! exchange a few bytes. On each machine, with another seed byte:
 //!
 //! ```text
-//! cargo run -p licketysync-net --example lan -- <seed byte> [--seconds N]
+//! cargo run -p licketysync-net --example lan -- <seed byte> [--seconds N] [--only broadcast|mdns]
 //! ```
 //!
 //! It announces one fixed test folder with an identity made from a public
@@ -16,7 +16,9 @@
 //! has connected and exchanged bytes, 1 after N seconds (120 unless given)
 //! without, or at once when it cannot start, as when another program holds the
 //! sync port, and 2 for a wrong command line. A firewall must let in the sync
-//! port and the beacon port (`BEACON_PORT`, UDP). On Linux and Windows.
+//! port, the beacon port (`BEACON_PORT`, UDP) and multicast DNS (`MDNS_PORT`,
+//! UDP). `--only` leaves one carrier on, to try it by itself. On Linux and
+//! Windows.
 
 #![allow(
     clippy::print_stdout,
@@ -25,6 +27,7 @@
     reason = "the by-hand check prints what it sees; an example links every dev-dependency"
 )]
 
+use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -38,11 +41,12 @@ use libp2p_swarm::{Stream, SwarmEvent};
 use licketysync_keys::FolderId;
 use licketysync_keys::device::Libp2pIdentity;
 use licketysync_keys::secret::DeviceSeed;
+use licketysync_net::interfaces::{self, Interface, Interfaces, Kind};
 use licketysync_net::lan::{Behaviour, Event, Parts};
 use licketysync_net::limits::Limits;
 use licketysync_net::node::{self, Swarm};
 use licketysync_net::sync;
-use licketysync_protocol::lan::{DialEnd, Dropped, Ports, SYNC_PORT, Standing, Transport};
+use licketysync_protocol::lan::{DialEnd, Dropped, Ports, SYNC_PORT, Standing, Transport, Via};
 
 /// The one folder this tool announces: a fixed test ID, never a real folder's.
 const FOLDER: FolderId = FolderId(*b"licketysync lan example, no key!");
@@ -51,7 +55,10 @@ const HELLO: &[u8; 16] = b"hello from a LAN";
 /// How long it runs without being told otherwise.
 const SECONDS: u64 = 120;
 
-const DROPS: [Dropped; 11] = [
+/// How long it waits for LAN discovery to stop.
+const STOPPING: Duration = Duration::from_secs(5);
+
+const DROPS: [Dropped; 12] = [
     Dropped::Stopped,
     Dropped::Datagram,
     Dropped::OwnAddress,
@@ -63,16 +70,62 @@ const DROPS: [Dropped; 11] = [
     Dropped::TotalRate,
     Dropped::Own,
     Dropped::NoFolder,
+    Dropped::NoBeacon,
 ];
 
-/// The seed byte and the time to run, or `None` for a wrong command line.
-fn arguments(args: &[String]) -> Option<(u8, Duration)> {
-    let (seed, seconds) = match args {
-        [seed] => (seed, SECONDS),
-        [seed, option, seconds] if option == "--seconds" => (seed, seconds.parse().ok()?),
-        _ => return None,
+/// The carriers that `--only` can name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Only {
+    Broadcast,
+    Mdns,
+}
+
+/// The system's interfaces, as if no link had the carrier left off.
+struct With(Option<Only>);
+
+impl Interfaces for With {
+    fn list(&mut self) -> std::io::Result<Vec<Interface>> {
+        let mut all = interfaces::System.list()?;
+        for interface in &mut all {
+            if let Kind::Link {
+                broadcast,
+                multicast,
+            } = &mut interface.kind
+            {
+                *broadcast &= self.0 != Some(Only::Mdns);
+                *multicast &= self.0 != Some(Only::Broadcast);
+            }
+        }
+        Ok(all)
+    }
+}
+
+/// The command line.
+#[derive(Debug, PartialEq, Eq)]
+struct Arguments {
+    seed: u8,
+    time: Duration,
+    only: Option<Only>,
+}
+
+/// The arguments, or `None` for a wrong command line.
+fn arguments(args: &[String]) -> Option<Arguments> {
+    let (seed, mut options) = args.split_first()?;
+    let mut read = Arguments {
+        seed: seed.parse().ok()?,
+        time: Duration::from_secs(SECONDS),
+        only: None,
     };
-    Some((seed.parse().ok()?, Duration::from_secs(seconds)))
+    while let [option, value, rest @ ..] = options {
+        match (option.as_str(), value.as_str()) {
+            ("--seconds", seconds) => read.time = Duration::from_secs(seconds.parse().ok()?),
+            ("--only", "broadcast") => read.only = Some(Only::Broadcast),
+            ("--only", "mdns") => read.only = Some(Only::Mdns),
+            _ => return None,
+        }
+        options = rest;
+    }
+    options.is_empty().then_some(read)
 }
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
@@ -81,12 +134,15 @@ async fn main() -> ExitCode {
     // nothing.
     // nosemgrep: rust.lang.security.args.args
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let Some((seed, time)) = arguments(&args) else {
-        eprintln!("usage: lan <seed byte, 0 to 255, another on each machine> [--seconds N]");
+    let Some(Arguments { seed, time, only }) = arguments(&args) else {
+        eprintln!(
+            "usage: lan <seed byte, 0 to 255, another on each machine> [--seconds N] \
+             [--only broadcast|mdns]"
+        );
         return ExitCode::from(2);
     };
     println!("this is a test tool: public test keys, no real folder");
-    let mut swarm = match start(seed) {
+    let mut swarm = match start(seed, only) {
         Ok(swarm) => swarm,
         Err(why) => {
             eprintln!("failed: {why}");
@@ -94,6 +150,7 @@ async fn main() -> ExitCode {
         }
     };
     let outcome = tokio::time::timeout(time, run(&mut swarm)).await;
+    stop(&mut swarm).await;
     if let Some(lan) = swarm.behaviour_mut().lan() {
         for reason in DROPS {
             let count = lan.dropped(reason);
@@ -113,8 +170,8 @@ async fn main() -> ExitCode {
 }
 
 /// The node of the test seed `seed`, listening, with LAN discovery on for
-/// [`FOLDER`].
-fn start(seed: u8) -> Result<Swarm, String> {
+/// [`FOLDER`] by the carriers that `only` leaves.
+fn start(seed: u8, only: Option<Only>) -> Result<Swarm, String> {
     let identity = Libp2pIdentity::from_device_seed(&DeviceSeed::from_bytes([seed; 32]));
     let mut swarm = node::build(&identity, &Limits::default()).map_err(|e| e.to_string())?;
     println!("peer ID: {}", swarm.local_peer_id());
@@ -135,7 +192,10 @@ fn start(seed: u8) -> Result<Swarm, String> {
             std::process::exit(1);
         }
     });
-    let system = Parts::system(random);
+    let system = Parts {
+        interfaces: Box::new(With(only)),
+        ..Parts::system(random)
+    };
     let mut lan = Behaviour::new(identity.public_key(), ports, Vec::new(), system);
     lan.set_folders([FOLDER].into());
     if !swarm.behaviour_mut().enable_lan(lan) {
@@ -177,6 +237,28 @@ async fn run(swarm: &mut Swarm) {
     }
 }
 
+/// Turns LAN discovery off, so that it takes its names back.
+async fn stop(swarm: &mut Swarm) {
+    let Some(lan) = swarm.behaviour_mut().lan() else {
+        return;
+    };
+    lan.set_folders(BTreeSet::new());
+    let stopped = async {
+        loop {
+            if let SwarmEvent::Behaviour(node::Event::Lan(event)) = swarm.select_next_some().await {
+                let end = matches!(event, Event::Stopped);
+                lan_event(swarm, event);
+                if end {
+                    return;
+                }
+            }
+        }
+    };
+    if tokio::time::timeout(STOPPING, stopped).await.is_err() {
+        eprintln!("LAN discovery did not stop within {STOPPING:?}");
+    }
+}
+
 fn name(transport: Transport) -> &'static str {
     match transport {
         Transport::Quic => "QUIC",
@@ -188,9 +270,20 @@ fn lan_event(swarm: &mut Swarm, event: Event) {
     match event {
         Event::Started => println!("beacons: listening and announcing"),
         Event::Stopped => println!("beacons: stopped"),
-        Event::Announced { interface } => println!("announced on interface {interface}"),
-        Event::Heard { interface, source } => {
-            println!("heard a beacon for the test folder from {source} on interface {interface}");
+        Event::Announced { interface } => println!("broadcast on interface {interface}"),
+        Event::Multicast { interface } => println!("multicast on interface {interface}"),
+        Event::Heard {
+            via,
+            interface,
+            source,
+        } => {
+            let by = match via {
+                Via::Broadcast => "broadcast",
+                Via::Mdns { .. } => "mDNS",
+            };
+            println!(
+                "heard a beacon for the test folder by {by} from {source} on interface {interface}"
+            );
         }
         Event::Dialing {
             address,
@@ -279,16 +372,26 @@ async fn exchange(mut stream: Stream, opened: bool) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
-    fn parsed(args: &[&str]) -> Option<(u8, Duration)> {
+    fn parsed(args: &[&str]) -> Option<Arguments> {
         let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
         arguments(&args)
     }
 
     #[test]
-    fn a_seed_byte_and_a_time_are_read_and_nothing_else() {
-        let seconds = Duration::from_secs;
-        assert_eq!(parsed(&["7"]), Some((7, seconds(SECONDS))));
-        assert_eq!(parsed(&["7", "--seconds", "5"]), Some((7, seconds(5))));
+    fn a_seed_byte_and_the_options_are_read_and_nothing_else() {
+        let expected = |seconds, only| {
+            Some(Arguments {
+                seed: 7,
+                time: Duration::from_secs(seconds),
+                only,
+            })
+        };
+        assert_eq!(parsed(&["7"]), expected(SECONDS, None));
+        assert_eq!(parsed(&["7", "--seconds", "5"]), expected(5, None));
+        let mdns = parsed(&["7", "--only", "mdns", "--seconds", "5"]);
+        assert_eq!(mdns, expected(5, Some(Only::Mdns)));
+        let broadcast = parsed(&["7", "--only", "broadcast"]);
+        assert_eq!(broadcast, expected(SECONDS, Some(Only::Broadcast)));
         for wrong in [
             &[][..],
             &["256"],
@@ -296,6 +399,7 @@ mod tests {
             &["7", "5"],
             &["7", "--seconds"],
             &["7", "--seconds", "x"],
+            &["7", "--only", "x"],
             &["7", "--minutes", "5"],
         ] {
             assert_eq!(parsed(wrong), None, "{wrong:?}");

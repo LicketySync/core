@@ -848,6 +848,7 @@ mod tests {
             addresses: vec![interfaces::Address {
                 ip: "2001:db8:1:2::1".parse().unwrap(),
                 prefix_len: 64,
+                temporary: false,
             }],
         };
         let mut watch = interfaces::Watch::new();

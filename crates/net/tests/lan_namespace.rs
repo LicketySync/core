@@ -21,10 +21,12 @@
 )]
 
 use std::future::poll_fn;
-use std::net::{IpAddr, Ipv4Addr, SocketAddrV4, UdpSocket};
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddrV4, UdpSocket};
 use std::pin::pin;
 use std::process::Command;
 use std::sync::mpsc;
+use std::task::Poll;
 use std::thread;
 use std::time::{Duration, SystemTime};
 
@@ -32,7 +34,7 @@ use futures::StreamExt as _;
 use futures::future::select;
 use libp2p_core::Multiaddr;
 use libp2p_core::multiaddr::Protocol;
-use libp2p_swarm::SwarmEvent;
+use libp2p_swarm::{NetworkBehaviour as _, SwarmEvent, ToSwarm};
 use licketysync_keys::FolderId;
 use licketysync_keys::device::Libp2pIdentity;
 use licketysync_keys::secret::DeviceSeed;
@@ -40,10 +42,13 @@ use licketysync_net::interfaces::{self, Interfaces as _, Kind};
 use licketysync_net::lan::carrier::{self, Carrier, OpenCarrier as _, Received};
 use licketysync_net::lan::links::{self, OpenLinks as _, Seen};
 use licketysync_net::lan::route::{self, Query, Refused, Routes as _};
-use licketysync_net::lan::{Behaviour, Event, Parts};
+use licketysync_net::lan::{Behaviour, Event, Parts, Random};
 use licketysync_net::limits::Limits;
 use licketysync_net::node;
-use licketysync_protocol::lan::{BEACON_PORT, Broadcast, Ports, Transport};
+use licketysync_protocol::lan::{
+    BEACON_PORT, Broadcast, MAX_MDNS_PACKET, MDNS_GROUP_V4, MDNS_GROUP_V6, MDNS_PORT, Ports,
+    Transport, Via,
+};
 use nix::sched::{CloneFlags, unshare};
 use nix::unistd::gettid;
 use tokio::sync::oneshot;
@@ -117,6 +122,23 @@ fn ip(args: &str) -> String {
     let why = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "ip {args:?}: {why}");
     String::from_utf8(out.stdout).unwrap()
+}
+
+/// Waits until `end`'s IPv6 link-local address can be sent from, and gives it.
+fn link_local(end: &str) -> Ipv6Addr {
+    let start = std::time::Instant::now();
+    loop {
+        let shown = ip(&format!("-6 -o addr show dev {end} scope link -tentative"));
+        let mut fields = shown.split_whitespace().skip_while(|f| *f != "inet6");
+        if let Some(address) = fields.nth(1) {
+            return address.split('/').next().unwrap().parse().unwrap();
+        }
+        assert!(
+            start.elapsed() < DEADLINE,
+            "{end} gets no link-local address"
+        );
+        thread::yield_now();
+    }
 }
 
 /// Brings `end` of the cable up with `address`, in the calling thread's
@@ -200,7 +222,11 @@ fn cable() -> interfaces::Interface {
 }
 
 async fn receive(carrier: &mut dyn Carrier) -> Option<(Received, Vec<u8>)> {
-    let mut buffer = [0; 1_500];
+    receive_up_to(1_500, carrier).await
+}
+
+async fn receive_up_to(most: usize, carrier: &mut dyn Carrier) -> Option<(Received, Vec<u8>)> {
+    let mut buffer = vec![0; most];
     let received = poll_fn(|cx| carrier.poll_receive(cx, &mut buffer))
         .await
         .unwrap()?;
@@ -220,6 +246,7 @@ fn a_broadcast_arrives_with_all_the_listener_checks() {
             let mut second = carrier::System.open().unwrap();
             ready.send(()).unwrap();
             let expected = |hop_limit, len| Received {
+                via: Via::Broadcast,
                 interface: cable().index,
                 source: THERE.into(),
                 destination: EVERYONE.into(),
@@ -267,6 +294,183 @@ fn a_broadcast_arrives_with_all_the_listener_checks() {
         });
     };
     on_a_cable(here, there);
+}
+
+/// A message in each group arrives with its addresses, port and hop limit, at
+/// every program on the machine that joined, the system's own responder
+/// included, and at none by another interface.
+#[test]
+fn a_multicast_message_arrives_in_both_groups() {
+    const LONG: usize = MAX_MDNS_PACKET - 100;
+    if !in_namespace("a_multicast_message_arrives_in_both_groups") {
+        return;
+    }
+    let (ready, wait) = mpsc::channel::<Ipv6Addr>();
+    let (tell, told) = mpsc::channel::<Ipv6Addr>();
+    let here = move || {
+        let interface = cable().index;
+        let from = [HERE.into(), link_local("here").into()];
+        // As the system's responder has it: bound to every address.
+        let other = UdpSocket::from(shared_with_all());
+        other.join_multicast_v4(&MDNS_GROUP_V4, &HERE).unwrap();
+        other.set_read_timeout(Some(DEADLINE)).unwrap();
+        run(async {
+            let mut first = carrier::System.open().unwrap();
+            let mut second = carrier::System.open().unwrap();
+            let mut elsewhere = carrier::System.open().unwrap();
+            let loopback = interfaces::System.list().unwrap();
+            let loopback = loopback.iter().find(|i| i.kind == Kind::Loopback).unwrap();
+            elsewhere
+                .join(loopback.index, &[Ipv4Addr::LOCALHOST.into()])
+                .unwrap();
+            first.join(interface, &from).unwrap();
+            second.join(interface, &from).unwrap();
+            ready.send(link_local("here")).unwrap();
+            let theirs = told.recv_timeout(DEADLINE).unwrap();
+            for heard in [&mut first, &mut second] {
+                let mut all = Vec::new();
+                for _ in 0..4 {
+                    let one = receive_up_to(MAX_MDNS_PACKET, heard.as_mut()).await;
+                    all.push(one.unwrap());
+                }
+                let of = |source, destination, len| Received {
+                    via: Via::Mdns { port: MDNS_PORT },
+                    interface,
+                    source,
+                    destination,
+                    hop_limit: 255,
+                    len,
+                };
+                for (source, group) in [
+                    (THERE.into(), MDNS_GROUP_V4.into()),
+                    (theirs.into(), MDNS_GROUP_V6.into()),
+                ] {
+                    let in_group = all.iter().filter(|(r, _)| r.destination == group);
+                    let in_group: Vec<_> = in_group.collect();
+                    assert_eq!(in_group.len(), 2, "{all:?}");
+                    assert_eq!(in_group[0].0, of(source, group, 7));
+                    assert_eq!(in_group[0].1, b"message");
+                    // Longer than a packet of the link: it came in fragments.
+                    assert_eq!(in_group[1].0, of(source, group, LONG));
+                }
+            }
+            let mut buffer = [0; 16];
+            assert_eq!(other.recv(&mut buffer).unwrap(), 7, "the other program");
+            let one = poll_fn(|cx| Poll::Ready(elsewhere.poll_receive(cx, &mut buffer)));
+            assert!(one.await.is_pending(), "by another interface");
+        });
+    };
+    let there = move || {
+        let interface = cable().index;
+        let own = link_local("there");
+        run(async {
+            let mut carrier = carrier::System.open().unwrap();
+            let theirs = wait.recv_timeout(DEADLINE).unwrap();
+            assert_ne!(theirs, own);
+            carrier
+                .join(interface, &[THERE.into(), own.into()])
+                .unwrap();
+            for from in [THERE.into(), own.into()] {
+                carrier.multicast(interface, from, b"message").unwrap();
+                carrier.multicast(interface, from, &[0; LONG]).unwrap();
+            }
+            carrier.join(interface, &[own.into()]).unwrap();
+            let left = carrier.multicast(interface, THERE.into(), b"message");
+            assert_eq!(left.unwrap_err().kind(), io::ErrorKind::NotConnected);
+            tell.send(own).unwrap();
+        });
+    };
+    on_a_cable(here, there);
+}
+
+/// A socket on [`MDNS_PORT`] of every IPv4 address, shared as the system's
+/// responder shares its own.
+fn shared_with_all() -> socket2::Socket {
+    use socket2::{Domain, Socket, Type};
+    let socket = Socket::new(Domain::IPV4, Type::DGRAM, None).unwrap();
+    socket.set_reuse_address(true).unwrap();
+    let every = std::net::SocketAddr::from((Ipv4Addr::UNSPECIFIED, MDNS_PORT));
+    socket.bind(&every.into()).unwrap();
+    socket
+}
+
+/// A datagram to the device's own address on the port of multicast DNS is for
+/// the system's responder: the carrier leaves it.
+#[test]
+fn a_unicast_reply_is_left_to_the_systems_responder() {
+    if !in_namespace("a_unicast_reply_is_left_to_the_systems_responder") {
+        return;
+    }
+    let (ready, wait) = mpsc::channel::<()>();
+    let here = move || {
+        let interface = cable().index;
+        let responder = UdpSocket::from(shared_with_all());
+        responder.set_read_timeout(Some(DEADLINE)).unwrap();
+        run(async {
+            // The last to bind a shared port is the one Linux gives a unicast
+            // datagram.
+            let mut carrier = carrier::System.open().unwrap();
+            carrier.join(interface, &[HERE.into()]).unwrap();
+            ready.send(()).unwrap();
+            assert_eq!(responder.recv(&mut [0; 16]).unwrap(), 5);
+        });
+    };
+    let there = move || {
+        wait.recv_timeout(DEADLINE).unwrap();
+        let plain = UdpSocket::bind((THERE, 0)).unwrap();
+        plain.send_to(b"reply", (HERE, MDNS_PORT)).unwrap();
+    };
+    on_a_cable(here, there);
+}
+
+/// What the interfaces say of themselves: a temporary address is known, one
+/// still being checked is left out, and a link without multicast has none.
+#[test]
+fn the_flags_of_interfaces_and_addresses_are_read() {
+    if !in_namespace("the_flags_of_interfaces_and_addresses_are_read") {
+        return;
+    }
+    let here = || {
+        let multicasts = || {
+            let kind = cable().kind;
+            matches!(
+                kind,
+                Kind::Link {
+                    multicast: true,
+                    ..
+                }
+            )
+        };
+        assert!(multicasts());
+        ip("link set here multicast off");
+        assert!(!multicasts());
+        link_local("here");
+        // The prefix's own address brings a temporary one with it.
+        std::fs::write("/proc/sys/net/ipv6/conf/here/use_tempaddr", "2").unwrap();
+        ip("addr add 2001:db8::1/64 dev here valid_lft 9000 preferred_lft 9000 mngtmpaddr");
+        let temporary = |address: &interfaces::Address| address.temporary;
+        let start = std::time::Instant::now();
+        let all = loop {
+            let all = cable().addresses;
+            if all.iter().any(temporary) {
+                break all;
+            }
+            assert!(start.elapsed() < DEADLINE, "{all:?}");
+            thread::yield_now();
+        };
+        assert_eq!(all.iter().filter(|a| temporary(a)).count(), 1, "{all:?}");
+        let shown = ip("-6 -o addr show dev here temporary");
+        let random = all.iter().find(|a| temporary(a)).unwrap().ip;
+        assert!(shown.contains(&format!("{random}/64")), "{shown}");
+        // Checked for longer than this test looks.
+        std::fs::write("/proc/sys/net/ipv6/conf/here/dad_transmits", "100").unwrap();
+        ip("addr add 2001:db8:2::1/64 dev here");
+        let shown = ip("-6 -o addr show dev here tentative");
+        assert!(shown.contains("2001:db8:2::1/64"), "{shown}");
+        let unchecked = IpAddr::from([0x2001, 0xdb8, 2, 0, 0, 0, 0, 1]);
+        assert!(cable().addresses.iter().all(|a| a.ip != unchecked));
+    };
+    on_a_cable(here, || {});
 }
 
 /// TM-22: a beacon leaves by the interface and from the address it is told,
@@ -356,6 +560,60 @@ fn a_link_that_bounces_is_reported() {
     on_a_cable(here, || {});
 }
 
+/// Whether a response of multicast DNS waits in `socket`, which is emptied.
+fn hears_a_response(socket: &UdpSocket) -> bool {
+    let mut buffer = [0; 1_500];
+    let mut heard = false;
+    while socket.recv(&mut buffer).is_ok() {
+        heard |= buffer[2] & 0x80 != 0;
+    }
+    heard
+}
+
+/// TM-31: the service took no turn since its link went down and up, perhaps on
+/// another network: turning the last folder off says no goodbye there.
+#[test]
+fn tm_31_no_goodbye_goes_out_after_a_bounce_not_seen_yet() {
+    if !in_namespace("tm_31_no_goodbye_goes_out_after_a_bounce_not_seen_yet") {
+        return;
+    }
+    let here = || {
+        // An IPv6 address would go and come with the link, which tells enough.
+        ip("link set here addrgenmode none");
+        ip("-6 addr flush dev here");
+        // As the system's responder, it hears what this machine sends.
+        let responder = UdpSocket::from(shared_with_all());
+        responder.join_multicast_v4(&MDNS_GROUP_V4, &HERE).unwrap();
+        responder.set_nonblocking(true).unwrap();
+        run(async {
+            for bounced in [false, true] {
+                let ports = Ports::new(4_000, 4_000).unwrap();
+                let system = Parts::system(random(1));
+                let mut lan = Behaviour::new([1; 32], ports, Vec::new(), system);
+                lan.set_folders([folder()].into());
+                while !hears_a_response(&responder) {
+                    poll_fn(|cx| lan.poll(cx)).await;
+                }
+                if bounced {
+                    ip("link set here down");
+                    ip("link set here up");
+                    wait_up("here");
+                }
+                hears_a_response(&responder);
+                lan.set_folders([].into());
+                loop {
+                    let output = poll_fn(|cx| lan.poll(cx)).await;
+                    if matches!(output, ToSwarm::GenerateEvent(Event::Stopped)) {
+                        break;
+                    }
+                }
+                assert_eq!(hears_a_response(&responder), !bounced);
+            }
+        });
+    };
+    on_a_cable(here, || {});
+}
+
 #[test]
 fn routes_are_judged_as_the_system_would_dial() {
     if !in_namespace("routes_are_judged_as_the_system_would_dial") {
@@ -401,10 +659,44 @@ fn folder() -> FolderId {
     FolderId([5; 32])
 }
 
+/// The system's interfaces, every link of them said to be of a kind.
+struct Said(Kind);
+
+impl interfaces::Interfaces for Said {
+    fn list(&mut self) -> io::Result<Vec<interfaces::Interface>> {
+        let mut all = interfaces::System.list()?;
+        for interface in &mut all {
+            if matches!(interface.kind, Kind::Link { .. }) {
+                interface.kind = self.0;
+            }
+        }
+        Ok(all)
+    }
+}
+
+/// Not random enough for anything but tests; the clock makes each run another.
+fn random(seed: u8) -> Random {
+    let clock = SystemTime::UNIX_EPOCH.elapsed().unwrap().subsec_nanos();
+    let mut state = u64::from(clock) | (u64::from(seed) << 32);
+    Box::new(move |out: &mut [u8]| {
+        for byte in out {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            *byte = state.to_be_bytes()[0];
+        }
+    })
+}
+
 /// A node on every address of this namespace, with LAN discovery on the
-/// system's own parts, until it and the other device are each connected by a
-/// dial of either side.
-async fn finds_the_other(seed: u8, done: oneshot::Sender<()>, other: oneshot::Receiver<()>) {
+/// system's own parts by the carriers of `by`, until it and the other device
+/// are each connected by a dial of either side.
+async fn finds_the_other(
+    seed: u8,
+    by: Kind,
+    done: oneshot::Sender<()>,
+    other: oneshot::Receiver<()>,
+) {
     // Public test seeds, never real keys (TM-6).
     let identity = Libp2pIdentity::from_device_seed(&DeviceSeed::from_bytes([seed; 32]));
     let mut swarm = node::build(&identity, &Limits::default()).unwrap();
@@ -412,18 +704,11 @@ async fn finds_the_other(seed: u8, done: oneshot::Sender<()>, other: oneshot::Re
     let quic = every.clone().with(Protocol::Udp(4_000));
     swarm.listen_on(quic.with(Protocol::QuicV1)).unwrap();
     swarm.listen_on(every.with(Protocol::Tcp(4_000))).unwrap();
-    let clock = SystemTime::UNIX_EPOCH.elapsed().unwrap().subsec_nanos();
-    let mut state = u64::from(clock) | (u64::from(seed) << 32);
-    let random = move |out: &mut [u8]| {
-        for byte in out {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            *byte = state.to_be_bytes()[0];
-        }
-    };
     let ports = Ports::new(4_000, 4_000).unwrap();
-    let system = Parts::system(Box::new(random));
+    let system = Parts {
+        interfaces: Box::new(Said(by)),
+        ..Parts::system(random(seed))
+    };
     let mut lan = Behaviour::new(identity.public_key(), ports, Vec::new(), system);
     lan.set_folders([folder()].into());
     assert!(swarm.behaviour_mut().enable_lan(lan));
@@ -458,17 +743,35 @@ async fn finds_the_other(seed: u8, done: oneshot::Sender<()>, other: oneshot::Re
     }
 }
 
-#[test]
-fn two_devices_on_one_link_find_each_other() {
-    if !in_namespace("two_devices_on_one_link_find_each_other") {
+fn find_each_other(test: &str, broadcast: bool, multicast: bool) {
+    if !in_namespace(test) {
         return;
     }
+    let by = Kind::Link {
+        broadcast,
+        multicast,
+    };
     let (here_done, there_waits) = oneshot::channel();
     let (there_done, here_waits) = oneshot::channel();
     on_a_cable(
-        move || run(finds_the_other(1, here_done, here_waits)),
-        move || run(finds_the_other(2, there_done, there_waits)),
+        move || run(finds_the_other(1, by, here_done, here_waits)),
+        move || run(finds_the_other(2, by, there_done, there_waits)),
     );
+}
+
+#[test]
+fn two_devices_find_each_other_by_broadcast() {
+    find_each_other("two_devices_find_each_other_by_broadcast", true, false);
+}
+
+#[test]
+fn two_devices_find_each_other_by_multicast_dns() {
+    find_each_other("two_devices_find_each_other_by_multicast_dns", false, true);
+}
+
+#[test]
+fn two_devices_find_each_other_by_both_carriers() {
+    find_each_other("two_devices_find_each_other_by_both_carriers", true, true);
 }
 
 /// TM-31: the time asleep is what the boot time is ahead of the monotonic time.

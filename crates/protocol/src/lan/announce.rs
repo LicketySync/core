@@ -7,7 +7,7 @@
 
 use core::time::Duration;
 use std::collections::BTreeMap;
-use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
+use std::net::{Ipv4Addr, SocketAddrV4};
 
 use licketysync_keys::{FolderId, RandomFill};
 
@@ -114,16 +114,22 @@ impl Announcer {
         }
     }
 
-    /// The device listens on `ports` now: if that is a change, a round on
-    /// every interface.
-    pub(crate) fn set_ports(&mut self, now: Duration, ports: Ports, rng: &mut RandomFill<'_>) {
+    /// The device listens on `ports` now: if that is a change, which it says, a
+    /// round on every interface.
+    pub(crate) fn set_ports(
+        &mut self,
+        now: Duration,
+        ports: Ports,
+        rng: &mut RandomFill<'_>,
+    ) -> bool {
         if ports == self.ports {
-            return;
+            return false;
         }
         self.ports = ports;
         for rounds in self.rounds.values_mut() {
             rounds.trigger(now, false, rng);
         }
+        true
     }
 
     /// `interface` came up or its addresses changed: a round on it.
@@ -206,12 +212,10 @@ impl Announcer {
 /// One datagram for each distinct broadcast address of `interface`.
 fn broadcasts(links: &Links, interface: u32) -> Vec<Broadcast> {
     let mut out: Vec<Broadcast> = Vec::new();
-    for address in links.get(interface).unwrap_or_default() {
-        if let (IpAddr::V4(from), Some(to)) = (address.ip(), address.broadcast()) {
-            let to = SocketAddrV4::new(to, BEACON_PORT);
-            if out.iter().all(|b| b.to != to) {
-                out.push(Broadcast { from, to });
-            }
+    for (from, to) in links.broadcasts(interface) {
+        let to = SocketAddrV4::new(to, BEACON_PORT);
+        if out.iter().all(|b| b.to != to) {
+            out.push(Broadcast { from, to });
         }
     }
     out

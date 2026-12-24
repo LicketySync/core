@@ -3,8 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! LAN discovery's network side (`protocol.md` 3.7): the service that drives
-//! the protocol crate's [`Discovery`] with the broadcast carrier's sockets,
-//! the interfaces, the clocks and the swarm. The mDNS carrier is not here.
+//! the protocol crate's [`Discovery`] with the carriers' sockets, the
+//! interfaces, the clocks and the swarm.
 //!
 //! [`Behaviour`] is one of the node's behaviours
 //! ([`crate::node::Behaviour::enable_lan`]), so that the swarm drives it and
@@ -12,7 +12,8 @@
 //!
 //! - It follows its folders (TM-25): with none, no socket is open, and no
 //!   interface or route is read. It starts with the first and stops with the
-//!   last; a dial that no folder wants any more ends at once.
+//!   last, once it has said goodbye by multicast DNS; a dial that no folder
+//!   wants any more ends at once.
 //! - The interfaces are read when it starts, when the system reports a change
 //!   ([`links`]) and every [`INTERFACE_INTERVAL`]. A link that went down, even
 //!   if it is up again, and every link after the device slept, is taken as down
@@ -25,7 +26,8 @@
 //!   [`REST`], so that a flood leaves the rest of the node its time (TM-22);
 //!   the system's buffer drops what it cannot hold.
 //! - A socket that fails is reported once, closed, and opened again every
-//!   [`RETRY`]. No link went down, so what was heard stays.
+//!   [`RETRY`]. No link went down, so what was heard stays. So is a group of
+//!   multicast DNS that cannot be joined, without closing anything.
 //! - A dial names no peer ID. Its route is checked just before each attempt
 //!   ([`route`], TM-31), and the peer's identity, once the transport has
 //!   authenticated it, against the beacons that led there: any other peer is
@@ -63,13 +65,14 @@ use libp2p_swarm::{
 };
 use licketysync_keys::FolderId;
 use licketysync_protocol::lan::{
-    Announcement, Datagram, DialEnd, Discovery, Dropped, LinkAddress, Now, Ports, Standing,
+    Announcement, Datagram, DialEnd, Discovery, Dropped, Link, LinkAddress, MAX_MDNS_PACKET,
+    Multicast, Now, Ports, Standing,
 };
 use tokio::time::{Instant, Sleep};
 
 use crate::admission::Prefix;
 use crate::identity::peer_key;
-use crate::interfaces::{self, Address, Interface, Interfaces, Watch, link_prefixes};
+use crate::interfaces::{self, Address, Interface, Interfaces, Kind, Watch, link_prefixes};
 use carrier::{Carrier, OpenCarrier};
 use dials::Dials;
 pub use event::{DialFailure, Event, Trouble};
@@ -84,6 +87,9 @@ pub const RETRY: Duration = Duration::from_secs(10);
 /// The least time between two readings, however often the system reports a
 /// change.
 const SETTLE: Duration = Duration::from_millis(100);
+/// How long the links' counts are waited for; the system has them in less than a
+/// millisecond.
+const ANSWER: Duration = Duration::from_secs(1);
 /// How far the time asleep has to grow to count as a sleep, more than two
 /// readings of the clocks are ever apart.
 const SLEPT: Duration = Duration::from_secs(1);
@@ -95,8 +101,9 @@ const STOOD_STILL: Duration = Duration::from_secs(10);
 pub const MAX_PER_WAKE: usize = 64;
 /// How long nothing is read after [`MAX_PER_WAKE`] datagrams came as fast.
 pub const REST: Duration = Duration::from_millis(10);
-/// More than the longest beacon, so that a longer datagram shows as cut.
-const BUFFER: usize = 1_500;
+/// More than the longest payload either carrier takes, so that a longer datagram
+/// shows as cut.
+const BUFFER: usize = MAX_MDNS_PACKET;
 
 /// A source of random bytes that the service keeps
 /// ([`RandomFill`](licketysync_keys::RandomFill)).
@@ -104,7 +111,7 @@ pub type Random = Box<dyn FnMut(&mut [u8]) + Send>;
 
 /// What the service uses of the system it runs on; tests give their own.
 pub struct Parts {
-    /// The broadcast carrier's sockets.
+    /// The carriers' sockets.
     pub carrier: Box<dyn OpenCarrier>,
     /// The interfaces.
     pub interfaces: Box<dyn Interfaces + Send>,
@@ -140,7 +147,21 @@ impl Parts {
     }
 }
 
+/// The groups of multicast DNS the service is in on one interface.
+struct Groups {
+    /// The interface.
+    link: Link,
+    /// When to join, unless it has.
+    join_at: Option<Duration>,
+    /// Whether the last try to join failed, for one group at least.
+    failed: bool,
+}
+
 /// LAN discovery's service. One per node.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts, not one state"
+)]
 pub struct Behaviour {
     parts: Parts,
     discovery: Discovery,
@@ -163,6 +184,10 @@ pub struct Behaviour {
     /// open them otherwise.
     links: Option<Box<dyn Links>>,
     links_at: Duration,
+    /// Until when nothing is sent, for the links' counts asked for.
+    awaited: Option<Duration>,
+    /// Whether the last folder was turned off and the goodbyes wait for them.
+    stopping: bool,
     /// The count of carrier changes of each interface in `held`, once known.
     counts: BTreeMap<u32, u32>,
     /// The time asleep, as last taken into account.
@@ -175,8 +200,10 @@ pub struct Behaviour {
     /// Until when no datagram is read.
     rest_until: Duration,
     watch: Watch,
-    /// The addresses of each interface the carrier uses, at the last reading.
+    /// The addresses of each beacon interface, at the last reading.
     held: BTreeMap<u32, Vec<Address>>,
+    /// The groups of each interface in `held` that multicasts.
+    groups: BTreeMap<u32, Groups>,
     /// The last reading's link prefixes, `None` before the first.
     prefixes: Option<Vec<Prefix>>,
     /// Whether `prefixes` changed since the node took them.
@@ -218,6 +245,8 @@ impl Behaviour {
             read_at: Duration::ZERO,
             links: None,
             links_at: Duration::ZERO,
+            awaited: None,
+            stopping: false,
             counts: BTreeMap::new(),
             asleep: None,
             turn_at: None,
@@ -226,6 +255,7 @@ impl Behaviour {
             rest_until: Duration::ZERO,
             watch: Watch::new(),
             held: BTreeMap::new(),
+            groups: BTreeMap::new(),
             prefixes: None,
             new_prefixes: false,
             peers: Known::default(),
@@ -248,6 +278,10 @@ impl Behaviour {
         if wanted && !self.wanted {
             self.open_at = Some(now.monotonic);
             self.troubles.clear();
+        }
+        if self.wanted && !wanted {
+            // Before a goodbye, even if a folder comes back first.
+            self.read_at = Duration::ZERO;
         }
         self.wanted = wanted;
         self.out.append(&mut self.dials.take_news());
@@ -346,10 +380,10 @@ impl Behaviour {
 
     /// Opens the sockets when a folder wants them and their time has come, and
     /// stops when none does.
-    fn follow_folders(&mut self, now: Now) {
-        if !self.wanted {
+    fn follow_folders(&mut self, cx: &mut Context<'_>, now: Now) {
+        if !self.wanted || self.stopping {
             if self.active() {
-                self.stop(now);
+                self.stop(cx, now);
             }
             return;
         }
@@ -371,6 +405,9 @@ impl Behaviour {
         self.carrier = Some(self.parts.carrier.open()?);
         self.open_at = None;
         self.stale = false;
+        for groups in self.groups.values_mut() {
+            groups.join_at = Some(Duration::ZERO);
+        }
         self.troubles.remove(&Trouble::Open);
         Ok(())
     }
@@ -390,13 +427,32 @@ impl Behaviour {
         }
     }
 
-    /// Closes everything and forgets what was read.
-    fn stop(&mut self, now: Now) {
+    /// Reads the links once more, so that a goodbye goes only to the network
+    /// that heard the names, says goodbye, closes everything and forgets what
+    /// was read.
+    fn stop(&mut self, cx: &mut Context<'_>, now: Now) {
+        if self.carrier.is_some() {
+            self.notice_sleep(now);
+            if !core::mem::replace(&mut self.stopping, true) {
+                self.read_at = now.monotonic;
+                self.read_interfaces(now);
+            }
+            if self.links.is_some() {
+                self.watch_links(cx, now);
+            }
+            self.act(now);
+            if self.awaited.is_some() {
+                return;
+            }
+        }
+        self.stopping = false;
         self.carrier = None;
-        self.open_at = None;
+        // A folder may want them again by now.
+        self.open_at = self.wanted.then_some(now.monotonic);
         self.links = None;
         self.links_at = Duration::ZERO;
         self.read_at = Duration::ZERO;
+        self.awaited = None;
         self.asleep = None;
         self.turn_at = None;
         self.all_down(now);
@@ -415,7 +471,9 @@ impl Behaviour {
         }
         self.watch.forget(interface);
         self.counts.remove(&interface);
+        self.groups.remove(&interface);
         self.troubles.remove(&Trouble::Send(interface));
+        self.troubles.remove(&Trouble::Multicast(interface));
         self.discovery.link_down(interface);
         self.dials.end_on(interface, now, &mut self.discovery);
     }
@@ -450,6 +508,7 @@ impl Behaviour {
                     self.troubles.remove(&Trouble::Links);
                     self.links = Some(links);
                     // What changed before went unheard.
+                    self.discovery.forget_goodbyes();
                     self.read_soon(now);
                 }
                 Err(error) => self.links_failed(now, error),
@@ -476,12 +535,14 @@ impl Behaviour {
 
     fn links_failed(&mut self, now: Now, error: io::Error) {
         self.links = None;
+        self.awaited = None;
         self.links_at = now.monotonic.saturating_add(RETRY);
         self.trouble(Trouble::Links, error);
     }
 
     /// A link whose carrier came or went since the last counts was down.
     fn compare(&mut self, now: Now, counts: &BTreeMap<u32, u32>) {
+        self.awaited = None;
         let held: Vec<u32> = self.held.keys().copied().collect();
         for interface in held {
             let Some(count) = counts.get(&interface) else {
@@ -501,6 +562,16 @@ impl Behaviour {
         self.read_at = self.read_at.min(soon);
     }
 
+    /// Asks for the links' counts, and has [`Self::act`] wait for them.
+    fn ask_links(&mut self, now: Now) {
+        if let Some(links) = &mut self.links
+            && links.ask()
+        {
+            let until = now.monotonic.saturating_add(ANSWER);
+            self.awaited.get_or_insert(until);
+        }
+    }
+
     /// Reads the interfaces, when it is time, and passes on what changed.
     fn read_interfaces(&mut self, now: Now) {
         if self.read_at > now.monotonic {
@@ -508,9 +579,7 @@ impl Behaviour {
         }
         self.last_read = now.monotonic;
         self.read_at = now.monotonic.saturating_add(INTERFACE_INTERVAL);
-        if let Some(links) = &mut self.links {
-            links.ask();
-        }
+        self.ask_links(now);
         let mut all = match self.parts.interfaces.list() {
             Ok(all) => all,
             Err(error) => return self.trouble(Trouble::Interfaces, error),
@@ -521,7 +590,7 @@ impl Behaviour {
         self.prefixes = prefixes;
         let own = all.iter().flat_map(|i| i.addresses.iter().map(|a| a.ip));
         self.discovery.set_own_addresses(own.collect());
-        all.retain(Interface::can_broadcast);
+        all.retain(Interface::is_beacon_interface);
         let changes = self.watch.update(&all);
         for interface in changes.went_down {
             self.down(now, interface);
@@ -532,15 +601,53 @@ impl Behaviour {
             .chain(changes.addresses_changed)
             .collect();
         for interface in all.into_iter().filter(|i| to_pass_on.contains(&i.index)) {
-            let addresses = interface.addresses.iter();
-            let addresses = addresses.filter_map(|a| LinkAddress::new(a.ip, a.prefix_len));
-            self.discovery.link_changed(
-                now,
-                interface.index,
-                addresses.collect(),
-                &mut *self.parts.random,
-            );
+            let link = link(&interface);
+            let groups = Groups {
+                link: link.clone(),
+                join_at: Some(now.monotonic),
+                failed: false,
+            };
+            self.groups.insert(interface.index, groups);
+            self.discovery
+                .link_changed(now, interface.index, link, &mut *self.parts.random);
             self.held.insert(interface.index, interface.addresses);
+        }
+    }
+
+    /// Joins the groups of multicast DNS whose time has come. After a failure,
+    /// the interface starts over: what it asked and probed went nowhere.
+    fn join(&mut self, now: Now) {
+        let mut failed = Vec::new();
+        let mut renamed = false;
+        for (interface, groups) in &mut self.groups {
+            let (Some(at), Some(carrier)) = (groups.join_at, &mut self.carrier) else {
+                continue;
+            };
+            if at > now.monotonic {
+                continue;
+            }
+            groups.join_at = None;
+            let result = carrier.join(*interface, &groups.link.mdns_sources());
+            let again = core::mem::replace(&mut groups.failed, result.is_err());
+            match result {
+                Ok(()) if again => {
+                    renamed = true;
+                    let random = &mut *self.parts.random;
+                    self.discovery
+                        .link_changed(now, *interface, groups.link.clone(), random);
+                }
+                Ok(()) => {}
+                Err(error) => {
+                    groups.join_at = Some(now.monotonic.saturating_add(RETRY));
+                    failed.push((*interface, error));
+                }
+            }
+        }
+        if renamed {
+            self.ask_links(now);
+        }
+        for (interface, error) in failed {
+            self.trouble(Trouble::Multicast(interface), error);
         }
     }
 
@@ -575,6 +682,7 @@ impl Behaviour {
                 continue;
             };
             let datagram = Datagram {
+                via: received.via,
                 interface: received.interface,
                 source: received.source,
                 destination: received.destination,
@@ -584,6 +692,7 @@ impl Behaviour {
             let random = &mut *self.parts.random;
             if let Ok(prove) = self.discovery.receive(now, &datagram, &self.peers, random) {
                 self.report(Event::Heard {
+                    via: received.via,
                     interface: received.interface,
                     source: received.source,
                 });
@@ -595,17 +704,27 @@ impl Behaviour {
                 }
             }
         }
-        self.rest_until = now.monotonic.saturating_add(REST);
+        // From now, not from the start of a turn that reading made long.
+        self.rest_until = self.epoch.elapsed().saturating_add(REST);
     }
 
-    /// Sends the beacons and starts the dials that are due.
+    /// Sends the beacons and messages and starts the dials that are due, once
+    /// the links' counts are in. Without them no goodbye goes: the network may
+    /// be another than the one that heard the names (TM-31).
     fn act(&mut self, now: Now) {
-        if self.carrier.is_none() {
+        if self.carrier.is_none() || self.awaited.is_some_and(|until| until > now.monotonic) {
             return;
+        }
+        let unanswered = self.awaited.take().is_some();
+        if unanswered || self.links.is_none() || self.troubles.contains(&Trouble::Interfaces) {
+            self.discovery.forget_goodbyes();
         }
         let actions = self.discovery.poll(now, &mut *self.parts.random);
         for announcement in actions.announce {
             self.announce(&announcement);
+        }
+        for message in actions.multicast {
+            self.multicast(&message);
         }
         for dial in actions.dial {
             let held = self.held.get(&dial.interface).cloned().unwrap_or_default();
@@ -618,36 +737,74 @@ impl Behaviour {
     fn announce(&mut self, announcement: &Announcement) {
         let interface = announcement.interface;
         let payload = announcement.beacon.encode();
+        let to = &announcement.broadcast;
+        let result = self.send_each(to, |carrier, to| carrier.send(interface, to, &payload));
+        self.note(
+            result,
+            Trouble::Send(interface),
+            Event::Announced { interface },
+        );
+    }
+
+    /// Sends the message to the group of each of its interface's addresses, as
+    /// [`Self::announce`] does.
+    fn multicast(&mut self, message: &Multicast) {
+        let interface = message.interface;
+        let result = self.send_each(&message.from, |carrier, from| {
+            carrier.multicast(interface, *from, &message.payload)
+        });
+        let sent = Event::Multicast { interface };
+        self.note(result, Trouble::Multicast(interface), sent);
+    }
+
+    /// Whether any of `all` was sent, and the last error.
+    fn send_each<T>(
+        &mut self,
+        all: &[T],
+        mut each: impl FnMut(&mut dyn Carrier, &T) -> io::Result<()>,
+    ) -> (bool, Option<io::Error>) {
         let (mut sent, mut failed) = (false, None);
-        for broadcast in &announcement.broadcast {
-            let Some(carrier) = &mut self.carrier else {
-                return;
-            };
-            match carrier.send(interface, broadcast, &payload) {
-                Ok(()) => sent = true,
-                Err(error) => failed = Some(error),
+        if let Some(carrier) = &mut self.carrier {
+            for one in all {
+                match each(&mut **carrier, one) {
+                    Ok(()) => sent = true,
+                    Err(error) => failed = Some(error),
+                }
             }
         }
+        (sent, failed)
+    }
+
+    /// Reports what came of [`Self::send_each`].
+    fn note(&mut self, result: (bool, Option<io::Error>), trouble: Trouble, done: Event) {
+        let (sent, failed) = result;
         if sent {
-            self.report(Event::Announced { interface });
+            self.report(done);
         }
         match failed {
-            Some(error) => self.trouble(Trouble::Send(interface), error),
+            Some(error) => self.trouble(trouble, error),
             None => {
-                self.troubles.remove(&Trouble::Send(interface));
+                self.troubles.remove(&trouble);
             }
         }
     }
 
     /// When the next poll has something to do, if nothing else happens.
     fn next_wake(&self, now: Duration) -> Option<Duration> {
+        if self.stopping {
+            return self.awaited;
+        }
         let open = self.carrier.is_some();
         let active = self.active();
+        let joins = self.groups.values().filter_map(|groups| groups.join_at);
         let wakes = [
+            joins.min().filter(|_| open),
             self.open_at.filter(|_| !open),
             active.then_some(self.read_at),
             (active && self.links.is_none()).then_some(self.links_at),
-            self.discovery.next_wake().filter(|_| open),
+            self.awaited
+                .or_else(|| self.discovery.next_wake())
+                .filter(|_| open),
             (open && self.rest_until > now).then_some(self.rest_until),
             self.dials.next_wake(),
         ];
@@ -670,6 +827,30 @@ impl Behaviour {
             // swarm's.
             cx.waker().wake_by_ref();
         }
+    }
+}
+
+/// `interface`, a beacon interface, as the protocol crate takes it.
+fn link(interface: &Interface) -> Link {
+    let (broadcast, multicast) = match interface.kind {
+        Kind::Link {
+            broadcast,
+            multicast,
+        } => (broadcast, multicast),
+        _ => (false, false),
+    };
+    let addresses = interface.addresses.iter().filter_map(|address| {
+        let of_link = LinkAddress::new(address.ip, address.prefix_len)?;
+        Some(if address.temporary {
+            of_link.as_temporary()
+        } else {
+            of_link
+        })
+    });
+    Link {
+        addresses: addresses.collect(),
+        broadcast,
+        multicast,
     }
 }
 
@@ -751,12 +932,13 @@ impl NetworkBehaviour for Behaviour {
     fn poll(&mut self, cx: &mut Context<'_>) -> Poll<ToSwarm<Event, THandlerInEvent<Self>>> {
         if self.out.is_empty() {
             let now = self.now();
-            self.follow_folders(now);
-            if self.active() {
+            self.follow_folders(cx, now);
+            if self.active() && !self.stopping {
                 self.notice_sleep(now);
                 self.read_interfaces(now);
                 self.watch_links(cx, now);
                 self.renew(now);
+                self.join(now);
                 self.listen(cx, now);
                 self.act(now);
             }

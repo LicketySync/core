@@ -1138,21 +1138,23 @@ of a fixed size and in all (TM-25); and LAN discovery's listener (`protocol.md` 
 hold token buckets for 512 source addresses, at most 21 184 beacons it has handled, each kept 11
 minutes with its salt and at most four addresses, 16 dial candidates of at most 4 beacons each and
 backoffs for 256 addresses, about 2 MiB of entries in all. Before its buckets it spends on each
-datagram, at whatever rate datagrams arrive, as the kernel's own receive path does, a decode linear
-in its at most 9 000 bytes, with at most 64 records and 256 compression pointers, and a lookup per
-beacon. After them it handles at most 32 beacons a second, after a burst of 64, each costing at most
-`C + 1` peer tags and `11 × F` folder hashes for `C` peers connected and `F` folders with LAN
-discovery on, about 0.2 µs a hash on a desktop (an estimate the flood test checks; more on slow
-hardware), so under 1 % of one core at 100 folders and about 7 % at 1 000 however fast
-beacons come; and it starts at most 4 discovery dials at once and 16 a minute, only to on-link
-addresses. Stated residuals: a flood of beacons from many forged sources spends that budget, so
-honest beacons are dropped while it lasts, a denial of LAN discovery, which an attacker on the LAN
-has by other means; the same budget drops honest beacons on a LAN of more than about 900
-announcing devices; and the broadcast carrier's socket, bound to every address, stops reading for
-10 ms after 64 datagrams within 10 ms, so whoever can reach UDP `BEACON_PORT`, from off the link and
-by unicast too, can fill its queue with junk (about 6 400 datagrams a second), before any check of
-the source, and beacons are lost while it lasts: again LAN discovery alone. libp2p's connection, stream and transient connection limits are
-set, and tested under a flood on TCP (`net`'s TCP flood test; QUIC's is residual (a) below); QUIC's
+datagram, at whatever rate datagrams arrive, as the kernel's own receive path does, a decode of at
+most 9 000 bytes, 64 records, 256 compression pointers and 4 096 bytes of names written out (a
+pointer of two bytes stands for a name of 255), and a lookup per beacon. After them it handles at
+most 32 beacons a second, after a burst of 64, each costing at most `C + 1` peer tags and `11 × F`
+folder hashes for `C` peers connected and `F` folders with LAN discovery on, about 0.2 µs a hash on
+a desktop (an estimate the flood test checks; more on slow hardware), so under 1 % of one core at
+100 folders and about 7 % at 1 000 however fast beacons come; and it starts at most 4 discovery
+dials at once and 16 a minute, only to on-link addresses. Stated residuals: a flood of beacons from
+many forged sources spends that budget, so honest beacons are dropped while it lasts, a denial of
+LAN discovery, which an attacker on the LAN has by other means; the same budget drops honest beacons
+on a LAN of more than about 900 announcing devices; and the broadcast carrier's socket, bound to
+every address, and on Windows those of the mDNS carrier, which it cannot bind to a group, stop being
+read for 10 ms after 64 datagrams within 10 ms, so whoever can reach UDP `BEACON_PORT`, or on
+Windows 5353, from off the link and by unicast too, can fill their queues with junk (about 6 400
+datagrams a second), before any check of the source, and beacons are lost while it lasts: again LAN
+discovery alone. libp2p's connection, stream and transient connection limits are set, and tested
+under a flood on TCP (`net`'s TCP flood test; QUIC's is residual (a) below); QUIC's
 three-to-one anti-amplification limit stays at its default; and the advisory feed in CI
 (cargo-audit, daily) catches the next such advisory in a dependency. Nine residuals of the transport
 as built (`net` on `libp2p-quic` 0.14, yamux 0.14 and `libp2p-memory-connection-limits`
@@ -1201,20 +1203,20 @@ counted like any other. Until the
 first reading of the interfaces, a home network's global IPv6 addresses are public and its devices share their
 /64's 4 slots. What is on-link is what the link's router and DHCP server say, so a hostile one can
 make any prefix the LAN. An established connection keeps the class and source it was admitted with
-when the prefixes change, so for its lifetime a host can hold past the per-source count. Which
-interfaces are beacon interfaces is read only in part: whether a link can multicast is not read, so a
-cellular link that cannot (Android's `rmnet_data*`, Linux's raw-IP `wwan*`) counts as one. That must
-close before mDNS goes out (the broadcast carrier needs a broadcast address, which such a link has
-not). On Windows only Ethernet and Wi-Fi adapters count, by their type, frames and access, so a
-VPN's Wintun adapter and mobile broadband do not; a VPN that presents an Ethernet adapter does, as
-`protocol.md` §3.7 says. On Linux and Windows `net`'s LAN discovery reads the interfaces as soon as
-the system reports a link or address change, and every 3 s; it takes a link reported down, one that
-came and went since the last reading (Linux: its count of carrier changes grew; Windows: its IPv4 or
-link-local address is being checked for a duplicate, as after each link-up, or as when the link is
-given another IPv4 address), and after a sleep (the time asleep grew by 1 s or more, or the service
-took no turn for 10 s, as on a Windows laptop whose standby is not counted as sleep) every link, as
-gone down and come up, which draws a round, forgets what was heard there, drops the beacons not read
-yet and ends the dials that run there. What remains: a network that changes beneath a link whose
+when the prefixes change, so for its lifetime a host can hold past the per-source count. A cellular
+link that can neither broadcast nor multicast (Android's `rmnet_data*`, Linux's raw-IP `wwan*`) is
+no beacon interface; on macOS, where LAN discovery does not run yet, whether a link can multicast is
+not read, which must close before mDNS goes out there. On Windows only Ethernet and Wi-Fi adapters
+count, by their type, frames and access, so a VPN's Wintun adapter and mobile broadband do not; a
+VPN that presents an Ethernet adapter does, as `protocol.md` §3.7 says. On Linux and Windows `net`'s
+LAN discovery reads the interfaces as soon as the system reports a link or address change, and every
+3 s; it takes a link reported down, one that came and went since the last reading (Linux: its count
+of carrier changes grew; Windows: its IPv4 or link-local address is being checked for a duplicate,
+as after each link-up, or as when the link is given another IPv4 address), and after a sleep (the
+time asleep grew by 1 s or more, or the service took no turn for 10 s, as on a Windows laptop whose
+standby is not counted as sleep) every link, as gone down and come up, which draws a round, forgets
+what was heard there, drops the beacons not read yet and ends the dials that run there. What
+remains: a network that changes beneath a link whose
 carrier stays, behind a switch say, is seen only by its addresses; where the system's reports fail,
 a change of address is seen up to 3 s late, and a link that bounced only once the reports work
 again, by its count, or not at all if that was never read or on Windows, which has none; and a
@@ -2089,13 +2091,13 @@ the change that adds the feature contacting it, and only for a feature that is o
 turns it on. Every connectivity setting starts unconfirmed, which acts as off, and the user turns
 one on by answering yes to the guided setup's recommended set, by confirming the settings screen
 with it at default or on, or by setting it on, and a setting a later release adds by answering the
-app's question about it (TM-25): so LAN discovery's multicast
-and broadcast addresses, which count as hosts, are contacted only while it is on, and before that
-answer the device contacts nothing. LAN discovery (`protocol.md` §3.7) contacts the mDNS group
-224.0.0.251 on port 5353, which the list carries from the change that adds the mDNS carrier, and
-ff02::fb on IPv6, noted here rather than listed; each interface's directed IPv4 broadcast address on
-`BEACON_PORT` (17963), computed from the interface's address and prefix so that no string holds it,
-never the limited broadcast 255.255.255.255; and, by its dials, only on-link addresses: a beacon's
+app's question about it (TM-25): so LAN discovery's multicast and broadcast addresses, which count
+as hosts, are contacted only while it is on, and once as it is turned off, to take its mDNS names
+back, and before that answer the device contacts nothing. LAN discovery (`protocol.md` §3.7)
+contacts the mDNS group 224.0.0.251 on port 5353, which the list carries, and ff02::fb on IPv6,
+noted here rather than listed; each interface's directed IPv4 broadcast address on `BEACON_PORT`
+(17963), computed from the interface's address and prefix so that no string holds it, never the
+limited broadcast 255.255.255.255; and, by its dials, only on-link addresses: a beacon's
 source or, where that is link-local, on-link addresses its mDNS response named, each only when the
 system's route to it, looked up at the moment of the dial with the dial socket's own selectors
 (source address and, where the platform has them, mark or user) so that policy routing counts, is

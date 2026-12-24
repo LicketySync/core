@@ -14,7 +14,7 @@
 use std::ffi::c_void;
 use std::fmt;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddrV4};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::windows::io::{AsRawSocket as _, AsSocket, BorrowedSocket};
 use std::ptr;
 use std::sync::Arc;
@@ -33,10 +33,11 @@ use windows_sys::Win32::NetworkManagement::Ndis::{
 };
 use windows_sys::Win32::Networking::WinSock::{
     AF_INET, AF_INET6, AF_UNSPEC, CMSGHDR, IN_ADDR, IN_ADDR_0, IN_PKTINFO, IN6_ADDR, IN6_ADDR_0,
-    IP_PKTINFO, IP_RECVTTL, IP_TTL, IPPROTO_IP, IpDadStateTentative, LPFN_WSARECVMSG, MSG_CTRUNC,
-    MSG_TRUNC, SIO_GET_EXTENSION_FUNCTION_POINTER, SO_RANDOMIZE_PORT, SOCKADDR_IN, SOCKADDR_IN6,
-    SOCKADDR_INET, SOCKET, SOL_SOCKET, WSABUF, WSAECONNRESET, WSAEMSGSIZE, WSAENETRESET,
-    WSAID_WSARECVMSG, WSAIoctl, WSAMSG, WSASendMsg, setsockopt,
+    IN6_PKTINFO, IP_PKTINFO, IP_RECVTTL, IP_TTL, IPPROTO_IP, IPPROTO_IPV6, IPV6_HOPLIMIT,
+    IPV6_PKTINFO, IpDadStatePreferred, IpDadStateTentative, IpSuffixOriginRandom, LPFN_WSARECVMSG,
+    MSG_CTRUNC, MSG_TRUNC, SIO_GET_EXTENSION_FUNCTION_POINTER, SO_RANDOMIZE_PORT, SOCKADDR_IN,
+    SOCKADDR_IN6, SOCKADDR_IN6_0, SOCKADDR_INET, SOCKET, SOL_SOCKET, WSABUF, WSAECONNRESET,
+    WSAEMSGSIZE, WSAENETRESET, WSAID_WSARECVMSG, WSAIoctl, WSAMSG, WSASendMsg, setsockopt,
 };
 use windows_sys::Win32::System::WindowsProgramming::{
     QueryInterruptTime, QueryUnbiasedInterruptTime,
@@ -56,8 +57,11 @@ const _: () = assert!(reading::BROADCAST == NET_IF_ACCESS_BROADCAST);
 const _: () = assert!(reading::UP == IfOperStatusUp);
 const _: () = assert!(reading::DISCONNECTED == MediaConnectStateDisconnected);
 const _: () = assert!(reading::TENTATIVE == IpDadStateTentative);
+const _: () = assert!(reading::PREFERRED == IpDadStatePreferred);
+const _: () = assert!(reading::RANDOM == IpSuffixOriginRandom);
 const _: () = assert!(control::HEADER == size_of::<CMSGHDR>());
 const _: () = assert!(size_of::<IN_PKTINFO>() == 8);
+const _: () = assert!(size_of::<IN6_PKTINFO>() == 20);
 
 /// The result of a call that returns its error.
 fn check(error: WIN32_ERROR) -> io::Result<()> {
@@ -86,55 +90,71 @@ fn raw(socket: BorrowedSocket<'_>) -> io::Result<SOCKET> {
     SOCKET::try_from(socket.as_raw_socket()).map_err(io::Error::other)
 }
 
-const fn ipv4(address: Ipv4Addr, port: u16) -> SOCKADDR_IN {
-    SOCKADDR_IN {
-        sin_family: AF_INET,
-        sin_port: port.to_be(),
-        sin_addr: IN_ADDR {
-            S_un: IN_ADDR_0 {
-                S_addr: u32::from_ne_bytes(address.octets()),
-            },
-        },
-        sin_zero: [0; 8],
-    }
-}
-
-fn to_native(address: IpAddr) -> SOCKADDR_INET {
+fn to_native(address: SocketAddr) -> SOCKADDR_INET {
     match address {
-        IpAddr::V4(address) => SOCKADDR_INET {
-            Ipv4: ipv4(address, 0),
-        },
-        IpAddr::V6(address) => SOCKADDR_INET {
-            Ipv6: SOCKADDR_IN6 {
-                sin6_family: AF_INET6,
-                sin6_addr: IN6_ADDR {
-                    u: IN6_ADDR_0 {
-                        Byte: address.octets(),
+        SocketAddr::V4(address) => SOCKADDR_INET {
+            Ipv4: SOCKADDR_IN {
+                sin_family: AF_INET,
+                sin_port: address.port().to_be(),
+                sin_addr: IN_ADDR {
+                    S_un: IN_ADDR_0 {
+                        S_addr: u32::from_ne_bytes(address.ip().octets()),
                     },
                 },
-                ..Default::default()
+                sin_zero: [0; 8],
+            },
+        },
+        SocketAddr::V6(address) => SOCKADDR_INET {
+            Ipv6: SOCKADDR_IN6 {
+                sin6_family: AF_INET6,
+                sin6_port: address.port().to_be(),
+                sin6_flowinfo: address.flowinfo(),
+                sin6_addr: IN6_ADDR {
+                    u: IN6_ADDR_0 {
+                        Byte: address.ip().octets(),
+                    },
+                },
+                Anonymous: SOCKADDR_IN6_0 {
+                    sin6_scope_id: address.scope_id(),
+                },
             },
         },
     }
 }
 
-fn from_native(address: &SOCKADDR_INET) -> Option<IpAddr> {
+/// `address`, for a call that takes no port.
+fn ip_to_native(address: IpAddr) -> SOCKADDR_INET {
+    to_native(SocketAddr::new(address, 0))
+}
+
+/// The address and port; an IPv6 address's scope is left out.
+fn from_native(address: &SOCKADDR_INET) -> Option<SocketAddr> {
     // SAFETY: every variant starts with the family, and all bytes of the union
     // were written, by `Default` first.
     let family = unsafe { address.si_family };
     match family {
         AF_INET => {
-            // SAFETY: as above; an IPv4 address is any four bytes.
-            let bytes = unsafe { address.Ipv4.sin_addr.S_un.S_addr };
-            Some(Ipv4Addr::from(bytes.to_ne_bytes()).into())
+            // SAFETY: as above; an IPv4 address and port are any bytes.
+            let v4 = unsafe { address.Ipv4 };
+            // SAFETY: as above.
+            let bytes = unsafe { v4.sin_addr.S_un.S_addr };
+            let ip = Ipv4Addr::from(bytes.to_ne_bytes());
+            Some(SocketAddr::new(ip.into(), u16::from_be(v4.sin_port)))
         }
         AF_INET6 => {
-            // SAFETY: as above; an IPv6 address is any sixteen bytes.
-            let bytes = unsafe { address.Ipv6.sin6_addr.u.Byte };
-            Some(Ipv6Addr::from(bytes).into())
+            // SAFETY: as above; an IPv6 address and port are any bytes.
+            let v6 = unsafe { address.Ipv6 };
+            // SAFETY: as above.
+            let bytes = unsafe { v6.sin6_addr.u.Byte };
+            let ip = Ipv6Addr::from(bytes);
+            Some(SocketAddr::new(ip.into(), u16::from_be(v6.sin6_port)))
         }
         _ => None,
     }
+}
+
+fn ip_from_native(address: &SOCKADDR_INET) -> Option<IpAddr> {
+    from_native(address).map(|address| address.ip())
 }
 
 /// What the interface of index `interface` is now.
@@ -163,14 +183,28 @@ pub fn adapter(interface: u32) -> io::Result<Adapter> {
 /// # Errors
 /// The system's refusal; `NotFound` when the interface does not hold it.
 pub fn is_tentative(interface: u32, address: IpAddr) -> io::Result<bool> {
+    held(interface, address).map(|row| reading::is_tentative(row.DadState))
+}
+
+/// Whether `address` of `interface` is a temporary one (RFC 8981) that is still
+/// to be used.
+///
+/// # Errors
+/// As [`is_tentative`].
+pub fn is_temporary(interface: u32, address: IpAddr) -> io::Result<bool> {
+    held(interface, address).map(|row| reading::is_temporary(row.DadState, row.SuffixOrigin))
+}
+
+/// What the system knows of `address` of `interface`.
+fn held(interface: u32, address: IpAddr) -> io::Result<MIB_UNICASTIPADDRESS_ROW> {
     let mut row = MIB_UNICASTIPADDRESS_ROW {
-        Address: to_native(address),
+        Address: ip_to_native(address),
         InterfaceIndex: interface,
         ..Default::default()
     };
     // SAFETY: `row` is a whole row, which the call reads and fills.
     check(unsafe { GetUnicastIpAddressEntry(&raw mut row) })?;
-    Ok(reading::is_tentative(row.DadState))
+    Ok(row)
 }
 
 /// A change that [`watch`] tells of.
@@ -280,7 +314,7 @@ unsafe extern "system" fn address_changed(
 ) {
     // SAFETY: the system passes a row that lives as long as this call, or null.
     if let Some(row) = unsafe { row.as_ref() }
-        && let Some(address) = from_native(&row.Address)
+        && let Some(address) = ip_from_native(&row.Address)
     {
         // SAFETY: `watch` registered this function with such a context.
         unsafe { tell(context, Change::Address(row.InterfaceIndex, address)) };
@@ -315,15 +349,20 @@ pub fn asleep() -> Duration {
     reading::asleep(awake, all)
 }
 
-/// Has the system report the interface, the destination and the TTL of every
-/// datagram that `socket`, an IPv4 one, receives: before it is bound, so that
-/// none comes without.
+/// Has the system report the interface, the destination and the TTL or hop
+/// limit of every datagram that `socket`, an IPv6 one if `v6` and otherwise an
+/// IPv4 one, receives: before it is bound, so that none comes without.
 ///
 /// # Errors
-/// The system's refusal.
-pub fn describe(socket: BorrowedSocket<'_>) -> io::Result<()> {
-    turn_on(socket, IPPROTO_IP, IP_PKTINFO)?;
-    turn_on(socket, IPPROTO_IP, IP_RECVTTL)
+/// The system's refusal, as for a socket of the other family.
+pub fn describe(socket: BorrowedSocket<'_>, v6: bool) -> io::Result<()> {
+    if v6 {
+        turn_on(socket, IPPROTO_IPV6, IPV6_PKTINFO)?;
+        turn_on(socket, IPPROTO_IPV6, IPV6_HOPLIMIT)
+    } else {
+        turn_on(socket, IPPROTO_IP, IP_PKTINFO)?;
+        turn_on(socket, IPPROTO_IP, IP_RECVTTL)
+    }
 }
 
 /// Has the system bind `socket` to a random port when it chooses one, instead
@@ -356,12 +395,12 @@ fn is_about_one_datagram(error: &io::Error) -> bool {
 /// buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Datagram {
-    /// Its source address.
-    pub source: Ipv4Addr,
+    /// Its source address and port.
+    pub source: SocketAddr,
     /// The destination address in its IP header, and the interface it arrived
     /// on.
-    pub info: Option<(Ipv4Addr, u32)>,
-    /// Its IP TTL.
+    pub info: Option<(IpAddr, u32)>,
+    /// Its IP TTL or hop limit.
     pub ttl: Option<i32>,
     /// The bytes of its payload.
     pub len: usize,
@@ -409,8 +448,7 @@ impl<S: AsSocket> Receiver<S> {
     }
 
     /// Takes the next datagram, or `None` for one that was longer than `buffer`,
-    /// had more control messages than were asked for, or is not IPv4's, and for
-    /// an ICMP message.
+    /// or had more control messages than were asked for, and for an ICMP message.
     ///
     /// # Errors
     /// The system's refusal; `WouldBlock` when none waits and the socket does
@@ -424,14 +462,14 @@ impl<S: AsSocket> Receiver<S> {
         };
         // Words, since the system writes headers in place. More than the two
         // messages take.
-        let mut words = [0_u64; 8];
+        let mut words = [0_u64; 16];
         let mut message = WSAMSG {
             name: (&raw mut source).cast(),
             namelen: size::<SOCKADDR_INET>()?.cast_signed(),
             lpBuffers: &raw mut buffers,
             dwBufferCount: 1,
             Control: WSABUF {
-                len: size::<[u64; 8]>()?,
+                len: size::<[u64; 16]>()?,
                 buf: (&raw mut words).cast(),
             },
             dwFlags: 0,
@@ -453,7 +491,7 @@ impl<S: AsSocket> Receiver<S> {
             Err(e) if is_about_one_datagram(&e) => return Ok(None),
             result => result?,
         }
-        let Some(IpAddr::V4(source)) = from_native(&source) else {
+        let Some(source) = from_native(&source) else {
             return Ok(None);
         };
         if message.dwFlags & (MSG_TRUNC | MSG_CTRUNC) != 0 {
@@ -465,15 +503,17 @@ impl<S: AsSocket> Receiver<S> {
             ttl: None,
             len: usize::try_from(len).map_err(io::Error::other)?,
         };
-        let mut bytes = [0; 64];
+        let mut bytes = [0; 128];
         for (to, word) in bytes.as_chunks_mut().0.iter_mut().zip(words) {
             *to = word.to_ne_bytes();
         }
         let written = usize::try_from(message.Control.len).map_err(io::Error::other)?;
         for message in control::messages(bytes.get(..written).unwrap_or_default()) {
             match (message.level, message.kind) {
-                (IPPROTO_IP, IP_PKTINFO) => datagram.info = control::packet_info(message.data),
-                (IPPROTO_IP, IP_TTL | IP_RECVTTL) => {
+                (IPPROTO_IP, IP_PKTINFO) | (IPPROTO_IPV6, IPV6_PKTINFO) => {
+                    datagram.info = control::packet_info(message.data);
+                }
+                (IPPROTO_IP, IP_TTL | IP_RECVTTL) | (IPPROTO_IPV6, IPV6_HOPLIMIT) => {
                     datagram.ttl = message.data.try_into().ok().map(i32::from_ne_bytes);
                 }
                 _ => {}
@@ -483,27 +523,32 @@ impl<S: AsSocket> Receiver<S> {
     }
 }
 
-/// Sends `payload` to `to` by `socket`, an IPv4 one, out of `interface` and
-/// from its address `from`.
+/// Sends `payload` to `to` by `socket`, one of its family, out of `interface`
+/// and from its address `from`.
 ///
 /// # Errors
-/// The system's refusal; `WouldBlock` when its queue is full and the socket
-/// does not block.
+/// `InvalidInput` when `from` is of the other family; or the system's refusal:
+/// `WouldBlock` when its queue is full and the socket does not block.
 pub fn send(
     socket: BorrowedSocket<'_>,
     payload: &[u8],
     interface: u32,
-    from: Ipv4Addr,
-    to: SocketAddrV4,
+    from: IpAddr,
+    to: SocketAddr,
 ) -> io::Result<()> {
-    let mut to = ipv4(*to.ip(), to.port());
+    let (level, kind, namelen) = match (from, to) {
+        (IpAddr::V4(_), SocketAddr::V4(_)) => (IPPROTO_IP, IP_PKTINFO, size::<SOCKADDR_IN>()?),
+        (IpAddr::V6(_), SocketAddr::V6(_)) => (IPPROTO_IPV6, IPV6_PKTINFO, size::<SOCKADDR_IN6>()?),
+        _ => return Err(io::ErrorKind::InvalidInput.into()),
+    };
+    let mut to = to_native(to);
     let mut buffers = WSABUF {
         len: u32::try_from(payload.len()).map_err(io::Error::other)?,
         buf: payload.as_ptr().cast_mut(),
     };
     let info = control::write(Message {
-        level: IPPROTO_IP,
-        kind: IP_PKTINFO,
+        level,
+        kind,
         data: &control::packet_info_bytes(from, interface),
     });
     // Words, since the system reads the header in place.
@@ -519,7 +564,7 @@ pub fn send(
         .collect();
     let message = WSAMSG {
         name: (&raw mut to).cast(),
-        namelen: size::<SOCKADDR_IN>()?.cast_signed(),
+        namelen: namelen.cast_signed(),
         lpBuffers: &raw mut buffers,
         dwBufferCount: 1,
         Control: WSABUF {
@@ -566,8 +611,8 @@ pub fn route(source: Option<IpAddr>, destination: IpAddr) -> io::Result<Route> {
     if source.is_some_and(|source| source.is_ipv4() != destination.is_ipv4()) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let source = source.map(to_native);
-    let destination = to_native(destination);
+    let source = source.map(ip_to_native);
+    let destination = ip_to_native(destination);
     let mut row = MIB_IPFORWARD_ROW2::default();
     let mut best_source = SOCKADDR_INET::default();
     // SAFETY: every pointer is null, where the call allows it, or to a live
@@ -584,8 +629,8 @@ pub fn route(source: Option<IpAddr>, destination: IpAddr) -> io::Result<Route> {
         )
     })?;
     let no_address = || io::Error::other("a route without an address");
-    let prefix = from_native(&row.DestinationPrefix.Prefix).ok_or_else(no_address)?;
-    let next = from_native(&row.NextHop).ok_or_else(no_address)?;
+    let prefix = ip_from_native(&row.DestinationPrefix.Prefix).ok_or_else(no_address)?;
+    let next = ip_from_native(&row.NextHop).ok_or_else(no_address)?;
     Ok(Route {
         interface: row.InterfaceIndex,
         gateway: reading::gateway(next),

@@ -606,10 +606,11 @@ drops the others as replays, since they come from other addresses. The listener'
 **mDNS carrier** (DNS-SD over multicast DNS, RFC 6762 and RFC 6763; IPv4 and IPv6). On each beacon
 interface the device joins 224.0.0.251 and ff02::fb on port 5353, which it shares by address reuse
 with the system's own responder (Avahi, mDNSResponder, Windows'; Avahi then logs a warning about
-another mDNS stack, which `licketysync doctor` explains), and publishes one service instance, every
-record of class IN with a TTL of 120 s and the cache-flush bit set on all but the PTR, all of them
-in every unsolicited response, in its Answer section (RFC 6762 §8.3), and in every answer to a
-query, the answer in the Answer section and the rest as Additional records:
+another mDNS stack, which `licketysync doctor` explains; on Windows, where no socket can be bound to
+a group, a unicast reply to a program there may reach another program's socket), and publishes one
+service instance, every record of class IN with a TTL of 120 s and the cache-flush bit set on all
+but the PTR, all of them in every unsolicited response, in its Answer section (RFC 6762 §8.3), and
+in every answer to a query, the answer in the Answer section and the rest as Additional records:
 
 - PTR `_licketysync._udp.local` naming `<instance>._licketysync._udp.local`;
 - the instance's SRV: priority 0, weight 0, the QUIC port, or 0 when the device does not listen on
@@ -618,35 +619,60 @@ query, the answer in the Answer section and the rest as Additional records:
 - the instance's TXT: the beacon's bytes in pieces of 250 bytes, the last shorter, piece `i` as the
   string `b<i>=` followed by the piece (`b0` to at most `b4`; RFC 6763 §6.5 allows binary values),
   and no other string: at most 1 085 bytes, under the 1 300 of RFC 6763 §6.2;
-- the A and AAAA records of `<host>.local`: at most one IPv4 address of the interface and four of
-  its temporary IPv6 addresses (RFC 8981), never a stable one, so that a response fits one
-  1 500-byte frame.
+- the A and AAAA records of `<host>.local`: at most one IPv4 address of the interface, the lowest
+  that is not link-local or else the lowest (devices on the prefix of another one alone find it by
+  broadcast only), and four of its temporary IPv6 addresses (RFC 8981), never a stable one, so that
+  a response fits one 1 500-byte frame.
 
 `<instance>` and `<host>` are 16 characters each, drawn for each interface through the runtime's
 randomness trait from `a` to `z` and `0` to `9`, so never a device's or a person's name; they are
 drawn again, probed and announced (RFC 6762 §8) when the service starts, when the interface's link
-comes up, when its addresses change and after a probe conflict. A goodbye (TTL 0) for the old names
-goes only on the link where they were announced: after an address change within the same prefix, and
-when the service stops; after the link went down or moved to another network, none, so that no
-record ties the two networks. Each beacon is an update of the TXT record (RFC 6762 §8.4), announced
-twice, 1 s apart: its data changes, so it is not the periodic announcement of unchanged records that
-§8.3 forbids. Every packet goes with IP TTL or hop limit 255 (§11), and no record goes out on an
-interface within 1 s of its last sending there, announcements and answers together (§6). The device
-answers a query for `_licketysync._udp.local` or for its own records by multicast only, with its
-latest beacon only, after a random 20 to 120 ms when the query asks for the shared PTR (§6), and
-only a query that passes the listener's steps 1 and 2 as a query would (on a beacon interface, to
-the group, from port 5353, at most 9 000 bytes, from an on-link source with hop limit 255), so that
-no off-link or unicast query makes it multicast. Known-answer suppression (§7.1) leaves out an
-answer only when the query lists it with at least half its true TTL, and never the records that go
-with an answer sent. It sends a query (never with the unicast-response bit) for
-`_licketysync._udp.local` on each beacon interface when the service starts, when the interface's
-link comes up and when its addresses change, and again 1 s and 3 s later (§5.2), so that it hears
-the devices already there before their next round. Departures from the RFCs, on purpose: a query
-from a port other than 5353 (a legacy unicast query, §6.7) and a query's unicast-response bit get no
-unicast answer, since an answer to a forged source would be aimed at a third party; a response to
-the group is taken, and a query answered, only from an on-link source with hop limit 255, where §11
-deems every such packet local; and TXT keys are exact in case, and a repeated key makes the record
-malformed (RFC 6763 §6.4 ignores case and keeps the first), so that a beacon has one encoding.
+comes up, when its addresses change and after a probe conflict.
+
+A name is probed three times, 250 ms apart, each probe a query of type ANY for both names from the
+group's port, and only then announced. Its Authority section is empty, though RFC 6762 §8.2 puts the
+proposed records there: it would show the ports and addresses of names not yet taken, and names of
+16 random characters need no tie-break. An on-link response that names either while they are probed
+is a conflict: other names are drawn and probed 1 s later. Later conflicts are ignored, since anyone
+on the link can forge one and chance makes none. A goodbye (TTL 0) for the old names goes only on
+the link where they were announced: after an address change that leaves the interface inside every
+prefix it was in (IPv4 and IPv6 link-local ones, the same on every network, say nothing and do not
+count), and when the service stops; after the link went down or moved to another network, or where
+the system's reports leave that in doubt, none, so that no record ties the two networks. It repeats
+no beacon: its TXT record is empty. It goes as soon as the interfaces have been read again and, on
+Linux, the count of carrier changes asked for then has come (within 1 s, or none goes), only for
+names that were announced.
+
+Each beacon is an update of the TXT record (RFC 6762 §8.4), announced twice, 1 s apart: its data
+changes, so it is not the periodic announcement of unchanged records that §8.3 forbids. Every packet
+goes from port 5353 with IP TTL or hop limit 255 (§11), and no record goes out on an interface
+within 1 s of its last sending there, announcements and answers together (§6), but for a goodbye. An
+interface with only IPv6 link-local addresses, which phase 1 cannot dial, takes no part; one with
+neither an IPv4 address nor a temporary IPv6 address, which has nothing to list, asks and listens
+but publishes nothing. A temporary address is listed while the system still prefers it, and no
+address is used while the system checks it for a duplicate.
+
+The device answers a query for `_licketysync._udp.local` or for its own records by multicast only,
+with its latest beacon only (of a round of several, the last; none between a change of the folders
+or ports and the round it triggers, so that a folder turned off is in no later answer), after a
+random 20 to 120 ms when the query asks for the shared PTR (§6), and only a query that passes the
+listener's steps 1 and 2 as a query would (on a beacon interface, to the group, from port 5353, at
+most 9 000 bytes, from an on-link source with hop limit 255), so that no off-link or unicast query
+makes it multicast. Known-answer suppression (§7.1) leaves out an answer only when the query lists
+it with at least half its true TTL, and never the records that go with an answer sent; answers that
+a truncated query (TC) says are still to come are not waited for. It answers no query for the list
+of service types (RFC 6763 §9) and sends no NSEC record.
+
+It sends a query (never with the unicast-response bit) for `_licketysync._udp.local` on each beacon
+interface when the service starts, when the interface's link comes up and when its addresses change,
+and again 1 s and 3 s later (§5.2), so that it hears the devices already there before their next
+round. Departures from the RFCs, on purpose: a query from a port other than 5353 (a legacy unicast
+query, §6.7) and a query's unicast-response bit get no unicast answer, since an answer to a forged
+source would be aimed at a third party; a response to the group is taken, and a query answered, only
+from an on-link source with hop limit 255, where §11 deems every such packet local; a name that
+another device probes is defended no sooner than 1 s after its records went, where §6 has 250 ms;
+and TXT keys are exact in case, and a repeated key makes the record malformed (RFC 6763 §6.4 ignores
+case and keeps the first), so that a beacon has one encoding.
 
 Phones (phase 4) use this carrier alone, through the platform's service API, which reports the
 addresses it resolves for an instance rather than a response's source: there the resolved address
@@ -656,11 +682,11 @@ and that Android's `NsdServiceInfo` takes binary TXT values on the versions phas
 this TXT format is final for phones; and say what replaces the hop-limit and destination checks
 there, which such an API does not report.
 
-**The listener.** Steps 1 to 4 run on every datagram, each a bounded decode, linear in its at most
-9 000 bytes, and a lookup per beacon; the buckets of steps 5 and 6 bound all that follows. Dropping
-a beacon raises no issue, since anyone on the network can send one: the listener counts its drops by
-step, copies apart from replays, which `licketysync doctor` shows, naming a clock more than 5
-minutes off among the causes when no LAN peer is found.
+**The listener.** Steps 1 to 4 run on every datagram, each a decode of bounded cost (at most 9 000
+bytes, and step 3's bounds on names), and a lookup per beacon; the buckets of steps 5 and 6 bound
+all that follows. Dropping a beacon raises no issue, since anyone on the network can send one: the
+listener counts its drops by step, copies apart from replays, which `licketysync doctor` shows,
+naming a clock more than 5 minutes off among the causes when no LAN peer is found.
 
 1. **Datagram.** It arrived on a beacon interface, addressed to that interface's directed broadcast
    address (broadcast) or to the mDNS group (mDNS): a unicast datagram is dropped. The socket
@@ -676,9 +702,10 @@ minutes off among the causes when no LAN peer is found.
    A datagram from one of the device's own addresses, as its own broadcasts are, is counted apart.
 3. **Form.** A broadcast datagram decodes as a beacon (`keys.md` §2.2). Of an mDNS response the
    listener reads only the Answer and Additional sections, names of at most 255 bytes whose
-   compression pointers point backwards, at most 16 for a name and 256 for the message; each TXT
-   record under `_licketysync._udp.local` with a TTL above 0 (one of 0 is a goodbye) holds exactly
-   the strings `b0` to `bk`, each once, each piece 250 bytes but the last, together a beacon; the
+   compression pointers point backwards, at most 16 for a name and 256 for the message, all its
+   names together at most 4 096 bytes written out; at most one TXT record under
+   `_licketysync._udp.local` has a TTL above 0 (one of 0 is a goodbye), and it holds exactly the
+   strings `b0` to `bk`, each once, each piece 250 bytes but the last, together a beacon; the
    instance's SRV names its host, whose A and AAAA records the same response carries. From an IPv6
    link-local source a beacon needs at least one **dial address** in its response: its A record if
    on-link, and the first two of its AAAA records that are on-link and not link-local; without one
@@ -781,6 +808,13 @@ carries no beacons) a folder may open only if its direct-connections switch is o
 - A beacon that matches, replayed or forged with an honest device's address as its source, fails the
   tag check at that device and keeps listeners from dialing it for 30 s, and, repeated, for up to 10
   minutes at a time: a targeted denial of LAN discovery of that device.
+- A device on the link can answer every probe with a conflict, so that no name is ever announced: a
+  denial of the mDNS carrier, and so of all LAN discovery on a link without IPv4. And one small
+  query a second makes every device there multicast a response of at most 1 500 bytes a second,
+  which stays on the link.
+- The queries and probes at the start, and the goodbyes at the end, go on all interfaces within a
+  quarter of a second, so that whoever listens on two of the device's networks can match its names
+  by their time.
 - Whoever knows a folder ID can take a listener's dials and stall them, each holding one of the four
   slots for up to 60 s (10 s for each transport, then `HELLO_TIMEOUT` and `PROOF_TIMEOUT`), so that
   from four on-link addresses it holds them all for that long, and from more for longer; whoever can
@@ -4209,67 +4243,74 @@ interval in section 5's constants is a vector.
     to match, another prefix, version 2, both ports 0, two equal IDs and two out of order, and TXT
     records with a piece missing, a piece of 249 bytes before the last, a key repeated, a key in
     upper case and another string. **mDNS decoder**: a forward compression pointer, a pointer loop,
-    a name that takes 17 pointers and a message that takes 257, 65 records, a 256-byte name, a
-    datagram of 9 001 bytes with its headers, a source port other than 5353, a query with a beacon
-    in its Answer section and a probe with one in its Authority section (both dropped), a goodbye
-    (TTL 0: no beacon), and an SRV of port 0. **Announcer**: a round at start, when an interface's
-    link comes up (another Wi-Fi network with the same address included), at an address change and
-    at a change of the announced folders, then every 24 to 36 s; two interfaces' rounds drawn apart;
-    a fresh salt per beacon and interface, one beacon by both carriers; every beacon on an interface
-    at least 6 s after the one before, triggered rounds included, so that no minute holds more than
-    ten TXT updates, and rounds that outlast the interval from 257 folders; nothing on a loopback or
-    point-to-point interface, and nothing while no folder with LAN discovery on syncs; mDNS names
-    drawn per interface and again after an address change within the prefix (a goodbye for the old
-    ones), after the link went down and up or moved to another network (no goodbye) and after a
-    probe conflict; each TXT update announced twice, 1 s apart, and no record sent twice within 1 s,
-    announcements and answers together; the cache-flush bit on all but the PTR; only temporary IPv6
-    addresses in AAAA records; every response and answer carrying PTR, SRV, TXT, A and AAAA, an
-    announcement all in its Answer section and an answer the rest as Additional records; a query
-    answered by multicast with the latest beacon, a PTR query 20 to 120 ms later, a known answer
-    with at least half its TTL left out and one with less not, a known-answer query whose answer
-    still carries the A and AAAA records, one with the unicast-response bit by multicast, and a
-    legacy unicast query, an off-link one and one sent unicast not at all. **Listener**, each step
-    in its order: a unicast beacon; a beacon on a /24 point-to-point interface; a beacon from the
-    device's own address, from an off-link one, from one inside a /8 prefix but outside its /16, and
-    from a loopback, multicast, broadcast and unspecified one; a TTL of 254, and none reported; a
-    salt heard before, from its first address (a copy) and from another (a replay), both dropped; a
-    replay at 5 min 30 s with equal clocks and at 10 min with the listener 5 minutes behind (both
-    dropped as replays); the same beacon by mDNS over IPv6 first, then by broadcast (a copy; dialed
-    at the IPv4 address the response listed); a response with a TXT record alone from a link-local
-    source (dropped unremembered), then the broadcast copy (dialed); the fourth beacon from one
-    source within 5 s dropped, and the 513th source evicting the least recently seen; the 65th
-    beacon of a burst dropped; the listener's own beacon replayed (dropped); a beacon from a peer
-    connected on-link (no dial for a folder open there, nor for one open on a second on-link
-    connection to the same peer, but a dial for one open only over a relay; a folder no FolderProof
-    has crossed there proven on that connection; more than `MAX_OPEN_FOLDERS_PER_CONNECTION` shared
-    folders, the one past it REJECTED there and then dialed on a second connection, as is a folder
-    when the connection is at its proof cap; a folder paused, so REJECTED, then resumed: dialed on a
-    second connection, where it opens); a peer first reached over a punched or off-link connection
-    that then joins the LAN (dialed); a peer with a folder open over a public relay that joins the
-    LAN (dialed, the folder opens on the direct connection, and the relayed connection is closed,
-    3.1); a beacon made at the listener's minute ± 5 (found) and ± 6 (not). **Dials**: a match,
-    dialed after 0 to 1 s by QUIC, then by TCP when QUIC fails within 10 s, and by TCP alone when
-    the QUIC port is 0; the caps (a fifth dial at once, a 17th in a minute and a second to one IP
-    address at another port wait; a 17th candidate drops the oldest, and a fifth beacon for one
-    candidate its oldest); two beacons kept for one address under different tags (the folders of the
-    one that matches proven; when none matches, closed before any stream opens, then backed off);
-    the backoff (30 s, 60 s and so on to 10 min, cleared by a folder opening and by an address
-    change); an mDNS response from an IPv6 link-local source with on-link, off-link and link-local
-    AAAA records (its on-link A record and the first two of its on-link AAAA records that are not
-    link-local dialed); an address whose route runs through another interface or a gateway, by a
-    more specific route, by a VPN that routes the LAN's prefix, or by a policy rule that matches the
-    dial socket's mark (not dialed; `doctor` names the VPN); and a second discovery connection to a
-    peer already connected, proving only the folders not open on an on-link direct connection with
-    it, with a third refused by `net`'s two connections per peer. **Flood** (`threat-model.md`
-    TM-22): 100 000 beacons from 10 000 forged sources with 1 000 folders on: the hashes within the
-    budget, every table at its cap, and an honest beacon afterwards found within one round. **Which
-    folders open** (3.5, step 2): on a direct connection with an on-link peer, at both sides, a
-    folder with LAN discovery on and direct connections off opens, one with LAN discovery off and
-    direct connections on opens, and one with both off is not proven and its proof is answered
-    REJECTED; and on an inbound connection over a tunnel (a point-to-point interface), and on an
-    off-link direct connection, from a routed subnet or from an IPv6 address no firewall stops, a
-    folder with direct connections off is not proven and its proof is answered REJECTED, whatever
-    its LAN discovery switch, and one with direct connections on opens.
+    a name that takes 17 pointers and a message that takes 257, names of 4 096 bytes together and of
+    more, 65 records, a 256-byte name, a datagram of 9 001 bytes with its headers, a source port
+    other than 5353, a query with a beacon in its Answer section and a probe with one in its
+    Authority section (both dropped), a goodbye (TTL 0: no beacon), an SRV of port 0, and a response
+    with two beacons. **Announcer**: a round at
+    start, when an interface's link comes up (another Wi-Fi network with the same address included),
+    at an address change and at a change of the announced folders, then every 24 to 36 s; two
+    interfaces' rounds drawn apart; a fresh salt per beacon and interface, one beacon by both
+    carriers; every beacon on an interface at least 6 s after the one before, triggered rounds
+    included, so that no minute holds more than ten TXT updates, and rounds that outlast the
+    interval from 257 folders; nothing on a loopback or point-to-point interface, and nothing while
+    no folder with LAN discovery on syncs; a folder turned off in no later answer; mDNS names drawn
+    per interface and again after an address change within the prefix (a goodbye for the old ones),
+    after the link went down and up or moved to another network (no goodbye) and after a probe
+    conflict, but not after a conflict once probed; three probes with nothing in their Authority
+    section before the first announcement; a goodbye when the last folder is turned off, without a
+    beacon, and none where a sleep, a link or address change or a failed reading leaves the network
+    in doubt; nothing by mDNS on an interface with link-local IPv6 addresses alone, and only queries
+    on one with nothing to list; each TXT update announced twice, 1 s apart, and no record sent
+    twice within 1 s, announcements and answers together; the cache-flush bit on all but the PTR;
+    only temporary IPv6 addresses in AAAA records; every response and answer carrying PTR, SRV, TXT,
+    A and AAAA, an announcement all in its Answer section and an answer the rest as Additional
+    records; a query answered by multicast with the latest beacon, a PTR query 20 to 120 ms later, a
+    known answer with at least half its TTL left out and one with less not, a known-answer query
+    whose answer still carries the A and AAAA records, one with the unicast-response bit by
+    multicast, and a legacy unicast query, an off-link one and one sent unicast not at all.
+    **Listener**, each step in its order: a unicast beacon; a beacon on a /24 point-to-point
+    interface; a beacon from the device's own address, from an off-link one, from one inside a /8
+    prefix but outside its /16, and from a loopback, multicast, broadcast and unspecified one; a TTL
+    of 254, and none reported; a salt heard before, from its first address (a copy) and from another
+    (a replay), both dropped; a replay at 5 min 30 s with equal clocks and at 10 min with the
+    listener 5 minutes behind (both dropped as replays); the same beacon by mDNS over IPv6 first,
+    then by broadcast (a copy; dialed at the IPv4 address the response listed); a response with a
+    TXT record alone from a link-local source (dropped unremembered), then the broadcast copy
+    (dialed); the fourth beacon from one source within 5 s dropped, and the 513th source evicting
+    the least recently seen; the 65th beacon of a burst dropped; the listener's own beacon replayed
+    (dropped); a beacon from a peer connected on-link (no dial for a folder open there, nor for one
+    open on a second on-link connection to the same peer, but a dial for one open only over a relay;
+    a folder no FolderProof has crossed there proven on that connection; more than
+    `MAX_OPEN_FOLDERS_PER_CONNECTION` shared folders, the one past it REJECTED there and then dialed
+    on a second connection, as is a folder when the connection is at its proof cap; a folder paused,
+    so REJECTED, then resumed: dialed on a second connection, where it opens); a peer first reached
+    over a punched or off-link connection that then joins the LAN (dialed); a peer with a folder
+    open over a public relay that joins the LAN (dialed, the folder opens on the direct connection,
+    and the relayed connection is closed, 3.1); a beacon made at the listener's minute ± 5 (found)
+    and ± 6 (not). **Dials**: a match, dialed after 0 to 1 s by QUIC, then by TCP when QUIC fails
+    within 10 s, and by TCP alone when the QUIC port is 0; the caps (a fifth dial at once, a 17th in
+    a minute and a second to one IP address at another port wait; a 17th candidate drops the oldest,
+    and a fifth beacon for one candidate its oldest); two beacons kept for one address under
+    different tags (the folders of the one that matches proven; when none matches, closed before any
+    stream opens, then backed off); the backoff (30 s, 60 s and so on to 10 min, cleared by a folder
+    opening and by an address change); an mDNS response from an IPv6 link-local source with on-link,
+    off-link and link-local AAAA records (its on-link A record and the first two of its on-link AAAA
+    records that are not link-local dialed); an address whose route runs through another interface
+    or a gateway, by a more specific route, by a VPN that routes the LAN's prefix, or by a policy
+    rule that matches the dial socket's mark (not dialed; `doctor` names the VPN); and a second
+    discovery connection to a peer already connected, proving only the folders not open on an
+    on-link direct connection with it, with a third refused by `net`'s two connections per peer.
+    **Flood** (`threat-model.md` TM-22): 100 000 beacons from 10 000 forged sources with 1 000
+    folders on: the hashes within the budget, every table at its cap, and an honest beacon
+    afterwards found within one round. **Which folders open** (3.5, step 2): on a direct connection
+    with an on-link peer, at both sides, a folder with LAN discovery on and direct connections off
+    opens, one with LAN discovery off and direct connections on opens, and one with both off is not
+    proven and its proof is answered REJECTED; and on an inbound connection over a tunnel (a
+    point-to-point interface), and on an off-link direct connection, from a routed subnet or from an
+    IPv6 address no firewall stops, a folder with direct connections off is not proven and its proof
+    is answered REJECTED, whatever its LAN discovery switch, and one with direct connections on
+    opens.
 
 ## 9. The index in plain words
 

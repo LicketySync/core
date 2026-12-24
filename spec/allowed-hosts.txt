@@ -11,11 +11,12 @@
 # and write join links, never request it. Any other host on those domains is
 # listed here like any other. Loopback, unspecified and the documentation address
 # ranges are exempt; any other address code names is listed here with a note on
-# when it is used (LAN discovery's mDNS group, 224.0.0.251, comes with the mDNS
-# carrier). An address computed at run time, such as an interface's directed
+# when it is used. An address computed at run time, such as an interface's directed
 # broadcast address, is in no string, and IPv6 addresses, ff02::fb among them, are
 # not checked: threat-model.md TM-31 notes them. The check catches accidents, not
 # adversaries: lowercase names under six top-level domains, in one-line string
 # literals in .rs files; the reviewers cover the rest.
 #
-# The binaries contact nothing yet, so this list is empty.
+# The group of multicast DNS, on port 5353: LAN discovery, while it is on for a
+# folder, on the local link only (protocol.md 3.7).
+224.0.0.251

@@ -3,13 +3,19 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Item 16, LAN discovery: the beacon's codec (decoder vectors), over the
-//! inputs of the keys crate's `discovery.json` (`keys.md` 9, item 5).
+//! inputs of the keys crate's `discovery.json` (`keys.md` 9, item 5), and the
+//! messages of its mDNS carrier.
+
+use core::time::Duration;
 
 use licketysync_keys::FolderId;
 use serde_json::{Map, Value, json};
 
-use super::{check, h, seed};
-use crate::lan::{Beacon, BeaconError, Ports, SYNC_PORT};
+use super::{check, h, input, seed};
+use crate::lan::{
+    Beacon, BeaconError, Datagram, Discovery, HOP_LIMIT, Link, LinkAddress, MDNS_GROUP_V4,
+    MDNS_PORT, Now, Peers, Ports, SYNC_PORT, Standing, Via,
+};
 
 const DISCOVERY: &str = include_str!("../../../keys/tests/vectors/discovery.json");
 
@@ -290,4 +296,191 @@ fn vector_lan_discovery_seeds() {
     ] {
         seed("lan_discovery", name, &input);
     }
+}
+
+/// A device's addresses in the network 192.168.1.0/24, `last` its last byte.
+fn link(last: u8) -> Link {
+    let v4 = LinkAddress::new([192, 168, 1, last].into(), 24).unwrap();
+    let mut v6 = [0; 16];
+    v6[..4].copy_from_slice(&[0x20, 0x01, 0x0d, 0xb8]);
+    v6[15] = last;
+    let v6 = LinkAddress::new(v6.into(), 64).unwrap().as_temporary();
+    Link {
+        addresses: vec![v4, v6],
+        broadcast: false,
+        multicast: true,
+    }
+}
+
+/// A device of one folder on that link, with the messages it multicasts until
+/// `until`.
+fn announcer(
+    identity: [u8; 32],
+    folder: FolderId,
+    last: u8,
+    until: Duration,
+) -> (Discovery, Vec<Vec<u8>>) {
+    let ports = Ports::new(SYNC_PORT, SYNC_PORT).unwrap();
+    let mut device = Discovery::new(identity, ports);
+    let mut rng = counting();
+    let link = link(last);
+    device.set_own_addresses(link.addresses.iter().map(|a| a.ip()).collect());
+    device.set_folders(moment(Duration::ZERO), [folder].into(), &mut rng);
+    device.link_changed(moment(Duration::ZERO), 1, link, &mut rng);
+    let mut sent = Vec::new();
+    while let Some(wake) = device.next_wake().filter(|wake| *wake <= until) {
+        let actions = device.poll(moment(wake), &mut rng);
+        sent.extend(actions.multicast.into_iter().map(|m| m.payload));
+    }
+    (device, sent)
+}
+
+/// Bytes that count up.
+fn counting() -> impl FnMut(&mut [u8]) {
+    let mut count = 0u8;
+    move |out: &mut [u8]| {
+        for byte in out {
+            count = count.wrapping_add(1);
+            *byte = count;
+        }
+    }
+}
+
+fn moment(monotonic: Duration) -> Now {
+    Now {
+        monotonic,
+        unix_seconds: 1_800_000_000,
+    }
+}
+
+struct Nobody;
+
+impl Peers for Nobody {
+    fn connected(&self) -> impl Iterator<Item = [u8; 32]> {
+        core::iter::empty()
+    }
+
+    fn standing(&self, _: &[u8; 32], _: &FolderId) -> Standing {
+        Standing::Unreached
+    }
+}
+
+#[test]
+fn vector_lan_mdns() {
+    let inputs: Value = serde_json::from_str(DISCOVERY).unwrap();
+    let identity: [u8; 32] = bytes(&inputs, "announcer_libp2p_pk");
+    let folder = FolderId(bytes(&inputs, "folder_id"));
+    let settled = Duration::from_secs(5);
+    let (mut device, sent) = announcer(identity, folder, 7, settled);
+    // A response has the first bit of the flags; a query of the service has
+    // one question and a probe two.
+    let first = |response: bool, questions: u8| {
+        let is = |m: &&Vec<u8>| (m[2] >> 7 == 1) == response && m[5] == questions;
+        sent.iter().find(is).unwrap().clone()
+    };
+    let (query, probe) = (first(false, 1), first(false, 2));
+    let announcement = first(true, 0);
+
+    let hear = |device: &mut Discovery, payload: &[u8], port: u16| {
+        let datagram = Datagram {
+            via: Via::Mdns { port },
+            interface: 1,
+            source: [192, 168, 1, 9].into(),
+            destination: MDNS_GROUP_V4.into(),
+            hop_limit: Some(HOP_LIMIT),
+            payload,
+        };
+        let now = moment(Duration::from_secs(8));
+        device.receive(now, &datagram, &Nobody, &mut counting())
+    };
+    assert!(hear(&mut device, &query, MDNS_PORT).is_err());
+    let answered = device.next_wake().unwrap();
+    let mut multicast = device.poll(moment(answered), &mut counting()).multicast;
+    let answer = multicast.pop().unwrap().payload;
+    device.set_folders(moment(answered), [].into(), &mut counting());
+    let mut multicast = device.poll(moment(answered), &mut counting()).multicast;
+    let goodbye = multicast.pop().unwrap().payload;
+
+    // What another device takes.
+    let (listener, _) = announcer([9; 32], folder, 8, settled);
+    let mut outcomes = Map::new();
+    let mut outcome = |name: &str, payload: &[u8], port: u16| {
+        let heard = hear(&mut listener.clone(), payload, port);
+        let heard = heard.map_or_else(|e| format!("dropped: {e:?}"), |_| "heard".into());
+        // As a step of the fuzz target: an mDNS message from 192.168.1.9.
+        if payload.len() <= 3_000 {
+            seed("lan_discovery", name, &[&[0x80, 9, 0], payload].concat());
+        }
+        let message = json!({ "message": input(payload), "port": port, "outcome": heard });
+        outcomes.insert(name.into(), message);
+        heard
+    };
+    for (name, payload) in [("announcement", &announcement), ("answer", &answer)] {
+        assert_eq!(outcome(name, payload, MDNS_PORT), "heard");
+    }
+    for (name, payload) in [("query", &query), ("probe", &probe), ("goodbye", &goodbye)] {
+        assert_eq!(outcome(name, payload, MDNS_PORT), "dropped: NoBeacon");
+    }
+    assert_eq!(
+        outcome("port-5354", &announcement, 5_354),
+        "dropped: Datagram"
+    );
+    // Records of an unknown type behind it, each named by a pointer to one name
+    // of 255 bytes.
+    let long_names = |m: &mut Vec<u8>, records: u8| {
+        m[7] += records + 1;
+        let at = u16::try_from(m.len()).unwrap() | 0xc000;
+        let rest = [0, 99, 0, 1, 0, 0, 0, 9, 0, 0];
+        m.extend(b"\x01a".repeat(127));
+        m.extend([&[0][..], &rest].concat());
+        let named = [&at.to_be_bytes()[..], &rest].concat();
+        m.extend(named.repeat(records.into()));
+    };
+    let mut long = announcement.clone();
+    long_names(&mut long, 14);
+    assert_eq!(
+        outcome("names-of-under-4096-bytes", &long, MDNS_PORT),
+        "heard"
+    );
+    let mut edit = |name: &str, expected: &str, change: &dyn Fn(&mut Vec<u8>)| {
+        let mut payload = announcement.clone();
+        change(&mut payload);
+        let expected = format!("dropped: {expected}");
+        assert_eq!(outcome(name, &payload, MDNS_PORT), expected, "{name}");
+    };
+    // The flags are bytes 2 and 3, the counts 4 to 11, the first name 12 to 36.
+    edit("a-query-with-a-beacon", "NoBeacon", &|m| m[2] = 0);
+    edit("a-probe-with-a-beacon", "NoBeacon", &|m| {
+        m[2] = 0;
+        m.swap(7, 9);
+    });
+    edit("a-beacon-among-authorities", "NoBeacon", &|m| m.swap(7, 9));
+    edit("opcode-1", "Datagram", &|m| m[2] |= 8);
+    edit("rcode-3", "Datagram", &|m| m[3] = 3);
+    edit("65-records", "Datagram", &|m| m[7] = 65);
+    edit("a-record-too-many", "Form", &|m| m[7] += 1);
+    edit("a-byte-too-many", "Form", &|m| m.push(0));
+    edit("a-byte-too-few", "Form", &|m| m.truncate(m.len() - 1));
+    edit("a-pointer-to-itself", "Form", &|m| {
+        m[12..14].copy_from_slice(&[0xc0, 12]);
+    });
+    edit("a-pointer-forwards", "Form", &|m| {
+        m[12..14].copy_from_slice(&[0xc0, 40]);
+    });
+    edit("names-of-over-4096-bytes", "Form", &|m| long_names(m, 15));
+    edit("8973-bytes", "Datagram", &|m| m.resize(8_973, 0));
+
+    check(
+        "lan_mdns",
+        &json!({
+            "inputs": {
+                "from": "keys/tests/vectors/discovery.json: announcer_libp2p_pk, folder_id",
+                "ports": { "quic": SYNC_PORT, "tcp": SYNC_PORT },
+                "unix_seconds": 1_800_000_000,
+                "random": "bytes that count up from 1",
+                "source": "host 9 of the IPv4 prefix, on the link",
+            },
+            "messages": outcomes,
+        }),
+    );
 }

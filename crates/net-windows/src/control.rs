@@ -6,7 +6,7 @@
 //! length, a `usize`, and two `i32`s, its level and type), then the data, each
 //! padded to a multiple of a `usize`.
 
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 const WORD: usize = size_of::<usize>();
 /// The header's length, itself a multiple of [`WORD`].
@@ -55,24 +55,28 @@ pub fn write(message: Message<'_>) -> Vec<u8> {
     bytes
 }
 
-/// An `IN_PKTINFO`'s address and interface: of a datagram that came, the
-/// destination in its header and where it arrived; of one to send, its source
-/// and where it leaves.
+/// The address and the interface of an `IN_PKTINFO` or an `IN6_PKTINFO`, told
+/// apart by their length: of a datagram that came, the destination in its header
+/// and where it arrived; of one to send, its source and where it leaves.
 #[must_use]
-pub fn packet_info(data: &[u8]) -> Option<(Ipv4Addr, u32)> {
-    let (address, interface) = data.split_first_chunk::<4>()?;
-    let interface = interface.try_into().ok()?;
-    Some((Ipv4Addr::from(*address), u32::from_ne_bytes(interface)))
+pub fn packet_info(data: &[u8]) -> Option<(IpAddr, u32)> {
+    let (address, interface) = data.split_last_chunk::<4>()?;
+    let address = if let Ok(v4) = <[u8; 4]>::try_from(address) {
+        Ipv4Addr::from(v4).into()
+    } else {
+        Ipv6Addr::from(<[u8; 16]>::try_from(address).ok()?).into()
+    };
+    Some((address, u32::from_ne_bytes(*interface)))
 }
 
 /// The bytes [`packet_info`] reads.
 #[must_use]
-pub fn packet_info_bytes(address: Ipv4Addr, interface: u32) -> [u8; 8] {
-    let mut bytes = [0; 8];
-    let (first, last) = bytes.split_at_mut(4);
-    first.copy_from_slice(&address.octets());
-    last.copy_from_slice(&interface.to_ne_bytes());
-    bytes
+pub fn packet_info_bytes(address: IpAddr, interface: u32) -> Vec<u8> {
+    let interface = interface.to_ne_bytes();
+    match address {
+        IpAddr::V4(address) => [&address.octets()[..], &interface].concat(),
+        IpAddr::V6(address) => [&address.octets()[..], &interface].concat(),
+    }
 }
 
 #[cfg(test)]
@@ -116,11 +120,14 @@ mod tests {
 
     #[test]
     fn packet_info_is_an_address_and_an_interface() {
-        let address = Ipv4Addr::new(192, 168, 1, 255);
-        let bytes = packet_info_bytes(address, 18);
-        assert_eq!(bytes[..4], [192, 168, 1, 255]);
-        assert_eq!(packet_info(&bytes), Some((address, 18)));
-        assert_eq!(packet_info(&bytes[..7]), None);
-        assert_eq!(packet_info(&[0; 9]), None);
+        let v4 = Ipv4Addr::new(192, 168, 1, 255);
+        let v6 = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0xfb);
+        for (address, octets) in [(v4.into(), &v4.octets()[..]), (v6.into(), &v6.octets()[..])] {
+            let bytes = packet_info_bytes(address, 18);
+            assert_eq!(bytes[..octets.len()], *octets);
+            assert_eq!(packet_info(&bytes), Some((address, 18)));
+            assert_eq!(packet_info(&bytes[1..]), None);
+        }
+        assert_eq!(packet_info(&[0; 3]), None);
     }
 }

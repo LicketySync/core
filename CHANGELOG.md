@@ -5,6 +5,26 @@ changed and why.
 
 ## Unreleased
 
+- Net: LAN discovery by multicast DNS, beside the broadcast beacons, on Linux and Windows
+  (`spec/protocol.md` 3.7; TM-22, TM-25, TM-31). It finds devices over IPv6 as well as IPv4, where a
+  network drops broadcasts, and it is what phones will use. Both carriers feed one listener, so
+  whom to trust and dial is decided in one place.
+  - Each interface publishes one service, `_licketysync._udp`, under two names drawn at random, never
+    the device's: probed, announced with each beacon, asked for by others and taken back at the end.
+    The names change with the network, and no message ties two networks: a goodbye goes only where
+    the device is surely still on the network that heard the names.
+  - Left to choose by the RFCs or the spec, and decided for privacy: probes show no ports or
+    addresses; a goodbye repeats no beacon; a folder turned off is in no later answer; the service is
+    not listed among a device's service types; an interface with nothing to list only asks.
+  - One message format decoder with fixed limits, written for this and fuzzed with both carriers:
+    the DNS crates carry a resolver or a responder of their own.
+  - Port 5353 is shared with the system's responder. On Linux the socket is bound to the group, so a
+    unicast reply meant for Avahi still reaches it; Windows cannot do that. If a group cannot be
+    joined, that is reported once, tried again every 10 s, and broadcasting goes on.
+  - Interfaces: whether a link can multicast is now read on Linux, so a cellular link is no longer
+    taken for a LAN, and IPv6 addresses say whether they are temporary; only those are listed.
+  - `Event::Heard` names the carrier, and `examples/lan.rs --only broadcast|mdns` tries one alone.
+    `net` depends on `socket2` on Linux too, at the version already in the lockfile.
 - Daemon: folders are made, joined, raised, inspected and unlinked with their real keys
   (`local-api.md` §7.3; TM-6, TM-42), from the command line and the web GUI. Nothing syncs yet, so a
   folder waits for peers, and the files in its directory are counted but not read or changed.

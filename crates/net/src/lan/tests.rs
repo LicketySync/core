@@ -15,16 +15,18 @@
 )]
 
 mod dials;
+mod mdns;
 mod service;
 
 use core::convert::Infallible;
 use std::net::Ipv4Addr;
+use std::pin::pin;
 use std::sync::{Arc, Mutex};
 use std::task::Waker;
 
 use core::future::poll_fn;
 use futures::future::BoxFuture;
-use licketysync_protocol::lan::{BEACON_PORT, Beacon, Broadcast, Transport};
+use licketysync_protocol::lan::{BEACON_PORT, Beacon, Broadcast, Transport, Via};
 
 use super::carrier::Received;
 use super::links::Seen;
@@ -32,6 +34,7 @@ use super::route::{Query, Refused};
 use super::*;
 use crate::interfaces::Kind;
 
+const MINUTE: Duration = Duration::from_secs(60);
 const UNIX: u64 = 1_800_000_000;
 /// The broadcast interface of every test, [`OURS`] and its prefix of 24 bits.
 const LAN: u32 = 2;
@@ -70,6 +73,7 @@ fn interface(index: u32, kind: Kind, ip: Ipv4Addr) -> Interface {
         addresses: vec![Address {
             ip: ip.into(),
             prefix_len: 24,
+            temporary: false,
         }],
     }
 }
@@ -77,7 +81,7 @@ fn interface(index: u32, kind: Kind, ip: Ipv4Addr) -> Interface {
 fn lan_at(ip: Ipv4Addr) -> Interface {
     let kind = Kind::Link {
         broadcast: true,
-        multicast: true,
+        multicast: false,
     };
     interface(LAN, kind, ip)
 }
@@ -101,6 +105,8 @@ struct World {
     arriving: VecDeque<Arrival>,
     /// Datagrams that come one by one, each only once the task has given way.
     trickling: usize,
+    /// How long it takes to read one datagram.
+    reading_takes: Duration,
     given_way: bool,
     received: usize,
     waker: Option<Waker>,
@@ -108,6 +114,12 @@ struct World {
     /// An address from which sending fails.
     refused_from: Option<Ipv4Addr>,
     sent: Vec<(u32, Broadcast, Vec<u8>)>,
+    /// The addresses whose groups cannot be joined.
+    unjoinable: Vec<IpAddr>,
+    /// Every call to join; and the groups the open sockets are in.
+    joins: Vec<(u32, Vec<IpAddr>)>,
+    joined: BTreeMap<u32, Vec<IpAddr>>,
+    multicast: Vec<(u32, IpAddr, Vec<u8>)>,
     interfaces: Vec<Interface>,
     listing_fails: bool,
     listed: usize,
@@ -118,6 +130,8 @@ struct World {
     /// The links' waker, and whether their counts were asked for.
     links_waker: Option<Waker>,
     asked: bool,
+    /// Whether the counts asked for never come.
+    counts_silent: bool,
     counts: BTreeMap<u32, u32>,
     asleep: Duration,
     /// The answers to the next checks; past them, every route passes.
@@ -164,6 +178,7 @@ impl Fake {
     /// `payload` arrives from `source`, broadcast on the LAN.
     fn arrives(&self, source: Ipv4Addr, payload: Vec<u8>) {
         let received = Received {
+            via: Via::Broadcast,
             interface: LAN,
             source: source.into(),
             destination: EVERYONE.into(),
@@ -218,8 +233,9 @@ impl OpenLinks for Fake {
 }
 
 impl Links for FakeLinks {
-    fn ask(&mut self) {
+    fn ask(&mut self) -> bool {
         self.0.world(|w| w.asked = true);
+        true
     }
 
     fn poll_seen(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<Seen>> {
@@ -227,7 +243,7 @@ impl Links for FakeLinks {
             if let Some(seen) = w.seen.pop_front() {
                 return Poll::Ready(seen);
             }
-            if core::mem::take(&mut w.asked) {
+            if !w.counts_silent && core::mem::take(&mut w.asked) {
                 return Poll::Ready(Ok(Seen::Counts(w.counts.clone())));
             }
             w.links_waker = Some(cx.waker().clone());
@@ -242,6 +258,7 @@ impl Drop for FakeCarrier {
     fn drop(&mut self) {
         self.0.world(|w| {
             w.open -= 1;
+            w.joined.clear();
             // What waits in a socket goes with it.
             w.arriving.clear();
         });
@@ -283,6 +300,11 @@ impl Carrier for FakeCarrier {
                 return Poll::Pending;
             };
             w.received += 1;
+            if !w.reading_takes.is_zero() {
+                // Its first poll moves the clock.
+                let passing = pin!(tokio::time::advance(w.reading_takes));
+                let _ = passing.poll(&mut Context::from_waker(Waker::noop()));
+            }
             Poll::Ready(next.map(|datagram| {
                 datagram.map(|(received, payload)| {
                     buffer[..payload.len()].copy_from_slice(&payload);
@@ -298,6 +320,27 @@ impl Carrier for FakeCarrier {
                 return Err(io::Error::from(io::ErrorKind::PermissionDenied));
             }
             w.sent.push((interface, *broadcast, payload.to_vec()));
+            Ok(())
+        })
+    }
+
+    fn join(&mut self, interface: u32, from: &[IpAddr]) -> io::Result<()> {
+        self.0.world(|w| {
+            w.joins.push((interface, from.to_vec()));
+            let can = |ip: &IpAddr| !w.unjoinable.contains(ip);
+            let joined: Vec<IpAddr> = from.iter().copied().filter(can).collect();
+            let all = joined.len() == from.len();
+            w.joined.insert(interface, joined);
+            all.then_some(()).ok_or(io::ErrorKind::AddrInUse.into())
+        })
+    }
+
+    fn multicast(&mut self, interface: u32, from: IpAddr, payload: &[u8]) -> io::Result<()> {
+        self.0.world(|w| {
+            if !w.joined.get(&interface).is_some_and(|j| j.contains(&from)) {
+                return Err(io::Error::from(io::ErrorKind::NotConnected));
+            }
+            w.multicast.push((interface, from, payload.to_vec()));
             Ok(())
         })
     }
@@ -341,7 +384,12 @@ fn beacon(identity: [u8; 32], ports: (u16, u16), named: &[u8], seed: u64) -> Vec
     let mut theirs = Discovery::new(identity, ports);
     theirs.set_folders(now(0), folders(named), &mut *random);
     let address = LinkAddress::new(THEIRS.into(), 24).unwrap();
-    theirs.link_changed(now(0), 1, vec![address], &mut *random);
+    let link = Link {
+        addresses: vec![address],
+        broadcast: true,
+        multicast: false,
+    };
+    theirs.link_changed(now(0), 1, link, &mut *random);
     let actions = theirs.poll(now(2), &mut *random);
     actions.announce[0].beacon.encode()
 }
@@ -368,6 +416,7 @@ fn told(outputs: &[Output]) -> Vec<String> {
             Event::Started => "started".to_owned(),
             Event::Stopped => "stopped".to_owned(),
             Event::Announced { interface } => format!("announced {interface}"),
+            Event::Multicast { interface } => format!("multicast {interface}"),
             Event::Heard { source, .. } => format!("heard {source}"),
             Event::Dialing {
                 transport, port, ..

@@ -73,6 +73,7 @@ mod tests {
             held: vec![Address {
                 ip: address,
                 prefix_len,
+                temporary: false,
             }],
             source: None,
             address,

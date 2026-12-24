@@ -26,6 +26,10 @@ pub const UP: i32 = 1;
 pub const DISCONNECTED: i32 = 2;
 /// `IpDadStateTentative`.
 pub const TENTATIVE: i32 = 1;
+/// `IpDadStatePreferred`.
+pub const PREFERRED: i32 = 4;
+/// `IpSuffixOriginRandom`.
+pub const RANDOM: i32 = 5;
 
 /// An adapter, as `MIB_IF_ROW2` describes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +77,14 @@ impl Adapter {
 #[must_use]
 pub fn is_tentative(state: i32) -> bool {
     state == TENTATIVE
+}
+
+/// Whether an address in `state` (`DadState`) whose last bits come from `origin`
+/// (`SuffixOrigin`) is a temporary one that is still to be used: Windows calls
+/// the last bits of no other random.
+#[must_use]
+pub fn is_temporary(state: i32, origin: i32) -> bool {
+    state == PREFERRED && origin == RANDOM
 }
 
 /// The gateway of a route whose next hop is `next`: none when that is
@@ -154,6 +166,15 @@ mod tests {
     fn only_an_address_being_checked_is_tentative() {
         let states = [0, 1, 2, 3, 4].map(is_tentative);
         assert_eq!(states, [false, true, false, false, false]);
+    }
+
+    #[test]
+    fn only_a_preferred_address_with_a_random_end_is_temporary() {
+        assert!(is_temporary(PREFERRED, RANDOM));
+        // Deprecated, tentative; from a router's prefix and the adapter's ID.
+        for (state, origin) in [(3, RANDOM), (TENTATIVE, RANDOM), (PREFERRED, 4)] {
+            assert!(!is_temporary(state, origin), "{state} {origin}");
+        }
     }
 
     #[test]

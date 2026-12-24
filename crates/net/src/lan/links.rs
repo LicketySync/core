@@ -43,9 +43,10 @@ pub enum Seen {
 
 /// The system's reports on its links; dropping it ends them.
 pub trait Links: Send {
-    /// Asks for the counts; an earlier question not answered yet is dropped. A
-    /// system that loses no event has none, and never answers.
-    fn ask(&mut self);
+    /// Asks for the counts; an earlier question not answered yet is dropped.
+    /// Whether an answer comes: a system that loses no event and hands each
+    /// over at once has none.
+    fn ask(&mut self) -> bool;
 
     /// What was seen next.
     ///
