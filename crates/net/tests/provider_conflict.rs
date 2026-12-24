@@ -28,14 +28,14 @@ fn default_provider_without_x25519mlkem768_first_is_refused() {
     classical_first.kx_groups.rotate_left(1);
     assert_eq!(
         classical_first.kx_groups.first().map(|g| g.name()),
-        Some(NamedGroup::X25519)
+        Some(NamedGroup::secp384r1)
     );
     classical_first.install_default().unwrap();
 
     assert_eq!(
         provider::install_default_provider(),
         Err(ProviderError::NotPostQuantumFirst {
-            first: Some(NamedGroup::X25519)
+            first: Some(NamedGroup::secp384r1)
         })
     );
     let identity = Libp2pIdentity::from_device_seed(&DeviceSeed::from_bytes([0xa0; 32]));

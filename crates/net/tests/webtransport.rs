@@ -34,6 +34,7 @@ use licketysync_net::webtransport::{
     WebTransportError, certhash, echo, within,
 };
 use rustls::NamedGroup;
+use rustls::client::{KeyShareSelection, KeyShareSelector, PostQuantumAndClassical};
 use rustls::crypto::SupportedKxGroup;
 use rustls::crypto::aws_lc_rs::kx_group;
 use wtransport::VarInt;
@@ -108,6 +109,8 @@ struct Dial {
     expected: Option<PeerId>,
     /// The dialer's key-exchange groups, in its order of preference.
     groups: Vec<&'static dyn SupportedKxGroup>,
+    /// The groups its first `ClientHello` carries key shares for.
+    shares: &'static dyn KeyShareSelector,
     path: &'static str,
 }
 
@@ -118,7 +121,23 @@ fn dial_for(l: &Listener) -> Dial {
         noise_hashes: HashSet::from([l.served_hash()]),
         expected: Some(l.peer_id()),
         groups: vec![kx_group::X25519MLKEM768, kx_group::X25519],
+        shares: &PostQuantumAndClassical,
         path: NOISE_PATH,
+    }
+}
+
+/// Sends a key share for the first listed group alone, so that a listener
+/// wanting another must ask for it (`HelloRetryRequest`).
+#[derive(Debug)]
+struct FirstGroupOnly;
+
+impl KeyShareSelector for FirstGroupOnly {
+    fn select_key_shares(
+        &self,
+        _hint: Option<usize>,
+        _supported: &[&'static dyn SupportedKxGroup],
+    ) -> KeyShareSelection {
+        KeyShareSelection::new().with(0)
     }
 }
 
@@ -144,7 +163,8 @@ fn client_tls(
 /// The browser's side, natively: the dialer's groups in its order, the
 /// hash-pinning verifier, Noise as initiator, one stream echoing a mebibyte.
 async fn dial(plan: Dial) -> Result<(PeerId, usize), WebTransportError> {
-    let tls = client_tls(plan.groups, plan.tls_hashes);
+    let mut tls = client_tls(plan.groups, plan.tls_hashes);
+    tls.kx_selector = plan.shares;
     let config = wtransport::ClientConfig::builder()
         .with_bind_address(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)))
         .with_custom_tls(tls)
@@ -393,21 +413,37 @@ async fn a_dropped_accept_loses_no_connection() {
     client.unwrap();
 }
 
-/// C1: the dialer's preference decides. Under `PreferPq` a dialer that lists
-/// X25519 first, and offers X25519MLKEM768 too, gets X25519.
+/// C1: the listener takes the hybrid whenever the dialer offers it. Under
+/// `PreferPq` a dialer that lists X25519 first and sends a key share for it
+/// alone, but offers X25519MLKEM768 too, gets X25519MLKEM768 (after a
+/// `HelloRetryRequest`), ...
 #[tokio::test]
-async fn an_x25519_first_dialer_gets_x25519_under_prefer_pq() {
+async fn an_x25519_first_dialer_that_offers_the_hybrid_gets_it_under_prefer_pq() {
     let l = listener(KxPolicy::PreferPq, None, None);
     let mut plan = dial_for(&l);
     plan.groups = vec![kx_group::X25519, kx_group::X25519MLKEM768];
+    plan.shares = &FirstGroupOnly;
     let (served, client) = run(l, plan).await;
     client.unwrap();
     let facts = served.unwrap().2;
-    assert_eq!(facts.kx_group, Some(NamedGroup::X25519));
+    assert_eq!(facts.kx_group, Some(NamedGroup::X25519MLKEM768));
     assert_eq!(
         facts.offered_groups,
         vec![NamedGroup::X25519, NamedGroup::X25519MLKEM768]
     );
+}
+
+/// ... and a dialer that offers X25519 only gets X25519.
+#[tokio::test]
+async fn an_x25519_only_dialer_gets_x25519_under_prefer_pq() {
+    let l = listener(KxPolicy::PreferPq, None, None);
+    let mut plan = dial_for(&l);
+    plan.groups = vec![kx_group::X25519];
+    let (served, client) = run(l, plan).await;
+    client.unwrap();
+    let facts = served.unwrap().2;
+    assert_eq!(facts.kx_group, Some(NamedGroup::X25519));
+    assert_eq!(facts.offered_groups, vec![NamedGroup::X25519]);
 }
 
 /// C1: `PqOnly` enforces the hybrid: the same X25519-first dialer gets
@@ -417,6 +453,7 @@ async fn an_x25519_first_dialer_gets_x25519mlkem768_under_pq_only() {
     let l = listener(KxPolicy::PqOnly, None, None);
     let mut plan = dial_for(&l);
     plan.groups = vec![kx_group::X25519, kx_group::X25519MLKEM768];
+    plan.shares = &FirstGroupOnly;
     let (served, client) = run(l, plan).await;
     client.unwrap();
     assert_eq!(served.unwrap().2.kx_group, Some(NamedGroup::X25519MLKEM768));

@@ -659,7 +659,7 @@ offers exactly one security protocol (TLS on QUIC and TCP; Noise only inside Web
 and WebRTC), so nothing weaker can be negotiated before authentication either. A relay's or a
 coordinator's circuit (TM-25) carries an end-to-end channel of its own: TLS 1.3 with X25519MLKEM768
 first, as on QUIC and TCP, between two native ends (before 1.0, on every QUIC and TCP connection and
-those circuits, X25519MLKEM768 alone, with no X25519 fallback, `suites.md` §2.6), and Noise only
+those circuits, X25519MLKEM768 alone, with no classical fallback, `suites.md` §2.6), and Noise only
 where a browser client is one end, since libp2p TLS does not build there; a native dialer offers
 exactly one of them, so a device in the middle that rewrites the negotiation gets a failed
 handshake, never a weaker one between two native ends, and a native listener accepts Noise on a

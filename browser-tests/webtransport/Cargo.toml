@@ -36,7 +36,7 @@ idna_adapter = "~1.0"
 # Only to turn on the browser's crypto.getRandomValues backend beneath
 # libp2p-noise, snow and rand.
 getrandom_03 = { package = "getrandom", version = "=0.3.4", features = ["wasm_js"] }
-getrandom_04 = { package = "getrandom", version = "=0.4.3", features = ["wasm_js"] }
+getrandom_04 = { package = "getrandom", version = "=0.4.4", features = ["wasm_js"] }
 
 [profile.dev.package."*"]
 opt-level = 3

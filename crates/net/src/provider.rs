@@ -173,7 +173,7 @@ mod tests {
         assert_eq!(
             check(&classical_first),
             Err(ProviderError::NotPostQuantumFirst {
-                first: Some(NamedGroup::X25519)
+                first: Some(NamedGroup::secp384r1)
             })
         );
         for e in [

@@ -70,19 +70,19 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-net, spike B, feature webtransport; for review): framing of Noise messages inside libp2p-noise; used across rust-libp2p. Not covered by the imported audits at this version."
 
 [[exemptions.autocfg]]
-version = "1.5.1"
+version = "1.5.2"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-keys; licketysync-net, spike A, makes it a production dependency): build-time only, the build scripts of num-traits (beneath proptest and der-parser's num-bigint) and async-io; cuviper. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-keys; licketysync-net, spike A, makes it a production dependency): build-time only, the build scripts of num-traits (beneath proptest and der-parser's num-bigint) and async-io; cuviper; 1.5.2 read in the weekly refresh of 2026-12-24 (its diff from 1.5.1: only the version, tests and documents change). Not covered by the imported audits at this version."
 
 [[exemptions.aws-lc-rs]]
-version = "1.19.0"
+version = "1.20.0"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): rustls's crypto provider (suites.md 3.1; deny.toml wrappers rustls, rustls-webpki, quinn-proto), never called directly; aws/aws-lc-rs. AWS-LC's FIPS build is FIPS 140-3 validated, this build is not the FIPS one; 1.19.0 read in the weekly refresh of 2026-12-09 (its diff from 1.18.2: new unsafe limited to FFI calls into AWS-LC for new AES-CFB8, CFB1 and OFB modes and a public try_fips_self_test; a configurable RSA-PSS salt length whose default is unchanged; Keccak-256 behind its unstable feature; Clone on the key pairs by raising the EVP_PKEY reference count; two unreachable! in the AES and DES paths return errors; aws-lc-sys 0.47.0). Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): rustls's crypto provider (suites.md 3.1; deny.toml wrappers rustls, rustls-webpki, quinn-proto), never called directly; aws/aws-lc-rs. AWS-LC's FIPS build is FIPS 140-3 validated, this build is not the FIPS one; 1.20.0 read in the weekly refresh of 2026-12-24 (its diff from 1.19.0: AES key schedules and HMAC contexts live on the heap and are wiped in place, HKDF salts, secrets and derived key bytes are wiped, and the schedules of AES-128 and AES-192 keys are fully initialised; Block holds a byte array where it used transmutes; RSA verification sets the padding and MGF1 digest explicitly, so an id-RSASSA-PSS key no longer verifies PKCS#1 v1.5 algorithms, and RSA keys from components pass RSA_check_key; new unsafe is FFI calls into AWS-LC, for those, an SSH KDF, an appending seal, the ML-DSA seed and, behind its unstable feature, ML-DSA contexts, with a Vec::set_len in the appending seal and, behind the unstable feature, unsafe impl Send and Sync for PqdsaVerifier; aws-lc-sys 0.48.0). Not covered by the imported audits at this version."
 
 [[exemptions.aws-lc-sys]]
-version = "0.47.0"
+version = "0.48.0"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): AWS-LC itself, C and assembly built by its build script with the system C compiler and prebuilt NASM objects on Windows (suites.md 3.1; deny.toml wrapper aws-lc-rs); aws/aws-lc-rs; 0.47.0 read in the weekly refresh of 2026-12-09 (its diff from 0.46.0: AWS-LC 5.11.0 to 5.12.0, with ML-DSA assembly from s2n-bignum, a blocklist of P-384 public keys rejected in X509_verify_cert, stricter RSA-PSS salt checks in certificates, AES-XTS limited to one data unit per key and IV, CRLF refused in OCSP HTTP headers and other C hardening; bindings regenerated; the build script still downloads nothing (one cc::Build template cloned, an unstable feature, a lower system-library minimum); the prebuilt Windows NASM objects are replaced, unread, and not built on Linux). Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): AWS-LC itself, C and assembly built by its build script with the system C compiler and prebuilt NASM objects on Windows (suites.md 3.1; deny.toml wrapper aws-lc-rs); aws/aws-lc-rs; 0.48.0 moved without reading its diff in the weekly refresh of 2026-12-24 (about 264 000 lines, AWS-LC 5.12.0 to 5.16.0; the prebuilt Windows NASM objects are replaced too, and not built on Linux; the build dependency fs_extra is gone). Not covered by the imported audits at this version."
 
 [[exemptions.base-x]]
 version = "0.2.11"
@@ -140,9 +140,9 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-keys): the approved hash (suites.md 3.1), called only from licketysync-keys' labels module; the BLAKE3 team's reference implementation; the official vectors pass here; 1.8.9 read in the weekly refresh of 2026-12-09 (its diff from 1.8.7: fixes the x86-64 AVX2 and AVX-512 assembly, which loaded 32 or 64 bytes where 16 were meant and read past the input; AVX-512 xof_many returns early for no output blocks; near-constant-time hex encoding and decoding; 64-byte aligned buffers; constant_time_eq 0.4.2 to 0.6.2; build.rs unchanged). Not covered by the imported audits at this version."
 
 [[exemptions.block-buffer]]
-version = "0.12.1"
+version = "0.12.2"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-keys): block buffering beneath the RustCrypto hashes; RustCrypto. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-keys): block buffering beneath the RustCrypto hashes; RustCrypto; 0.12.2 read in the weekly refresh of 2026-12-24 (its diff from 0.12.1: the fix for GHSA-5pq6-3fh2-3h7f: get_pos, callable from outside the crate on an uninitialised block, is an unsafe fn). Not covered by the imported audits at this version."
 
 [[exemptions.bs58]]
 version = "0.5.0"
@@ -155,9 +155,9 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-keys): prost's buffer type; tokio-rs (Darksonn), whom the Mozilla and Bytecode Alliance sets trust; 1.12.2 read in the weekly refresh of 2026-12-09 (its diff from 1.12.1: bug fixes: try_get_int and try_get_int_le sign-extend, truncating to zero releases the shared buffer, Chain::chunks_vectored keeps its order; new unsafe in BytesMut's put_u8, put_slice and put_bytes (writes and set_len right after their own reserve) and in extend on Vec-backed storage, within spare capacity; tests). Not covered by the imported audits at this version."
 
 [[exemptions.cc]]
-version = "1.12.0"
+version = "1.14.0"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-keys): build-time only, blake3's build script; rust-lang; 1.12.0 read in the weekly refresh of 2026-12-09 (its diff from 1.10.0: CPPFLAGS read and passed before CFLAGS, a new remap_source_path for prefix maps, -march=x86-64 passed to GCC on x86_64 Linux unless rustc's target-cpu names another CPU, MSVC argument fixes, a regenerated target table; no unsafe code change, no build script, nothing reaches the network). Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-keys): build-time only, blake3's build script; rust-lang; 1.14.0 read in the weekly refresh of 2026-12-24 (its diff from 1.12.0: build_for_host, external include directories and trim-paths roots; RUSTFLAGS inherited only for Cargo's target; MSVC archives through a response file written beside the archive; unwraps replaced by errors; a regenerated target table; no unsafe code change in lib.rs, no build script, nothing reaches the network). Not covered by the imported audits at this version."
 
 [[exemptions.cfg-if]]
 version = "1.0.5"
@@ -235,9 +235,9 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-net, spike B, feature webtransport; for review): CTR mode beneath aes-gcm in snow's unused AES-GCM, on wasm32 only (deny.toml-wrapped to aes-gcm); forbids unsafe code; RustCrypto. Not covered by the imported audits at this version."
 
 [[exemptions.ctutils]]
-version = "0.4.8"
+version = "0.4.9"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-keys): constant-time helpers beneath the RustCrypto crates; RustCrypto; 0.4.4 reviewed in the RUSTSEC-2026-0385 fix of 2026-10-23, and 0.4.6 in the weekly refresh of 2026-11-02 (its diff from 0.4.4: the comparison macros move, with the same formulas, into a new public primitives module, which adds borrowing-subtraction, zero-count and carry helpers; optimization barriers on Thumb-1 alone; tests; still forbids unsafe code); 0.4.8 read in the weekly refresh of 2026-12-09 (its diff from 0.4.6: no new unsafe code; constant-time code only: on Thumb-1 and riscv32 non-zero tests and ordered comparisons go through black_box-hardened helpers, ct_gt is defined through ct_lt, ct_neg uses wrapping_neg; codegen on x86_64 and aarch64 unchanged; cmov 0.5.4). Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-keys): constant-time helpers beneath the RustCrypto crates; RustCrypto; 0.4.4 reviewed in the RUSTSEC-2026-0385 fix of 2026-10-23, and 0.4.6 in the weekly refresh of 2026-11-02 (its diff from 0.4.4: the comparison macros move, with the same formulas, into a new public primitives module, which adds borrowing-subtraction, zero-count and carry helpers; optimization barriers on Thumb-1 alone; tests; still forbids unsafe code); 0.4.9 read in the weekly refresh of 2026-12-24 (its diff from 0.4.8: a CtIndex trait for constant-time table lookup, which asserts that the table fits the index type; no unsafe code). Not covered by the imported audits at this version."
 
 [[exemptions.curve25519-dalek]]
 version = "5.1.0"
@@ -305,14 +305,9 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-net, spike A): the bloom filter beneath quinn-proto (bloom feature, which libp2p-quic turns on). Not covered by the imported audits at this version."
 
 [[exemptions.find-msvc-tools]]
-version = "0.1.16"
+version = "0.1.18"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-keys): build-time only, beneath cc; rust-lang; 0.1.16 read in the weekly refresh of 2026-12-09 (its diff from 0.1.15: Windows only: a null or empty BSTR becomes an empty string instead of from_raw_parts on a null pointer, and setup-instance enumeration stops after a COM error; new unsafe only in tests). Not covered by the imported audits at this version."
-
-[[exemptions.fs_extra]]
-version = "1.3.0"
-criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): build-time only, copying sources in aws-lc-sys's build script; webdesus. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-keys): build-time only, beneath cc; rust-lang; 0.1.18 read in the weekly refresh of 2026-12-24 (its diff from 0.1.16: Windows only: unwraps removed, bindings regenerated, registry iteration stops after an error). Not covered by the imported audits at this version."
 
 [[exemptions.futures]]
 version = "0.3.34"
@@ -385,9 +380,9 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-net, spike A): hash maps beneath libp2p's dependencies; rust-lang. Not covered by the imported audits at this version."
 
 [[exemptions.hashlink]]
-version = "0.12.2"
+version = "0.12.3"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): an LRU map beneath libp2p-swarm. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): an LRU map beneath libp2p-swarm; 0.12.3 read in the weekly refresh of 2026-12-24 (its diff from 0.12.2: a deserialized map preallocates at most 1 MiB). Not covered by the imported audits at this version."
 
 [[exemptions.hermit-abi]]
 version = "0.5.3"
@@ -415,9 +410,9 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-net, spike B, feature webtransport; for review): HPACK/QPACK Huffman coding beneath wtransport-proto (WebTransport's HTTP/3 headers, parsing peer bytes: TM-3). Not covered by the imported audits at this version."
 
 [[exemptions.hybrid-array]]
-version = "0.4.15"
+version = "0.4.16"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-keys): fixed-size array types beneath the RustCrypto crates; RustCrypto. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-keys): fixed-size array types beneath the RustCrypto crates; RustCrypto; 0.4.16 read in the weekly refresh of 2026-12-24 (its diff from 0.4.15: new sizes, a const assume_init, and mem::forget after transmute_copy in place of a wrapper). Not covered by the imported audits at this version."
 
 [[exemptions.idna]]
 version = "0.4.0"
@@ -460,9 +455,9 @@ criteria = "safe-to-run"
 notes = "Phase 0 exemption (licketysync-keys): dev-only via serde_json; dtolnay; 1.0.19 read in the weekly refresh of 2026-12-09 (its diff from 1.0.18: the digit writes into the MaybeUninit buffer use get_unchecked_mut instead of bounds-checked indexing, in bounds since each buffer holds the longest value; same output). Not covered by the imported audits at this version."
 
 [[exemptions.jobserver]]
-version = "0.1.35"
+version = "0.1.36"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): build-time only, the make jobserver beneath cc (aws-lc-sys's and ring's builds); rust-lang. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): build-time only, the make jobserver beneath cc (aws-lc-sys's and ring's builds); rust-lang; 0.1.36 read in the weekly refresh of 2026-12-24 (its diff from 0.1.35: a configured command keeps the pipe's descriptors alive, the pre_exec hook is set only for pipes it created, the wasm helper shuts down). Not covered by the imported audits at this version."
 
 [[exemptions.js-sys]]
 version = "0.3.85"
@@ -555,9 +550,9 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-net, spike A): a proc macro beneath base256emoji. Not covered by the imported audits at this version."
 
 [[exemptions.memchr]]
-version = "2.8.3"
+version = "2.8.4"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-keys; licketysync-net, spike A, makes it a production dependency): byte search beneath nom (x509-parser), futures-util and sysinfo (licketysync-net), and serde_json in tests; BurntSushi. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-keys; licketysync-net, spike A, makes it a production dependency): byte search beneath nom (x509-parser), futures-util and sysinfo (licketysync-net), and serde_json in tests; BurntSushi; 2.8.4 read in the weekly refresh of 2026-12-24 (its diff from 2.8.3: the Vector trait split in two and the x86_64 modules gated on sse2; the search code is otherwise unchanged). Not covered by the imported audits at this version."
 
 [[exemptions.memory-stats]]
 version = "1.2.0"
@@ -570,9 +565,9 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-net, spike A): float parsing beneath nom (x509-parser's parser); Alexhuszagh. Not covered by the imported audits at this version."
 
 [[exemptions.mio]]
-version = "1.2.5"
+version = "1.2.6"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): non-blocking I/O beneath tokio; tokio-rs; 1.2.5 read in the weekly refresh of 2026-12-09 (its diff from 1.2.4: on Windows only, NamedPipe rewritten with new unsafe code for its overlapped operations (boxed, taken back on completion, cancelled with CancelIoEx), not used here; on Unix, cfg gates for wasm32-emscripten and a readable Waker on the BSDs; Linux code paths unchanged; libc 0.2.190). Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): non-blocking I/O beneath tokio; tokio-rs; 1.2.6 read in the weekly refresh of 2026-12-24 (its diff from 1.2.5: QNX cfgs; the length of an abstract Unix socket address, off by one, is fixed, and address lengths are clamped). Not covered by the imported audits at this version."
 
 [[exemptions.multiaddr]]
 version = "0.19.1"
@@ -700,9 +695,9 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-net, spike A): pin projection beneath tokio, quinn and futures; taiki-e; 0.2.19 read when every release from 0.2.7 to 0.2.18 was yanked, 2026-12-03 (tokio requires ^0.2.11, so 0.2.19 is the one it can take; its diff from 0.2.17: pin_project! now rejects project_replace together with PinnedDrop, a handwritten Drop beside a PinnedDrop that cfg turns off, a PinnedDrop for another type, and any trait but Unpin in #[project(!Unpin)]; its no-Drop check covers unsized types (0.2.18's fix); for the PinnedDrop checks, a new unsafe marker trait with no methods, GeneratedDrop, implemented for () and by each generated PinnedDrop; no new dependency or build script; not code: CHANGELOG, docs, tests, the dev-dependencies and lints in the manifest). Not covered by the imported audits at this version."
 
 [[exemptions.polling]]
-version = "3.11.0"
+version = "3.12.0"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): epoll/kqueue/IOCP beneath async-io; smol-rs. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): epoll/kqueue/IOCP beneath async-io; smol-rs; 3.12.0 read in the weekly refresh of 2026-12-24 (its diff from 3.11.0: the timerfd is armed only with a timeout, a notify race is tolerated, deleting an unknown source on IOCP or a port returns NotFound; windows-sys 0.101). Not covered by the imported audits at this version."
 
 [[exemptions.poly1305]]
 version = "0.9.1"
@@ -760,9 +755,9 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-net, spike B, feature webtransport; for review): UEFI bindings beneath getrandom 0.3 on UEFI targets only; never built for the project's targets. Not covered by the imported audits at this version."
 
 [[exemptions.r-efi]]
-version = "6.0.0"
+version = "7.2.0"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-keys; licketysync-net, spike A, makes it a production dependency): UEFI bindings beneath getrandom (UEFI targets only; never built here). Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-keys; licketysync-net, spike A, makes it a production dependency): UEFI bindings beneath getrandom (UEFI targets only; never built here); 7.2.0 read in the weekly refresh of 2026-12-24 (its diff from 6.0.0: constants, a Status description and new protocol tables, of which the protocol modules were not read). Not covered by the imported audits at this version."
 
 [[exemptions.rand_xorshift]]
 version = "0.5.0"
@@ -775,9 +770,9 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-net, spike A): the libp2p TLS certificate (a fresh P-256 key, self-signed, with the libp2p extension) inside libp2p-tls only (deny.toml wrapper); rustls/rcgen. Not covered by the imported audits at this version."
 
 [[exemptions.rcgen]]
-version = "0.14.10"
+version = "0.14.12"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike B, feature webtransport; for review): the WebTransport listener's self-signed P-256 certificate, through wtransport's builder on aws-lc-rs (deny.toml-wrapped to libp2p-tls and wtransport); rustls project. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike B, feature webtransport; for review): the WebTransport listener's self-signed P-256 certificate, through wtransport's builder on aws-lc-rs (deny.toml-wrapped to libp2p-tls and wtransport); rustls project; 0.14.12 read in the weekly refresh of 2026-12-24 (its diff from 0.14.10: KeyPair::generate() makes a P-384 key where it made P-256, which reaches nothing here: wtransport names P-256; ML-DSA keys on aws-lc-rs; no new unsafe code). Not covered by the imported audits at this version."
 
 [[exemptions.redox_syscall]]
 version = "0.5.18"
@@ -805,9 +800,9 @@ criteria = "safe-to-deploy"
 notes = "Phase 1 exemption (licketysync-daemon, the store): the SQLite bindings the engine's Storage runs on, features bundled and cache only; the rusqlite project; 0.43.0 read in the weekly refresh of 2026-12-09 (its diff from 0.41.1: fixes a use-after-free: when sqlite3_set_clientdata failed (out of memory) SQLite freed a boxed callback that stayed installed, reaching the busy handler every build compiles; prepare, prepare_cached and prepare_with_flags return the new Error::Empty for empty or comment-only SQL instead of a null statement, while execute_batch is unchanged; behind features not used here (session, vtab, functions, column_metadata, codec, time): further use-after-free and leak fixes, column_metadata returning owned strings, and SQLCipher key functions; libsqlite3-sys 0.40.0). Not covered by the imported audits at this version."
 
 [[exemptions.rustc-hash]]
-version = "2.1.3"
+version = "2.1.5"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): a non-cryptographic hasher inside quinn and quinn-proto; rust-lang. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): a non-cryptographic hasher inside quinn and quinn-proto; rust-lang; 2.1.5 read in the weekly refresh of 2026-12-24 (its diff from 2.1.3: the finish step on 32-bit targets, and chunks_exact). Not covered by the imported audits at this version."
 
 [[exemptions.rusticata-macros]]
 version = "4.1.0"
@@ -822,7 +817,7 @@ notes = "Phase 0 exemption (licketysync-net, spike A): POSIX system calls beneat
 [[exemptions.rustls]]
 version = "0.23.37"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): TLS 1.3 only (no tls12 feature), aws-lc-rs provider with prefer-post-quantum (suites.md 2.6 and 3.1; deny.toml wrappers); rustls, djc, whom the Mozilla set trusts. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): TLS 1.3 only (no tls12 feature), aws-lc-rs provider with X25519MLKEM768 first (suites.md 2.6 and 3.1; deny.toml wrappers); rustls, djc, whom the Mozilla set trusts. Not covered by the imported audits at this version."
 
 [[exemptions.rustls-native-certs]]
 version = "0.8.5"
@@ -850,9 +845,9 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-net, spike A): the libp2p transport stack (rust-libp2p, libp2p/rust-libp2p, the project's own crate). Not covered by the imported audits at this version."
 
 [[exemptions.schannel]]
-version = "0.1.30"
+version = "0.1.31"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike B, feature webtransport; for review): Windows certificate store bindings beneath rustls-native-certs (wtransport; not called); steffengy. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike B, feature webtransport; for review): Windows certificate store bindings beneath rustls-native-certs (wtransport; not called); steffengy; 0.1.31 read in the weekly refresh of 2026-12-24 (its diff from 0.1.30: windows-sys replaced by the crate's own generated bindings, 1 025 lines not read, and a copy of windows-link's macro; the calls are the same with casts; never built on Linux). Not covered by the imported audits at this version."
 
 [[exemptions.scopeguard]]
 version = "1.1.0"
@@ -870,19 +865,19 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-net, spike B, feature webtransport; for review): raw Security framework bindings beneath security-framework (not called); kornelski. Not covered by the imported audits at this version."
 
 [[exemptions.serde]]
-version = "1.0.228"
+version = "1.0.230"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-keys; licketysync-net, spike A, makes it a production dependency): beneath multiaddr (licketysync-net) and serde_json in tests; dtolnay, whom the Mozilla set trusts; 1.0.228 read in the weekly refresh of 2026-12-09 (its diff from 1.0.229: 1.0.229 is yanked (it moved serde_derive to syn 3, which broke the fallback resolver for older compilers), so this goes back to 1.0.228: an older no_serde_derive threshold in build.rs, which runs only $RUSTC --version and writes private.rs, a lint name, an equivalent visitor form; no unsafe code). Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-keys; licketysync-net, spike A, makes it a production dependency): beneath multiaddr (licketysync-net) and serde_json in tests; dtolnay, whom the Mozilla set trusts; 1.0.230 read in the weekly refresh of 2026-12-24 (its diff from 1.0.228: support for compilers older than 1.71 removed from code and build script, which still writes private.rs; no unsafe code). Not covered by the imported audits at this version."
 
 [[exemptions.serde_core]]
-version = "1.0.228"
+version = "1.0.230"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-keys; licketysync-net, spike A, makes it a production dependency): beneath serde, pem and time (licketysync-net) and serde_json in tests; dtolnay; 1.0.228 read in the weekly refresh of 2026-12-09 (its diff from 1.0.229: back from the yanked 1.0.229 as serde is: the same build.rs (rustc version, private.rs, target-atomics cfgs), a lint name and an equivalent visitor form; no unsafe code). Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-keys; licketysync-net, spike A, makes it a production dependency): beneath serde, pem and time (licketysync-net) and serde_json in tests; dtolnay; 1.0.230 read in the weekly refresh of 2026-12-24 (its diff from 1.0.228: support for compilers older than 1.71 removed from code and build script, which still writes private.rs; no unsafe code). Not covered by the imported audits at this version."
 
 [[exemptions.serde_derive]]
-version = "1.0.228"
+version = "1.0.230"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-keys; licketysync-net, spike A, makes it a production dependency): build-time derive macro beneath serde_core; dtolnay; 1.0.228 read in the weekly refresh of 2026-12-09 (its diff from 1.0.229: back from the yanked 1.0.229: built on syn 2 instead of syn 3 (the syn 2 API and match statements in place of let-else), generating equivalent code; no build script, no unsafe code). Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-keys; licketysync-net, spike A, makes it a production dependency): build-time derive macro beneath serde_core; dtolnay; 1.0.230 read in the weekly refresh of 2026-12-24 (its diff from 1.0.228: syn 3, iterator chains rewritten as loops, matches in place of ? in the generated code; no build script, no unsafe code). Not covered by the imported audits at this version."
 
 [[exemptions.serde_json]]
 version = "1.0.157"
@@ -900,9 +895,9 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-keys): signature traits beneath ed25519 (deny.toml wrapper); RustCrypto. Not covered by the imported audits at this version."
 
 [[exemptions.siphasher]]
-version = "1.0.4"
+version = "1.0.5"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): SipHash beneath fastbloom (quinn-proto's bloom filter, its retry-token replay check); jedisct1. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): SipHash beneath fastbloom (quinn-proto's bloom filter, its retry-token replay check); jedisct1; 1.0.5 read in the weekly refresh of 2026-12-24 (its diff from 1.0.4: documents and packaging only). Not covered by the imported audits at this version."
 
 [[exemptions.slab]]
 version = "0.4.12"
@@ -920,9 +915,9 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-net, spike B, feature webtransport; for review): the Noise protocol framework beneath libp2p-noise (suites.md 2.6 names it: ring on native, RustCrypto on wasm32); deny.toml-wrapped; 0.10.3 read in the RUSTSEC-2026-0626 fix of 2026-12-03 (its diff from 0.10.0: the fix, HandshakeState's read_message and write_message restoring the remote static and ephemeral keys and the CipherState's key and nonce, beside h and ck, when a message fails; Builder refuses a local private, fixed ephemeral or remote public key of the wrong length; the transport states return the remote static key at the public key's length (P-256's 65 bytes), not the DH output's; MixKeyAndHash marks the cipher key as set; lengths checked before writing (an encrypted static key's or payload's tag, 65535 bytes before encrypting rather than after, an output shorter than plaintext and tag), and a ciphertext shorter than the tag is a decrypt error rather than an underflow; additions: the transport states' *_with_additional_data methods and an optional BLAKE3 hash (use-blake3, not turned on here); the RustCrypto 0.11-generation APIs (encrypt_inout_detached), curve25519-dalek 5.1, getrandom 0.4 and p256 0.14; the std feature no longer turns on optional dependencies and ring-resolver no longer turns on std, so on native targets snow builds without std, on ring alone; no unsafe code in either version; build.rs unchanged; not code: benches, clippy.toml and ci-tests.sh removed, docs, README, CI, deny.toml, mise.toml and tasks/ edited or new, tests updated); snow wipes none of h, ck, the cipher key or their checkpoint copies from memory (TM-6); only builds with net's webtransport feature, and the browser test crate, include snow. Not covered by the imported audits at this version."
 
 [[exemptions.socket2]]
-version = "0.6.5"
+version = "0.6.7"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): socket options beneath tokio, libp2p-tcp, libp2p-quic and quinn; rust-lang. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): socket options beneath tokio, libp2p-tcp, libp2p-quic and quinn; rust-lang; 0.6.7 read in the weekly refresh of 2026-12-24 (its diff from 0.6.5: a msg_name pointer now derived from a mutable one, Unix path length fixes, IUCV addresses, minimum-TTL options, exclusive address use on Windows, QNX cfgs). Not covered by the imported audits at this version."
 
 [[exemptions.syn]]
 version = "2.0.119"
@@ -980,9 +975,9 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-net, spike A): build-time macros of time; time-rs. Not covered by the imported audits at this version."
 
 [[exemptions.tokio]]
-version = "1.54.1"
+version = "1.54.2"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): the async runtime (the workspace's first: libp2p's tokio provider, quinn's runtime; tests and the example use it too); tokio-rs, Darksonn, whom the Mozilla set trusts. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): the async runtime (the workspace's first: libp2p's tokio provider, quinn's runtime; tests and the example use it too); tokio-rs, Darksonn, whom the Mozilla set trusts; 1.54.2 read in the weekly refresh of 2026-12-24 (its diff from 1.54.1: io_uring driver cancellation fixes, the current-thread driver is put back if parking panics, drop guards for the join waker and reference counts). Not covered by the imported audits at this version."
 
 [[exemptions.tokio-macros]]
 version = "2.7.2"
@@ -990,14 +985,14 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-net, spike A): build-time macros of tokio (#[tokio::test], #[tokio::main]); tokio-rs. Not covered by the imported audits at this version."
 
 [[exemptions.tracing]]
-version = "0.1.44"
+version = "0.1.45"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): the logging facade of libp2p and quinn; tokio-rs. Nothing subscribes in phase 0; the daemon's subscriber redacts addresses (TM-6, phase 1). Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): the logging facade of libp2p and quinn; tokio-rs. Nothing subscribes in phase 0; the daemon's subscriber redacts addresses (TM-6, phase 1); 0.1.45 read in the weekly refresh of 2026-12-24 (its diff from 0.1.44: the interest check moves from the macros into one function, a pinned accessor to a span and its inner value; no new unsafe code). Not covered by the imported audits at this version."
 
 [[exemptions.tracing-attributes]]
-version = "0.1.31"
+version = "0.1.32"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): build-time proc macro of tracing; tokio-rs. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): build-time proc macro of tracing; tokio-rs; 0.1.32 read in the weekly refresh of 2026-12-24 (its diff from 0.1.31: syn 3 and corrected duplicate-argument checks; no unsafe code). Not covered by the imported audits at this version."
 
 [[exemptions.typenum]]
 version = "1.20.1"
@@ -1143,6 +1138,11 @@ notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microso
 version = "0.61.2"
 criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath tokio, mio, socket2, quinn-udp, if-watch, rustix and errno (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
+
+[[exemptions.windows-sys]]
+version = "0.101.0"
+criteria = "safe-to-deploy"
+notes = "Phase 1 exemption (licketysync-net): Windows bindings (microsoft/windows-rs) beneath polling (Windows only); kennykerr, whom the Mozilla set trusts; generated declarations, not read. Not covered by the imported audits at this version."
 
 [[exemptions.windows-targets]]
 version = "0.52.6"

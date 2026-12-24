@@ -5,6 +5,58 @@ changed and why.
 
 ## Unreleased
 
+- Dependencies, CI: the weekly stay-current refresh of 2026-12-24: the crates, actions and tools below
+  move to their newest release published before 2026-12-17; what is held back or left is listed.
+  - `rustls` 0.23.49 (2026-12-11), and `net`'s floor with it, changes who picks the key exchange. The
+    server now takes a post-quantum group whenever the dialer lists one, whatever the dialer's order,
+    and otherwise ranks secp384r1 above X25519 and secp256r1; until now it took the first of its groups
+    the dialer listed. So a dialer that lists X25519 first and the hybrid later now gets X25519MLKEM768,
+    after a HelloRetryRequest, on QUIC, TCP and WebTransport, where it used to get X25519 (TM-33). The
+    default groups are X25519MLKEM768, secp384r1, X25519 and secp256r1 (secp384r1 was last), and our
+    dialers' first handshake sends key shares for the first two (later ones only for the group the last
+    one on that transport used). The four tests that stated the old order or outcome state the new; new
+    tests against `libp2p-tls`'s listener configuration, over TLS records and rustls's QUIC interface,
+    show an X25519-first dialer getting the hybrid and an X25519-only one getting X25519, and one on the
+    WebTransport listener shows the latter under `PreferPq` (`PqOnly` still refuses it).
+    `prefer-post-quantum` does nothing any more, so `net` no longer asks for it. `suites.md` 2.6 and 3.1
+    and `KxPolicy` say so.
+  - `block-buffer` 0.12.2 (2026-12-07) fixes GHSA-5pq6-3fh2-3h7f (low): `get_pos` could be called from
+    outside the crate on an uninitialised block; the advisory says no input to its public `BlockBuffer`
+    reaches it.
+  - `aws-lc-rs` 1.20.0 and `aws-lc-sys` 0.48.0 (AWS-LC 5.12.0 to 5.16.0): AES-128 and AES-192 key
+    schedules are fully initialised, and copies of HMAC, HKDF and AES key material are wiped.
+  - `serde`, `serde_core` and `serde_derive` 1.0.230, past the yanked 1.0.229; the derive builds on
+    `syn` 3. `cpufeatures` 0.3.2 has a build script and stricter checks that the processor and the
+    system support what it reports. `rcgen` 0.14.12 generates P-384 keys by default; both callers here
+    name P-256, so the certificates do not change. `getrandom` 0.4.4 leaves Linux as it was; the browser
+    test crate's `=0.4.3` pin moves with it.
+  - The rest of `cargo update`'s moves, in all three lockfiles: `autocfg` 1.5.2, `cc` 1.14.0, `ctutils`
+    0.4.9, `find-msvc-tools` 0.1.18, `hashlink` 0.12.3, `hybrid-array` 0.4.16, `jobserver` 0.1.36,
+    `memchr` 2.8.4, `mio` 1.2.6, `polling` 3.12.0, `r-efi` 7.2.0, `rand` 0.10.5, `rustc-hash` 2.1.5,
+    `schannel` 0.1.31, `siphasher` 1.0.5, `socket2` 0.6.7, `tokio` 1.54.2 and `tracing` 0.1.45 with its
+    core and attributes. New: `windows-sys` and `windows-link` 0.101.0, beneath `polling` on Windows.
+    `fs_extra` leaves.
+  - Held back as younger than 7 days, none fixing a critical or high vulnerability: `async-io` 2.7.0,
+    `block-buffer` 0.12.3, `cc` 1.15.0, `cipher` 0.5.3, `libc` 0.2.192, `rustix` 1.1.7, `smallvec`
+    1.16.7, `thiserror` 2.0.22 to 2.0.24 and `tokio` 1.55.0.
+  - Left for a change of their own, since each needs its own reading: `rusqlite` 0.44.0 (its bundled
+    SQLite goes from 3.54.1 to 3.55.0) and `if-addrs` 0.16.0. The hold on `wasm-bindgen` and its family
+    (2026-12-09, below) still stands, and `RUST_NIGHTLY` and Chrome for Testing do not move here.
+  - Actions: github/codeql-action v4.39.7 fixes GHSA-r4rr-x8p7-qv2x (high): registry and external
+    repository tokens given to its `init` step could reach later steps, debug artifacts or the Actions
+    cache; `codeql.yml` sets neither input. taiki-e/install-action v2.91.3 and rust-toolchain `v1`'s
+    current commit. Tools: cargo-nextest 0.9.154, semgrep 1.189.0 and its image digest, cargo-llvm-cov
+    0.9.4, cargo-deny 0.22.3 and cargo-vet 0.10.5.
+  - cargo-vet: crates the imported audits covered get delta audits; every other exemption moves with its
+    crate, its note saying what the diff holds, and `windows-sys` 0.101.0 gets one. `aws-lc-sys` (264
+    000 lines) moved without its diff being read, and the notes of `r-efi`, `schannel` and `windows-sys`
+    name the parts not read.
+  - cargo-geiger: `cpufeatures` writes `feature_cfg.rs`, one macro without unsafe code, which the
+    baseline now names. The counts move with the crates: every crate beneath `licketysync-keys`, `fs`
+    and the daemon included, by nine unsafe expressions and two methods (`block-buffer`'s `get_pos` fix
+    eight and two, `hybrid-array` one); net by four functions, 76 expressions and two methods, which
+    adds `aws-lc-rs` (35 expressions; the functions `hmac_ctx_init` and `hmac_final`), `socket2` (20),
+    `tokio` (11; the function `wake_join`), `tracing-core` (one) and an `aws-lc-sys` function.
 - Specs: in 1.0, index records, cleanup records and the handshake's DeviceProof are to be signed
   with ML-DSA-65 (FIPS 204) alone, with no Ed25519 half, so that a future quantum computer cannot
   forge updates (TM-33); the libp2p identity and DHT keys stay Ed25519, since libp2p has no

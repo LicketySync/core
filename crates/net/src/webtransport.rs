@@ -14,13 +14,12 @@
 //! valid for at most [`MAX_VALIDITY_DAYS`] days, which is what a browser
 //! accepts through `serverCertificateHashes`.
 //!
-//! **The dialer's preference decides the key exchange.** Among the groups
-//! the listener offers, rustls's server takes the one the dialer lists first
-//! (`ignore_client_order` orders cipher suites only). [`KxPolicy::PreferPq`]
-//! permits X25519MLKEM768 and X25519, so a dialer that lists X25519 first gets
-//! X25519; [`KxPolicy::PqOnly`] enforces the hybrid by refusing a dialer that
-//! does not offer it. Chrome 156 lists X25519MLKEM768 first, so it gets
-//! X25519MLKEM768 under either.
+//! **The hybrid wins whenever the dialer offers it.** Among the groups both
+//! sides support, rustls's server takes a post-quantum one first, whatever
+//! order the dialer lists. [`KxPolicy::PreferPq`] permits X25519MLKEM768 and
+//! X25519, so only a dialer that does not offer the hybrid gets X25519;
+//! [`KxPolicy::PqOnly`] refuses that dialer. Chrome 156 offers X25519MLKEM768,
+//! so it gets it under either.
 //!
 //! A session follows the libp2p
 //! WebTransport specification: it is accepted only at [`NOISE_PATH`]; the
@@ -157,14 +156,14 @@ from_error! {
     rustls::Error => Tls,
 }
 
-/// Which outer key-exchange groups the listener accepts. The dialer's order
-/// picks among them (the module's notes).
+/// Which outer key-exchange groups the listener accepts. rustls picks among
+/// them, the hybrid first (the module's notes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum KxPolicy {
-    /// X25519MLKEM768 and X25519 are both permitted; the dialer's preference
-    /// decides, so a dialer listing X25519 first gets X25519 (`suites.md`
-    /// 2.6). Chrome lists X25519MLKEM768 first.
+    /// X25519MLKEM768 and X25519 are both permitted: a dialer that offers the
+    /// hybrid gets it, in whatever order it lists them, and one that does not
+    /// gets X25519 (`suites.md` 2.6).
     PreferPq,
     /// X25519MLKEM768 only: a dialer that does not offer it is refused, so a
     /// handshake that completes used the hybrid.

@@ -7,7 +7,9 @@
 //! socket that stays bound is on 127.0.0.1; quinn-udp's GSO and GRO checks
 //! open and close `[::]` sockets without sending.
 //!
-//! - (a) `libp2p_tls_configurations_negotiate_x25519mlkem768`
+//! - (a) `libp2p_tls_configurations_negotiate_x25519mlkem768`,
+//!   `an_x25519_first_dialer_that_offers_the_hybrid_gets_it_on_tcp_and_quic`,
+//!   `an_x25519_only_dialer_gets_x25519_on_tcp_and_quic`
 //! - (b) `installed_default_provider_is_aws_lc_rs_with_x25519mlkem768_first`,
 //!   `rustls_is_built_with_tls13_only` (and `tests/provider_conflict.rs`)
 //! - (c) `tcp_dialer_offering_noise_or_plaintext_gets_no_connection`
@@ -55,7 +57,15 @@ use licketysync_net::node::{self, Event, Swarm, dial_opts::DialOpts};
 use licketysync_net::pieces::{Delivery, End, MAX_PIECE, Pieces};
 use licketysync_net::sync::{self, OpenError};
 use licketysync_net::{PROTOCOL_ID, identity, provider};
-use rustls::{CipherSuite, NamedGroup, ProtocolVersion};
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::client::{KeyShareSelection, KeyShareSelector};
+use rustls::crypto::aws_lc_rs::kx_group;
+use rustls::crypto::{CryptoProvider, SupportedKxGroup};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{
+    CipherSuite, DigitallySignedStruct, HandshakeKind, NamedGroup, ProtocolVersion,
+    SignatureScheme, quic,
+};
 
 /// Every test's bound on waiting: generous for a loaded CI runner, and a
 /// deadline, not a sleep.
@@ -408,7 +418,7 @@ fn libp2p_tls_configurations_negotiate_x25519mlkem768() {
     for side in [&client, &server] {
         assert_eq!(
             side.negotiated_key_exchange_group()
-                .map(rustls::crypto::SupportedKxGroup::name),
+                .map(SupportedKxGroup::name),
             Some(NamedGroup::X25519MLKEM768)
         );
         assert_eq!(side.protocol_version(), Some(ProtocolVersion::TLSv1_3));
@@ -447,6 +457,187 @@ fn server_key_groups(key: &libp2p_identity::Keypair) -> Vec<NamedGroup> {
         .collect()
 }
 
+/// A key-share selector that sends a share for the first listed group alone,
+/// so that a listener wanting another must ask for it (`HelloRetryRequest`).
+#[derive(Debug)]
+struct FirstGroupOnly;
+
+impl KeyShareSelector for FirstGroupOnly {
+    fn select_key_shares(
+        &self,
+        _hint: Option<usize>,
+        _supported: &[&'static dyn SupportedKxGroup],
+    ) -> KeyShareSelection {
+        KeyShareSelection::new().with(0)
+    }
+}
+
+/// Accepts any certificate, and checks the handshake signature made with it:
+/// a foreign dialer that differs from libp2p-tls's only in its groups.
+#[derive(Debug)]
+struct AnyCertificate(CryptoProvider);
+
+impl ServerCertVerifier for AnyCertificate {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Err(rustls::Error::General("TLS 1.3 only".into()))
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        // webpki refuses the certificate's critical libp2p extension.
+        libp2p_tls::certificate::parse(cert)
+            .map_err(|e| rustls::Error::General(e.to_string()))?
+            .verify_signature(dss.scheme, message, dss.signature())
+            .map_err(|e| rustls::Error::General(e.to_string()))?;
+        Ok(HandshakeSignatureValid::assertion())
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+/// libp2p-tls's dialer with `groups` in that order and a key share for the
+/// first of them alone.
+fn dialer_with(groups: Vec<&'static dyn SupportedKxGroup>) -> rustls::ClientConfig {
+    let key = identity::keypair(&identity_of(0xb0)).unwrap();
+    let libp2p = libp2p_tls::make_client_config(&key, None).unwrap();
+    let mut provider = libp2p.crypto_provider().as_ref().clone();
+    provider.kx_groups = groups;
+    let verifier = AnyCertificate(provider.clone());
+    let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_client_cert_resolver(Arc::clone(&libp2p.client_auth_cert_resolver));
+    config.alpn_protocols.clone_from(&libp2p.alpn_protocols);
+    config.kx_selector = &FirstGroupOnly;
+    config
+}
+
+/// The group and the kind of handshake one side ended with.
+type Outcome = (Option<NamedGroup>, Option<HandshakeKind>);
+
+/// Runs `client` against libp2p-tls's listener configuration, which TCP and
+/// QUIC share, as TLS records (TCP). Both sides' outcomes.
+fn handshake_on_tcp(client: rustls::ClientConfig) -> [Outcome; 2] {
+    let key = identity::keypair(&identity_of(0xa0)).unwrap();
+    let server = libp2p_tls::make_server_config(&key).unwrap();
+    let name = ServerName::IpAddress(Ipv4Addr::UNSPECIFIED.into());
+    let mut client =
+        rustls::Connection::Client(rustls::ClientConnection::new(Arc::new(client), name).unwrap());
+    let mut server =
+        rustls::Connection::Server(rustls::ServerConnection::new(Arc::new(server)).unwrap());
+    for _ in 0..8 {
+        transfer(&mut client, &mut server);
+        transfer(&mut server, &mut client);
+    }
+    assert!(!client.is_handshaking() && !server.is_handshaking());
+    [&client, &server].map(|side| {
+        (
+            side.negotiated_key_exchange_group()
+                .map(SupportedKxGroup::name),
+            side.handshake_kind(),
+        )
+    })
+}
+
+/// Moves every handshake byte `from` has to send into `to`, each in the
+/// packet number space its keys belong to. `space` is the one `from` sends in.
+fn transfer_quic(from: &mut quic::Connection, to: &mut quic::Connection, space: &mut quic::Space) {
+    loop {
+        let mut bytes = Vec::new();
+        let keys = from.write_hs(&mut bytes);
+        if bytes.is_empty() && keys.is_none() {
+            break;
+        }
+        to.read_hs_in_space(&bytes, *space).unwrap();
+        match keys {
+            Some(quic::KeyChange::Handshake { .. }) => *space = quic::Space::Handshake,
+            Some(quic::KeyChange::OneRtt { .. }) => *space = quic::Space::ApplicationData,
+            None => {}
+        }
+    }
+}
+
+/// As [`handshake_on_tcp`], through rustls's QUIC interface.
+fn handshake_on_quic(client: rustls::ClientConfig) -> [Outcome; 2] {
+    let key = identity::keypair(&identity_of(0xa0)).unwrap();
+    let server = libp2p_tls::make_server_config(&key).unwrap();
+    let name = ServerName::IpAddress(Ipv4Addr::UNSPECIFIED.into());
+    let version = quic::Version::V1;
+    let mut client = quic::Connection::Client(
+        quic::ClientConnection::new(Arc::new(client), version, name, Vec::new()).unwrap(),
+    );
+    let mut server = quic::Connection::Server(
+        quic::ServerConnection::new(Arc::new(server), version, Vec::new()).unwrap(),
+    );
+    let mut spaces = [quic::Space::Initial; 2];
+    for _ in 0..8 {
+        transfer_quic(&mut client, &mut server, &mut spaces[0]);
+        transfer_quic(&mut server, &mut client, &mut spaces[1]);
+    }
+    assert!(!client.is_handshaking() && !server.is_handshaking());
+    [&client, &server].map(|side| {
+        (
+            side.negotiated_key_exchange_group()
+                .map(SupportedKxGroup::name),
+            side.handshake_kind(),
+        )
+    })
+}
+
+/// The listener's choice is post-quantum whenever the dialer offers the
+/// hybrid, even listed last and without a key share (`suites.md` 2.6).
+#[test]
+fn an_x25519_first_dialer_that_offers_the_hybrid_gets_it_on_tcp_and_quic() {
+    for handshake in [handshake_on_tcp, handshake_on_quic] {
+        let dialer = dialer_with(vec![
+            kx_group::X25519,
+            kx_group::SECP384R1,
+            kx_group::X25519MLKEM768,
+        ]);
+        let hybrid = (
+            Some(NamedGroup::X25519MLKEM768),
+            Some(HandshakeKind::FullWithHelloRetryRequest),
+        );
+        assert_eq!(handshake(dialer), [hybrid; 2]);
+    }
+}
+
+/// The classical fallback, until 1.0 requires the hybrid (`suites.md` 2.6).
+#[test]
+fn an_x25519_only_dialer_gets_x25519_on_tcp_and_quic() {
+    for handshake in [handshake_on_tcp, handshake_on_quic] {
+        let classical = (Some(NamedGroup::X25519), Some(HandshakeKind::Full));
+        assert_eq!(
+            handshake(dialer_with(vec![kx_group::X25519])),
+            [classical; 2]
+        );
+    }
+}
+
 #[test]
 fn installed_default_provider_is_aws_lc_rs_with_x25519mlkem768_first() {
     provider::install_default_provider().unwrap();
@@ -467,9 +658,9 @@ fn installed_default_provider_is_aws_lc_rs_with_x25519mlkem768_first() {
         groups(installed),
         [
             NamedGroup::X25519MLKEM768,
+            NamedGroup::secp384r1,
             NamedGroup::X25519,
-            NamedGroup::secp256r1,
-            NamedGroup::secp384r1
+            NamedGroup::secp256r1
         ]
     );
     assert_eq!(groups(installed), groups(&aws_lc_rs));
