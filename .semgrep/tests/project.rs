@@ -309,6 +309,10 @@ use std::{os::wasi};
 // ok: disk_by_path-only-in-resolver
 use std::os::fd::{AsFd, BorrowedFd};
 // ok: disk_by_path-only-in-resolver
+use std::os::windows::io::{AsHandle, OwnedHandle};
+// ruleid: disk_by_path-only-in-resolver
+use std::os::windows::{ffi::OsStringExt, fs::symlink_dir};
+// ok: disk_by_path-only-in-resolver
 use std::{fmt, io::{self, Read}};
 // ok: disk_by_path-only-in-resolver
 use std::path::Component;
@@ -391,7 +395,7 @@ use crate::name::IndexPath;
 // ok: resolver_re-exports-only-its-own-types
 pub use unix::{Dir, Entries, Root};
 // ok: resolver_re-exports-only-its-own-types
-pub use self::other::Root as Stub;
+pub use self::windows::Root as Stub;
 
 // no-expect-on-remote-data: in crates/protocol and crates/net (and here) every
 // `expect` is flagged, since what it unwraps may come from a peer (TM-23).

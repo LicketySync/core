@@ -22,11 +22,14 @@ unicode-normalization = "0.1.26"
 # statat, fstat, fchmod, fchown, renameat, linkat, unlinkat, fsync, reading a
 # directory), with its fs feature, and the effective user's and group's IDs,
 # with its process feature, to refuse a hidden directory another user owns and
-# give a new file its group; so that this crate keeps forbid(unsafe_code). Unix
-# only: Windows has no resolver until phase 3. Already in Cargo.lock, beneath
-# async-io (net).
+# give a new file its group; so that this crate keeps forbid(unsafe_code). Already
+# in Cargo.lock, beneath async-io (net).
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.6", features = ["fs", "process"] }
+
+# The same on Windows, by handle, in a platform-FFI crate of this workspace.
+[target.'cfg(windows)'.dependencies]
+licketysync-fs-windows = { path = "../fs-windows" }
 
 [dev-dependencies]
 # The property test of the name policy against check_path (plan: Tests).

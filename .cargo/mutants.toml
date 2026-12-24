@@ -24,13 +24,13 @@ cap_lints = true
 
 # Files no build on the weekly job's Linux runner compiles, whose every
 # mutant would pass the tests there and be counted missed: the fs crate's
-# resolver where there is none yet (Windows: no root opens, so each of its
-# functions is unreachable or refuses), and its opener for the Unix systems
+# resolver on Windows, whose tests run there, and its opener for the Unix systems
 # without openat2 (macOS: the walk alone, which the Linux tests take through
 # the same walk_open); and the watch budget's System where there is no
 # /proc (every system but Linux and Android: no limit is known).
 exclude_globs = [
-  "crates/fs/src/resolver/other.rs",
+  "crates/fs/src/resolver/windows.rs",
+  "crates/fs/src/resolver/windows/write.rs",
   "crates/fs/src/resolver/walk.rs",
   "crates/fs/src/watch/other.rs",
 ]

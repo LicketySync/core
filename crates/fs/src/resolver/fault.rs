@@ -179,8 +179,8 @@ pub(crate) fn refuse_flags(refuse: bool) {
 }
 
 /// Whether what has this inode number counts as another user's.
-pub(crate) fn is_foreign(inode: u64) -> bool {
-    FOREIGN.get() == Some(inode)
+pub(crate) fn is_foreign(inode: u128) -> bool {
+    FOREIGN.get().map(u128::from) == Some(inode)
 }
 
 /// Makes what has this inode number count as another user's on this thread, or

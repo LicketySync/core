@@ -68,8 +68,43 @@
 //! - naming an automount trigger beneath the root starts its mount before
 //!   the resolver refuses it as another file system.
 //!
-//! Windows has no resolver yet: [`Root::open`] returns
-//! [`OpenError::Unsupported`] there (phase 3, on a platform-FFI crate).
+//! On Windows each component is opened by `NtCreateFile` in the handle of the
+//! one before, one name at a time and never as a path, with
+//! `FILE_OPEN_REPARSE_POINT`, so that a link is opened itself and then
+//! refused by what it is; `licketysync-fs-windows` holds the calls. There:
+//! - a junction and a volume's mount point are [`ResolveError::Symlink`]
+//!   (one kind of reparse point is both), and any other reparse point is
+//!   [`ResolveError::Special`]. Files a cloud provider keeps are
+//!   ordinary files where Windows hides its mark on them, and special where
+//!   it shows it, whether or not their content is on this disk;
+//! - a file has no mode ([`Entry::mode`] is 0), and access control lists take
+//!   its place: the hidden directory is made for this user, the system and
+//!   the administrators, and one that lets in anyone else is narrowed with
+//!   what it holds, since a list on a directory does not close what is in it.
+//!   A file system without them or without 128-bit file IDs (FAT, exFAT)
+//!   does not open;
+//! - the root's hidden directory is not held open, only known by its ID, so
+//!   that the person can rename the root;
+//! - other programs may open, rename and remove whatever is open here. One
+//!   that opened a file for itself alone makes [`Dir::open_file`] fail with
+//!   [`ResolveError::Io`];
+//! - a short name (`PROGRA~1`) leads to the file it stands for, as a name in
+//!   another case does, beneath the root like any other;
+//! - a directory held open that becomes a junction in place leads nowhere:
+//!   every open in it is refused.
+//!
+//! What remains there, on a computer that others use too:
+//! - a hidden directory that is this user's and private is taken as it is,
+//!   without looking at what it holds. Someone who had every right to it
+//!   before could have left something in it that is still open to them, and a
+//!   handle opened before a narrowing keeps its rights. So whatever is found in
+//!   it must be checked when it is used;
+//! - a narrowing leaves three things as they are: a file that also has a name
+//!   elsewhere, since both names have one list; a file whose name is not one
+//!   Windows could give; and a file being removed, which whoever holds it could
+//!   still keep.
+//!
+//! Windows 10 before version 1607 lacks a flag every open needs: no folder opens.
 
 use std::fmt;
 use std::io;
@@ -84,8 +119,6 @@ pub(crate) mod fault;
 pub(crate) mod inotify;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod linux;
-#[cfg(not(unix))]
-mod other;
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
 mod walk;
 // `cfg(test)` alone, so that cargo-mutants knows the tests for test code.
@@ -94,15 +127,17 @@ mod walk;
 pub(crate) mod tests;
 #[cfg(unix)]
 mod unix;
+#[cfg(windows)]
+mod windows;
 
-#[cfg(not(unix))]
-pub(crate) use other::write::{Group, describe, sync_file, write_at};
-#[cfg(not(unix))]
-pub use other::{Dir, Entries, Root};
 #[cfg(unix)]
 pub(crate) use unix::write::{Group, describe, sync_file, write_at};
 #[cfg(unix)]
 pub use unix::{Dir, Entries, Root};
+#[cfg(windows)]
+pub(crate) use windows::write::{Group, describe, sync_file, write_at};
+#[cfg(windows)]
+pub use windows::{Dir, Entries, Root};
 
 /// Whether resolution crosses a mount point beneath the root. It does not:
 /// a place, a rename and a delete need one mount to be atomic, and a disk
@@ -112,14 +147,15 @@ pub use unix::{Dir, Entries, Root};
 /// for that choice.
 pub const CROSSES_MOUNTS: bool = false;
 
-/// A file's identity on its device: the device and the inode, which a
-/// rename keeps and a replacement changes.
+/// A file's identity on its device: the device and the inode (on Windows the
+/// volume's serial number and the file ID), which a rename keeps and a
+/// replacement changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FileId {
     /// The device (`st_dev`), as std's `MetadataExt::dev` reports it.
     pub dev: u64,
-    /// The inode (`st_ino`).
-    pub ino: u64,
+    /// The inode (`st_ino`), or Windows' file ID, of 128 bits on `ReFS`.
+    pub ino: u128,
 }
 
 /// A directory's identity, which no later one has.
@@ -160,7 +196,7 @@ pub struct Entry {
     pub mtime: Time,
     /// When its content or its metadata last changed.
     pub ctime: Time,
-    /// Its permission bits, `0o7777` at most. The group's are the mask of the
+    /// Its permission bits, `0o7777` at most; 0 on Windows, which has none. The group's are the mask of the
     /// file's access control list where it has one (Linux), which can be more
     /// than the group has: a record made from a scan must have what the group
     /// has, or no group bits.
@@ -294,8 +330,6 @@ impl From<io::Error> for ResolveError {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum OpenError {
-    /// This platform has no resolver yet.
-    Unsupported,
     /// The root's `.licketysync` is not a directory on the root's mount: a
     /// symbolic link, a file, or a mount point.
     Hidden,
@@ -313,7 +347,6 @@ pub enum OpenError {
 impl fmt::Display for OpenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Unsupported => f.write_str("folders on this platform are not supported yet"),
             Self::Hidden => f.write_str("the folder's .licketysync is not a directory of its own"),
             Self::HiddenNotOwned => {
                 f.write_str("the folder's .licketysync belongs to another user")

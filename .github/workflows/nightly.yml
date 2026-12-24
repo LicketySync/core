@@ -163,6 +163,8 @@ jobs:
       # then, as Windows' build, the tests that call nothing of Windows.
       - run: cargo +nightly-2026-12-02 miri test -p licketysync-net-windows
       - run: cargo +nightly-2026-12-02 miri test -p licketysync-net-windows --target x86_64-pc-windows-msvc -- callback both_ways
+      # On Linux fs-windows is its reading of what Windows writes, without the calls.
+      - run: cargo +nightly-2026-12-02 miri test -p licketysync-fs-windows
 
   sim-long:
     name: simulator, long seeded runs

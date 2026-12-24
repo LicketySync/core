@@ -176,6 +176,30 @@ changed and why.
     a passphrase for now.
   - The cryptography is a module of `keys`, which still owns all of it. New crate: `argon2`; `blake2`
     beneath it was in the browser build already.
+- Fs: folders open on Windows. The resolver and the scan work there as on Linux and macOS (TM-4):
+  each directory on the way is opened in the one before by its handle, one name at a time, so a
+  path is never handed to Windows whole; a symbolic link, a junction or a volume's mount point is
+  refused by what it is, never followed; and the hidden directory is known by its file ID under any
+  name, its short one (`LICKET~1`) included. `openat2`'s place is taken by `NtCreateFile`, which std
+  has no safe form of, so its use is in a new crate, `licketysync-fs-windows`, the first that may
+  hold code the compiler does not check (TM-7). It takes handles and single names, never a path, and
+  what Windows writes back is read as plain bytes by code that is tested on every platform.
+  - Windows has no permission bits, so `Entry::mode` is 0 there, and access control lists say who may
+    use the hidden directory: this user, the system and the administrators. On Windows a list on a
+    directory does not close the files in it to someone who knows their paths, so a hidden directory
+    that lets in anyone else is narrowed with what it holds, but for files that also have a name
+    elsewhere, in an order that a crash in the middle leaves to be done again.
+  - Another user of the computer cannot make an open wait: one that would (an oplock never given up) is
+    refused. Nor can they lead it out by turning a directory that is held open into a junction.
+    Both need Windows 10 1607 or later.
+  - A network share or a drive that goes away is an error, never a file removed.
+  - The root's hidden directory is not held open there, since Windows would then refuse to let the
+    person rename the folder; its file ID is enough to notice another in its place.
+  - The writer is not there yet: each of its calls refuses on Windows, so nothing is changed.
+  - `FileId::ino` is 128 bits, which `ReFS` needs. `OpenError::Unsupported` is gone.
+  - FAT and exFAT drives, which have neither such lists nor such IDs, do not open. How the
+    files of a cloud provider such as OneDrive look there is not settled: one that Windows shows as such
+    is skipped, never read as deleted.
 - Daemon: the service's local API server (`spec/local-api.md`; TM-4, TM-21, TM-25, TM-39), on Linux with
   both listeners and on macOS with the private one. Settings and the first-run setup are kept; adding a
   folder, keys and everything that needs a running engine still answer `not-supported`.

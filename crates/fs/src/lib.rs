@@ -14,8 +14,7 @@
 //!   is missing; [`Root::parent`] reaches the [`Dir`] that holds a path's
 //!   last component one directory at a time, never through a symbolic link,
 //!   into another folder or into the hidden directory, nor across a mount
-//!   point (by mount ID on Linux 5.8 and later, by device elsewhere). Linux
-//!   and macOS; Windows in phase 3.
+//!   point (by mount ID on Linux 5.8 and later, by device elsewhere).
 //! - [`scan`](mod@scan): a walk of the folder beneath its root, or of one
 //!   [`Area`] of it, through the resolver, which reads only stats, and
 //!   [`change`], whether a file must be read again since its last stat.

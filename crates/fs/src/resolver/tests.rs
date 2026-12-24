@@ -1447,7 +1447,7 @@ fn a_file_is_examined_and_opened_as_it_was_found() {
             e.id,
             FileId {
                 dev: meta.dev(),
-                ino: meta.ino()
+                ino: meta.ino().into()
             }
         );
         let time = |secs: i64, nanos: i64| Time {
@@ -1702,7 +1702,6 @@ fn every_refusal_says_why() {
         ResolveError::Io(std::io::Error::from(ErrorKind::PermissionDenied)),
     ];
     let open = [
-        OpenError::Unsupported,
         OpenError::Hidden,
         OpenError::Io(std::io::Error::from(ErrorKind::NotFound)),
         OpenError::HiddenNotOwned,
@@ -1722,7 +1721,7 @@ fn every_refusal_says_why() {
     assert!(resolve[0].source().is_some());
     assert!(resolve[12].source().is_some());
     assert!(resolve[1].source().is_none());
-    assert!(open[2].source().is_some());
+    assert!(open[1].source().is_some());
     assert!(open[0].source().is_none());
     let from: ResolveError = std::io::Error::from(ErrorKind::Other).into();
     assert!(matches!(from, ResolveError::Io(_)));

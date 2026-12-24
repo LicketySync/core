@@ -132,13 +132,13 @@ pub(crate) fn write_at(file: &File, bytes: &[u8], offset: u64) -> Result<(), Res
 /// The inode number of what `fd` holds, for the tests' record of changes.
 #[cfg(test)]
 fn node(fd: BorrowedFd<'_>) -> u64 {
-    meta_of(fd).map_or(0, |meta| meta.id.ino)
+    meta_of(fd).map_or(0, |meta| u64::try_from(meta.id.ino).unwrap_or(0))
 }
 
 /// The inode number of what is at `name` in `at`, as [`node`].
 #[cfg(test)]
 fn node_at(at: BorrowedFd<'_>, name: &str) -> u64 {
-    meta_at(at, name).map_or(0, |meta| meta.id.ino)
+    meta_at(at, name).map_or(0, |meta| u64::try_from(meta.id.ino).unwrap_or(0))
 }
 
 /// Records that `name` was made in `at`.

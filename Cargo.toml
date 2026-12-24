@@ -14,7 +14,7 @@ rust-version = "1.89"
 # One lint policy for every crate. The Engineering practice section of the plan
 # is the source of truth; these are the mechanical parts of it.
 [workspace.lints.rust]
-unsafe_code = "forbid"          # the platform-FFI crates (net-windows) opt out explicitly
+unsafe_code = "forbid"          # the platform-FFI crates (fs-windows, net-windows) opt out explicitly
 dead_code = "deny"
 unused = { level = "deny", priority = -1 }
 unreachable_pub = "warn"

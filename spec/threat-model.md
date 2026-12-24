@@ -732,7 +732,8 @@ marker, resolves paths through one function that takes names only in NFC (macOS'
 normalised to it), refuses traversal, reserved and platform-invalid names and every name a file
 system could take for the hidden directory, refuses to follow a symlink at any component, and stays
 on the root's mount (by mount ID on Linux 5.8 and later; by device on macOS and older Linux, which
-does not see a bind mount of the root's own file system); the symlink-then-directory sequence (a
+does not see a bind mount of the root's own file system; on Windows junctions and volume mount
+points are refused like symlinks); the symlink-then-directory sequence (a
 peer sends a symlink, then a directory of the same name, then a file beneath it) is a committed
 test. One listing in `fs` is not the resolver's: the names of a directory's subdirectories, shown to
 the person who is choosing where a folder goes (`local-api.md` §7.3). It is read-only, before any
@@ -741,25 +742,29 @@ the person, never from a peer. Stops path traversal and symlink escape through a
 (Syncthing 2016 traversal; CVE-2017-1000420 in versioning). Enforced by `fs`, whose resolver (`Root`
 and `Dir`) is that function, and by `engine`, which has no access to the disk.
 `.semgrep/project.yml` forbids `std::fs::canonicalize` and `read_link` throughout the workspace, the
-resolver included, which opens with no-follow semantics instead. In `fs` and `engine` outside the
-resolver's files, `disk_by_path-only-in-resolver` flags: the functions of `std::fs`, `std::process`,
-`std::os::{unix,windows,wasi}::fs`, `rustix::fs`, `rustix::net` and `rustix::process`; `File`'s
-opening functions (also as a value of `<File>`), `OpenOptions`, `DirBuilder`, rustix's `Dir`,
-`std::os::unix::net`'s types, `std::process::Command` and `std::env::set_current_dir`; `Path`'s and
-`PathBuf`'s functions that read the disk, called on a value, by path or through an alias whose `use`
-is in the file, and any method of their names; a type alias of one of those types; every `use` item
-that names `std::fs`, `std::process`, `std::os` or one of its modules but `std::os::fd`,
-`rustix::fs`, `rustix::net` or `rustix::process`, renames `std`, or renames or globs such a module;
-and, as text, the same calls inside a macro's arguments and with raw identifiers.
+resolver included, which opens with no-follow semantics instead. In `fs`, `fs-windows` and `engine`
+outside the resolver's files, `disk_by_path-only-in-resolver` flags: the functions of `std::fs`,
+`std::process`, `std::os::{unix,windows,wasi}::fs`, `rustix::fs`, `rustix::net` and
+`rustix::process`; `File`'s opening functions (also as a value of `<File>`), `OpenOptions`,
+`DirBuilder`, rustix's `Dir`, `std::os::unix::net`'s types, `std::process::Command` and
+`std::env::set_current_dir`; `Path`'s and `PathBuf`'s functions that read the disk, called on a
+value, by path or through an alias whose `use` is in the file, and any method of their names; a type
+alias of one of those types; every `use` item that names `std::fs`, `std::process`, `std::os` or one
+of its modules but `std::os::fd` and `std::os::windows`'s `io` and `ffi`, `rustix::fs`,
+`rustix::net` or `rustix::process`, renames `std`, or renames or globs such a module; and, as text,
+the same calls inside a macro's arguments and with raw identifiers.
 `resolver_re-exports-only-its-own-types` keeps the resolver's files from re-exporting anything but
-their own types. One other file of `fs` reads by a path: `procfs.rs` (and its tests), which reads
-Linux's `/proc` for the watch budget and no folder's disk; `procfs-reads-only-under-proc` refuses
-any absolute path in it but `/proc` and what lies beneath. The resolver's `inotify.rs` places a
-watch by the path `/proc/self/fd/<n>` of a directory the resolver holds open, so a watch is never
-placed through a link. Left to review, with TM-8: a macro that
-builds such a call from parts; a dependency, or another crate, that opens a path or re-exports one
-of those modules; `Path`'s functions called through a type alias or a re-export the rule cannot see;
-and a function of `std` outside those modules that takes a path.
+their own types. On Windows the resolver's calls are in `fs-windows`, whose functions take a handle
+and one name, refuse a name that could be a path or a stream of a file, and take no path; a held
+directory that is turned into a junction in place leads nowhere. There, whatever is found in a
+hidden directory that others could once use must be checked again when it is used. One other file of
+`fs` reads by a path: `procfs.rs` (and its tests), which reads Linux's `/proc` for the watch budget
+and no folder's disk; `procfs-reads-only-under-proc` refuses any absolute path in it but `/proc` and
+what lies beneath. The resolver's `inotify.rs` places a watch by the path `/proc/self/fd/<n>` of a
+directory the resolver holds open, so a watch is never placed through a link. Left to review, with
+TM-8: a macro that builds such a call from parts; a dependency, or another crate, that opens a path
+or re-exports one of those modules; `Path`'s functions called through a type alias or a re-export
+the rule cannot see; and a function of `std` outside those modules that takes a path.
 
 **TM-5. Cryptography comes only from `suites.md`.** No primitive, combiner, key derivation, padding
 scheme or random generator whose output reaches a key, a nonce, an identifier or any byte a peer
@@ -799,8 +804,10 @@ which is not wiped, and through its client's buffers in the command line (`suite
 **TM-7. No `unsafe` outside the platform-FFI crates.** The workspace lint `unsafe_code = "forbid"`
 applies everywhere; a platform-FFI crate opts out explicitly, gives a reason at each use (clippy,
 in the gate and CI, for its own system) and exports no macro; Miri runs nightly what of it needs no
-system, and the system calls themselves rest on review and on the tests run on that system. The
-crates are on edition 2024, where an extern block needs `unsafe`, as do
+system, and the system calls themselves rest on review and on the tests run on that system. There
+are two: `fs-windows` (TM-4's calls on Windows), whose plain reading of what Windows writes Miri
+runs, and `net-windows` (LAN discovery's). The crates are on edition 2024, where an extern block
+needs `unsafe`, as do
 `std::env::set_var` and `remove_var`, so the lint refuses them in a crate's own code as it refuses
 `no_mangle`, `export_name`, `link_section` and `global_asm`. The lint sees a crate's own code and
 macros, but not what a macro defined in another crate expands into it (on edition 2021 or earlier,

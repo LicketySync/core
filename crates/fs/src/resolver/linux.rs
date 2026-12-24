@@ -272,7 +272,7 @@ fn meta_from_statx(st: &rustix::fs::Statx) -> Result<Meta, Errno> {
         file_type: FileType::from_raw_mode(u32::from(st.stx_mode)),
         id: FileId {
             dev: rustix::fs::makedev(st.stx_dev_major, st.stx_dev_minor),
-            ino: st.stx_ino,
+            ino: st.stx_ino.into(),
         },
         mount: reported
             .contains(StatxFlags::MNT_ID)

@@ -132,19 +132,21 @@ rules:
     languages: [rust]
     severity: ERROR
     message: >-
-      In the fs and engine crates only the resolver (crates/fs/src/resolver*)
+      In the fs, fs-windows and engine crates only the resolver (crates/fs/src/resolver*)
       reaches the disk, through descriptors and *at calls that never follow a
       symbolic link (TM-4). Resolve the path with Root::parent and use the
       Dir it gives, or add what is missing to the resolver.
     paths:
-      include: ["/crates/fs/**", "/crates/engine/**", "/.semgrep/tests/**"]
-      # The resolver, and the reader of Linux's /proc for the inotify watch
-      # budget (procfs.rs and its tests), which reads no folder's disk: its
+      include: ["/crates/fs/**", "/crates/fs-windows/**", "/crates/engine/**", "/.semgrep/tests/**"]
+      # The resolver, the tests of the Windows calls beneath it, and the
+      # reader of Linux's /proc for the inotify watch budget (procfs.rs and
+      # its tests), which reads no folder's disk: its
       # paths are /proc and what it builds there from fixed text and decimal
       # numbers, and procfs-reads-only-under-proc keeps them so.
       exclude:
         - "/crates/fs/src/resolver.rs"
         - "/crates/fs/src/resolver/**"
+        - "/crates/fs-windows/src/sys/tests.rs"
         - "/crates/fs/src/procfs.rs"
         - "/crates/fs/src/procfs/**"
     pattern-either:
@@ -217,7 +219,7 @@ rules:
               regex: ^(r#)?(exists|try_exists|is_file|is_dir|is_symlink|metadata|symlink_metadata|read_dir|read_link|canonicalize)$
       - pattern-regex: '(?m)^[ \t]*(?:pub(?:\([^)]*\))?\s+)?use\s[^;]*?(?:\bstd\s*as\b|\b(?:os|unix|windows|wasi|fs|net|process|rustix)\s*as\b|\b(?:std|os|unix|windows|wasi|fs|net|process|rustix)\s*::\s*\*|\b(?:std|os|unix|windows|wasi|fs|net|process|rustix)\s*::\s*\{[^{};]*(?:\bself\s*as\b|\*))'
       - pattern-regex: '(?m)^[ \t]*(?:pub(?:\([^)]*\))?\s+)?use\s[^;]*?(?:\b(?:r#)?std\b[^;]*?\b(?:r#)?(?:fs|process)\b|\b(?:r#)?rustix\b[^;]*?\b(?:r#)?(?:fs|net|process)\b)'
-      - pattern-regex: '(?m)^[ \t]*(?:pub(?:\([^)]*\))?\s+)?use\s[^;]*?\b(?:r#)?std\b[^;]*?\b(?:r#)?os\b(?!\s*::\s*(?:r#)?fd\b)'
+      - pattern-regex: '(?m)^[ \t]*(?:pub(?:\([^)]*\))?\s+)?use\s[^;]*?\b(?:r#)?std\b[^;]*?\b(?:r#)?os\b(?!\s*::\s*(?:fd\b|windows\s*::\s*(?:io|ffi)\b))'
       - pattern-regex: '\b(?:r#)?std\s*::\s*(?:(?:r#)?os\s*::\s*(?:r#)?\w+\s*::\s*(?:r#)?(?:fs|net)|(?:r#)?(?:fs|process))\s*::\s*(?:r#)?[a-z_]\w*\b|\b(?:r#)?rustix\s*::\s*(?:r#)?(?:fs|net|process)\s*::\s*(?:r#)?[a-z_]\w*\b|\b(?:r#)?(?:unix|windows|wasi)\s*::\s*(?:r#)?fs\s*::\s*(?:r#)?[a-z_]\w*\b'
       - pattern-regex: '\bFile\s*>?\s*::\s*(?:r#)?(?:open|create|create_new|options|open_buffered|create_buffered)\b|\b(?:OpenOptions|DirBuilder|set_current_dir|UnixListener|UnixStream|UnixDatagram)\b|\bprocess\s*::\s*Command\b'
       - pattern-regex: '\b(?:Path|PathBuf)\s*>?\s*::\s*(?:r#)?(?:exists|try_exists|is_file|is_dir|is_symlink|metadata|symlink_metadata|read_dir|read_link|canonicalize)\b'
@@ -225,7 +227,7 @@ rules:
   # TM-4: the resolver's files re-export nothing but their own types, so that
   # no way to the disk by a path leaves them under another name (pub use
   # std::fs as g; then crate::resolver::g::read). A `pub use` there names one
-  # of the resolver's own modules (unix, other, walk, linux), with or without
+  # of the resolver's own modules (unix, walk, linux, windows), with or without
   # `self::`. `.semgrep/tests/**` as in the blake3 rules.
   # TM-4: crates/fs/src/procfs.rs may read by a path, outside the resolver,
   # only because it reads nothing but /proc. A string that starts with / is
@@ -250,7 +252,7 @@ rules:
       the code outside, where disk_by_path-only-in-resolver cannot see it.
     paths:
       include: ["/crates/fs/src/resolver.rs", "/crates/fs/src/resolver/**", "/.semgrep/tests/**"]
-    pattern-regex: '(?m)^[ \t]*pub(?:\([^)]*\))?\s+use\s+(?!(?:self::)?(?:unix|other|walk|linux)::)'
+    pattern-regex: '(?m)^[ \t]*pub(?:\([^)]*\))?\s+use\s+(?!(?:self::)?(?:unix|walk|linux|windows)::)'
   - id: no-expect-on-remote-data
     languages: [rust]
     severity: ERROR
@@ -303,7 +305,7 @@ rules:
       # The platform-FFI crates' files that call the system, added by a reviewed
       # change. Clippy wants a reason at each use, Miri covers what needs no
       # system nightly, and none exports a macro.
-      exclude: ["/crates/net-windows/src/sys.rs", "/crates/net-windows/src/sys/tests.rs"]
+      exclude: ["/crates/fs-windows/src/sys.rs", "/crates/fs-windows/src/sys/**", "/crates/net-windows/src/sys.rs", "/crates/net-windows/src/sys/tests.rs"]
     # But for the content security policy's keyword, quotes included, which
     # lets the web GUI's page compile its WebAssembly (local-api.md 3.3). It
     # cannot be code: since edition 2021 a name with a quote right after it

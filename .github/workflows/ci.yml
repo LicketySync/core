@@ -94,7 +94,7 @@ jobs:
           cache-workspace-crates: false
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       # The platform-FFI crates' calls, which no Linux build compiles (TM-7).
-      - run: cargo clippy -p licketysync-net-windows --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+      - run: cargo clippy -p licketysync-fs-windows -p licketysync-net-windows --all-targets --target x86_64-pc-windows-msvc -- -D warnings
       # The release build with default features, whose cfg clippy's does not
       # have (debug_assertions off), checked only.
       - run: cargo check --workspace --all-targets --release

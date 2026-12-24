@@ -1262,7 +1262,7 @@ notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microso
 [[exemptions.windows-sys]]
 version = "0.101.0"
 criteria = "safe-to-deploy"
-notes = "Phase 1 exemption (licketysync-net): Windows bindings (microsoft/windows-rs) beneath polling, and used directly by licketysync-net-windows for LAN discovery (Windows only); kennykerr, whom the Mozilla set trusts; generated declarations, of which only the ones licketysync-net-windows calls were read. Not covered by the imported audits at this version."
+notes = "Phase 1 exemption (licketysync-net): Windows bindings (microsoft/windows-rs) beneath polling, and used directly by licketysync-fs-windows for TM-4's resolver and licketysync-net-windows for LAN discovery (Windows only); kennykerr, whom the Mozilla set trusts; generated declarations, of which only the ones those two crates call were read. Not covered by the imported audits at this version."
 
 [[exemptions.windows-targets]]
 version = "0.52.6"

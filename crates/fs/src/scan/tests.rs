@@ -3,7 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! [`change`] on stats, and what a scan records, on every platform; the
-//! scan on real directories is in `disk`, on Unix.
+//! scan on real directories is in `disk`, on Unix, and in the resolver's tests
+//! on Windows.
 
 #![allow(
     clippy::unwrap_used,
