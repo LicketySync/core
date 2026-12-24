@@ -3,9 +3,9 @@
 # that nightly.yml's webtransport-chrome job installs (WASM_BINDGEN_CLI in
 # ci/pins.env): its Cargo.toml requires exactly that version and its
 # Cargo.lock holds it, since wasm-bindgen-test-runner refuses a wasm module
-# built against another wasm-bindgen. Run by gate.sh and CI's deps job on every
-# push, so that no change (a Dependabot pull request among them) can turn the
-# nightly red this way. Tested by ci/test-check-wasm-bindgen.sh.
+# built against another wasm-bindgen. Run by gate.sh and CI's deps job, so that a
+# mismatch (a Dependabot pull request's among them) fails there and not first in
+# the nightly. Tested by ci/test-check-wasm-bindgen.sh.
 # Usage: ci/check-wasm-bindgen.sh [repo-root]. Exit 1 on a mismatch.
 set -euo pipefail
 root=${1:-$(dirname "$0")/..}

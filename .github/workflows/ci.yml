@@ -1,7 +1,6 @@
-# Every push to main, and the Dependabot pull requests (the only ones there
-# are). The checks here are the ones the plan's Engineering practice table says
-# run "every push"; nightly.yml, and the weekly mutants.yml and scorecard.yml,
-# hold the rest.
+# Main once a day, any branch by hand, and the Dependabot pull requests (the
+# only ones there are), without their macOS jobs. nightly.yml, and the weekly
+# mutants.yml and scorecard.yml, hold the slower checks.
 #
 # Pinning rule (the "Stay current" rule in the project's CLAUDE.md): every
 # action in every workflow of core, site and web, GitHub's own included, is
@@ -35,18 +34,25 @@
 # pin), and ClusterFuzzLite builds in its own image.
 name: CI
 
+# REDUCED-CI: CI runs daily until 1.0. Restore the push trigger (branches:
+# [main]), and the macOS jobs on pull requests (the two matrix `exclude`s),
+# before 1.0, as the release checklist in the project plan says.
 on:
-  push:
-    branches: [main]
+  schedule:
+    - cron: "23 1 * * *"
+  workflow_dispatch:
   pull_request:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  # Commits land on main directly, so a running push build is never cancelled by
-  # the next push (a run still waiting to start can be superseded by it).
+  # The event is in the group, so that a run by hand and the daily one never
+  # supersede each other; ci/rerun-capacity.sh looks for a newer run by branch
+  # and event, the same two.
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  # A running build of main is never cancelled by the next one (a run still
+  # waiting to start can be superseded by it).
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -101,9 +107,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Linux is the daily target; Windows and macOS compile and test on every
-        # change so the wiring never rots, per the plan's Packaging section.
+        # Linux is the daily target; Windows and macOS compile and test too, so
+        # the wiring never rots, per the plan's Packaging section. A pull
+        # request leaves macOS, whose runners are few, to the next daily run
+        # ("none" is no entry of the matrix, so it excludes nothing).
         os: [ubuntu-latest, windows-latest, macos-latest]
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || 'none' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
@@ -188,7 +198,7 @@ jobs:
   # Codecov token is kept as a secret (the Codecov app is installed on the
   # organization). A job of its own, so that the id-token permission sits
   # beside no build: the coverage job runs every test and every dependency's
-  # build script with a read-only token. Pushes to this repository's main only,
+  # build script with a read-only token. Runs of this repository's main only,
   # so pull requests (Dependabot's among them) and forks, a fork's own main
   # included, never mint a token.
   #
@@ -210,9 +220,9 @@ jobs:
   # and leaves the run green; codecov.yml makes Codecov's own commit statuses
   # informational for the same reason.
   codecov:
-    name: Codecov upload (pushes to main, OIDC)
+    name: Codecov upload (main only, OIDC)
     needs: coverage
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'LicketySync/core'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'LicketySync/core'
     runs-on: ubuntu-latest
     continue-on-error: true
     permissions:
@@ -259,21 +269,20 @@ jobs:
   # Android or iOS device or simulator runs here. ANDROID_NDK and XCODE are
   # ci/pins.env's (gate.sh checks these copies); the runner images change, so
   # a step stops when the pinned one is not on the image. API level 24, Tauri
-  # 2's default minimum SDK, until phase 4 fixes the app's.
+  # 2's default minimum SDK, until phase 4 fixes the app's. The iOS build needs
+  # macOS, so a pull request leaves it out, as the test job does.
   net-cross:
     name: net builds for ${{ matrix.target }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.target == 'aarch64-apple-ios' && 'macos-latest' || 'ubuntu-latest' }}
     env:
       ANDROID_NDK: 30.0.16248370
       XCODE: "26.6"
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            target: aarch64-linux-android
-          - os: macos-latest
-            target: aarch64-apple-ios
+        target: [aarch64-linux-android, aarch64-apple-ios]
+        exclude:
+          - target: ${{ github.event_name == 'pull_request' && 'aarch64-apple-ios' || 'none' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -380,8 +389,7 @@ jobs:
       - run: cargo vet --locked --manifest-path browser-tests/webtransport/Cargo.toml
       - run: ci/check-vendored.sh
       # The test crate's wasm-bindgen is WASM_BINDGEN_CLI, the CLI the nightly
-      # webtransport-chrome job installs, so no push can turn the nightly red
-      # with a mismatch.
+      # webtransport-chrome job installs, so a mismatch fails here first.
       - run: ci/check-wasm-bindgen.sh
 
   udeps:
@@ -480,7 +488,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Every commit of every branch, not only the ones this push brings.
+          # Every commit of every branch, not only the ones new since the last run.
           fetch-depth: 0
           # Nothing here pushes; keep the token out of .git/config.
           persist-credentials: false
@@ -528,7 +536,7 @@ jobs:
 
   # The scripts the scheduled workflows run (ci/mutants.sh in mutants.yml,
   # ci/fuzz-targets.sh and ci/check-netlog.py in nightly.yml), tested on
-  # stand-ins for the tools or made-up net logs on every push, so that a
+  # stand-ins for the tools or made-up net logs, so that a
   # change that breaks one fails here rather than at the next scheduled run;
   # the deps job's two checks of the browser test crate
   # (ci/check-wasm-bindgen.sh and ci/check-vendored.sh), tested on trees made
@@ -544,7 +552,8 @@ jobs:
   # its own; the tests of ci/rustc-wrapper.sh, which picks sccache for
   # gate.sh and ci/mutants.sh when it is installed (here it is not); and the
   # tests of ci/engine-seeds.sh, which the Linux test job above runs, and of
-  # ci/repeat-races.sh, which gate.sh runs, on a stand-in cargo. gate.sh runs the same.
+  # ci/repeat-races.sh, which gate.sh runs, on a stand-in cargo; and the tests
+  # of ci/release-ready.sh, release.yml's first job. gate.sh runs the same.
   # timeout-minutes: the steps take about 30 seconds together (measured on
   # the development machine), and ci/test-download.sh ends a hung download
   # test after 60 seconds, so 10 minutes is ample and a hung step cannot hold
@@ -570,3 +579,4 @@ jobs:
       - run: ci/test-rerun-capacity.sh
       - run: ci/test-engine-seeds.sh
       - run: ci/test-repeat-races.sh
+      - run: ci/test-release-ready.sh

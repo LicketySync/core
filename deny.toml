@@ -1,4 +1,4 @@
-# cargo-deny policy. `cargo deny check` runs on every push.
+# cargo-deny policy. `cargo deny check` runs in the gate and in CI.
 
 [graph]
 all-features = true

@@ -5,6 +5,22 @@ changed and why.
 
 ## Unreleased
 
+- CI: until 1.0, CI on `main` runs once a day instead of on every push, since many pushes a day would
+  each start the whole set of jobs. `ci.yml` runs at 01:23 UTC, before the nightly, and `codeql.yml`
+  at 02:41, in place of its weekly run; both also run by hand and on pull requests. The cost: a break
+  that only another system's job finds can sit on `main` for up to a day.
+  - Pull requests leave out the two macOS jobs (the tests, and net's build for iOS), whose runners are
+    few; the daily run has them.
+  - A `REDUCED-CI` comment marks each reduced workflow. `release.yml` now starts with
+    `ci/release-ready.sh`, which refuses a tag of version 1.0 or later while one is left, before
+    anything is built, so they cannot be forgotten while the comments stand. Tested by
+    `ci/test-release-ready.sh`, in the gate and CI's ci-scripts job.
+  - `ci/rerun-capacity.sh` ignored scheduled runs and runs by hand, so a daily run whose macOS jobs
+    found no runner would have stayed cancelled; it now reruns them as it did a push's. `ci.yml`'s
+    concurrency group now names the event as well as the branch, so that neither kind of run
+    supersedes the other.
+  - The Codecov upload asked for a push event, so it would never have run again; it now runs for any
+    run of this repository's `main` but a pull request's.
 - Specs: the local API for the command line and the web GUI (`spec/local-api.md`, new; TM-4, TM-21 and
   TM-39 follow). Nothing said how a browser first gets its token.
   - `licketysync open` hands the browser a one-time code in the link's fragment, exchanged for a

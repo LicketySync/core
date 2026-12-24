@@ -7,13 +7,14 @@
 # Usage: ci/rerun-capacity.sh <run id> <run attempt>, with GITHUB_REPOSITORY set
 # and gh signed in (GH_TOKEN). It reruns (`gh run rerun --failed`) only when all
 # of these hold, and says which does not:
-#   - the attempt was a push or a pull request of this repository (a fork's
-#     pull request is never rerun) and ended failed or cancelled;
+#   - the attempt was a scheduled run, a run by hand, a push or a pull request
+#     of this repository (a fork's pull request is never rerun) and ended
+#     failed or cancelled;
 #   - it is attempt 1 or 2, so a run has at most 3 attempts in all;
 #   - every job that did not succeed or skip was cancelled before any step ran
 #     (a job with steps that failed or was cancelled is a real result, and a
 #     rerun would rerun it too) and carries GitHub's capacity annotation. A job
-#     that a newer push cancelled through the concurrency group has no steps
+#     that a newer run cancelled through the concurrency group has no steps
 #     either, but its annotation is another, so it is not rerun;
 #   - just before the rerun, the run is read again: it is completed, still on
 #     that attempt, and the newest CI run of its branch and event, since
@@ -34,7 +35,7 @@ skip() { echo "no rerun: $1"; exit 0; }
 run=$(gh api "repos/$repo/actions/runs/$id/attempts/$attempt")
 reason=$(jq -r --arg repo "$repo" --argjson attempt "$attempt" --argjson max "$max_attempt" '
   if .run_attempt != $attempt then "the answer is for attempt \(.run_attempt), not \($attempt)"
-  elif (.event | IN("push", "pull_request") | not) then "event \(.event) is not a push or a pull request"
+  elif (.event | IN("schedule", "workflow_dispatch", "push", "pull_request") | not) then "event \(.event) is not one ci.yml runs on"
   elif ((.head_repository.full_name // "") | ascii_downcase) != ($repo | ascii_downcase)
     then "the run is from another repository"
   elif (.conclusion | IN("failure", "cancelled") | not) then "the run ended \(.conclusion)"
@@ -59,7 +60,7 @@ for job in $(jq -r '.[].id' <<< "$bad"); do
   [ "$(jq --arg m "$message" '[.[] | select(.annotation_level == "failure" and (.message | startswith($m)))] | length > 0' <<< "$notes")" = true ] \
     || skip "job $job was cancelled, but not for runner capacity"
 done
-# Read the run again: a newer push or someone's rerun may have come meanwhile.
+# Read the run again: a newer run or someone's rerun may have come meanwhile.
 now=$(gh api "repos/$repo/actions/runs/$id")
 reason=$(jq -r --argjson attempt "$attempt" '
   if .run_attempt != $attempt then "the run is on attempt \(.run_attempt) now"

@@ -324,6 +324,8 @@ step ci/test-rustc-wrapper.sh
 # The script that reruns jobs GitHub cancelled for runner capacity (ci-rerun.yml), on
 # recorded GitHub answers.
 step ci/test-rerun-capacity.sh
+# The script that release.yml runs first, on made-up workflows.
+step ci/test-release-ready.sh
 # ci/check-dep-info.sh, which runs after the builds below, on toy crates.
 step ci/test-check-dep-info.sh
 # 90% line coverage on each of the crates the plan names, on the index crate,

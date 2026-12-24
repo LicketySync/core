@@ -2,7 +2,7 @@
 # (the macOS runners' queue: "The job was not acquired by Runner of type hosted
 # even after multiple attempts", 15 minutes after the job started waiting), at
 # most twice, and does nothing else. ci/rerun-capacity.sh decides (ci/test-rerun-capacity.sh
-# tests it): a run with a job that really failed, a job that a newer push
+# tests it): a run with a job that really failed, a job that a newer run
 # cancelled, a job a person cancelled, or a fork's pull request is left alone.
 #
 # The workflow_run trigger runs this file from the default branch with a token

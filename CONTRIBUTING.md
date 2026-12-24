@@ -7,20 +7,26 @@ plan's "Engineering practice" section. The short version:
   agent, reviewed by two other agents in fresh contexts that read every changed
   file in full, and then committed to `main`. The author never reviews their own
   change. Dependabot's weekly update pull requests are the one exception: CI runs
-  on them, and an agent reviews the diff and the `supply-chain/` delta, then
-  merges. When an update changes cargo-geiger's counts, the geiger job fails and
-  prints the new lines; the reviewing agent reads the cause in the report, and
-  only then commits those lines to `ci/geiger-baseline.txt` on the pull
-  request's branch, so the change is in the merged diff. Known cost: OpenSSF
+  on them, without its macOS jobs, and an agent reviews the diff and the
+  `supply-chain/` delta, then merges. When an update changes cargo-geiger's
+  counts, the geiger job fails and prints the new lines; the reviewing agent
+  reads the cause in the report, and only then commits those lines to
+  `ci/geiger-baseline.txt` on the pull request's branch, so the change is in the
+  merged diff. Known cost: OpenSSF
   Scorecard scores Code-Review and Branch-Protection low by design; the review
   record is the commit message and `CHANGELOG.md`.
   Codecov's per-change comments go with pull requests too (its dashboard still
-  tracks every push). gitleaks scans the full history after the push, and the
+  tracks main). gitleaks scans the full history in CI, and the
   working tree in `gate.sh` when it is installed; GitHub's push protection,
   enabled in the manual setup steps, is the pre-push control for secrets.
 - A change carries tests that fail without it, passes `./gate.sh` before the
-  commit, and keeps `.github/workflows/ci.yml` green on every push. A red `main`
-  is fixed forward before any other work.
+  commit, and keeps `.github/workflows/ci.yml` green. A red `main` is fixed
+  forward before any other work.
+- CI (`ci.yml` and `codeql.yml`) runs on `main` once a day until 1.0, and by
+  hand on any branch (`gh workflow run ci.yml --ref <branch>`), not on each
+  push. The push triggers return before 1.0: each reduced workflow has a
+  `REDUCED-CI` comment, and `release.yml` refuses a tag of version 1.0 or later
+  while one is left (`ci/release-ready.sh`).
 - Anything touching keys, the protocol, file paths or the local API also gets a
   security-reviewer pass against `spec/threat-model.md`, citing the TM numbers it
   touches, and cryptography is checked against `spec/suites.md`.
@@ -124,7 +130,8 @@ group. The groups:
    download helper with the check that nothing downloads without it
    (`ci/test-download.sh`, `ci/check-downloads.sh`); the helper that picks
    sccache (`ci/test-rustc-wrapper.sh`); the script that reruns jobs GitHub
-   cancelled for runner capacity (`ci/test-rerun-capacity.sh`); and the
+   cancelled for runner capacity (`ci/test-rerun-capacity.sh`); the check
+   that `release.yml` runs first (`ci/test-release-ready.sh`); and the
    dep-info check on toy crates (`ci/test-check-dep-info.sh`).
 8. **Coverage**: at least 90% of lines in each of the keys, protocol,
    index, engine and fs crates, measured per crate, after

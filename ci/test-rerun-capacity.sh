@@ -100,7 +100,16 @@ data "$d"
 cp "$d/actions_runs_44119568108_attempts_2_jobs.json" "$d/actions_runs_44119568108_attempts_3_jobs.json"
 jq '.conclusion="cancelled"' "$d/actions_runs_44119568108_attempts_3.json" > "$d/x" && mv "$d/x" "$d/actions_runs_44119568108_attempts_3.json"
 case_ "made up: attempt 3 cancelled for capacity again (the last attempt)" none 44119568108 3 "" "$d"
-case_ "made up: a scheduled run"                                       none  44113762557 1 '.event="schedule"'
+d=$tmp/scheduled
+data "$d"
+case_ "made up: a scheduled run"                                       rerun 44113762557 1 '.event="schedule"' "$d"
+if grep -q '[?&]event=schedule&' "$d/requests"; then
+  echo "ok   the newest run was looked for among the scheduled ones"
+else
+  echo "FAIL the newest run was not looked for among the scheduled ones"; cat "$d/requests"; fails=$((fails + 1))
+fi
+case_ "made up: a run by hand"                                         rerun 44113762557 1 '.event="workflow_dispatch"'
+case_ "made up: an event ci.yml does not run on"                       none  44113762557 1 '.event="issue_comment"'
 case_ "made up: a fork's pull request"                                 none  44113762557 1 \
   '.event="pull_request" | .head_repository.full_name="Someone/core"'
 d=$tmp/ownpr
@@ -115,7 +124,7 @@ variant "$d" 44113762557 1 '.'
 for f in "$d"/check-runs_*_annotations.json; do
   echo '[{"annotation_level":"failure","message":"Canceling since a higher priority waiting request for CI exists"}]' > "$f"
 done
-case_ "made up: cancelled by a newer push (concurrency), no steps"     none  44113762557 1 "" "$d"
+case_ "made up: cancelled by a newer run (concurrency), no steps"      none  44113762557 1 "" "$d"
 d=$tmp/noannotation
 variant "$d" 44113762557 1 '.'
 for f in "$d"/check-runs_*_annotations.json; do echo '[]' > "$f"; done

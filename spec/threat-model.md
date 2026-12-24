@@ -806,7 +806,7 @@ Windows and macOS, and net with default features for Android and iOS) and `relea
 build. cargo-geiger's count is a report that CI publishes and reviewers read, and `ci/geiger.sh` (CI
 and `gate.sh`) fails when any of a crate's five used unsafe counts (functions, expressions, impls,
 traits, methods) differs from `ci/geiger-baseline.txt`, until a reviewed change to that file accepts
-the new counts. CI scans in full on pushes to main and on pull requests; `gate.sh` skips the scan
+the new counts. CI scans in full, main daily and every pull request; `gate.sh` skips the scan
 when the inputs `ci/geiger.sh` lists are those of a scan that passed. The gate catches a change in
 the unsafe code the build uses when its listing covers the change; otherwise CI catches it on main,
 where it is fixed forward. Left to review, with TM-8 (cargo-vet): a dependency's macro that wraps
