@@ -103,6 +103,30 @@ changed and why.
     `keys.md` 6 now say what a program running as the person can still take.
   - A folder may not hold the service's own data or, from the browser, be the home directory or lie
     among settings and hidden files.
+- Dependencies: the daemon's store moves to `rusqlite` 0.44.0 and `libsqlite3-sys` 0.41.0 (both
+  2026-12-10), so to SQLite 3.55.0 from 3.54.1, and `net`'s interface list to `if-addrs` 0.16.0
+  (2026-12-07).
+  - SQLite 3.55.0 (2026-12-07): its release notes name no change to locking, the write-ahead log,
+    syncing or the file format, and sqlite.org's list has no CVE fixed after 3.54.0. Unmentioned
+    there, a row over SQLite's size limit (about 1 GB) now loses the whole transaction, as a full
+    disk does, not only its own statement; the store already refuses every call from then until a
+    rollback, and a test now shows it for this error. Its cap on memory-mapped reads rises from 2
+    GiB to 64 GiB on 64-bit; mapping stays off unless asked for, and the store's settings test now
+    states that, since a mapped read that fails kills the process instead of failing the call.
+    `PRAGMA quick_check` now finds out-of-order keys in a `WITHOUT ROWID` table, which the store's
+    one table is; nothing runs it yet. The options `libsqlite3-sys` compiles SQLite with do not
+    change. The amalgamation's own diff was not read in full; its SHA3-256 is the one sqlite.org
+    publishes.
+  - `rusqlite` 0.44.0: values are bound through a new interface (`Assign`, in place of `ToSqlOutput`);
+    SQLite still copies the blobs the store binds, and an empty one is still an empty blob, not NULL.
+    An error's extended code is a `NonZeroI32`. The store needs no change.
+  - `if-addrs` 0.16.0 reports addresses, prefixes, indexes and flags as before. It adds each
+    interface's hardware address, which `net` never reads, and on Android below API level 24, which has
+    no `getifaddrs`, a netlink reading. `if-watch` 3.2.2, its newest release, still asks for 0.15, so
+    Android, macOS, iOS and Windows builds hold both versions until it moves (Linux's `if-watch` uses
+    netlink instead).
+  - cargo-geiger: the daemon's count rises by one function, 133 expressions and six methods, all in
+    `rusqlite`; `net`'s by 21 expressions, all in `if-addrs` (reading the hardware address).
 - Dependencies, CI: the weekly stay-current refresh of 2026-12-24: the crates, actions and tools below
   move to their newest release published before 2026-12-17; what is held back or left is listed.
   - `rustls` 0.23.49 (2026-12-11), and `net`'s floor with it, changes who picks the key exchange. The

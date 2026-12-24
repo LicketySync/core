@@ -224,6 +224,10 @@ fn open_sets_the_log_durability_exclusive_lock_and_defences() {
     assert_eq!(number("cell_size_check"), 1);
     assert_eq!(number("secure_delete"), 2, "FAST");
     assert_eq!(number("auto_vacuum"), 2, "INCREMENTAL");
+    // SQLite can map up to 64 GiB of a file on 64-bit since 3.55.0, but does so
+    // only when asked: a mapped read that fails kills the process instead of failing
+    // the call, as the `Storage` contract needs.
+    assert_eq!(number("mmap_size"), 0, "reads are never mapped");
     assert_eq!(
         conn.db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE),
         Ok(true)
@@ -1103,6 +1107,35 @@ fn a_failed_put_on_a_full_disk_drops_the_batch_and_fails_until_rolled_back() {
             (b"k0".to_vec(), b"v0".to_vec())
         ])
     );
+}
+
+#[test]
+fn a_put_over_sqlites_row_limit_drops_the_batch_and_fails_until_rolled_back() {
+    let mut subject = Sqlite::new("row-limit");
+    let mut store = subject.fresh();
+    store.put(b"k0", b"v0").unwrap();
+    store.commit().unwrap();
+    store.put(b"a", b"A").unwrap();
+    // The value alone is within the limit; the row, key and value, is not.
+    let limit = 1000;
+    let default = store
+        .conn
+        .set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, limit)
+        .unwrap();
+    let value = vec![0; usize::try_from(limit).unwrap() - 1];
+    assert!(store.put(b"big", &value).is_err());
+    // Since 3.55.0 SQLite rolls the whole transaction back on this error too.
+    assert!(store.conn.is_autocommit());
+    assert_eq!(store.get(b"a"), lost());
+    assert_eq!(store.put(b"b", b"B"), lost());
+    assert_eq!(store.commit(), lost());
+    store
+        .conn
+        .set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, default)
+        .unwrap();
+    store.rollback();
+    let store = subject.reopen(store);
+    assert_eq!(store.scan(b""), Ok(vec![(b"k0".to_vec(), b"v0".to_vec())]));
 }
 
 #[test]

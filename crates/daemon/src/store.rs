@@ -99,13 +99,14 @@
 //! so `get` and `scan` see staged writes at once, and past SQLite's page cache
 //! they spill to the log, not to memory; `commit` commits it and `rollback`
 //! rolls it back. As the [`Storage`] contract allows, an error may lose every
-//! staged write: SQLite rolls the whole transaction back on a full disk, an
-//! I/O error (a failed read inside the transaction included) or a failed
-//! commit, and from then until [`Storage::rollback`] every call fails with
-//! [`StorageError::Io`]. A commit whose log frames were written but whose
-//! `fsync` failed reports failure with the batch in the log: the running
-//! process does not see it, the next commit that writes overwrites it, and if
-//! the process ends first, the next open replays it whole.
+//! staged write: SQLite rolls the whole transaction back on a full disk, an I/O
+//! error (a failed read inside the transaction included), a row over its size
+//! limit (about 1 GB) or a failed commit, and from then until
+//! [`Storage::rollback`] every call fails with [`StorageError::Io`]. A commit
+//! whose log frames were written but whose `fsync` failed reports failure with
+//! the batch in the log: the running process does not see it, the next commit
+//! that writes overwrites it, and if the process ends first, the next open
+//! replays it whole.
 //!
 //! # What stays on disk
 //!

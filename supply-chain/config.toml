@@ -437,7 +437,12 @@ notes = "Phase 0 exemption (licketysync-net, spike A): the ASCII-only IDNA back 
 [[exemptions.if-addrs]]
 version = "0.15.0"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): interface addresses beneath if-watch; since phase 1 a direct dependency of licketysync-net (its interfaces module). Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): interface addresses beneath if-watch 3.2.2 (not on Linux), whose newest release still asks for 0.15; licketysync-net itself uses 0.16.0. Not covered by the imported audits at this version."
+
+[[exemptions.if-addrs]]
+version = "0.16.0"
+criteria = "safe-to-deploy"
+notes = "Phase 1 exemption (licketysync-net): the device's interfaces and their addresses, for its interfaces module (LAN discovery); if-watch has its own, 0.15.0. 0.16.0 read (its diff from 0.15.0, but for its tests and example): each interface now carries its hardware address, copied from getifaddrs's link-layer entries on Unix and from the adapter on Windows, which licketysync-net never reads; on Android getifaddrs is looked up at run time, with a netlink fallback for API levels below 24 (new unsafe code: the link-layer sockaddr read and, on Android, dlsym and netlink); more Unix targets build. How an address, its index, prefix, broadcast address, link state and point-to-point flag are read is unchanged but for that Android fallback. Not covered by the imported audits at this version."
 
 [[exemptions.if-watch]]
 version = "3.2.2"
@@ -540,9 +545,9 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-net, spike A): TLS 1.3 for QUIC and TCP on aws-lc-rs (suites.md 2.6 and 3.1), deny.toml-wrapped to net and libp2p-quic; rust-libp2p. Not covered by the imported audits at this version."
 
 [[exemptions.libsqlite3-sys]]
-version = "0.40.0"
+version = "0.41.0"
 criteria = "safe-to-deploy"
-notes = "Phase 1 exemption (licketysync-daemon, the store): SQLite 3.54.1 itself, the C amalgamation its build script compiles with the system C compiler (feature bundled; outside cargo-geiger's count, a TM-7 residual), and its pregenerated bindings; the rusqlite project; 0.40.0 read in the weekly refresh of 2026-12-09 (its diff from 0.39.1: the bundled SQLite 3.54.1 amalgamation, its bindings and build.rs are byte-identical; only the pregenerated SQLCipher bindings and the optional sqlcipher-src requirement change, neither used here). Not covered by the imported audits at this version."
+notes = "Phase 1 exemption (licketysync-daemon, the store): SQLite 3.55.0 itself, the C amalgamation its build script compiles with the system C compiler (feature bundled; outside cargo-geiger's count, a TM-7 residual), and its pregenerated bindings; the rusqlite project. 0.41.0's diff from 0.40.0 read in build.rs, src and the bundled bindings: the options SQLite is compiled with do not change; the build script adds a wasm32-unknown-unknown path and an SQLCipher crypto override, neither used here; an error's extended code is now a NonZeroI32; the bindings add five constants. The amalgamation's own diff (3.54.1 to 3.55.0) was read only in its storage parts: its SHA3-256 equals the one sqlite.org publishes for 3.55.0, whose release notes were read. Not covered by the imported audits at this version."
 
 [[exemptions.linux-raw-sys]]
 version = "0.12.1"
@@ -825,9 +830,9 @@ criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-net, spike A): Linux route netlink beneath if-watch; rust-netlink. Not covered by the imported audits at this version."
 
 [[exemptions.rusqlite]]
-version = "0.43.0"
+version = "0.44.0"
 criteria = "safe-to-deploy"
-notes = "Phase 1 exemption (licketysync-daemon, the store): the SQLite bindings the engine's Storage runs on, features bundled and cache only; the rusqlite project; 0.43.0 read in the weekly refresh of 2026-12-09 (its diff from 0.41.1: fixes a use-after-free: when sqlite3_set_clientdata failed (out of memory) SQLite freed a boxed callback that stayed installed, reaching the busy handler every build compiles; prepare, prepare_cached and prepare_with_flags return the new Error::Empty for empty or comment-only SQL instead of a null statement, while execute_batch is unchanged; behind features not used here (session, vtab, functions, column_metadata, codec, time): further use-after-free and leak fixes, column_metadata returning owned strings, and SQLCipher key functions; libsqlite3-sys 0.40.0). Not covered by the imported audits at this version."
+notes = "Phase 1 exemption (licketysync-daemon, the store): the SQLite bindings the engine's Storage runs on, features bundled and cache only (hooks and limits too in tests); the rusqlite project. 0.44.0's diff from 0.43.0 read for the code those features build: a parameter now binds itself (ToSql writes to the statement or pragma through the new Assign, and ToSqlOutput is gone), blobs and text still bound with SQLITE_TRANSIENT, so SQLite keeps its own copy, and an empty blob still as a zero-length one; a null error message from SQLite no longer dereferenced; new unsafe code is those bindings' assign_* methods and a CString destructor; libsqlite3-sys 0.41.0. Not read: the modules of features not built here (functions, vtab, session, blob, backup, serialize, trace, codec, load_extension and the date, JSON, URL and pointer types). Not covered by the imported audits at this version."
 
 [[exemptions.rustc-hash]]
 version = "2.1.5"
