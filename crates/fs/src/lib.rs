@@ -24,6 +24,10 @@
 //!   other programs; the rest are scanned on a timer, and the
 //!   person is told once ([`Problem`]). A [`Watcher`] names the parts of a
 //!   folder to scan again ([`Notice`]); `LinuxWatcher` is Linux's.
+//! - [`writer`]: placing, replacing and deleting files so that each is whole
+//!   or absent, nothing unexpected is replaced, and what is replaced or
+//!   deleted goes to the archive; and recovery after a crash
+//!   (`threat-model.md` TM-35).
 //!
 //! Every name is untrusted, whether a peer's record or the disk supplied it:
 //! nothing here panics on one, and what the policy admits is fuzzed against
@@ -36,6 +40,7 @@ mod procfs;
 pub mod resolver;
 pub mod scan;
 pub mod watch;
+pub mod writer;
 
 pub use name::{HIDDEN_DIR, IndexPath, Name, NameError, NamePolicy};
 pub use resolver::{
@@ -46,3 +51,7 @@ pub use watch::hint::{Folder, Lost, Notice, Signal, Watcher};
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub use watch::linux::LinuxWatcher;
 pub use watch::{Budget, Limits, Own, Problem, Setting, Sys, System, Usage, budget, give_back};
+pub use writer::{
+    Archived, Attributes, NotPlaced, Now, Old, Origin, Placed, Settled, Staged, Stuck, Versioning,
+    Why, WriteError, Writer, archived_at,
+};

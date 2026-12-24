@@ -19,11 +19,12 @@ licketysync-protocol = { path = "../protocol" }
 unicode-normalization = "0.1.26"
 
 # The resolver's system calls on descriptors (openat2, openat, mkdirat, statx,
-# statat, fstat, fchmod, reading a directory), with its fs feature, and the
-# effective user's ID (geteuid), with its process feature, to refuse a hidden
-# directory another user owns; so that this crate keeps forbid(unsafe_code).
-# Unix only: Windows has no resolver until phase 3. Already in Cargo.lock,
-# beneath async-io (net).
+# statat, fstat, fchmod, fchown, renameat, linkat, unlinkat, fsync, reading a
+# directory), with its fs feature, and the effective user's and group's IDs,
+# with its process feature, to refuse a hidden directory another user owns and
+# give a new file its group; so that this crate keeps forbid(unsafe_code). Unix
+# only: Windows has no resolver until phase 3. Already in Cargo.lock, beneath
+# async-io (net).
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.6", features = ["fs", "process"] }
 

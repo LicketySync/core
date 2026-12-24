@@ -9,8 +9,10 @@ use std::convert::Infallible;
 use std::fs::File;
 use std::path::Path;
 
-use super::{Create, Entry, OpenError, ResolveError};
+use super::{Create, Entry, Identity, OpenError, ResolveError};
 use crate::name::{IndexPath, Name, NamePolicy};
+
+pub(super) mod write;
 
 /// A folder's root; none opens on this platform.
 #[derive(Debug)]
@@ -62,6 +64,15 @@ impl Root {
     pub fn parent(&self, _path: &IndexPath, _create: Create) -> Result<(Dir, Name), ResolveError> {
         match self.0 {}
     }
+
+    pub(crate) fn walk(
+        &self,
+        _path: &IndexPath,
+        _create: Create,
+        _each: impl FnMut(&Dir, &str, &Dir, bool) -> Result<(), ResolveError>,
+    ) -> Result<(Dir, Name), ResolveError> {
+        match self.0 {}
+    }
 }
 
 /// A directory beneath a folder's root; none exists on this platform.
@@ -90,6 +101,10 @@ impl Dir {
     /// # Errors
     /// None: no directory exists here.
     pub fn entry(&self) -> Result<Entry, ResolveError> {
+        match self.0 {}
+    }
+
+    pub(crate) fn identity(&self) -> Result<Option<Identity>, ResolveError> {
         match self.0 {}
     }
 

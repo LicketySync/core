@@ -38,6 +38,16 @@ use crate::name::{HIDDEN_DIR, IndexPath, Name, NameError, NamePolicy};
 
 const POLICY: NamePolicy = NamePolicy::native();
 
+/// A file's content and permission bits, or `None` for a directory.
+pub(crate) type Node = Option<(Vec<u8>, u32)>;
+
+/// The attributes of a file's access control list, and of the one that a
+/// directory passes on.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) const ACCESS: &str = "system.posix_acl_access";
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) const DEFAULT: &str = "system.posix_acl_default";
+
 /// A fresh directory in the system's temporary directory, holding `root`
 /// and `outside`; removed when dropped. The other modules' tests build their
 /// trees with it, since only the resolver's files may reach the disk by a
@@ -83,7 +93,7 @@ impl Scratch {
         self.root().join(rel)
     }
 
-    fn outside_is_empty(&self) -> bool {
+    pub(crate) fn outside_is_empty(&self) -> bool {
         fs::read_dir(self.outside()).unwrap().next().is_none()
     }
 
@@ -127,6 +137,64 @@ impl Scratch {
         fs::set_permissions(self.at(rel), Permissions::from_mode(mode)).unwrap();
     }
 
+    /// An access control list that lets one more user write, and the group do
+    /// nothing.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) fn a_list() -> Vec<u8> {
+        // Version 2; then the owner, a user, the group, the mask and others:
+        // tag, permissions, ID.
+        let mut list = 2_u32.to_le_bytes().to_vec();
+        for (tag, bits, id) in [
+            (0x01_u16, 6_u16, u32::MAX),
+            (0x02, 6, 12_345),
+            (0x04, 0, u32::MAX),
+            (0x10, 6, u32::MAX),
+            (0x20, 0, u32::MAX),
+        ] {
+            list.extend(tag.to_le_bytes());
+            list.extend(bits.to_le_bytes());
+            list.extend(id.to_le_bytes());
+        }
+        list
+    }
+
+    /// Sets the list `which` of what is at `path`.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) fn set_list(path: &Path, which: &str, list: &[u8]) -> Result<(), Errno> {
+        rustix::fs::setxattr(path, which, list, rustix::fs::XattrFlags::empty())
+    }
+
+    /// Gives `rel` beneath the root [`Scratch::a_list`] as its list `which`.
+    /// Whether the file system keeps lists: one that does not fails the test in
+    /// CI, where it would otherwise go unnoticed.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) fn give_list(&self, rel: &str, which: &str) -> bool {
+        match Self::set_list(&self.at(rel), which, &Self::a_list()) {
+            Err(Errno::OPNOTSUPP) if std::env::var_os("CI").is_none() => {
+                #[expect(clippy::print_stderr, reason = "a skipped test says so")]
+                {
+                    eprintln!("skipped: no access control lists in the temporary directory");
+                }
+                false
+            }
+            answer => {
+                answer.unwrap();
+                true
+            }
+        }
+    }
+
+    /// The list `which` of `rel` beneath the root.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) fn list(&self, rel: &str, which: &str) -> Option<Vec<u8>> {
+        let mut list = [0; 256];
+        match rustix::fs::getxattr(self.at(rel), which, &mut list[..]) {
+            Ok(length) => Some(list[..length].to_vec()),
+            Err(Errno::NODATA) => None,
+            Err(e) => panic!("{rel}: {e}"),
+        }
+    }
+
     /// Renames `from` to `to`, both beneath the root.
     pub(crate) fn rename(&self, from: &str, to: &str) {
         fs::rename(self.at(from), self.at(to)).unwrap();
@@ -146,6 +214,192 @@ impl Scratch {
             .unwrap();
         file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
             .unwrap();
+    }
+
+    /// The bytes of the file `rel` beneath the root, never through a link;
+    /// `None` when it is not a file.
+    pub(crate) fn read(&self, rel: &str) -> Option<Vec<u8>> {
+        let path = self.at(rel);
+        let meta = fs::symlink_metadata(&path).ok()?;
+        meta.is_file().then(|| fs::read(path).unwrap())
+    }
+
+    /// The permission bits of `rel` beneath the root.
+    pub(crate) fn mode(&self, rel: &str) -> u32 {
+        fs::symlink_metadata(self.at(rel)).unwrap().mode() & 0o7777
+    }
+
+    /// The paths of all but directories beneath `rel`, itself beneath the
+    /// root, sorted; empty when `rel` is no directory.
+    pub(crate) fn files_beneath(&self, rel: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        for entry in fs::read_dir(self.at(rel)).into_iter().flatten() {
+            let entry = entry.unwrap();
+            let path = format!("{rel}/{}", entry.file_name().to_str().unwrap());
+            if entry.file_type().unwrap().is_dir() {
+                found.extend(self.files_beneath(&path));
+            } else {
+                found.push(path);
+            }
+        }
+        found.sort();
+        found
+    }
+
+    /// Sets the modification time of the directory `rel` beneath the root.
+    pub(crate) fn set_dir_mtime(&self, rel: &str, secs: u64) {
+        let dir = fs::File::open(self.at(rel)).unwrap();
+        dir.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+            .unwrap();
+    }
+
+    /// The inode number of what is at `path`.
+    pub(crate) fn inode(path: &Path) -> u64 {
+        fs::symlink_metadata(path).unwrap().ino()
+    }
+
+    /// Whether `rel` beneath the root is a directory, not a link to one.
+    pub(crate) fn is_dir(&self, rel: &str) -> bool {
+        fs::symlink_metadata(self.at(rel)).is_ok_and(|m| m.is_dir())
+    }
+
+    /// Writes the file `name` in every directory in `dir`.
+    pub(crate) fn write_into_dirs(dir: &Path, name: &str, content: &[u8]) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                fs::write(path.join(name), content).unwrap();
+            }
+        }
+    }
+
+    /// Writes a file `late` in the directory `path`, or else in one in
+    /// `held`; whether there was one.
+    pub(crate) fn write_late([path, held]: &[PathBuf; 2]) -> bool {
+        let inside = fs::read_dir(held).into_iter().flatten();
+        let mut dirs = vec![path.clone()];
+        dirs.extend(inside.map(|entry| entry.unwrap().path()));
+        dirs.iter()
+            .filter(|dir| dir.is_dir())
+            .any(|dir| fs::write(dir.join("late"), b"late").is_ok())
+    }
+
+    /// Opens the file `rel` beneath the root; what it returns replaces its
+    /// content, wherever it is by then.
+    pub(crate) fn writer_of(
+        &self,
+        rel: &str,
+        content: &'static [u8],
+    ) -> impl FnOnce() + use<> + 'static {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .open(self.at(rel))
+            .unwrap();
+        move || std::io::Write::write_all(&mut file, content).unwrap()
+    }
+
+    /// Moves the file `from` over the file at `to`, or into the directory
+    /// there as `inside`.
+    pub(crate) fn save_at(from: &Path, to: &Path) {
+        if fs::symlink_metadata(to).is_ok_and(|m| m.is_dir()) {
+            fs::rename(from, to.join("inside")).unwrap();
+        } else {
+            fs::rename(from, to).unwrap();
+        }
+    }
+
+    /// Whether anything, a dangling link included, is at `path`.
+    pub(crate) fn present(path: &Path) -> bool {
+        fs::symlink_metadata(path).is_ok()
+    }
+
+    /// Whether the file at `path` holds `content`.
+    pub(crate) fn holds(path: &Path, content: &[u8]) -> bool {
+        fs::read(path).is_ok_and(|found| found == content)
+    }
+
+    /// Renames `from` to `to`, for a hook that cannot borrow the scratch.
+    pub(crate) fn rename_paths(from: &Path, to: &Path) {
+        fs::rename(from, to).unwrap();
+    }
+
+    /// Moves what is at `at`, if anything, to `aside`, and makes `at` a
+    /// symbolic link to `target`.
+    pub(crate) fn swap_for_link(at: &Path, aside: &Path, target: &Path) {
+        if Self::present(at) {
+            fs::rename(at, aside).unwrap();
+        }
+        symlink(target, at).unwrap();
+    }
+
+    /// Makes `to` a hard link to `from`, both beneath the root.
+    pub(crate) fn hard_link(&self, from: &str, to: &str) {
+        fs::hard_link(self.at(from), self.at(to)).unwrap();
+    }
+
+    /// Everything beneath the root and the root itself (`""`), each before
+    /// what is in it: its path, inode number, and a file's content and mode.
+    pub(crate) fn snapshot(&self) -> Vec<(String, u64, Node)> {
+        let mut found = vec![(
+            String::new(),
+            fs::metadata(self.root()).unwrap().ino(),
+            None,
+        )];
+        let mut next = 0;
+        while let Some((rel, _, file)) = found.get(next).cloned() {
+            next += 1;
+            if file.is_some() {
+                continue;
+            }
+            for entry in fs::read_dir(self.at(&rel)).unwrap() {
+                let entry = entry.unwrap();
+                let name = entry.file_name().into_string().unwrap();
+                let rel = if rel.is_empty() {
+                    name
+                } else {
+                    format!("{rel}/{name}")
+                };
+                let meta = entry.metadata().unwrap();
+                let file = meta
+                    .is_file()
+                    .then(|| (fs::read(entry.path()).unwrap(), meta.mode() & 0o7777));
+                found.push((rel, meta.ino(), file));
+            }
+        }
+        found
+    }
+
+    /// A group this user is in that new files here do not get, if any.
+    pub(crate) fn other_group(&self) -> Option<u32> {
+        let ours = fs::metadata(self.root()).unwrap().gid();
+        let groups = rustix::process::getgroups().unwrap();
+        groups.iter().map(|g| g.as_raw()).find(|g| *g != ours)
+    }
+
+    /// Gives `rel` beneath the root the group `group`.
+    pub(crate) fn chgrp(&self, rel: &str, group: u32) {
+        Self::chgrp_path(&self.at(rel), group);
+    }
+
+    /// Gives what is at `path` the group `group`.
+    pub(crate) fn chgrp_path(path: &Path, group: u32) {
+        std::os::unix::fs::chown(path, None, Some(group)).unwrap();
+    }
+
+    /// The group of `rel` beneath the root.
+    pub(crate) fn group(&self, rel: &str) -> u32 {
+        fs::symlink_metadata(self.at(rel)).unwrap().gid()
+    }
+
+    /// Whether `rel` beneath the root is a symbolic link.
+    pub(crate) fn is_link(&self, rel: &str) -> bool {
+        fs::symlink_metadata(self.at(rel)).is_ok_and(|m| m.is_symlink())
+    }
+
+    /// Whether a symbolic link is anywhere beneath `rel`, itself beneath the
+    /// root.
+    pub(crate) fn holds_link(&self, rel: &str) -> bool {
+        self.files_beneath(rel).iter().any(|f| self.is_link(f))
     }
 
     /// Makes `rel` beneath the root another folder's root: a directory
@@ -960,7 +1214,7 @@ fn very_deep_paths_resolve() {
 
 /// Moves each directory of the chain `a/a/…` up to the root, so that the
 /// scratch directory's removal never goes deep.
-fn flatten(root: &Path) {
+pub(crate) fn flatten(root: &Path) {
     let top = rustix::fs::open(root, DIRECTORY, Mode::empty()).unwrap();
     let mut at = rustix::fs::openat(&top, "a", DIRECTORY, Mode::empty()).unwrap();
     let mut n = 0;
@@ -1006,9 +1260,11 @@ fn meta(id: FileId, mount: Option<u64>) -> Meta {
         size: 0,
         mtime: Time { secs: 0, nanos: 0 },
         ctime: Time { secs: 0, nanos: 0 },
+        born: None,
         mode: 0o755,
         nlink: 2,
         uid: 0,
+        gid: 0,
     }
 }
 
@@ -1418,6 +1674,11 @@ fn system_errors_are_reported_as_what_they_mean() {
         classify(Errno::NAMETOOLONG),
         ResolveError::Unstorable(NameError::TooLong)
     ));
+    // What vfat and ZFS with `utf8only` say of a name they do not take.
+    for e in [Errno::INVAL, Errno::ILSEQ] {
+        let refused = ResolveError::Unstorable(NameError::FileSystem);
+        assert_eq!(classify(e).to_string(), refused.to_string());
+    }
     assert!(
         matches!(classify(Errno::ACCESS), ResolveError::Io(e) if e.kind() == ErrorKind::PermissionDenied)
     );
@@ -1436,6 +1697,8 @@ fn every_refusal_says_why() {
         ResolveError::HiddenDirectory,
         ResolveError::Changed,
         ResolveError::RootChanged,
+        ResolveError::HiddenNotPrivate,
+        ResolveError::OtherOwner,
         ResolveError::Io(std::io::Error::from(ErrorKind::PermissionDenied)),
     ];
     let open = [
@@ -1457,7 +1720,7 @@ fn every_refusal_says_why() {
     );
     assert!(resolve[1].to_string().contains("file"));
     assert!(resolve[0].source().is_some());
-    assert!(resolve[10].source().is_some());
+    assert!(resolve[12].source().is_some());
     assert!(resolve[1].source().is_none());
     assert!(open[2].source().is_some());
     assert!(open[0].source().is_none());

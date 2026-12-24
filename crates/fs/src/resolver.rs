@@ -76,6 +76,10 @@ use std::io;
 
 use crate::name::NameError;
 
+// `cfg(test)` alone, as below.
+#[cfg(test)]
+#[cfg(unix)]
+pub(crate) mod fault;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) mod inotify;
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -92,7 +96,11 @@ pub(crate) mod tests;
 mod unix;
 
 #[cfg(not(unix))]
+pub(crate) use other::write::{Group, describe, sync_file, write_at};
+#[cfg(not(unix))]
 pub use other::{Dir, Entries, Root};
+#[cfg(unix)]
+pub(crate) use unix::write::{Group, describe, sync_file, write_at};
 #[cfg(unix)]
 pub use unix::{Dir, Entries, Root};
 
@@ -112,6 +120,13 @@ pub struct FileId {
     pub dev: u64,
     /// The inode (`st_ino`).
     pub ino: u64,
+}
+
+/// A directory's identity, which no later one has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Identity {
+    pub(crate) id: FileId,
+    pub(crate) born: Time,
 }
 
 /// A time as the file system keeps it.
@@ -145,11 +160,26 @@ pub struct Entry {
     pub mtime: Time,
     /// When its content or its metadata last changed.
     pub ctime: Time,
-    /// Its permission bits, `0o7777` at most.
+    /// Its permission bits, `0o7777` at most. The group's are the mask of the
+    /// file's access control list where it has one (Linux), which can be more
+    /// than the group has: a record made from a scan must have what the group
+    /// has, or no group bits.
     pub mode: u32,
     /// Its hard links: more than one for a file means it has other names,
     /// perhaps outside the root.
     pub nlink: u64,
+}
+
+impl Entry {
+    /// Whether `now`, found where this was, is the same file unchanged, or
+    /// the same directory with the same mode, whatever changed inside it.
+    #[must_use]
+    pub fn still(&self, now: &Self) -> bool {
+        match self.kind {
+            Kind::File => self == now,
+            Kind::Directory => (self.kind, self.id, self.mode) == (now.kind, now.id, now.mode),
+        }
+    }
 }
 
 /// Whether [`Root::parent`] makes the directories missing on the way.
@@ -157,8 +187,28 @@ pub struct Entry {
 pub enum Create {
     /// No: a missing directory is [`ResolveError::NotFound`].
     No,
-    /// Yes, with `mkdirat`, mode `0o777` less the process's umask.
+    /// Yes, each on the disk before anything is put in it, with the
+    /// system's default mode (`0o777` less the umask on Unix).
     Directories,
+}
+
+/// Whose directory a move ends in, which says how it may be made where the
+/// file system has no no-replace rename (threat-model.md TM-35).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Onto {
+    /// The folder's: any program can put a file there at any moment.
+    Shared,
+    /// The hidden directory's: only this program puts anything there.
+    Hidden,
+}
+
+/// A file just made, open to write, its owner's alone.
+#[derive(Debug)]
+pub(crate) struct NewFile {
+    pub(crate) file: std::fs::File,
+    pub(crate) id: FileId,
+    /// The permission bits the system gives a new file.
+    pub(crate) mode: u32,
 }
 
 /// Why a path beneath the root cannot be used.
@@ -189,6 +239,13 @@ pub enum ResolveError {
     /// The hidden directory the root opened was removed or replaced: the
     /// root refuses until it is opened again.
     RootChanged,
+    /// A directory within the hidden one belongs to another user, or others
+    /// can write it and it could not be narrowed: they could keep or replace
+    /// this folder's temporary and archived files.
+    HiddenNotPrivate,
+    /// The file belongs to another user, and this file system can move it
+    /// only by a hard link, which the system refuses for such a file.
+    OtherOwner,
     /// The system refused for another reason.
     Io(io::Error),
 }
@@ -208,6 +265,10 @@ impl fmt::Display for ResolveError {
             Self::RootChanged => f.write_str(
                 "the folder's hidden directory was removed or replaced; open the folder again",
             ),
+            Self::HiddenNotPrivate => f.write_str(
+                "a directory within the folder's .licketysync is another user's, or others can write it",
+            ),
+            Self::OtherOwner => f.write_str("another user's file, which cannot be moved safely here"),
             Self::Io(e) => write!(f, "{e}"),
         }
     }

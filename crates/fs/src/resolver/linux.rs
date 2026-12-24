@@ -230,13 +230,16 @@ pub(super) fn meta_of(fd: BorrowedFd<'_>) -> Result<Meta, Errno> {
     )
 }
 
-/// What every look asks `statx` for: the basic fields and the mount ID.
+/// What every look asks `statx` for: the basic fields, the mount ID and the
+/// time it was made.
 fn wanted() -> StatxFlags {
-    StatxFlags::BASIC_STATS.union(StatxFlags::MNT_ID)
+    StatxFlags::BASIC_STATS
+        .union(StatxFlags::MNT_ID)
+        .union(StatxFlags::BTIME)
 }
 
 /// The fields a look needs `statx` to have filled in: its type, mode,
-/// inode, link count, owner, size and two times. The mount ID is optional.
+/// inode, link count, owner, size and two times. The others are optional.
 fn needed() -> StatxFlags {
     StatxFlags::TYPE
         .union(StatxFlags::MODE)
@@ -277,9 +280,13 @@ fn meta_from_statx(st: &rustix::fs::Statx) -> Result<Meta, Errno> {
         size: st.stx_size,
         mtime: time(st.stx_mtime),
         ctime: time(st.stx_ctime),
+        born: reported
+            .contains(StatxFlags::BTIME)
+            .then(|| time(st.stx_btime)),
         mode: u32::from(st.stx_mode) & 0o7777,
         nlink: u64::from(st.stx_nlink),
         uid: st.stx_uid,
+        gid: st.stx_gid,
     })
 }
 

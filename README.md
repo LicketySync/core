@@ -38,7 +38,7 @@ Licensed under the Mozilla Public License 2.0.
 | `licketysync-protocol` | The wire protocol `/licketysync/sync/1`: framing and a bounded decoder for every message, the handshake and folder proof, index records and version vectors, the index exchange and chunk rules, and the sans-IO state machine of one connection |
 | `licketysync-index` | One folder's index: the latest versions of each path, tree deletes and cleanups, expiry by a signed watermark, set digests and serving, every record verified before it is held and again at open |
 | `licketysync-engine` | The sync engine on runtime traits (time, timers, transport, storage, randomness): a connection per peer and an index per folder, chunks, writes, conflicts, issues and status; runs in the simulator, not yet on a real disk or network |
-| `licketysync-fs` | A folder's disk: the name policy for Linux, macOS and Windows, and the one resolver beneath a folder's root, which never follows a symbolic link (Linux and macOS; Windows in phase 3); not yet used by the engine |
+| `licketysync-fs` | A folder's disk: the name policy for Linux, macOS and Windows, the one resolver beneath a folder's root, which never follows a symbolic link, the scan, and the writer that places, archives and recovers files (Linux and macOS; Windows in phase 3); not yet used by the engine |
 | `licketysync-net` | Networking on rust-libp2p: QUIC and TCP on TLS 1.3 with X25519MLKEM768, the device's libp2p identity, connection, stream and memory limits, the protocol's byte stream, and LAN discovery by broadcast (Linux); not yet wired to the engine |
 | `licketysync-api` | The local API's types, route table, limits, error and issue codes, `openapi.json` and the words people read, shared by the service, the command line and the web GUI |
 | `licketysync-daemon` | The service; today the device's store (the engine's storage on SQLite) and the local API's server on Linux and macOS, which keeps the settings but cannot add a folder yet |
@@ -63,8 +63,8 @@ pass the fault-test suite. Every gate scenario on the simulator ends with the
 same records on every peer and the same files on every read and write peer.
 The libp2p transports connect two peers, a test tool on two Linux machines finds
 the other by broadcast, the daemon has its SQLite store and the local API's
-server, and the fs crate its resolver, but nothing syncs on a real disk or over a
-real network yet, and there is nothing to install.
+server, and the fs crate its resolver and safe writes, but nothing syncs on a real
+disk or over a real network yet, and there is nothing to install.
 
 Phase 1 builds, by the plan's roadmap: the folder keys in use, LAN discovery (by
 broadcast on Linux so far; mDNS), QUIC, scanning and watching the disk, the

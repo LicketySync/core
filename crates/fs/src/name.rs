@@ -391,6 +391,9 @@ pub enum NameError {
     TrailingDotOrSpace,
     /// Windows: a device name, such as `CON` or `com1.txt`.
     Device,
+    /// The policy admits the name, but the file system it was for does not
+    /// (a `:` on FAT, or bytes a ZFS with `utf8only` refuses).
+    FileSystem,
 }
 
 impl fmt::Display for NameError {
@@ -409,6 +412,7 @@ impl fmt::Display for NameError {
             Self::Control => f.write_str("the name holds a control character"),
             Self::TrailingDotOrSpace => f.write_str("the name ends with a dot or a space"),
             Self::Device => f.write_str("the name is a Windows device name"),
+            Self::FileSystem => f.write_str("this file system does not take the name"),
         }
     }
 }

@@ -12,13 +12,24 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rustix::fs::{FileType, Mode, OFlags, Stat};
 use rustix::io::Errno;
 
-use super::{CROSSES_MOUNTS, Create, Entry, FileId, Kind, OpenError, ResolveError, Time};
+use super::{CROSSES_MOUNTS, Create, Entry, FileId, Identity, Kind, OpenError, ResolveError, Time};
 use crate::name::{HIDDEN_DIR, IndexPath, Name, NameError, NamePolicy};
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use super::linux::{Opener, meta_at, meta_of};
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 use super::walk::{Opener, meta_at, meta_of};
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod list;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+mod no_list;
+pub(super) mod write;
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use list::{List, pass_none_on};
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+use no_list::{List, pass_none_on};
 
 /// How a directory on the way is opened: read-only, never through a
 /// symbolic link (`O_NOFOLLOW` makes one fail), never inherited by a child
@@ -63,11 +74,30 @@ pub(super) struct Meta {
     pub(super) size: u64,
     pub(super) mtime: Time,
     pub(super) ctime: Time,
+    /// When it was made, where the system reports it.
+    pub(super) born: Option<Time>,
     /// The permission bits, `0o7777` at most.
     pub(super) mode: u32,
     pub(super) nlink: u64,
     /// The owner's user ID.
     pub(super) uid: u32,
+    /// The group's ID.
+    pub(super) gid: u32,
+}
+
+/// When what `st` describes was made: macOS alone reports it.
+#[cfg(target_vendor = "apple")]
+fn born(st: &Stat) -> Result<Option<Time>, Errno> {
+    Ok(Some(Time {
+        secs: number(st.st_birthtime)?,
+        nanos: number(st.st_birthtime_nsec)?,
+    }))
+}
+
+#[cfg(not(target_vendor = "apple"))]
+#[expect(clippy::unnecessary_wraps, reason = "as on macOS")]
+const fn born(_: &Stat) -> Result<Option<Time>, Errno> {
+    Ok(None)
 }
 
 /// A `stat`'s fields as [`Meta`], with no mount ID.
@@ -89,9 +119,11 @@ pub(super) fn meta_from_stat(st: &Stat) -> Result<Meta, Errno> {
             secs: number(st.st_ctime)?,
             nanos: number(st.st_ctime_nsec)?,
         },
+        born: born(st)?,
         mode: mode & 0o7777,
         nlink: number(st.st_nlink)?,
         uid: number(st.st_uid)?,
+        gid: number(st.st_gid)?,
     })
 }
 
@@ -181,6 +213,8 @@ pub(super) fn classify(e: Errno) -> ResolveError {
         Errno::NOENT => ResolveError::NotFound,
         Errno::XDEV => ResolveError::OtherFileSystem,
         Errno::NAMETOOLONG => ResolveError::Unstorable(NameError::TooLong),
+        // vfat, exFAT and ntfs3; ZFS with `utf8only`.
+        Errno::INVAL | Errno::ILSEQ => ResolveError::Unstorable(NameError::FileSystem),
         e => io_error(e),
     }
 }
@@ -200,6 +234,15 @@ fn on_the_way(at: BorrowedFd<'_>, name: &str, e: Errno) -> ResolveError {
             _ => ResolveError::Special,
         },
         Err(_) => ResolveError::NotADirectory,
+    }
+}
+
+/// Refuses the directory `fd` when it is another folder's root.
+fn refuse_root(fd: BorrowedFd<'_>) -> Result<(), ResolveError> {
+    match meta_at(fd, HIDDEN_DIR) {
+        Ok(meta) if meta.file_type == FileType::Directory => Err(ResolveError::NestedFolder),
+        Ok(_) | Err(Errno::NOENT) => Ok(()),
+        Err(e) => Err(io_error(e)),
     }
 }
 
@@ -223,6 +266,50 @@ pub(super) fn private(meta: &Meta) -> Result<(), OpenError> {
         Ok(())
     } else {
         Err(OpenError::HiddenWritable)
+    }
+}
+
+/// Makes the hidden directory `fd`, or one within it, its owner's alone when
+/// it has a looser mode, if it is this user's and within `bounds`; what it
+/// is then. What is made in it inherits no access control list.
+fn make_private(fd: BorrowedFd<'_>, bounds: &Bounds) -> Result<Meta, OpenError> {
+    let meta = meta_of(fd).map_err(|e| OpenError::Io(e.into()))?;
+    owned_by(&meta, rustix::process::geteuid().as_raw())?;
+    #[cfg(test)]
+    if super::fault::is_foreign(meta.id.ino) {
+        return Err(OpenError::HiddenNotOwned);
+    }
+    if bounds.check(&meta).is_err() {
+        return Err(OpenError::Hidden);
+    }
+    // What is made in it would inherit the list, and is relieved of it if this
+    // fails.
+    let _ = pass_none_on(fd);
+    narrowed(fd, meta)
+}
+
+/// Takes from others what the mode in `meta` gives them of the directory
+/// `fd`, and refuses one that they can still write.
+fn narrowed(fd: BorrowedFd<'_>, mut meta: Meta) -> Result<Meta, OpenError> {
+    if meta.mode & 0o077 != 0 {
+        match rustix::fs::fchmod(fd, HIDDEN_MODE) {
+            // A file system whose modes come from its mount refuses: its
+            // mode is judged as it is, below.
+            Ok(()) | Err(Errno::PERM) => {}
+            Err(e) => return Err(OpenError::Io(e.into())),
+        }
+        meta = meta_of(fd).map_err(|e| OpenError::Io(e.into()))?;
+    }
+    private(&meta)?;
+    Ok(meta)
+}
+
+/// Why one of the hidden directories cannot be used.
+fn unusable(e: OpenError) -> ResolveError {
+    match e {
+        OpenError::Io(e) => ResolveError::Io(e),
+        OpenError::Hidden => ResolveError::OtherFileSystem,
+        _ => ResolveError::HiddenNotPrivate,
     }
 }
 
@@ -298,32 +385,15 @@ impl Root {
     pub fn open(path: &Path, policy: NamePolicy) -> Result<Self, OpenError> {
         let fd = Self::open_root(path)?;
         let bounds = Self::bounds_of(&fd)?;
-        match rustix::fs::mkdirat(&fd, HIDDEN_DIR, HIDDEN_MODE) {
-            Ok(()) | Err(Errno::EXIST) => {}
-            Err(e) => return Err(OpenError::Io(e.into())),
-        }
-        let hidden = walk_open(fd.as_fd(), HIDDEN_DIR).map_err(|e| match e {
+        let hidden = write::open_or_make(fd.as_fd(), HIDDEN_DIR, HIDDEN_MODE, || {
+            walk_open(fd.as_fd(), HIDDEN_DIR)
+        })
+        .map_err(|e| match e {
             // O_DIRECTORY and O_NOFOLLOW refuse a link with either.
             Errno::LOOP | Errno::NOTDIR => OpenError::Hidden,
             e => OpenError::Io(e.into()),
         })?;
-        let meta = meta_of(hidden.as_fd()).map_err(|e| OpenError::Io(e.into()))?;
-        owned_by(&meta, rustix::process::geteuid().as_raw())?;
-        if bounds.check(&meta).is_err() {
-            return Err(OpenError::Hidden);
-        }
-        let meta = if meta.mode & 0o077 != 0 {
-            match rustix::fs::fchmod(&hidden, HIDDEN_MODE) {
-                // A file system whose modes come from its mount refuses: its
-                // mode is judged as it is, below.
-                Ok(()) | Err(Errno::PERM) => {}
-                Err(e) => return Err(OpenError::Io(e.into())),
-            }
-            meta_of(hidden.as_fd()).map_err(|e| OpenError::Io(e.into()))?
-        } else {
-            meta
-        };
-        private(&meta)?;
+        let meta = make_private(hidden.as_fd(), &bounds)?;
         Ok(Self {
             opener: Opener::new(fd.as_fd()).map_err(|e| OpenError::Io(e.into()))?,
             fd,
@@ -376,20 +446,24 @@ impl Root {
             Err(Errno::NOENT) => None,
             Err(e) => return Err(io_error(e)),
         };
-        let held = meta_of(held.as_fd()).map_err(io_error)?;
-        if still_held(named.as_ref(), &held, id, self.links_counted) {
-            Ok(())
-        } else {
+        let meta = meta_of(held.as_fd()).map_err(io_error)?;
+        if !still_held(named.as_ref(), &meta, id, self.links_counted) {
             self.changed.store(true, Ordering::Relaxed);
-            Err(ResolveError::RootChanged)
+            return Err(ResolveError::RootChanged);
         }
+        // A `chmod -R` on the folder can have opened it since.
+        owned_by(&meta, rustix::process::geteuid().as_raw())
+            .and_then(|()| narrowed(held.as_fd(), meta))
+            .map_err(unusable)?;
+        Ok(())
     }
 
     /// The hidden directory, through the descriptor this root holds.
     ///
     /// # Errors
-    /// [`ResolveError::RootChanged`] when it was removed or replaced, or the
-    /// system's refusal.
+    /// [`ResolveError::RootChanged`] when it was removed or replaced,
+    /// [`ResolveError::HiddenNotPrivate`] when others can write it and that
+    /// cannot be mended, or the system's refusal.
     pub fn hidden_dir(&self) -> Result<Dir, ResolveError> {
         self.verify()?;
         let held = self.hidden.as_ref().ok_or(ResolveError::NotFound)?;
@@ -417,21 +491,37 @@ impl Root {
     /// [`ResolveError::RootChanged`] when the hidden directory was removed
     /// or replaced, else the first refusal on the way.
     pub fn parent(&self, path: &IndexPath, create: Create) -> Result<(Dir, Name), ResolveError> {
+        self.walk(path, create, |_, _, _, _| Ok(()))
+    }
+
+    /// [`Root::parent`], which shows `each` every directory on the way as it
+    /// is reached: the one it is in, its name, itself, and whether it was made
+    /// now, and so is on the disk. An error of `each` ends the walk.
+    pub(crate) fn walk(
+        &self,
+        path: &IndexPath,
+        create: Create,
+        mut each: impl FnMut(&Dir, &str, &Dir, bool) -> Result<(), ResolveError>,
+    ) -> Result<(Dir, Name), ResolveError> {
         check_policy(path, self.policy)?;
         self.verify()?;
         let mut on_the_way = path.names();
         let last = on_the_way.next_back().unwrap_or_default();
         let name = self.policy.name(last).map_err(ResolveError::Unstorable)?;
-        let mut held: Option<OwnedFd> = None;
+        let mut above = self.wrap(rustix::io::fcntl_dupfd_cloexec(&self.fd, 0).map_err(io_error)?);
         for component in on_the_way {
-            let at = held.as_ref().map_or(self.fd.as_fd(), AsFd::as_fd);
-            held = Some(self.step(at, component, create)?);
+            let (fd, made) = match self.step(above.fd.as_fd(), component, Create::No) {
+                Err(ResolveError::NotFound) if create == Create::Directories => {
+                    let fd = self.step(above.fd.as_fd(), component, create)?;
+                    (fd, true)
+                }
+                found => (found?, false),
+            };
+            let there = self.wrap(fd);
+            each(&above, component, &there, made)?;
+            above = there;
         }
-        let fd = match held {
-            Some(fd) => fd,
-            None => rustix::io::fcntl_dupfd_cloexec(&self.fd, 0).map_err(io_error)?,
-        };
-        Ok((self.wrap(fd), name))
+        Ok((above, name))
     }
 
     /// The root directory itself, to list it.
@@ -470,25 +560,17 @@ impl Root {
         name: &str,
         create: Create,
     ) -> Result<OwnedFd, ResolveError> {
-        let fd = match self.opener.open_dir(at, name) {
-            Ok(fd) => fd,
-            Err(Errno::NOENT) if create == Create::Directories => {
-                match rustix::fs::mkdirat(at, name, DIRECTORY_MODE) {
-                    Ok(()) | Err(Errno::EXIST) => {}
-                    Err(e) => return Err(on_the_way(at, name, e)),
-                }
-                self.opener
-                    .open_dir(at, name)
-                    .map_err(|e| on_the_way(at, name, e))?
-            }
-            Err(e) => return Err(on_the_way(at, name, e)),
+        #[cfg(test)]
+        super::fault::count_step();
+        let open = || self.opener.open_dir(at, name);
+        let opened = match create {
+            Create::No => open(),
+            Create::Directories => write::open_or_make(at, name, DIRECTORY_MODE, open),
         };
+        let fd = opened.map_err(|e| on_the_way(at, name, e))?;
         self.bounds.check(&meta_of(fd.as_fd()).map_err(io_error)?)?;
-        match meta_at(fd.as_fd(), HIDDEN_DIR) {
-            Ok(meta) if meta.file_type == FileType::Directory => Err(ResolveError::NestedFolder),
-            Ok(_) | Err(Errno::NOENT) => Ok(fd),
-            Err(e) => Err(io_error(e)),
-        }
+        refuse_root(fd.as_fd())?;
+        Ok(fd)
     }
 }
 
@@ -604,6 +686,13 @@ impl Dir {
             return Err(ResolveError::Changed);
         }
         Ok(File::from(fd))
+    }
+
+    /// Which directory this is, for good: a later one can get its inode, but
+    /// not the time it was made. `None` where the system does not report that.
+    pub(crate) fn identity(&self) -> Result<Option<Identity>, ResolveError> {
+        let meta = meta_of(self.fd.as_fd()).map_err(io_error)?;
+        Ok(meta.born.map(|born| Identity { id: meta.id, born }))
     }
 
     /// What this directory is now, as [`Dir::stat`] says of a name: the

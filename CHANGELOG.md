@@ -75,6 +75,39 @@ changed and why.
     direct on Linux; `nix`'s socket feature brings `memoffset` 0.9.1. `nix` 0.31 would be a second copy.
     cargo-geiger's count for `net` rises by one function, 777 expressions and 21 methods, all in
     `nix`: its sockets and its clocks.
+- Disk: the fs crate places, replaces and deletes files safely (`writer`; TM-4, TM-35). Not used by
+  the engine yet.
+  - A new file is written out of sight, given its record's mode and time, flushed, and moved to its path
+    without ever replacing anything there. The caller says what it expects at the path, and is told when
+    something else is there.
+  - The old file is first moved to `.licketysync/held/`, with a note of its path, and looked at again, so
+    that a save made in that moment goes back. It then goes to `.licketysync/archive/` with the time in its
+    name (`report~20261224-153012.txt`), or is removed when versioning is off and nothing wrote to it. Held
+    files rather than a journal of steps: what is on the disk says all that recovery needs.
+  - After a crash, a held file goes back if its path is empty, and to the archive if not, or if its
+    replacement or deletion was already on the disk. A path has at most one: an older version could
+    otherwise come back over a newer one and be sent to every device.
+  - Every step is flushed before one that relies on it, directories on the way included: a power cut could
+    otherwise empty a path, which the next scan reads as a deletion. What an earlier run or another program
+    made is flushed at its first use, and a directory again when another has its name.
+  - An error is not believed: after a failed move the disk is looked at, a file whose flush failed is
+    written anew, and one that may be at its path already is never written to again.
+  - A file and an empty directory take each other's place in the same steps. A directory with something in
+    it stays.
+  - A record with no mode (from Windows, say) keeps that of the file it replaces, and a new file gets the
+    old one's group; where it cannot, the group and everyone else get only what both had. A directory gets
+    its mode out of sight: set at the path, it could reach another account's directory put there in a shared
+    folder. The root of another folder within this one is never changed.
+  - A new file gets the old one's access control list (Linux), or the one its directory passes on, so that a
+    shared folder stays shared; never the one that `.licketysync` inherits from the folder, which would let
+    in people the old file kept out. Where the old list cannot be read or given, the group gets nothing: its
+    bits are the list's mask.
+  - `.licketysync` and the directories in it are narrowed to this user at each use, not only when the folder
+    opens. A note there that is another user's counts as none.
+  - Where a file system refuses a no-replace rename (ZFS before 2.2, NFS), a file is placed by a hard link
+    and the removal of its hidden name; where it refuses those too, nothing is moved.
+  - The tests stop, refuse, race and answer late every call that changes the disk, fail every flush once,
+    and cut the power after every change, with what was not flushed by then missing in many combinations.
 - Daemon, keys: the key store of `keys.md` §8.2 (TM-6, TM-39), one encrypted file with the device seed
   and each folder's key, whose layout, labels and use of Argon2id the specification now fixes.
   - Its key is kept by the platform's keystore, or made from a passphrase by Argon2id. A new device
