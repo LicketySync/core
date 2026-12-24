@@ -14,7 +14,11 @@
 #[cfg(unix)]
 pub mod api;
 pub mod clock;
+#[cfg(target_os = "linux")]
+mod dbus;
 pub mod hyper_io;
+#[cfg(unix)]
+pub mod keystore;
 pub mod page;
 #[cfg(unix)]
 pub mod places;

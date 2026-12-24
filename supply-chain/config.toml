@@ -39,6 +39,11 @@ version = "1.0.105"
 criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-keys): build-time only, a dependency of prost-derive's proc macro; dtolnay, whom the Mozilla, ISRG and Bytecode Alliance sets trust; 1.0.105 read in the weekly refresh of 2026-12-09 (its diff from 1.0.104: one new unsafe vtable function, boxed_reallocate_boxed, that hands back the original boxed error so downcast works on it (same layout contract as the existing vtable functions), and one unsafe NonNull::new_unchecked replaced by the safe NonNull::from(Box::leak); ensure! names $crate::__private::Err; tests). Not covered by the imported audits at this version."
 
+[[exemptions.argon2]]
+version = "0.6.0"
+criteria = "safe-to-deploy"
+notes = "Phase 1 exemption (licketysync-keys): the approved passphrase function (suites.md 2.5), Argon2id only, default features off (no password-hash, no rayon); RustCrypto; src/lib.rs, memory.rs, block.rs and the constructor in params.rs read: the unsafe code that is built is one AVX2 target-feature call behind a CPUID check and the views of the memory's segments, whose every index is asserted; no build script. RFC 9106's vector and OpenSSL's outputs pass here. Not covered by the imported audits at this version."
+
 [[exemptions.arrayvec]]
 version = "0.7.9"
 criteria = "safe-to-deploy"
@@ -112,7 +117,7 @@ notes = "Phase 0 exemption (licketysync-keys): base64url of the certificate hash
 [[exemptions.base64ct]]
 version = "1.8.3"
 criteria = "safe-to-deploy"
-notes = "Phase 1 exemption (Cargo.lock only): constant-time Base64 beneath spki; RustCrypto; never built: ml-dsa's feature pkcs8 is off (its alloc feature names pkcs8 weakly, which puts it in the lockfile). Not read. Not covered by the imported audits at this version."
+notes = "Phase 1 exemption (licketysync-keys): constant-time Base64 beneath argon2, which builds it for text forms the key store does not use, and beneath spki, which is never built (ml-dsa's feature pkcs8 is off); RustCrypto. Not read. Not covered by the imported audits at this version."
 
 [[exemptions.bech32]]
 version = "0.12.0"
@@ -142,7 +147,7 @@ notes = "Phase 0 exemption (licketysync-keys; licketysync-net, spike A, makes it
 [[exemptions.blake2]]
 version = "0.11.0"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike B, feature webtransport; for review): BLAKE2 in snow's RustCrypto resolver, compiled on wasm32 only and never selected by libp2p-noise (SHA-256 only; deny.toml-wrapped to snow); RustCrypto. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike B, feature webtransport; for review): BLAKE2 in snow's RustCrypto resolver, compiled on wasm32 only and never selected by libp2p-noise (SHA-256 only); from phase 1 also BLAKE2b beneath argon2 (licketysync-keys), in every build; deny.toml-wrapped to those two; RustCrypto. Not read. Not covered by the imported audits at this version."
 
 [[exemptions.blake3]]
 version = "1.8.9"
@@ -1087,7 +1092,7 @@ notes = "Phase 0 exemption (licketysync-keys): build-time only, beneath proc-mac
 [[exemptions.unicode-normalization]]
 version = "0.1.26"
 criteria = "safe-to-deploy"
-notes = "Phase 1 exemption (licketysync-fs): NFC normalisation of path components (protocol.md 4.4 step 7); its one dependency, tinyvec, is covered by the imported audits; unicode-rs (Manish Goregaokar, kwantam). Its code the compiler cannot check is in the Hangul arithmetic: five char::from_u32_unchecked calls, three in decompose_hangul (an unsafe fn whose callers check that the character is a Hangul syllable) and two in compose_hangul, each read and in range. Not covered by the imported audits at this version."
+notes = "Phase 1 exemption (licketysync-fs, licketysync-daemon): NFC normalisation of path components (protocol.md 4.4 step 7) and of the key store's passphrase (keys.md 8.2); its one dependency, tinyvec, is covered by the imported audits; unicode-rs (Manish Goregaokar, kwantam). Its code the compiler cannot check is in the Hangul arithmetic: five char::from_u32_unchecked calls, three in decompose_hangul (an unsafe fn whose callers check that the character is a Hangul syllable) and two in compose_hangul, each read and in range. Not covered by the imported audits at this version."
 
 [[exemptions.universal-hash]]
 version = "0.6.1"

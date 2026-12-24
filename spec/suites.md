@@ -50,7 +50,7 @@ suites.
 ## 2. Suite 1
 
 Suite 1 is ML-DSA-65 for signatures, XChaCha20-Poly1305 for data, BLAKE3 for hashing and key
-derivation, AES-128 for where chunks end, Argon2id for passphrases (phase 1, the local key store),
+derivation, AES-128 for where chunks end, Argon2id for passphrases (the local key store),
 and TLS 1.3 or Noise on the transport. The 256-bit symmetric parts survive a quantum computer
 (Grover halves them to 128 bits); AES-128's key, which Grover would bring to about 64 bits of work,
 guards only where chunks end (section 2.7). ML-DSA-65 is designed to resist one (NIST security
@@ -65,7 +65,7 @@ record layer has no public-key encryption at all: no key is ever wrapped to anyo
 | Data encryption | XChaCha20-Poly1305 | `chacha20poly1305` 0.11 | key 32, nonce 24, tag 16 |
 | Hash and key derivation | BLAKE3: hash, keyed hash, derive_key | `blake3` 1 | output 32, key 32 |
 | Chunk boundaries | A pair of tabulated Toeplitz hashes, then AES-128 (section 2.7) | `aes` 0.9 | window 64, digest 16, key 16, 20 bits read |
-| Passphrase (phase 1) | Argon2id v1.3, m = 64 MiB, t = 3, p = 4 | `argon2` 0.6 | salt 16, output 32 |
+| Passphrase | Argon2id v1.3, m = 64 MiB, t = 3, p = 4 | `argon2` 0.6 | salt 16, output 32 |
 | Transport | TLS 1.3 with X25519MLKEM768 over QUIC and TCP (only that group on every QUIC and TCP connection and native circuit before 1.0); Noise XX inside WebSocket, WebTransport and WebRTC (the WebSocket path is classical end to end as `libp2p-websocket` ships; its outer TLS is made post-quantum, or WebSocket left out, before 1.0; no WebSocket is plain, section 2.6) | `rustls` 0.23 on `aws-lc-rs` 1; `libp2p-tls`, `libp2p-quic`, `libp2p-noise`, `libp2p-websocket`, `libp2p-identity` | as the transports specify |
 
 ### 2.1 Key encapsulation (removed)
@@ -264,7 +264,8 @@ portable Rust code. Its unsafe and foreign code is accepted and shows in cargo-g
   (`local-api.md` §3.4).
 - **`derive_key` for every purpose key, from uniformly random key material only.**
   `derive_key(label, material)` with a registered label and 32 bytes of uniformly random material: a
-  write secret, a data key, an access key, a device seed, a link secret. Every key in the system
+  write secret, a data key, an access key, a device seed, a link secret, a store key (random, or
+  Argon2id's output, section 2.5). Every key in the system
   comes from its parent this way, so no key serves two purposes (TM-11). The material is never public
   data, which is `H`'s job, and never a passphrase (section 2.5).
 - **The signature prefix** `M = label || 0x00 || body` under `licketysync/v1/sig/` (section 2.2) is
@@ -333,6 +334,7 @@ shipped, the rule that a label is never reused applies from the first release on
 | `licketysync/v1/key/device-ml-dsa-65` | derive_key | device seed | ML-DSA-65 seed of the device key (§8.1) |
 | `licketysync/v1/key/libp2p-identity` | derive_key | device seed | Ed25519 seed of the libp2p identity (§8.1) |
 | `licketysync/v1/key/dht-bep44` | derive_key | device seed | Ed25519 seed of the BEP 44 DHT signing key (§8.1, phase 2) |
+| `licketysync/v1/key/key-store` | derive_key | store key | key that seals the key store's file (§8.2) |
 | `licketysync/v1/link/discovery` | derive_key | link secret | link beacon ID (16) (§8.3, phase 5) |
 | `licketysync/v1/link/confirm` | derive_key | link secret | keyed-BLAKE3 key for the link proof (§8.3, phase 5) |
 | `licketysync/v1/link/seal` | derive_key | link secret | keyed-BLAKE3 key that gives each linking connection's sealing keys (§8.3, phase 5) |
@@ -346,6 +348,7 @@ shipped, the rule that a label is never reused applies from the first release on
 | `licketysync/v1/hash/discovery-lan` | `H` | salt \|\| folder ID \|\| peer tag \|\| be64(minute) | LAN beacon ID (16) |
 | `licketysync/v1/hash/discovery-dht` | `H` | folder ID \|\| be64(day) | DHT ID (20) |
 | `licketysync/v1/hash/transcript` | `H` | protocol ID, channel kind, channel binding, both libp2p identity keys, both Hellos | transcript hash (`protocol.md` §3.3) |
+| `licketysync/v1/hash/key-store` | `H` | key store file before its checksum | checksum (§8.2) |
 | `licketysync/v1/sig/index` | prefix of `M` | index record body | signed message (§5) |
 | `licketysync/v1/sig/cleanup` | prefix of `M` | cleanup record body | signed message (§5) |
 | `licketysync/v1/sig/device-proof` | prefix of `M` | transcript hash \|\| role | signed message (`protocol.md` §3.4) |
@@ -359,8 +362,7 @@ same global uniqueness.
 A passphrase protects a key store on a device with no platform keystore (a headless Linux box, a NAS,
 a container) and any other place `keys.md` names where a human-chosen secret unlocks key material. It
 is never used to stretch a write secret or the write key's words, which already hold 256 bits of
-entropy. All of this is phase 1's: the key store arrives with the daemon, phase 0 stores no key on
-disk, and the keys crate has no Argon2id until then.
+entropy. `crates/keys/src/key_store.rs` is the one place that calls Argon2id.
 
 **Parameters.** Argon2id, version 0x13 (1.3), memory m = 65536 KiB (64 MiB), iterations t = 3,
 parallelism p = 4, salt 16 bytes through the runtime's randomness trait, output 32 bytes.
@@ -370,11 +372,12 @@ These are RFC 9106 section 4's second recommended option, chosen over the first
 
 **Minimum accepted.** m ≥ 19456 KiB, t ≥ 2, p ≥ 1, salt ≥ 16 bytes: the memory floor equals OWASP's
 19 MiB option, and its lower-memory options are refused. A key store that asks for less is refused as
-corrupt rather than derived with weak parameters.
+corrupt rather than derived with weak parameters. **Maximum accepted:** m ≤ 1048576 KiB (1 GiB),
+t ≤ 16, p ≤ 16, so that a file someone else changed cannot ask for memory without limit or for hours.
+1 GiB can still be more than a small device has: unlocking then fails, or the system ends the service.
 
 **Raising them later.** The parameters and salt are stored in clear beside the ciphertext, in the
-key-store format that the phase 1 change adding the daemon's key store fixes (`keys.md`, the local
-key store), so a newer release derives with whatever the stored parameters say. When a release raises
+key-store format (`keys.md`, the local key store), so a newer release derives with whatever the stored parameters say. When a release raises
 the defaults, the store is re-encrypted under the new parameters the next time the person unlocks it,
 which is the only time the passphrase is available; a release never changes them silently.
 
@@ -754,7 +757,7 @@ better crate is chosen, or the threat model accepts it anew. Both crates must pa
 | `chacha20poly1305` | `0.11` | 0.11.0, 2026-06-28 | NCC Group 2020, no significant findings | `XChaCha20Poly1305` as section 2.3 | `ChaCha20Poly1305` (96-bit nonce) directly; the stream cipher without the MAC |
 | `aes` | `0.9` (0.9.4 or later, `zeroize` feature) | 0.9.4, 2026-11-02 | NCC Group 2020 (an earlier version), no significant findings | `Aes128Enc` block encryption, batched, as the chunker's PRF (section 2.7), under the first 16 bytes of the chunk cut key and no other key; its runtime choice of AES-NI, VAES, the ARMv8 AES instructions or the constant-time bitsliced software backend. `cpufeatures` finds the ARMv8 instructions on Linux, Android and Apple platforms but not on Windows, so a Windows-on-ARM build passes `-C target-feature=+aes` (every such processor has them) or runs the bitsliced code | Decryption; any mode of operation; any other key; the `hazmat` feature; the `aes_backend` and `aes_backend_soft` cfg flags in a shipped build |
 | `blake3` | `1` | 1.8.9, 2026-12-01 | none named; the designers' reference implementation | The labelled hash `H`, `keyed_hash`, `derive_key` under a registered label; `Hasher` for streaming; `rayon` feature for large files | Extendable output; as a password hash; as a MAC without the keyed mode; plain `hash` without a label |
-| `argon2` | `0.6` | 0.6.0, 2026-08-27 | none named | Argon2id with the parameters of section 2.5, `zeroize` feature; from phase 1, with the key store | Argon2i or Argon2d; the crate's defaults; the `password-hash` PHC API as a verifier |
+| `argon2` | `0.6` | 0.6.0, 2026-08-27 | none named | Argon2id with the parameters of section 2.5, default features off and `zeroize` on, in memory the caller allocates and wipes; `blake2` beneath it | Argon2i or Argon2d; the crate's defaults; the `password-hash` PHC API as a verifier |
 | `zeroize` | `1` | 1.9.2, 2026-11-17 (clears with a fill and an inline-asm barrier on x86, x86_64, arm, aarch64, arm64ec, riscv, loongarch64 and s390x; with volatile writes elsewhere, wasm32 included) | none named; small, widely reviewed | Every secret type: `Zeroize`, `ZeroizeOnDrop`, `Zeroizing<T>`, the `derive` feature | — |
 | `subtle` | `2` | 2.6.1, 2024-06-24 | none named; small, widely reviewed | Constant-time comparison of secrets and tags: `ConstantTimeEq`, `Choice`, `CtOption` | — |
 | `rustls` | `0.23` | 0.23.49, 2026-12-11 (its server takes a post-quantum group whenever the dialer lists one; a QUIC server's provider must include `TLS13_AES_128_GCM_SHA256`, which the suite list keeps) | Cure53 2020 | TLS 1.3 for QUIC and TCP, and from phase 2 inside circuits between native ends, as section 2.6, through `libp2p-tls` and `libp2p-quic`: `aws-lc-rs` provider, X25519MLKEM768 first, and before 1.0 the post-quantum-only option (section 2.6); first-party configurations only through `builder_with_provider` with `aws_lc_rs::default_provider()`; `net` installs that provider as the process default at startup; `export_keying_material` for the channel binding (section 2.6; on QUIC through quinn, whose row comes with `net`'s own QUIC transport); the `ring` provider only as `libp2p-websocket` ships it | TLS 1.2; the default builders in first-party code; the `ring` provider in first-party code or as the installed default; its HPKE module |
@@ -870,6 +873,11 @@ The expanded key then lives in AWS-LC's own heap, outside the types above, and i
 since `OPENSSL_free` clears every block. The keys crate keeps the key pair private behind a type
 with a redacted `Debug`, and never clones or exports it.
 
+**Argon2id.** Its memory is a zeroizing buffer of the keys crate's, and `argon2` wipes its first and
+last hashes. The state of `blake2`'s hasher, which absorbed the passphrase, stays on the stack
+unwiped until it is overwritten, and `unicode-normalization` leaves the few characters of the
+passphrase that it composes in a buffer of its own.
+
 **Deviation: the libp2p identity's seed beneath `libp2p-identity` (to raise upstream).**
 `net` hands the identity's 32-byte seed to `libp2p-identity` 0.3.1 from the keys crate's
 zeroizing buffer, which `ed25519::SecretKey::try_from_bytes` wipes, but beyond that point the rules
@@ -949,8 +957,8 @@ under `crates/<crate>/tests/vectors/`, and the test fails if the output changes 
 - Primitives: ML-DSA-65 (below); Ed25519 (RFC 8032 section 7.1 vectors); XChaCha20-Poly1305
   (draft-irtf-cfrg-xchacha-03 Appendix A vectors); BLAKE3 (the official test vector file, all three
   modes); AES-128 (FIPS 197 Appendix C.1 and NIST SP 800-38A F.1.1, one block and batched); BIP39
-  (the Trezor reference vectors, English, the 256-bit entries); and Argon2id (RFC 9106
-  section 5.3) in the phase 1 change that adds the key store, which is when the keys crate gains it.
+  (the Trezor reference vectors, English, the 256-bit entries); and Argon2id (RFC 9106 section 5.3,
+  and OpenSSL's outputs under section 2.5's parameters).
 - Derivations: for every `derive_key` label in `keys.md`'s registry (section 2.4's table), a fixed
   32-byte input and the expected 32-byte output, generated once and committed, so that a changed
   label, a changed order of derivation or a changed parent fails a test with the label's name in the

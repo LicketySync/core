@@ -9,7 +9,7 @@ use crate::error::KeyProblem;
 use crate::folders::{ConsequenceKind, DirectoryRefusal, FolderState, Tier};
 use crate::issues::{Action, IssueCode};
 use crate::peers::{Connection, HeldBy, Reason};
-use crate::service::KeyStoreState;
+use crate::service::{KeyStoreLock, KeyStoreState};
 use crate::settings::{SettingId, SettingLevel, SettingState};
 
 /// The question the first-run setup asks.
@@ -182,8 +182,20 @@ impl KeyStoreState {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Open => "Your folder keys are ready",
-            Self::Locked => "Your folder keys are locked: they need your passphrase",
+            Self::Locked => "Your folder keys are locked: unlock them first",
             Self::Missing => "There is no safe place for folder keys yet: set a passphrase",
+            Self::Other => "Other",
+        }
+    }
+}
+
+impl KeyStoreLock {
+    /// What opens the key store, in words.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Keyring => "This computer's keyring opens them",
+            Self::Passphrase => "Your passphrase opens them",
             Self::Other => "Other",
         }
     }

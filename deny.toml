@@ -207,7 +207,8 @@ deny = [
   { crate = "ctr", wrappers = ["aes-gcm"], reason = "beneath snow's unselected AES-GCM only" },
   { crate = "ghash", wrappers = ["aes-gcm"], reason = "beneath snow's unselected AES-GCM only" },
   { crate = "polyval", wrappers = ["ghash"], reason = "beneath snow's unselected AES-GCM only" },
-  { crate = "blake2", wrappers = ["snow"], reason = "snow's BLAKE2, compiled on wasm32 only and never selected (SHA-256 only)" },
+  { crate = "argon2", wrappers = ["licketysync-keys"], reason = "the key store's passphrase, in licketysync-keys only" },
+  { crate = "blake2", wrappers = ["argon2", "snow"], reason = "Argon2's own hash, inside argon2 only; snow's, compiled on wasm32 only and never selected (SHA-256 only)" },
   { crate = "quinn", wrappers = ["libp2p-quic", "wtransport"], reason = "QUIC beneath libp2p-quic, and beneath wtransport (webtransport feature)" },
   { crate = "quinn-proto", wrappers = ["quinn", "libp2p-quic"], reason = "QUIC beneath libp2p-quic only" },
   # idna (url, beneath multiaddr) on its ASCII-only back end, idna_adapter's

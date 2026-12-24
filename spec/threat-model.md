@@ -2225,8 +2225,10 @@ hunts for wallet phrases on disks and clipboards will take them too, so the app 
 wherever it shows them, as one folder's write key, to be kept as secret as a wallet phrase and typed
 nowhere else. Stops a local process or page with a token, or an agent, obtaining a write key, and a
 log reader obtaining any. Residuals: a process or page with a token can get read and sealed keys
-without the person; and on a device with neither prompt nor passphrase, a process with the command
-line's token can set a passphrase and then use it to get a write key. Enforced by `daemon`, `cli`,
+without the person; on a device with neither prompt nor passphrase, a process with the command
+line's token can set a passphrase and then use it to get a write key; and a program running as the
+person can ask an unlocked platform keystore for the store key, or listen for it on Linux's session
+bus, and open the key store's file itself (section 3.12; `keys.md` §8.2). Enforced by `daemon`, `cli`,
 `app`.
 
 **TM-40. Versions are ordered by version vectors, never by wall clocks; deletions are forgotten only

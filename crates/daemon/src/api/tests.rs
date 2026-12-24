@@ -31,6 +31,7 @@ use licketysync_api::event::{Changed, Event};
 use licketysync_api::folders::{Consequence, ConsequenceKind, FolderRef, Tier};
 use licketysync_api::limits::*;
 use licketysync_api::route::{Credential, Endpoint, Listener, ROUTES, Route, ShowFolderKey};
+use licketysync_api::service::{KeyStoreLock, KeyStoreState, SetPassphrase};
 use licketysync_api::session::{Session, SessionProof, SignInCode};
 use licketysync_api::{Secret, session_proof};
 use licketysync_engine::config::MAX_FOLDERS;
@@ -41,14 +42,16 @@ use tokio::net::{TcpStream, UnixStream};
 
 use super::answer::HEADERS;
 use super::connection::{LAST_WORDS, Socket};
-use super::events::End;
+use super::events::{self, End};
 use super::owner::linux::{Found, find};
 use super::request::{Bearer, feed};
 use super::{Changes, Log, LogLine, Owner, OwnerLookup, Parts, Server};
 use crate::clock::testing::{CountingRandom, ManualClock};
+use crate::keystore::tests::FakePlatform;
+use crate::keystore::{KeyStore, NoPlatformKeys, PlatformKeys};
 use crate::page::{Page, PageFile};
 use crate::places::Places;
-use crate::registry::{Record, Registry};
+use crate::registry::{LOOK_AGAIN, Record, Registry};
 use crate::run::{RunDir, check_run_dir, socket_path, token_path};
 use crate::serve::ServeError;
 use crate::service::{Backend, Confirming, check_room, random_secret};
@@ -211,6 +214,16 @@ impl Rig {
 }
 
 pub(crate) fn registry(dir: &Path, changes: &Changes) -> Registry {
+    registry_with(dir, changes, NoPlatformKeys, &ManualClock::new())
+}
+
+/// One whose key store has the help of `platform`.
+fn registry_with(
+    dir: &Path,
+    changes: &Changes,
+    platform: impl PlatformKeys,
+    clock: &ManualClock,
+) -> Registry {
     let home = dir.join("home");
     let places = Places::new(
         dir.join("data"),
@@ -221,11 +234,15 @@ pub(crate) fn registry(dir: &Path, changes: &Changes) -> Registry {
     let mut data = std::fs::DirBuilder::new();
     data.recursive(true).mode(0o700);
     data.create(dir.join("data")).unwrap();
+    let random = Arc::new(CountingRandom::default());
+    let keys = KeyStore::open(&dir.join("data"), Box::new(platform), random).unwrap();
     Registry::open(
         &dir.join("data"),
         "tower".to_owned(),
         places,
+        keys,
         changes.clone(),
+        Arc::new(clock.clone()),
     )
     .unwrap()
 }
@@ -2181,6 +2198,132 @@ fn tm_21_browser_folder_places_a_linked_config_directory() {
     let places = Places::new(dir.0.join("service"), None, None);
     let answer = places.check(&home.join("new"), true, true, []);
     assert_eq!(answer.unwrap_err().code, ErrorCode::NeedsCommandLine);
+}
+
+/// The key store's routes, from a new device to the start after next.
+#[tokio::test]
+async fn a_passphrase_makes_the_key_store_and_unlocks_it_after_each_start() {
+    let mut rig = Rig::real();
+    let mut client = rig.private().await;
+    let service: Value = client.get("/api/v1/service").await.ok();
+    assert_eq!(service["key_store"], "missing");
+    assert_eq!(service.get("device_id"), None);
+    let unlock = "/api/v1/key-store/unlock";
+    let got = client.post(unlock, json!({ "passphrase": "p" })).await;
+    got.is(409, ErrorCode::KeyStoreMissing);
+    let set = "/api/v1/key-store/passphrase";
+    assert_eq!(service.get("key_store_lock"), None);
+    client.post(set, json!({ "new": "p" })).await.ok::<Value>();
+    let service: Value = client.get("/api/v1/service").await.ok();
+    assert_eq!(service["key_store"], "open");
+    assert_eq!(service["key_store_lock"], "passphrase");
+    let device = service["device_id"].clone();
+    assert_eq!(device.as_str().unwrap().len(), 64);
+    let got = client.post(set, json!({ "new": "q" })).await;
+    got.is(403, ErrorCode::WrongPassphrase);
+
+    rig.stop().await;
+    let dir = std::mem::replace(&mut rig.dir, TestDir::new());
+    drop((rig, client));
+    let photos = dir.0.join("home/Photos");
+    std::fs::create_dir_all(&photos).unwrap();
+    let rig = Rig::around(dir, |_, changes, dir| {
+        let registry = registry(dir, changes);
+        let record = Record {
+            path: photos,
+            folder_id: "id".to_owned(),
+            tier: Tier::Read,
+            book: FolderBook::new("Photos", None).unwrap(),
+        };
+        registry
+            .insert(FolderRef::new(77).unwrap(), record)
+            .unwrap();
+        Arc::new(registry)
+    });
+    let mut client = rig.private().await;
+    let service: Value = client.get("/api/v1/service").await.ok();
+    assert_eq!(service["key_store"], "locked");
+    let one = "/api/v1/folders/77";
+    let folder: Value = client.get(one).await.ok();
+    assert_eq!(folder["folder"]["state"], "locked");
+    let got = client.post(unlock, json!({ "passphrase": "q" })).await;
+    got.is(403, ErrorCode::WrongPassphrase);
+    let got = client.post(unlock, json!({})).await;
+    got.is(403, ErrorCode::WrongPassphrase);
+    let right = json!({ "passphrase": "p" });
+    client.post(unlock, right).await.ok::<Value>();
+    let service: Value = client.get("/api/v1/service").await.ok();
+    assert_eq!(service["key_store"], "open");
+    assert_eq!(service["device_id"], device);
+    let folder: Value = client.get(one).await.ok();
+    assert_eq!(folder["folder"]["state"], "waiting-for-peers");
+}
+
+/// What `stream` has to say now.
+async fn said(stream: &events::Stream, clock: &ManualClock) -> Vec<(Changed, Option<FolderRef>)> {
+    let mut said = Vec::new();
+    loop {
+        tokio::select! {
+            biased;
+            event = stream.next(clock) => {
+                if let Event::Changed { what, r#ref } = event.unwrap() {
+                    said.push((what, r#ref));
+                }
+            }
+            () = std::future::ready(()) => return said,
+        }
+    }
+}
+
+/// Nobody has to restart or unlock anything after the keyring opens, and
+/// nobody is asked.
+#[tokio::test]
+async fn a_keyring_that_opens_later_is_noticed_and_said() {
+    let dir = TestDir::new();
+    let platform = FakePlatform::default();
+    platform.set(|items| items.locked = true);
+    let (changes, clock) = (Changes::new(), ManualClock::new());
+    let registry = registry_with(&dir.0, &changes, platform.clone(), &clock);
+    let state = || {
+        let service = registry.service().unwrap();
+        (service.key_store, service.key_store_lock)
+    };
+    let keyring = Some(KeyStoreLock::Keyring);
+    assert_eq!(state(), (KeyStoreState::Locked, keyring));
+    let stream = changes.open(&clock, Listener::Private).unwrap();
+    platform.set(|items| items.locked = false);
+    // It is not looked at again at every question.
+    assert_eq!(state(), (KeyStoreState::Locked, keyring));
+    assert_eq!(said(&stream.stream, &clock).await, []);
+    clock.advance(LOOK_AGAIN);
+    registry.folders(None).unwrap();
+    let heard = said(&stream.stream, &clock).await;
+    assert_eq!(heard, [(Changed::Service, None), (Changed::Folders, None)]);
+    assert_eq!(state(), (KeyStoreState::Open, keyring));
+    assert_eq!(platform.asked(), 0);
+}
+
+/// The passphrase is set although the answer is an error, so that is said.
+#[tokio::test]
+async fn a_change_of_the_key_store_is_said_also_with_an_error() {
+    let dir = TestDir::new();
+    let platform = FakePlatform::default();
+    let (changes, clock) = (Changes::new(), ManualClock::new());
+    let registry = registry_with(&dir.0, &changes, platform.clone(), &clock);
+    platform.set(|items| items.locked = true);
+    let stream = changes.open(&clock, Listener::Private).unwrap();
+    let request = SetPassphrase {
+        old: None,
+        new: Secret::new("mine".to_owned()),
+    };
+    let error = registry.change_passphrase(&request).unwrap_err();
+    assert_eq!(error.code, ErrorCode::KeyringEntryLeft);
+    assert_eq!(
+        said(&stream.stream, &clock).await,
+        [(Changed::Service, None)]
+    );
+    let service = registry.service().unwrap();
+    assert_eq!(service.key_store_lock, Some(KeyStoreLock::Passphrase));
 }
 
 #[tokio::test]

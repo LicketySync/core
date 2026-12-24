@@ -26,6 +26,8 @@
 //!   links and files, and the write key's 24 words (BIP39).
 //! - [`discovery`] and [`linking`]: discovery hashes and the linked-device
 //!   code and proof.
+//! - [`key_store`]: the cryptography of a device's key store: the store key,
+//!   Argon2id and the sealing of its file.
 //! - [`labels`]: the label registry and the only calls into BLAKE3.
 //!
 //! This crate owns every cryptographic primitive, label and identifier of the
@@ -76,6 +78,7 @@ pub mod discovery;
 pub mod folder;
 pub mod handshake;
 pub mod ids;
+pub mod key_store;
 pub mod keystring;
 pub mod labels;
 pub mod linking;

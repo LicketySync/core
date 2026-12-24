@@ -215,7 +215,7 @@ nothing fetches; `details` holds what a code adds, such as `confirm-needed`'s `c
 | 403 | `wrong-origin` (Host, Origin or Sec-Fetch-Site), `not-allowed-here` (the other listener's), `needs-command-line`, `needs-protection`, `wrong-passphrase`, `prompt-refused` (refused or timed out) |
 | 404, 405 | `not-found`, `wrong-method` (`OPTIONS` included) |
 | 408, 413, 431 | `too-slow`, `too-large` |
-| 409 | `confirm-needed`, `changed-elsewhere`, `setup-unanswered`, `path-in-use`, `folder-exists`, `key-not-held` (a tier above this device's), `key-not-higher` (`raise` with another folder's key or no higher one), `key-store-missing`, `key-store-locked`, `sealed-folder`, `not-offered` (an issue's action), `prompt-open` |
+| 409 | `confirm-needed`, `changed-elsewhere`, `setup-unanswered`, `path-in-use`, `folder-exists`, `key-not-held` (a tier above this device's), `key-not-higher` (`raise` with another folder's key or no higher one), `key-store-missing`, `key-store-locked`, `keyring-entry-left` (the passphrase is set, but the platform may still have the old store key), `sealed-folder`, `not-offered` (an issue's action), `prompt-open` |
 | 429 | `too-many`: any limit of §9, the engine's limit on folders, or a prompt too soon after a refusal |
 | 500, 501, 503 | `internal`, `store-failed`; `not-supported`; `stopping` |
 
@@ -253,14 +253,17 @@ system's prompt, during this request:
 - With neither, the answer is `needs-protection`, with how to set one up; on Linux without the
   installed package, its `fix` says first that installing the package is the better way.
 
-**The key store** (`keys.md` §8.2) is `open`, `locked` (it needs its passphrase, after each start)
-or `missing` (no platform keystore, and no passphrase set yet). While it is missing, making, joining
+**The key store** (`keys.md` §8.2) is `open`, `locked` (it needs its passphrase, after each start, or
+the platform's keystore is locked or lost its key) or `missing` (no platform keystore, and no
+passphrase set yet). `key_store_lock` says what opens it, `keyring` or `passphrase`, and is absent
+while nothing does. While it is missing, making, joining
 and raising answer `key-store-missing`; while it is locked, every folder's state is `locked` and
 whatever needs a key answers `key-store-locked`. `POST /api/v1/key-store/unlock` and
 `POST /api/v1/key-store/passphrase`, which sets one (the old one is required if there is one), are
-private-listener routes: no browser request may carry a passphrase. Setting one where a platform
-keystore held the store key puts the passphrase in its place, so the store is locked after each
-start from then on, and the command line says so first.
+private-listener routes: no browser request may carry a passphrase. Where the platform keeps the
+store key, `unlock` needs no passphrase and lets the keystore ask the person, for up to 90 seconds.
+Setting one where a platform keystore held the store key puts the passphrase in its place, so the
+store is locked after each start from then on, and the command line says so first.
 
 The GUI shows a key only in the page, with TM-39's and TM-42's warnings, and removes it when the
 person leaves the view or after a time limit, longer for words, which people copy by hand. It copies
@@ -294,7 +297,7 @@ file-manager icons.
 ### 7.1 Service
 
 `GET /service`: version, platform, this device's name, its ID once its keys are made, the key
-store's state and whether there is a prompt (§5), and whether the setup is answered.
+store's state and what opens it, whether there is a prompt (§5), and whether the setup is answered.
 
 ### 7.2 Settings and first-run setup
 

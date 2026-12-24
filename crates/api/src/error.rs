@@ -157,10 +157,14 @@ error_codes! {
     KeyStoreMissing = "key-store-missing", 409, Some("key-store-missing"),
         "This computer has no safe place yet to keep folder keys.",
         "Set a passphrase with \"licketysync key passphrase\", then try again.";
-    /// The key store needs its passphrase.
+    /// The key store needs its passphrase, or the keyring that has its key.
     KeyStoreLocked = "key-store-locked", 409, Some("key-store-locked"),
         "Your folder keys are locked.",
-        "Run \"licketysync unlock\" in a terminal and type your passphrase.";
+        "Run \"licketysync unlock\" in a terminal, and answer if you are asked for a passphrase.";
+    /// The passphrase is set, but the keyring may still have the key it replaced.
+    KeyringEntryLeft = "keyring-entry-left", 409, Some("keyring-entry-left"),
+        "Your passphrase is set. But this computer's keyring did not confirm that the old key to your folder keys is deleted. That key still opens older copies of them, such as those in a backup.",
+        "Open your keyring app and delete the entry \"LicketySync: opens your folder keys\" if it is there.";
     /// A sealed folder has no paths to give.
     SealedFolder = "sealed-folder", 409, None,
         "This device stores the folder without being able to read it, so it does not know the names of its files.",
@@ -266,6 +270,15 @@ impl ApiError {
         }
     }
 
+    /// The code with words of its case.
+    #[must_use]
+    pub fn in_words(code: ErrorCode, message: &str, fix: &str) -> Self {
+        let mut error = Self::new(code);
+        message.clone_into(&mut error.message);
+        fix.clone_into(&mut error.fix);
+        error
+    }
+
     /// A `bad-key` answer in the words of its reason, which may add `words` or
     /// `word` to the details.
     #[must_use]
@@ -284,6 +297,33 @@ impl ApiError {
         "This device has as many folders as it can take.".clone_into(&mut error.message);
         "Unlink a folder you no longer need, then try again.".clone_into(&mut error.fix);
         error
+    }
+
+    /// `key-store-locked` when the computer's keyring holds the key and is
+    /// locked itself.
+    #[must_use]
+    pub fn platform_keys_locked() -> Self {
+        Self::in_words(
+            ErrorCode::KeyStoreLocked,
+            "Your folder keys are locked, because this computer's keyring, where it keeps your \
+             passwords, is locked or not running.",
+            "Run \"licketysync unlock\" in a terminal of your desktop, and the keyring asks you. \
+             Or unlock the keyring in its own app.",
+        )
+    }
+
+    /// `key-store-locked` when the keyring is open but has no key that fits.
+    #[must_use]
+    pub fn platform_keys_lost() -> Self {
+        Self::in_words(
+            ErrorCode::KeyStoreLocked,
+            "This computer's keyring no longer has what opens your folder keys. That happens \
+             when the keyring was reset, your files came from another computer, or the file \
+             \"keys\" is a copy from before you set a passphrase.",
+            "Restore the keyring from a backup. Or move the file \"keys\" out of LicketySync's \
+             data folder, restart LicketySync, and add each folder again with its key from \
+             another device.",
+        )
     }
 
     /// `needs-protection` on Linux without the installed package (section 5).

@@ -36,6 +36,11 @@ zeroize = "1"
 
 [target.'cfg(unix)'.dependencies]
 # The service itself, which runs on Unix alone so far.
+# Folder keys, the device seed, and the key store's cryptography.
+licketysync-keys = { path = "../keys" }
+# One form for a passphrase however it was typed (keys.md 8.2); fs has it for
+# names already.
+unicode-normalization = "0.1.26"
 # The local API's types, routes, limits and errors (spec/local-api.md).
 licketysync-api = { path = "../api" }
 # What the backends keep.
@@ -43,8 +48,9 @@ serde = { version = "1", features = ["derive"] }
 # The store's files opened without following a link or blocking on a FIFO
 # (O_NOFOLLOW, O_NONBLOCK), and the effective user they must belong to:
 # std offers neither flag by name, nor geteuid. Also the clocks that count and
-# do not count sleep, and the computer's name. Already beneath async-io.
-rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "process", "system", "time"] }
+# do not count sleep, the computer's name, and who is at the other end of the
+# session bus. Already beneath async-io.
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "net", "process", "system", "time"] }
 # SIGTERM and SIGINT in safe code (sigwait), where tokio's signals need
 # signal-hook-registry's handler. The release that rtnetlink, beneath net, has
 # in Cargo.lock already, so that there is one nix.

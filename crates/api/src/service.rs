@@ -11,10 +11,18 @@ words! {
     pub enum KeyStoreState {
         /// Keys can be used.
         Open = "open",
-        /// It needs its passphrase.
+        /// It needs its passphrase, or the keyring that has its key.
         Locked = "locked",
         /// There is none yet: no platform keystore and no passphrase.
         Missing = "missing",
+    }
+
+    /// What opens the key store.
+    pub enum KeyStoreLock {
+        /// The platform's keystore, which lets the person in by itself.
+        Keyring = "keyring",
+        /// The person's passphrase, after each start.
+        Passphrase = "passphrase",
     }
 }
 
@@ -31,6 +39,9 @@ answers! {
         pub device_id: Option<String>,
         /// The key store's state.
         pub key_store: KeyStoreState,
+        /// What opens the key store, open or locked; missing while nothing
+        /// does.
+        pub key_store_lock: Option<KeyStoreLock>,
         /// Whether the system can ask the person before a write key is shown.
         pub prompt: bool,
         /// Whether the first-run setup is answered.
@@ -47,8 +58,8 @@ answers! {
 requests! {
     /// Unlocks the key store.
     pub struct UnlockKeyStore {
-        /// Its passphrase.
-        pub passphrase: Secret,
+        /// Its passphrase; none for a keyring, which asks the person itself.
+        pub passphrase: Option<Secret>,
     }
 
     /// Sets the key store's passphrase.

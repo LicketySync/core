@@ -130,6 +130,8 @@ pub const KEY_DEVICE_ML_DSA_65: DeriveLabel = d("licketysync/v1/key/device-ml-ds
 pub const KEY_LIBP2P_IDENTITY: DeriveLabel = d("licketysync/v1/key/libp2p-identity");
 /// The Ed25519 seed of the BEP 44 DHT key, from the device seed (section 8.1).
 pub const KEY_DHT_BEP44: DeriveLabel = d("licketysync/v1/key/dht-bep44");
+/// The key that seals the key store's file, from the store key (section 8.2).
+pub const KEY_KEY_STORE: DeriveLabel = d("licketysync/v1/key/key-store");
 /// The link beacon ID, from the link secret (section 8.3).
 pub const LINK_DISCOVERY: DeriveLabel = d("licketysync/v1/link/discovery");
 /// The link proof's keyed-BLAKE3 key, from the link secret (section 8.3).
@@ -166,6 +168,8 @@ pub const HASH_DISCOVERY_DHT: HashLabel = h("licketysync/v1/hash/discovery-dht")
 /// The handshake transcript hash (`protocol.md` 3.3), which the protocol
 /// crate builds with [`labelled_hash`].
 pub const HASH_TRANSCRIPT: HashLabel = h("licketysync/v1/hash/transcript");
+/// The checksum of the key store's file (section 8.2).
+pub const HASH_KEY_STORE: HashLabel = h("licketysync/v1/hash/key-store");
 
 /// Signature prefix of an index record (type 16, section 5).
 pub const SIG_INDEX: SigLabel = s("licketysync/v1/sig/index");
@@ -207,6 +211,7 @@ pub const REGISTRY: &[Entry] = &[
     entry!(KEY_DEVICE_ML_DSA_65, DeriveKey, "device seed"),
     entry!(KEY_LIBP2P_IDENTITY, DeriveKey, "device seed"),
     entry!(KEY_DHT_BEP44, DeriveKey, "device seed"),
+    entry!(KEY_KEY_STORE, DeriveKey, "store key"),
     entry!(LINK_DISCOVERY, DeriveKey, "link secret"),
     entry!(LINK_CONFIRM, DeriveKey, "link secret"),
     entry!(LINK_SEAL, DeriveKey, "link secret"),
@@ -240,6 +245,7 @@ pub const REGISTRY: &[Entry] = &[
         Hash,
         "protocol ID, channel kind, channel binding, both libp2p identity keys, both Hellos"
     ),
+    entry!(HASH_KEY_STORE, Hash, "key store file before its checksum"),
     entry!(SIG_INDEX, SigPrefix, "index record body"),
     entry!(SIG_CLEANUP, SigPrefix, "cleanup record body"),
     entry!(SIG_DEVICE_PROOF, SigPrefix, "transcript hash || role"),
@@ -392,7 +398,7 @@ mod tests {
             );
             assert!(seen.insert(e.label), "{} is registered twice", e.label);
         }
-        assert_eq!(REGISTRY.len(), 32);
+        assert_eq!(REGISTRY.len(), 34);
         let count = |m: Mode| REGISTRY.iter().filter(|e| e.mode == m).count();
         assert_eq!(
             (
@@ -401,7 +407,7 @@ mod tests {
                 count(Mode::SigPrefix),
                 count(Mode::TlsExporter)
             ),
-            (18, 10, 3, 1)
+            (19, 11, 3, 1)
         );
     }
 

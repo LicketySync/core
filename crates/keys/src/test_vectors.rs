@@ -38,6 +38,7 @@ use crate::discovery;
 use crate::folder::{FolderKey, WriteKey};
 use crate::handshake::Role;
 use crate::ids::{PathTag, RecordHash, SetDigest};
+use crate::key_store::{self, StoreKey};
 use crate::keystring::{HRP_READ, HRP_SEALED, HRP_WRITE, LINK_PREFIX, Link, bech32m_encode};
 use crate::labels::{self, REGISTRY, derive_key, labelled_hash};
 use crate::linking::{self, LinkCode};
@@ -1509,6 +1510,27 @@ fn vector_linking() {
     );
 }
 
+/// The key store's cryptography (section 9 item 14). The keys from the
+/// passphrase are OpenSSL's, `argon2id.json`.
+#[test]
+fn vector_key_store() {
+    let key = StoreKey::from_bytes(zeroize::Zeroizing::new(fixed32(0x40)));
+    let head = b"head";
+    let contents = b"contents";
+    let sealed = key.seal(&mut |out| out.fill(0x5a), head, contents).unwrap();
+    assert_eq!(key.open(head, &sealed).unwrap().as_slice(), contents);
+    check(
+        "key_store",
+        &json!({
+            "store_key": h(key.expose()),
+            "head": h(head),
+            "contents": h(contents),
+            "sealed": h(&sealed),
+            "checksum": h(&key_store::checksum(&sealed)),
+        }),
+    );
+}
+
 const LABEL_INPUT: [u8; 32] = [
     0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
     0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
@@ -1550,6 +1572,7 @@ label_vectors! {
     vector_derive_key_device_ml_dsa_65: KEY_DEVICE_ML_DSA_65;
     vector_derive_key_libp2p_identity: KEY_LIBP2P_IDENTITY;
     vector_derive_key_dht_bep44: KEY_DHT_BEP44;
+    vector_derive_key_key_store: KEY_KEY_STORE;
     vector_derive_key_link_discovery: LINK_DISCOVERY;
     vector_derive_key_link_confirm: LINK_CONFIRM;
     vector_derive_key_link_seal: LINK_SEAL;
@@ -1589,6 +1612,6 @@ fn vector_labels_file() {
         registered, covered,
         "every registered derive_key label has a vector, and only those"
     );
-    assert_eq!(entries.len(), 18);
+    assert_eq!(entries.len(), 19);
     check("labels", &Value::Object(file));
 }

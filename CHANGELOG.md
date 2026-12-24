@@ -5,6 +5,35 @@ changed and why.
 
 ## Unreleased
 
+- Daemon, keys: the key store of `keys.md` §8.2 (TM-6, TM-39), one encrypted file with the device seed
+  and each folder's key, whose layout, labels and use of Argon2id the specification now fixes.
+  - Its key is kept by the platform's keystore, or made from a passphrase by Argon2id. A new device
+    makes its seed at the first start; where the platform cannot help, once a passphrase is set.
+  - A checksum tells a damaged file from a wrong passphrase, which would otherwise look alike. A file
+    that is damaged or of a later release is never replaced.
+  - Setting a passphrase deletes the keyring's old key, which would still open earlier copies of the
+    file. If it is not certain to be gone from all of the keyring's collections, the passphrase
+    stands, the new error `keyring-entry-left` says what to delete, and each unlock tries again, also
+    after a restart.
+  - The file is written whole beside the old one and renamed over it, so a crash leaves one or the
+    other. If the disk does not confirm the rename, the change counts, is reported as not certain to
+    last, and no key that either file needs is removed.
+  - A new store key is read back from the platform before a file depends on it.
+  - A keyring that is locked, one that lost the key and one that is not there have different words,
+    because unlocking helps only with the first. The keyring asks the person only when they act; the
+    service notices by itself when it was unlocked, and `key_store_lock` says whether a keyring or a
+    passphrase opens the store.
+  - Passphrases are taken in Unicode's composed form, or one typed on another keyboard might not open
+    the store.
+  - A key is replaced by a lower one only by a call of its own.
+  - A file may not ask for more than 1 GiB or 16 passes, or a changed one could stop the device.
+  - On Linux the platform's keystore is the Secret Service, reached by a blocking D-Bus client of our
+    own of about 500 lines: `zbus` would add some twenty crates and a runtime, and `rustbus` is no
+    longer maintained. The client has a time limit on connecting and on every read, checks every
+    length first, and takes replies from the service's own connection alone. Elsewhere it takes
+    a passphrase for now.
+  - The cryptography is a module of `keys`, which still owns all of it. New crate: `argon2`; `blake2`
+    beneath it was in the browser build already.
 - Daemon: the service's local API server (`spec/local-api.md`; TM-4, TM-21, TM-25, TM-39), on Linux with
   both listeners and on macOS with the private one. Settings and the first-run setup are kept; adding a
   folder, keys and everything that needs a running engine still answer `not-supported`.

@@ -25,7 +25,7 @@ use crate::peers::{Connection, HeldBy, Reason};
 use crate::route::{
     self, Credential, Endpoint as _, ListWaiting, Listener, Method, Query, StreamEvents, find,
 };
-use crate::service::{Done, KeyStoreState, UnlockKeyStore};
+use crate::service::{Done, KeyStoreLock, KeyStoreState, UnlockKeyStore};
 use crate::session::{self, SignInCode};
 use crate::settings::{
     ChangeSettings, ConnectivitySetting, SettingChange, SettingId, SettingLevel, SettingState,
@@ -202,6 +202,7 @@ fn every_word_reads_back() {
         IssueCode,
         KeyForm,
         KeyProblem,
+        KeyStoreLock,
         KeyStoreState,
         PausedBy,
         Reason,
@@ -368,6 +369,16 @@ fn an_error_says_what_helps_in_its_case() {
     let folders = ApiError::too_many_folders();
     assert_eq!(folders.code, ErrorCode::TooMany);
     assert!(!folders.to_string().contains("Wait"), "{folders}");
+    // No passphrase opens what the platform's keystore holds.
+    let platform = ApiError::platform_keys_locked();
+    assert_eq!(platform.code, ErrorCode::KeyStoreLocked);
+    assert!(platform.fix.contains("keyring"), "{platform}");
+    assert!(!platform.fix.contains("passphrase"), "{platform}");
+    // Unlocking does not help where the keyring lost the key.
+    let lost = ApiError::platform_keys_lost();
+    assert_eq!(lost.code, ErrorCode::KeyStoreLocked);
+    assert!(!lost.fix.contains("nlock"), "{lost}");
+    assert!(lost.fix.contains("another device"), "{lost}");
     let package = ApiError::needs_package();
     assert_eq!(package.code, ErrorCode::NeedsProtection);
     let fix = &package.fix;
@@ -432,6 +443,7 @@ fn everything_has_its_own_words() {
     ];
     distinct(&states, SettingState::label);
     distinct(KeyStoreState::ALL, KeyStoreState::label);
+    distinct(KeyStoreLock::ALL, KeyStoreLock::label);
     distinct(Tier::ALL, Tier::name);
     distinct(Tier::ALL, Tier::label);
     distinct(KeyProblem::ALL, KeyProblem::message);

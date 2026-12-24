@@ -24,7 +24,9 @@ use licketysync_api::peers::{
     AskPath, Connection, FolderPeer, HeldBy, PathStatus, Peer, PeerName, Reason, WaitingFiles,
     WaitingTotal,
 };
-use licketysync_api::service::{Done, KeyStoreState, ServiceInfo, SetPassphrase, UnlockKeyStore};
+use licketysync_api::service::{
+    Done, KeyStoreLock, KeyStoreState, ServiceInfo, SetPassphrase, UnlockKeyStore,
+};
 use licketysync_api::settings::{ChangeSettings, SettingChange, SettingId, SettingState, Settings};
 use licketysync_api::{Page, Secret};
 
@@ -596,6 +598,11 @@ impl Backend for StandIn {
             } else {
                 KeyStoreState::Open
             },
+            key_store_lock: Some(if state.passphrase.is_some() {
+                KeyStoreLock::Passphrase
+            } else {
+                KeyStoreLock::Keyring
+            }),
             prompt: false,
             setup_answered: state.book.is_answered(),
             stand_in: Some(true),
@@ -604,11 +611,7 @@ impl Backend for StandIn {
 
     fn unlock_keys(&self, request: &UnlockKeyStore) -> Answer<Done> {
         let mut state = self.state();
-        if state
-            .passphrase
-            .as_ref()
-            .is_some_and(|known| *known != request.passphrase)
-        {
+        if state.passphrase.is_some() && state.passphrase != request.passphrase {
             return Err(ErrorCode::WrongPassphrase.into());
         }
         state.locked = false;

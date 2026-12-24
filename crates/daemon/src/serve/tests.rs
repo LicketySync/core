@@ -32,6 +32,13 @@ use crate::signals::HeldSignals;
 /// Set for the process that is the service, to its data directory.
 const SERVICE: &str = "LICKETYSYNC_TEST_SERVICE";
 
+/// The service in this directory, without the person's own keystore.
+fn options(data: &Path) -> ServeOptions {
+    let mut options = ServeOptions::new(PathBuf::from(data));
+    options.system_keys = false;
+    options
+}
+
 /// The service's process, which ends with the test also when that fails.
 struct Service(Child);
 
@@ -69,7 +76,7 @@ fn be_the_service() -> bool {
     begin_with_held_signals();
     // As the program does, so that no other process reads the keys in it.
     set_dumpable_behavior(DumpableBehavior::NotDumpable).unwrap();
-    serve(&ServeOptions::new(PathBuf::from(data))).unwrap();
+    serve(&options(Path::new(&data))).unwrap();
     true
 }
 
@@ -114,7 +121,7 @@ fn the_service_serves_both_listeners_and_ends_on_sigterm() {
     let test = "serve::tests::the_service_serves_both_listeners_and_ends_on_sigterm";
     let child = start(test, &data);
 
-    let again = serve(&ServeOptions::new(data.clone()));
+    let again = serve(&options(&data));
     assert!(matches!(again, Err(ServeError::AlreadyRunning)));
 
     let token = std::fs::read_to_string(token_path(&data)).unwrap();

@@ -19,11 +19,18 @@ const RUNNING: &str = "LicketySync is running.";
 /// What the service is started with.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is one choice, and most are for the stand-in alone"
+)]
 pub struct ServeOptions {
     /// Where the service keeps its data.
     pub data_dir: PathBuf,
     /// The web page's files.
     pub page: Page,
+    /// Whether the system's own store of passwords may keep the key to the
+    /// folder keys. Tests turn it off, so that none touches the person's.
+    pub system_keys: bool,
     /// The line it says on standard error once it takes connections.
     pub running: String,
     /// Whether a made-up service stands behind the API instead of the real
@@ -46,6 +53,7 @@ impl ServeOptions {
         Self {
             data_dir,
             page: Page::default(),
+            system_keys: true,
             running: RUNNING.to_owned(),
             #[cfg(feature = "stand-in")]
             stand_in: false,
@@ -76,6 +84,9 @@ pub enum ServeError {
     NotSupported,
     /// What the service keeps cannot be opened.
     Store(String),
+    /// The key store in this data directory cannot be used: what happened and
+    /// what to do.
+    Keys(PathBuf, String),
     /// Anything else.
     Io(io::Error),
 }
@@ -111,6 +122,7 @@ impl fmt::Display for ServeError {
                 f.write_str("LicketySync cannot run in the background on this system yet.")
             }
             Self::Store(why) => write!(f, "LicketySync could not open its own data: {why}."),
+            Self::Keys(dir, why) => write!(f, "{why} The data folder is {}.", dir.display()),
             Self::Io(e) => write!(f, "LicketySync could not start: {e}."),
         }
     }
@@ -150,6 +162,7 @@ mod unix {
     use super::{ServeError, ServeOptions};
     use crate::api::{Changes, Log, LogLine, Parts, Server};
     use crate::clock::{SystemClock, SystemRandom};
+    use crate::keystore::{KeyStore, NoPlatformKeys, PlatformKeys};
     use crate::places::Places;
     use crate::registry::Registry;
     use crate::run::RunDir;
@@ -236,9 +249,48 @@ mod unix {
             set("HOME"),
             set("XDG_CONFIG_HOME"),
         );
-        let registry = Registry::open(&options.data_dir, computer(), places, changes.clone())
-            .map_err(|e| ServeError::Store(e.to_string()))?;
+        // Before the folders, which say whether their keys can be used.
+        let platform = platform_keys(options);
+        let keys = KeyStore::open(&options.data_dir, platform, Arc::new(SystemRandom))
+            .map_err(|e| ServeError::Keys(options.data_dir.clone(), e.to_string()))?;
+        let data_dir = &options.data_dir;
+        let registry = Registry::open(
+            data_dir,
+            computer(),
+            places,
+            keys,
+            changes.clone(),
+            Arc::new(SystemClock),
+        )
+        .map_err(|e| ServeError::Store(e.to_string()))?;
         Ok(Arc::new(registry))
+    }
+
+    /// The platform's keystore. This crate's tests never get the real one,
+    /// whatever their options say.
+    fn platform_keys(options: &ServeOptions) -> Box<dyn PlatformKeys> {
+        #[cfg(target_os = "linux")]
+        if options.system_keys
+            && !cfg!(test)
+            && let Some(address) = session_bus()
+        {
+            return Box::new(crate::keystore::SecretService::at(address));
+        }
+        let _ = options.system_keys;
+        Box::new(NoPlatformKeys)
+    }
+
+    /// Where the person's session bus is.
+    #[cfg(target_os = "linux")]
+    fn session_bus() -> Option<String> {
+        if let Ok(address) = std::env::var("DBUS_SESSION_BUS_ADDRESS")
+            && !address.is_empty()
+        {
+            return Some(address);
+        }
+        let run = std::env::var("XDG_RUNTIME_DIR").ok()?;
+        let kind = "unix:path";
+        Some(format!("{kind}={run}/bus"))
     }
 
     /// The computer's name, up to the first dot.

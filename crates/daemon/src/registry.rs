@@ -8,7 +8,8 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use licketysync_api::error::ErrorCode;
 use licketysync_api::event::Changed;
@@ -25,10 +26,15 @@ use licketysync_engine::runtime::{Storage, StorageError};
 use serde::{Deserialize, Serialize};
 
 use crate::api::Changes;
+use crate::clock::Clock;
+use crate::keystore::KeyStore;
 use crate::places::Places;
 use crate::service::{Answer, Backend, Caller, Confirming, check_room, page};
 use crate::settings::{Book, FolderBook, turns_on, unlinks};
 use crate::store::{OpenError, SqliteStorage};
+
+/// How long the keyring is left alone between two looks at it.
+pub(crate) const LOOK_AGAIN: Duration = Duration::from_secs(5);
 
 /// The store's name in the data directory.
 const STORE: &str = "service.db";
@@ -59,6 +65,10 @@ pub struct Registry {
     /// The computer's own name.
     computer: String,
     places: Places,
+    keys: KeyStore,
+    clock: Arc<dyn Clock>,
+    /// When the keyring was last looked at for the key store's key.
+    looked: Mutex<Option<Duration>>,
     state: Mutex<State>,
 }
 
@@ -177,13 +187,16 @@ impl State {
 
 /// A folder as the list shows it. Nothing syncs yet, so no device is
 /// connected and nothing is counted.
-fn summary(number: FolderRef, record: &Record) -> Folder {
-    let paused = record.book.paused;
+fn summary(number: FolderRef, record: &Record, keys: KeyStoreState) -> Folder {
+    let locked = keys == KeyStoreState::Locked;
+    let paused = record.book.paused && !locked;
     Folder {
         r#ref: number,
         name: record.book.name.clone(),
         tier: record.tier,
-        state: if paused {
+        state: if locked {
+            FolderState::Locked
+        } else if paused {
             FolderState::Paused
         } else {
             FolderState::WaitingForPeers
@@ -212,7 +225,7 @@ fn none<T>() -> Page<T> {
 
 impl Registry {
     /// Opens the registry in the service's data directory, on a computer of
-    /// that name.
+    /// that name, with its key store.
     ///
     /// # Errors
     /// [`RegistryError`].
@@ -220,13 +233,18 @@ impl Registry {
         data_dir: &Path,
         computer: String,
         places: Places,
+        keys: KeyStore,
         changes: Changes,
+        clock: Arc<dyn Clock>,
     ) -> Result<Self, RegistryError> {
         let store = SqliteStorage::open(&data_dir.join(STORE)).map_err(RegistryError::Store)?;
         Ok(Self {
             changes,
             computer,
             places,
+            keys,
+            clock,
+            looked: Mutex::default(),
             state: Mutex::new(State::load(Box::new(store))?),
         })
     }
@@ -269,6 +287,43 @@ impl Registry {
         self.folder(number)
     }
 
+    /// Does something to the key store, and says so if it is in another state
+    /// afterwards, also after an error. Every folder shows whether it is
+    /// locked.
+    fn with_keys<T>(&self, act: impl FnOnce(&KeyStore) -> T) -> T {
+        let now = || (self.keys.state(), self.keys.lock());
+        let before = now();
+        let done = act(&self.keys);
+        let after = now();
+        if after != before {
+            self.changes.mark(Changed::Service, None);
+        }
+        if after.0 != before.0 {
+            self.changes.mark(Changed::Folders, None);
+            let folders: Vec<_> = self.state().folders.keys().copied().collect();
+            for folder in folders {
+                self.changes.mark(Changed::Folder, Some(folder));
+            }
+        }
+        done
+    }
+
+    /// Opens the key store if the keyring was unlocked meanwhile, looking now
+    /// and then while somebody asks and never asking the person.
+    fn look_at_keys(&self) {
+        let now = self.clock.total();
+        {
+            let mut looked = self.looked.lock().unwrap_or_else(PoisonError::into_inner);
+            if looked.is_some_and(|at| now < at.saturating_add(LOOK_AGAIN)) {
+                return;
+            }
+            *looked = Some(now);
+        }
+        self.with_keys(KeyStore::look_again);
+        // A keyring that does not answer took its time.
+        *self.looked.lock().unwrap_or_else(PoisonError::into_inner) = Some(self.clock.total());
+    }
+
     fn set_paused(&self, number: FolderRef, paused: bool) -> Answer<Done> {
         self.change(number, |book| {
             let mut book = book.clone();
@@ -281,26 +336,29 @@ impl Registry {
 
 impl Backend for Registry {
     fn service(&self) -> Answer<ServiceInfo> {
+        self.look_at_keys();
         let state = self.state();
         Ok(ServiceInfo {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             platform: std::env::consts::OS.to_owned(),
             device_name: state.settings.device_name(&self.computer).to_owned(),
-            // It comes with the key store.
-            device_id: None,
-            key_store: KeyStoreState::Missing,
+            device_id: self.keys.device_id().map(|id| id.to_string()),
+            key_store: self.keys.state(),
+            key_store_lock: self.keys.lock(),
             prompt: false,
             setup_answered: state.settings.is_answered(),
             stand_in: None,
         })
     }
 
-    fn unlock_keys(&self, _: &UnlockKeyStore) -> Answer<Done> {
-        not_yet()
+    fn unlock_keys(&self, request: &UnlockKeyStore) -> Answer<Done> {
+        self.with_keys(|keys| keys.unlock(request.passphrase.as_ref()))?;
+        Ok(Done {})
     }
 
-    fn change_passphrase(&self, _: &SetPassphrase) -> Answer<Done> {
-        not_yet()
+    fn change_passphrase(&self, request: &SetPassphrase) -> Answer<Done> {
+        self.with_keys(|keys| keys.set_passphrase(request.old.as_ref(), &request.new))?;
+        Ok(Done {})
     }
 
     fn settings(&self) -> Answer<Settings> {
@@ -347,10 +405,12 @@ impl Backend for Registry {
     }
 
     fn folders(&self, after: Option<u64>) -> Answer<Page<Folder>> {
+        self.look_at_keys();
         let state = self.state();
+        let keys = self.keys.state();
         let folders = state.folders.iter();
         Ok(page(
-            folders.map(|(number, record)| (number.get(), summary(*number, record))),
+            folders.map(|(number, record)| (number.get(), summary(*number, record, keys))),
             after,
         ))
     }
@@ -388,7 +448,7 @@ impl Backend for Registry {
         let state = self.state();
         let record = state.folder(number)?;
         Ok(record.book.detail(
-            summary(number, record),
+            summary(number, record, self.keys.state()),
             record.path.display().to_string(),
             record.folder_id.clone(),
             &state.settings,

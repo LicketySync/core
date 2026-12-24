@@ -71,7 +71,7 @@ where this file still marks one `reserved` or "never used", that is only a readi
 ### 0.1 Suite 1 sizes
 
 Suite 1 is the whole set in `suites.md`: ML-DSA-65 signatures, XChaCha20-Poly1305 for data, BLAKE3
-for hashing and key derivation, and Argon2id for passphrases (phase 1, the local key store, §8.2).
+for hashing and key derivation, and Argon2id for passphrases (the local key store, §8.2).
 Sizes the keys crate checks on every parse:
 
 | Item | Bytes |
@@ -932,16 +932,69 @@ keeps here a second copy of `folder_vk`, which is public, beside the one in the 
 (§1.4).
 
 - **With a platform keystore** (Keychain, Credential Manager, Secret Service, Android Keystore), the
-  keystore holds a random 32-byte store key, and the key store is a file encrypted with
-  XChaCha20-Poly1305 under a key derived from it, with a fresh random nonce on every write.
+  keystore holds a random 32-byte store key, made at the first start, or when a keystore that was
+  locked then is unlocked.
 - **Without one** (a headless Linux box, a NAS, a container), the store key is Argon2id over a
-  passphrase the person sets, with `suites.md` §2.5's parameters and a fresh 16-byte salt, both kept
-  in clear in the file's header so that a later release can raise them on the next unlock.
-- The key store, its byte layout, its label in section 10 and its Argon2id use are all phase 1's,
-  fixed by the change that adds the daemon's key store; phase 0 stores no key on disk and uses no
-  Argon2id. The browser client's store is phase 6's design.
+  passphrase the person sets, with `suites.md` §2.5's parameters and a fresh 16-byte salt. The
+  passphrase is taken in Unicode's composed form (NFC) as UTF-8, since keyboards differ in how they
+  write one accented letter.
+- Setting a passphrase where the platform held the store key puts it in the platform's place, and
+  the platform's copy is removed once the new file is durable; the platform may ask the person for
+  that. If it is not certain to be gone, the passphrase stands and the person is told that the old
+  key may still be there and how to delete it, because it opens every earlier copy of the file. It is
+  certain only when every collection of the keyring is unlocked and none has it. Until then the file
+  names it (`left`): each unlock tries again in silence, once the file is durable, and setting a
+  passphrase again tries again and may ask. The browser client's store is phase 6's design.
 - A device erases a folder's key from the store when the folder is unlinked (§7.3) or lowered
-  (§1.3, replaced by the lower key); unlinking also removes the copy of `folder_vk` here.
+  (§1.3, replaced by the lower key); unlinking also removes the copy of `folder_vk` here. The file is
+  written anew without it; what an SSD, a snapshot or a backup keeps of old files is out of its
+  reach, and still encrypted.
+- **Old copies still open** with the store key or passphrase of their time. Whoever can write the
+  data directory can put one back, and an unlinked or lowered key returns with it. No file can
+  prevent that. After a leaked passphrase the remedy is to share the folders again (TM-42).
+- **On Linux the Secret Service's session is `plain`**: the store key crosses the person's session bus
+  unencrypted. An encrypted session would hide it from a listener on that bus, but not from a program
+  that asks: while the keyring is unlocked, any program of the same user gets the key without a
+  prompt, and with the file the device seed and every folder key (TM-39's residuals).
+
+**The file.** `keys`, in the service's data directory, readable by the user alone:
+
+```
+head     = "licketysync-keys" || be16(1) || u8(source) || name (16)
+           || be32(memory) || be32(passes) || be32(lanes)                              # 47 bytes
+contents = device_seed (32) || be32(n) || folder_1 || … || folder_n || left
+folder   = be16(length) || u8(tier) || payload || u8(0)                      # no copy of folder_vk
+         | be16(length) || u8(tier) || payload || u8(1) || folder_vk (1952)  # a read or sealed key's
+left     = u8(0) | u8(1) || name (16)               # a store key the platform may still have
+body     = nonce (24) || XChaCha(derive_key("licketysync/v1/key/key-store", store_key),
+                                 nonce, aad = head, contents)
+file     = head || body || H("licketysync/v1/hash/key-store", head || body)
+```
+
+- `source` 1: the platform holds the store key under `name`, 16 random bytes, and the three numbers
+  are 0. `source` 2: `name` is the salt, and the numbers are Argon2id's m in KiB, t and p. `1` after
+  the magic is the format's version. `length` counts the tier byte and the payload (§6.1).
+- The nonce is fresh and random on every write.
+- Reading, in this order: another magic is damage; a version above 1 needs a newer release; then the
+  checksum, the source and the parameters (`suites.md` §2.5). So a damaged file is told from a wrong
+  passphrase, which only the tag shows. The checksum is no protection: whoever changes the file can
+  mend it, and the tag then refuses. In the contents, a folder twice, an unknown tier, a wrong length
+  or a byte too many is damage, and a suite this release does not have needs a newer one. A
+  `folder_vk` that does not fit its folder ID is dropped, and asked for again (§1.4).
+- A file that is damaged, newer, a link or another user's is never replaced or changed: the service
+  says what is wrong and does not start. A good file that others may read keeps its contents and is
+  closed to them.
+- It is written whole beside the old one, made durable, and renamed over it, by the service that
+  holds the lock on its data directory (`local-api.md` §2). If the disk does not confirm the rename,
+  the change counts, the person is told that a power cut could undo it, and a store key that the old
+  file needs is kept.
+- A new store key is read back from the platform before a file depends on it, and removed if it does
+  not come back right. A platform that is locked or has lost the key leaves the store locked. The two
+  are told apart, since unlocking helps only the first: a lost key takes a backup of the keyring, or
+  a new store and each folder's key from another device. The platform never asks the person at the
+  start, only when they unlock, add a key or set a passphrase; the service looks again by itself, at
+  most every few seconds and only while somebody asks for its state.
+- The file's size shows about how many folders there are, and of which tiers.
 
 ### 8.3 Linked devices (phase 5)
 
@@ -1069,6 +1122,9 @@ crates; the production signer's are hedged, so a test checks that they verify, n
     IDs of `docs`, `docs/notes` and `docs/notes/a.txt`, of `Docs`, and of `docs/notés` spelled with
     a composed `é` (NFC, U+00E9) and with a decomposed one (NFD, `e` and U+0301) (all different);
     the same paths under another folder's keys (other tags).
+14. **Key store** (§8.2): Argon2id's store key for a fixed passphrase and salt, under the current
+    parameters and the least accepted (made with OpenSSL); for a fixed store key, nonce, head and
+    contents, the body and the checksum.
 
 ## 10. Label registry
 
@@ -1110,6 +1166,7 @@ Ed25519 to ML-DSA-65, so that no seed serves two algorithms: `folder/signing-key
 | `licketysync/v1/key/device-ml-dsa-65` | derive_key | device seed | ML-DSA-65 seed of the device key (§8.1) |
 | `licketysync/v1/key/libp2p-identity` | derive_key | device seed | Ed25519 seed of the libp2p identity (§8.1) |
 | `licketysync/v1/key/dht-bep44` | derive_key | device seed | Ed25519 seed of the BEP 44 DHT signing key (§8.1, phase 2) |
+| `licketysync/v1/key/key-store` | derive_key | store key | key that seals the key store's file (§8.2) |
 | `licketysync/v1/link/discovery` | derive_key | link secret | link beacon ID (16) (§8.3, phase 5) |
 | `licketysync/v1/link/confirm` | derive_key | link secret | keyed-BLAKE3 key for the link proof (§8.3, phase 5) |
 | `licketysync/v1/link/seal` | derive_key | link secret | keyed-BLAKE3 key that gives each linking connection's sealing keys (§8.3, phase 5) |
@@ -1123,6 +1180,7 @@ Ed25519 to ML-DSA-65, so that no seed serves two algorithms: `folder/signing-key
 | `licketysync/v1/hash/discovery-lan` | `H` | salt \|\| folder ID \|\| peer tag \|\| be64(minute) | LAN beacon ID (16) |
 | `licketysync/v1/hash/discovery-dht` | `H` | folder ID \|\| be64(day) | DHT ID (20) |
 | `licketysync/v1/hash/transcript` | `H` | protocol ID, channel kind, channel binding, both libp2p identity keys, both Hellos | transcript hash (`protocol.md` §3.3) |
+| `licketysync/v1/hash/key-store` | `H` | key store file before its checksum | checksum (§8.2) |
 | `licketysync/v1/sig/index` | prefix of `M` | index record body | signed message (§5) |
 | `licketysync/v1/sig/cleanup` | prefix of `M` | cleanup record body | signed message (§5) |
 | `licketysync/v1/sig/device-proof` | prefix of `M` | transcript hash \|\| role | signed message (`protocol.md` §3.4) |

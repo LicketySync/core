@@ -51,15 +51,15 @@
 cargo-geiger 0.14.0
 api 54 3448 7 0 128
 cli 0 0 0 0 0
-daemon 305 19215 253 9 544
+daemon 315 20508 265 10 643
 decrypt 0 0 0 0 0
-engine 99 6251 72 2 105
-fs 167 7715 81 3 153
-index 99 6251 72 2 105
-keys 99 6251 72 2 105
-net 265 20927 337 23 582
-protocol 99 6251 72 2 105
-sim 104 6357 72 2 105
+engine 100 6301 74 2 106
+fs 168 7765 83 3 154
+index 100 6301 74 2 106
+keys 100 6301 74 2 106
+net 266 20977 339 23 583
+protocol 100 6301 74 2 106
+sim 105 6407 74 2 106
 generated cpufeatures feature_cfg.rs
 generated libsqlite3-sys bindgen.rs
 generated oid-registry oid_db.rs
