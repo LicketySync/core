@@ -687,8 +687,6 @@ fn words(words: impl Iterator<Item = &'static str>) -> PossibleValuesParser {
     reason = "test code"
 )]
 mod tests {
-    use licketysync_api::settings::SettingLevel;
-
     use super::*;
 
     fn read(line: &[&str]) -> Result<Options, clap::Error> {
@@ -796,7 +794,7 @@ mod tests {
             create: true,
             switches: vec![SettingChange {
                 id: SettingId::Tor,
-                state: SettingState::At(SettingLevel::On),
+                state: SettingState::At(licketysync_api::settings::SettingLevel::On),
             }],
         };
         let joined = Task::Add {

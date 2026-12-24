@@ -289,12 +289,14 @@ fn unbuffered_input() -> impl Input {
 }
 
 #[cfg(not(unix))]
-fn unbuffered_input() -> impl Input {
-    impl Input for io::StdinLock<'_> {
-        fn has_more(&self) -> bool {
-            false
-        }
+impl Input for io::StdinLock<'_> {
+    fn has_more(&self) -> bool {
+        false
     }
+}
+
+#[cfg(not(unix))]
+fn unbuffered_input() -> impl Input {
     io::stdin().lock()
 }
 

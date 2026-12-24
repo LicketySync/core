@@ -132,6 +132,7 @@ mod unix {
 impl Dial for Private {
     type Stream = tokio::net::TcpStream;
 
+    #[allow(clippy::unused_async_trait_impl, reason = "as on Unix")]
     async fn dial(&self) -> Result<Self::Stream, Failure> {
         Err(self.unsupported())
     }

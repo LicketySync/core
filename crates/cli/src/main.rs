@@ -108,6 +108,7 @@ fn report(console: &mut impl Console, failure: &Failure, json: bool) {
 /// Keys pass through this program, so a crash leaves none on the disk
 /// (`suites.md` 4.3). On Linux a limit on the size would not reach a program
 /// that takes the dumps, so the process is made one that has none.
+#[cfg_attr(not(unix), allow(clippy::unnecessary_wraps, reason = "as on Unix"))]
 fn no_core_dumps() -> std::io::Result<()> {
     #[cfg(target_os = "linux")]
     {

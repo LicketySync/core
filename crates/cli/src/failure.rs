@@ -17,6 +17,10 @@ pub(crate) const OTHER_RUNS: u8 = 4;
 #[derive(Debug)]
 pub(crate) enum Failure {
     /// Nothing answers where the service should be: exit code 3.
+    #[cfg_attr(
+        not(unix),
+        allow(dead_code, reason = "the service does not run there yet")
+    )]
     NotRunning,
     /// The service said no.
     Refused {

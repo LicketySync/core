@@ -252,6 +252,7 @@ changed and why.
     once, and "no" sends nothing but what the person then picks.
   - Every line printed, usage errors included, loses control characters and the marks that reverse
     text, so a device or file name cannot drive the terminal; JSON has them as escapes.
+  - It builds for Windows without warnings, which failed the check there; it still refuses to run there.
   - Known gap: `hyper`'s client and std's buffer of standard output are not wiped, so the token, what
     was typed and a key shown can stay in the command's memory until it ends (`suites.md` 4.1).
   - Core dumps are off for the command and the service it runs: on Linux by making the process not
