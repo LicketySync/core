@@ -899,7 +899,10 @@ keys on joining and the key store's passphrase. (An answer goes out from a wiped
 key and the store's passphrase are worth more than the transport keys of the deviations around this
 one; what stands against it is that only an administrator can read the process's memory and that
 its core dumps are off (section 4.3). Wiping the copies needs a change in `hyper` or another HTTP parser;
-until then it is recorded here, in TM-6 and in the changelog.
+until then it is recorded here, in TM-6 and in the changelog. The command line's own half is the
+same: `hyper`'s client buffers hold the token, what is sent and a key it is given, and std's buffer
+of standard output holds a key it shows. That process ends with the command, and its core dumps are
+off too.
 
 **Deviation: the WebTransport certificate's key (spike B, feature `webtransport`; proposed, for
 review).** The listener's self-signed P-256 key is made by `wtransport`'s builder (`rcgen` on

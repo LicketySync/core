@@ -17,8 +17,40 @@ pub const SETUP_QUESTION: &str = "Turn on the recommended ways to find and reach
 
 /// What "yes" to [`SETUP_QUESTION`] never does (TM-25).
 pub const SETUP_PROMISE: &str = "Nothing here shows anyone your files, their names or your \
-    keys, and your device never carries strangers' files. Until you answer, LicketySync \
-    contacts no one.";
+    keys. With the recommended settings, your device never carries strangers' files. Until you \
+    answer, none of these is used.";
+
+/// The setting `archive_days`, of the device and of a folder; a number of days
+/// follows.
+pub const ARCHIVE_NAME: &str = "Keep replaced and deleted files for";
+
+/// The setting `advanced`.
+pub const ADVANCED_NAME: &str = "Show advanced details";
+
+/// A folder's change brake.
+pub const BRAKE_NAME: &str = "Ask me before sending many changes at once";
+
+/// What happens to the versions that [`Action::Keep`] leaves out, in a folder
+/// that keeps replaced files for `archive_days`.
+#[must_use]
+pub const fn keep_note(archive_days: u32) -> &'static str {
+    if archive_days == 0 {
+        "This folder keeps no replaced files, so the versions you do not keep are deleted and \
+         cannot be brought back."
+    } else {
+        "The versions you do not keep go to the archive, so you can still get them back."
+    }
+}
+
+/// How to keep out someone who has a folder's key, and what that does not do
+/// (TM-42, `keys.md` section 7.4).
+pub const KEEP_OUT: &str = "A key cannot be taken back. To keep someone out from now on, move \
+    everyone else to a new folder. First pause the folder, and bring back from the archive what \
+    that person changed or deleted. Then unlink the folder on every device that stays, add one \
+    copy as a new folder and share its new key with the others. A device that still uses the old \
+    key keeps syncing with that person. Devices with the sealed key store the new folder from \
+    scratch, and their old copy goes only when you unlink it there. The other person keeps the \
+    old folder, its key and every file they already have.";
 
 /// Shown with a write key's 24 words, after its [`Tier::key_warning`] (TM-39).
 pub const WORDS_WARNING: &str = "These 24 words look like the recovery phrase of a \
@@ -148,13 +180,23 @@ impl SettingId {
 }
 
 impl SettingState {
-    /// The state in words. Show what `default` stands for beside it.
+    /// The state of a device's setting in words. Show what `default` stands
+    /// for beside it.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Unconfirmed => "Off until you choose",
-            Self::Default => "Default",
+            Self::Default => "Recommended",
             Self::At(level) => level.label(),
+        }
+    }
+
+    /// The same of a folder's setting, whose default is the device's.
+    #[must_use]
+    pub const fn folder_label(self) -> &'static str {
+        match self {
+            Self::Default => "As on this device",
+            state => state.label(),
         }
     }
 }

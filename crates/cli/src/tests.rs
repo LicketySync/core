@@ -1,0 +1,1588 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The commands against a small service that answers from a script, over an
+//! in-memory pipe, and a terminal that is a list of lines.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::unused_async_trait_impl,
+    reason = "test code"
+)]
+
+use std::collections::{HashMap, VecDeque};
+use std::ffi::OsString;
+use std::io;
+use std::sync::{Arc, Mutex};
+
+use hyper::body::{Body as _, Bytes, Incoming};
+use hyper::header::{AUTHORIZATION, CONTENT_TYPE, ORIGIN};
+use hyper::service::service_fn;
+use hyper::{Request, Response};
+use licketysync_api::error::KeyProblem;
+use licketysync_api::folders::{
+    Brake, Consequence, ConsequenceKind, Folder, FolderDetail, FolderRef, FolderState, KeyForm,
+    PausedBy, Tier,
+};
+use licketysync_api::peers::Reason;
+use licketysync_api::settings::{
+    ConnectivitySetting, NumberSetting, SettingId, SettingLevel, SettingState, Settings, Setup,
+    SwitchSetting, TextSetting,
+};
+use licketysync_api::texts::keep_note;
+use licketysync_api::{ApiError, ErrorCode, Secret, limits};
+use serde_json::{Value, json};
+use tokio::io::DuplexStream;
+
+use crate::app::App;
+use crate::args;
+use crate::client::{Client, Dial};
+use crate::console::Console;
+use crate::failure::Failure;
+use crate::open::{Desktop, Ended};
+use crate::text::plain;
+use licketysync_daemon::hyper_io::{HyperIo, OneBody};
+
+/// A request the service saw.
+#[derive(Clone, Debug)]
+struct Seen {
+    /// `METHOD /path?query`, without `/api/v1`.
+    route: String,
+    token: String,
+    body: Value,
+}
+
+#[derive(Default)]
+struct Script {
+    seen: Vec<Seen>,
+    /// What each route answers, in turn; the last stays.
+    replies: HashMap<String, VecDeque<(u16, Value)>>,
+    /// How often nobody is there yet.
+    absent: usize,
+    /// The token file's content, in turn; the last stays.
+    tokens: VecDeque<u8>,
+}
+
+/// The service.
+#[derive(Clone, Default)]
+struct Fake(Arc<Mutex<Script>>);
+
+impl Fake {
+    fn on(self, route: &str, reply: Value) -> Self {
+        self.with(route, 200, reply)
+    }
+
+    fn fail(self, route: &str, code: ErrorCode) -> Self {
+        self.with(route, code.status(), json!(ApiError::new(code)))
+    }
+
+    fn with(self, route: &str, status: u16, reply: Value) -> Self {
+        let mut script = self.0.lock().unwrap();
+        let replies = script.replies.entry(route.to_owned()).or_default();
+        replies.push_back((status, reply));
+        drop(script);
+        self
+    }
+
+    fn seen(&self) -> Vec<Seen> {
+        self.0.lock().unwrap().seen.clone()
+    }
+
+    /// The bodies `route` was sent.
+    fn bodies(&self, route: &str) -> Vec<Value> {
+        let seen = self.seen().into_iter().filter(|seen| seen.route == route);
+        seen.map(|seen| seen.body).collect()
+    }
+
+    fn reply(&self, seen: Seen) -> (u16, Value) {
+        let mut script = self.0.lock().unwrap();
+        let replies = script.replies.get_mut(&seen.route);
+        let reply = replies.and_then(|replies| {
+            if replies.len() > 1 {
+                replies.pop_front()
+            } else {
+                replies.front().cloned()
+            }
+        });
+        script.seen.push(seen);
+        reply.unwrap_or_else(|| (404, json!(ApiError::new(ErrorCode::NotFound))))
+    }
+}
+
+async fn answer(fake: Fake, request: Request<Incoming>) -> io::Result<Response<OneBody>> {
+    let header = |name| {
+        request
+            .headers()
+            .get(name)
+            .map(|value| value.to_str().unwrap())
+    };
+    assert_eq!(header(CONTENT_TYPE), Some("application/json"));
+    assert_eq!(header(ORIGIN), None);
+    let token = header(AUTHORIZATION).unwrap().to_owned();
+    let path = request.uri().to_string();
+    let path = path.strip_prefix("/api/v1").unwrap();
+    let route = format!("{} {path}", request.method());
+    let mut body = request.into_body();
+    let mut bytes = Vec::new();
+    while let Some(frame) =
+        std::future::poll_fn(|cx| std::pin::Pin::new(&mut body).poll_frame(cx)).await
+    {
+        bytes.extend_from_slice(frame.unwrap().data_ref().unwrap());
+    }
+    let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    let (status, reply) = fake.reply(Seen { route, token, body });
+    let reply = match reply {
+        Value::String(text) => text.into_bytes(),
+        reply => serde_json::to_vec(&reply).unwrap(),
+    };
+    let response = Response::builder().status(status);
+    Ok(response.body(OneBody::new(Bytes::from(reply))).unwrap())
+}
+
+impl Dial for Fake {
+    type Stream = DuplexStream;
+
+    async fn dial(&self) -> Result<DuplexStream, Failure> {
+        {
+            let mut script = self.0.lock().unwrap();
+            if script.absent > 0 {
+                script.absent -= 1;
+                return Err(Failure::NotRunning);
+            }
+        }
+        let (ours, theirs) = tokio::io::duplex(1024);
+        let fake = self.clone();
+        tokio::spawn(async move {
+            let service = service_fn(move |request| answer(fake.clone(), request));
+            let http = hyper::server::conn::http1::Builder::new();
+            let _ = http.serve_connection(HyperIo::new(theirs), service).await;
+        });
+        Ok(ours)
+    }
+
+    fn token(&self) -> Result<Secret, Failure> {
+        let mut script = self.0.lock().unwrap();
+        let byte = if script.tokens.len() > 1 {
+            script.tokens.pop_front()
+        } else {
+            script.tokens.front().copied()
+        };
+        Ok(Secret::from_bytes(&[byte.unwrap_or(1); 32]))
+    }
+}
+
+/// The terminal.
+#[derive(Default)]
+struct Lines {
+    out: Vec<String>,
+    notes: Vec<String>,
+    /// What is typed, if anyone is there.
+    typed: Option<VecDeque<String>>,
+    /// What standard input holds.
+    piped: VecDeque<String>,
+    shown: bool,
+}
+
+impl Lines {
+    fn typing(words: &[&str]) -> Self {
+        Self {
+            typed: Some(words.iter().map(|word| (*word).to_owned()).collect()),
+            shown: true,
+            ..Self::default()
+        }
+    }
+
+    fn piped(words: &[&str]) -> Self {
+        Self {
+            piped: words.iter().map(|word| (*word).to_owned()).collect(),
+            ..Self::default()
+        }
+    }
+
+    fn out(&self) -> String {
+        self.out.join("\n")
+    }
+
+    fn notes(&self) -> String {
+        self.notes.join("\n")
+    }
+}
+
+impl Console for Lines {
+    fn print(&mut self, text: &str) -> io::Result<()> {
+        self.out.push(text.to_owned());
+        Ok(())
+    }
+
+    fn print_note(&mut self, text: &str) -> io::Result<()> {
+        self.notes.push(text.to_owned());
+        Ok(())
+    }
+
+    fn can_ask(&self) -> bool {
+        self.typed.is_some()
+    }
+
+    fn is_shown(&self) -> bool {
+        self.shown
+    }
+
+    fn read_answer(&mut self, question: &str) -> io::Result<Option<String>> {
+        self.print_note(question)?;
+        Ok(self.typed.as_mut().and_then(VecDeque::pop_front))
+    }
+
+    fn read_secret(&mut self, question: &str) -> io::Result<Secret> {
+        self.print_note(question)?;
+        let from = self.typed.as_mut().unwrap_or(&mut self.piped);
+        Ok(Secret::new(from.pop_front().unwrap_or_default()))
+    }
+
+    fn read_key(&mut self, question: &str) -> io::Result<Secret> {
+        self.read_secret(question)
+    }
+
+    fn at_end(&mut self) -> io::Result<bool> {
+        Ok(self.piped.is_empty())
+    }
+
+    fn now(&self) -> u64 {
+        10 * 60_000
+    }
+}
+
+/// The computer.
+#[derive(Default)]
+struct Desk {
+    started: usize,
+    /// The service ends at once.
+    ended: Option<Ended>,
+    /// The browser works.
+    browser: bool,
+    links: Vec<String>,
+    told: Vec<String>,
+}
+
+impl Desktop for Desk {
+    fn start_service(&mut self) -> Result<(), Failure> {
+        self.started += 1;
+        Ok(())
+    }
+
+    fn ended(&mut self) -> Option<Ended> {
+        self.ended
+    }
+
+    async fn open_browser(&mut self, link: &Secret) -> bool {
+        self.links.push(link.expose().to_owned());
+        self.browser
+    }
+
+    fn tell(&mut self, text: &str) {
+        self.told.push(text.to_owned());
+    }
+}
+
+/// What a command left behind.
+struct Ran {
+    result: Result<(), Failure>,
+    console: Lines,
+    desk: Desk,
+}
+
+impl Ran {
+    fn code(&self) -> u8 {
+        self.result.as_ref().map_or_else(Failure::code, |()| 0)
+    }
+
+    fn why(&self) -> String {
+        self.result.as_ref().unwrap_err().to_string()
+    }
+}
+
+async fn run_on(fake: &Fake, console: Lines, mut desk: Desk, line: &[&str]) -> Ran {
+    let line = std::iter::once("licketysync").chain(line.iter().copied());
+    let options = args::parse(&line.map(OsString::from).collect::<Vec<_>>()).unwrap();
+    let mut app = App {
+        client: Client::new(fake.clone()),
+        console,
+        json: options.json,
+        yes: options.yes,
+    };
+    let result = crate::command_with(&mut app, options.command, &mut desk).await;
+    let console = app.console;
+    Ran {
+        result,
+        console,
+        desk,
+    }
+}
+
+async fn run(fake: &Fake, console: Lines, line: &[&str]) -> Ran {
+    run_on(fake, console, Desk::default(), line).await
+}
+
+fn folder(number: u64, name: &str) -> Folder {
+    Folder {
+        r#ref: FolderRef::new(number).unwrap(),
+        name: name.to_owned(),
+        tier: Tier::Write,
+        state: FolderState::Paused,
+        by: Some(PausedBy::Person),
+        issue: None,
+        size: 2_500_000,
+        files: 3,
+        bytes_needed: 0,
+        peers_connected: 2,
+        waiting: 1,
+        issues: 0,
+    }
+}
+
+fn connectivity(id: SettingId, state: SettingState) -> ConnectivitySetting {
+    let default = id.recommended();
+    ConnectivitySetting {
+        id,
+        state,
+        default,
+        effective: match state {
+            SettingState::Unconfirmed => SettingLevel::Off,
+            SettingState::Default => default,
+            SettingState::At(level) => level,
+        },
+        restarts: false,
+    }
+}
+
+/// The settings with two connections, both at `state`.
+fn settings(state: SettingState) -> Settings {
+    let ids = [SettingId::LanDiscovery, SettingId::HolePunching];
+    let answered = state != SettingState::Unconfirmed;
+    Settings {
+        revision: 5,
+        setup: Setup {
+            answered,
+            ask: if answered { Vec::new() } else { ids.to_vec() },
+        },
+        connectivity: ids.map(|id| connectivity(id, state)).to_vec(),
+        device_name: TextSetting {
+            value: "Desk".to_owned(),
+            default: "desk".to_owned(),
+        },
+        archive_days: NumberSetting {
+            value: 30,
+            default: 30,
+        },
+        advanced: SwitchSetting {
+            value: false,
+            default: false,
+        },
+    }
+}
+
+/// A new device: the setup is not answered, and answering works.
+fn new_device() -> Fake {
+    Fake::default()
+        .on("GET /settings", json!(settings(SettingState::Unconfirmed)))
+        .on("PATCH /settings", json!(settings(SettingState::Default)))
+}
+
+/// A device with one folder.
+fn with_folder() -> Fake {
+    Fake::default().on("GET /folders", json!({ "items": [folder(7, "Photos")] }))
+}
+
+fn service(prompt: bool, key_store: &str) -> Value {
+    json!({
+        "version": "1.2.3", "platform": "linux", "device_name": "Desk", "device_id": "id",
+        "key_store": key_store, "prompt": prompt,
+        "setup_answered": true,
+    })
+}
+
+/// A service without a prompt, whose key store this opens.
+fn opened_by(lock: &str, key_store: &str) -> Value {
+    let mut service = service(false, key_store);
+    service["key_store_lock"] = lock.into();
+    service
+}
+
+/// A service with a passphrase and no prompt.
+fn with_passphrase(key_store: &str) -> Value {
+    opened_by("passphrase", key_store)
+}
+
+/// What confirming does, to the folder 7 and its 3 files.
+fn confirm_needed(value: &str, message: &str) -> Value {
+    let consequence = Consequence {
+        kind: ConsequenceKind::FolderUnlinked,
+        message: message.to_owned(),
+        r#ref: FolderRef::new(7),
+        setting: None,
+        files: Some(3),
+    };
+    json!(ApiError::confirm_needed(
+        vec![consequence],
+        value.to_owned()
+    ))
+}
+
+#[tokio::test]
+async fn the_token_is_read_once_more_when_the_service_started_again() {
+    let fake = with_folder();
+    fake.0.lock().unwrap().tokens = VecDeque::from([1, 2]);
+    let fake = fake
+        .fail("POST /checks", ErrorCode::SignedOut)
+        .on("POST /checks", json!({}));
+    let fake = fake.on("GET /issues", json!({ "items": [] }));
+    assert_eq!(run(&fake, Lines::default(), &["doctor"]).await.code(), 0);
+    let tokens: Vec<_> = fake
+        .seen()
+        .into_iter()
+        .take(2)
+        .map(|seen| seen.token)
+        .collect();
+    let bearer = |byte| format!("Bearer {}", Secret::from_bytes(&[byte; 32]).expose());
+    assert_eq!(tokens, [bearer(1), bearer(2)]);
+
+    let fake = Fake::default().fail("POST /checks", ErrorCode::SignedOut);
+    assert_eq!(run(&fake, Lines::default(), &["doctor"]).await.code(), 1);
+    assert_eq!(fake.seen().len(), 2);
+}
+
+#[tokio::test]
+async fn a_list_is_read_to_its_last_page() {
+    let odd = json!({ "ref": 9, "new-field": 1 });
+    let mut second = json!(folder(9, "Music"));
+    second["new-field"] = odd["new-field"].clone();
+    let fake = Fake::default()
+        .on(
+            "GET /folders",
+            json!({ "items": [folder(7, "Photos")], "next": 4 }),
+        )
+        .on("GET /folders?after=4", json!({ "items": [second] }));
+    let ran = run(&fake, Lines::default(), &["folder", "list"]).await;
+    let out = ran.console.out();
+    assert!(
+        out.contains("Photos") && out.contains("Music") && out.contains("2.5 MB"),
+        "{out}"
+    );
+
+    // As JSON, one list, with what this version does not know.
+    let ran = run(&fake, Lines::default(), &["folder", "list", "--json"]).await;
+    let list: Value = serde_json::from_str(&ran.console.out()).unwrap();
+    assert_eq!(list["items"][0]["name"], "Photos");
+    assert_eq!(list["items"][1]["new-field"], 1);
+    assert_eq!(list.get("next"), None);
+}
+
+#[tokio::test]
+async fn tm_20_names_from_elsewhere_reach_the_terminal_without_control_characters() {
+    let name = "\u{1b}]0;x\u{7}Pho\ntos";
+    let fake = Fake::default().on("GET /folders", json!({ "items": [folder(7, name)] }));
+    for line in [vec!["folder", "list"], vec!["folder", "list", "--json"]] {
+        let ran = run(&fake, Lines::default(), &line).await;
+        assert!(
+            !ran.console
+                .out
+                .iter()
+                .any(|line| line.contains(char::is_control))
+        );
+        assert!(ran.console.out().contains("tos"));
+    }
+
+    // Beside the answer, in a question and in an error too.
+    let fake = fake.with("POST /folders/7/unlink", 409, confirm_needed("c", name));
+    let line = ["folder", "unlink", "7"];
+    let ran = run(&fake, Lines::typing(&["no"]), &line).await;
+    let mut console = ran.console;
+    console.line(name).unwrap();
+    console.ask(name).unwrap();
+    console.secret(name).unwrap();
+    console.secret_key(name).unwrap();
+    console.key(name).unwrap();
+    crate::report(&mut console, &Failure::said(name), false);
+    let all = [console.out, console.notes].concat();
+    assert!(all.len() > 7 && all.iter().any(|line| line.contains("tos")));
+    assert!(
+        !all.iter().any(|line| line.contains(char::is_control)),
+        "{all:?}"
+    );
+}
+
+#[test]
+fn tm_20_what_was_typed_is_repeated_without_control_characters() {
+    let name = "b\u{1b}]0;x\u{7}\u{1b}[31mred";
+    let dashes = format!("--{name}");
+    let setting = format!("{name}=on");
+    for line in [
+        &["waiting", "Photos", "a", name][..],
+        &["waiting", "Photos", &dashes],
+        &["settings", "set", &setting],
+        &[name],
+    ] {
+        let line = std::iter::once("licketysync").chain(line.iter().copied());
+        let error = args::parse(&line.map(OsString::from).collect::<Vec<_>>()).unwrap_err();
+        let mut console = Lines::default();
+        assert_eq!(crate::explain(&mut console, &error), 2);
+        assert!(console.out.is_empty() && console.notes().contains("[31mred"));
+        let clean = |line: &String| !line.contains(char::is_control);
+        assert!(console.notes.iter().all(clean), "{:?}", console.notes);
+    }
+    // Help was asked for, so it is the answer.
+    let error = args::parse(&["licketysync", "--help"].map(OsString::from)).unwrap_err();
+    let mut console = Lines::default();
+    assert_eq!(crate::explain(&mut console, &error), 0);
+    assert!(console.notes.is_empty() && console.out().contains("Exit codes"));
+}
+
+#[test]
+fn nobody_left_to_read_is_nothing_to_report() {
+    let mut console = Lines::default();
+    let gone = Failure::from(io::Error::from(io::ErrorKind::BrokenPipe));
+    crate::report(&mut console, &gone, false);
+    assert_eq!(console.notes(), "");
+    let full = Failure::from(io::Error::from(io::ErrorKind::StorageFull));
+    crate::report(&mut console, &full, false);
+    assert_eq!(console.notes.len(), 1);
+}
+
+/// A folder with everything there is to say about it.
+fn detail(number: u64, place: &str) -> FolderDetail {
+    FolderDetail {
+        folder: folder(number, "Photos"),
+        revision: 1,
+        path: place.to_owned(),
+        folder_id: "abc".to_owned(),
+        switches: vec![connectivity(SettingId::Tor, SettingState::Default)],
+        brake: Brake {
+            on: true,
+            percent: 25,
+            files: 1000,
+        },
+        archive_days: NumberSetting {
+            value: 30,
+            default: 30,
+        },
+    }
+}
+
+#[tokio::test]
+async fn a_folder_is_found_by_name_or_number() {
+    let two = [folder(7, "Photos"), folder(8, "Photos"), folder(9, "Music")];
+    let fake = Fake::default()
+        .on("GET /folders", json!({ "items": two }))
+        .on("GET /folders/7", json!(detail(7, "/a/Photos")))
+        .on("GET /folders/8", json!(detail(8, "/b/Photos")))
+        .on("POST /folders/8/pause", json!({}))
+        .on("POST /folders/9/resume", json!({}));
+    let ran = run(&fake, Lines::default(), &["folder", "pause", "Photos"]).await;
+    assert!(ran.why().contains("7 (/a/Photos), 8 (/b/Photos)"));
+    assert_eq!(
+        run(&fake, Lines::default(), &["folder", "pause", "8"])
+            .await
+            .code(),
+        0
+    );
+    assert_eq!(
+        run(&fake, Lines::default(), &["folder", "resume", "Music"])
+            .await
+            .code(),
+        0
+    );
+    let ran = run(&fake, Lines::default(), &["folder", "pause", "Films"]).await;
+    assert!(ran.why().contains("no folder called \"Films\""));
+}
+
+#[tokio::test]
+async fn a_folder_is_shown_with_everything() {
+    let fake = with_folder().on("GET /folders/7", json!(detail(7, "/home/me/Photos")));
+    let ran = run(&fake, Lines::default(), &["folder", "show", "Photos"]).await;
+    let out = ran.console.out();
+    for part in [
+        "/home/me/Photos",
+        "3 files, 2.5 MB",
+        "more than 25% of the files or more than 1000 files within an hour",
+        "As on this device",
+        "30 days",
+        "abc",
+    ] {
+        assert!(out.contains(part), "{part} in {out}");
+    }
+}
+
+#[tokio::test]
+async fn unlinking_says_what_it_does_and_asks() {
+    let route = "POST /folders/7/unlink";
+    let fake = || {
+        with_folder()
+            .with(route, 409, confirm_needed("c1", "It stops syncing here."))
+            .on(route, json!({}))
+    };
+    let line = ["folder", "unlink", "Photos"];
+
+    let agreed = fake();
+    let ran = run(&agreed, Lines::typing(&["yes"]), &line).await;
+    assert_eq!(ran.code(), 0);
+    assert!(
+        ran.console
+            .notes()
+            .contains("- \"Photos\", 3 files: It stops syncing here.")
+    );
+    assert_eq!(
+        agreed.bodies(route),
+        [json!({}), json!({ "confirm": "c1" })]
+    );
+
+    for typed in [&["no"][..], &["what"], &[""], &[]] {
+        let refused = fake();
+        let ran = run(&refused, Lines::typing(typed), &line).await;
+        assert_eq!(
+            (ran.code(), ran.why()),
+            (1, "Nothing was changed.".to_owned())
+        );
+        assert_eq!(refused.bodies(route).len(), 1);
+    }
+
+    // In a script it shows the same and needs --yes.
+    let script = fake();
+    let ran = run(&script, Lines::default(), &line).await;
+    assert_eq!(ran.code(), 1);
+    assert!(ran.why().contains("--yes"));
+    assert_eq!(script.bodies(route).len(), 1);
+    let script = fake();
+    let ran = run(
+        &script,
+        Lines::default(),
+        &["folder", "unlink", "Photos", "--yes"],
+    )
+    .await;
+    assert_eq!(ran.code(), 0);
+    assert_eq!(script.bodies(route).len(), 2);
+}
+
+#[tokio::test]
+async fn a_request_whose_consequences_changed_is_asked_about_again() {
+    let route = "POST /folders/7/unlink";
+    let fake = with_folder()
+        .with(route, 409, confirm_needed("c1", "One thing."))
+        .with(route, 409, confirm_needed("c2", "Another thing."));
+    let ran = run(
+        &fake,
+        Lines::typing(&["yes", "no"]),
+        &["folder", "unlink", "7"],
+    )
+    .await;
+    assert_eq!(ran.code(), 1);
+    assert!(ran.console.notes().contains("Another thing."));
+    // One that never settles ends.
+    let ran = run(&fake, Lines::default(), &["folder", "unlink", "7", "--yes"]).await;
+    assert!(ran.why().contains("keeps changing"));
+}
+
+#[tokio::test]
+async fn tm_25_yes_sets_every_shown_setting_to_default() {
+    let expected = json!({ "revision": 5, "connectivity": [
+        { "id": "lan-discovery", "state": "default" },
+        { "id": "hole-punching", "state": "default" },
+    ]});
+    let fake = new_device();
+    let ran = run(&fake, Lines::typing(&["yes"]), &["setup"]).await;
+    assert_eq!(ran.code(), 0);
+    assert_eq!(
+        fake.bodies("PATCH /settings"),
+        std::slice::from_ref(&expected)
+    );
+    let out = ran.console.out();
+    for id in [SettingId::LanDiscovery, SettingId::HolePunching] {
+        let text = id.text();
+        for part in [text.name, text.gives, text.shows, id.recommended().label()] {
+            assert!(out.contains(&plain(part)), "{part}");
+        }
+    }
+
+    let fake = new_device();
+    let ran = run(
+        &fake,
+        Lines::default(),
+        &["setup", "--recommended", "--json"],
+    )
+    .await;
+    assert_eq!(fake.bodies("PATCH /settings"), [expected]);
+    let answer: Value = serde_json::from_str(&ran.console.out()).unwrap();
+    assert_eq!(answer["setup"]["answered"], true);
+}
+
+#[tokio::test]
+async fn tm_25_no_answer_sends_nothing() {
+    let typed: [&[&str]; 6] = [
+        &[],
+        &["no"],
+        &["no", "on"],
+        &["no", "on", "off"],
+        &["no", "on", "off", "no"],
+        &["no", "maybe", "on"],
+    ];
+    for typed in typed {
+        let fake = new_device();
+        let ran = run(&fake, Lines::typing(typed), &["setup"]).await;
+        assert_eq!(ran.code(), 1, "{typed:?}");
+        assert!(
+            ran.console
+                .out()
+                .contains("settings set lan-discovery=VALUE")
+        );
+        assert_eq!(fake.bodies("PATCH /settings").len(), 0, "{typed:?}");
+    }
+    let fake = new_device();
+    let ran = run(&fake, Lines::default(), &["setup"]).await;
+    assert_eq!(ran.code(), 1);
+    assert!(ran.console.out().contains("setup --recommended"));
+    assert!(
+        ran.console
+            .out()
+            .contains(SettingLevel::FolderPeers.label())
+    );
+    assert_eq!(fake.bodies("PATCH /settings").len(), 0);
+}
+
+#[tokio::test]
+async fn tm_25_after_no_only_what_the_person_picked_is_sent() {
+    let fake = new_device();
+    let typed = ["no", "sometimes", "OFF", "", "yes"];
+    let ran = run(&fake, Lines::typing(&typed), &["setup"]).await;
+    assert_eq!(ran.code(), 0);
+    let expected = json!({ "revision": 5, "connectivity": [
+        { "id": "lan-discovery", "state": "off" },
+        { "id": "hole-punching", "state": "default" },
+    ]});
+    assert_eq!(fake.bodies("PATCH /settings"), [expected]);
+    // Every level is explained before it is chosen.
+    for level in SettingId::HolePunching.levels() {
+        let line = format!("    {level}: {}", level.label());
+        assert!(ran.console.out.contains(&line), "{line}");
+    }
+}
+
+#[tokio::test]
+async fn an_answered_setup_asks_nothing() {
+    let fake = Fake::default().on("GET /settings", json!(settings(SettingState::Default)));
+    let ran = run(&fake, Lines::typing(&[]), &["setup"]).await;
+    assert_eq!(ran.code(), 0);
+    assert_eq!(fake.seen().len(), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn tm_25_no_answer_makes_no_folder() {
+    let line = ["folder", "add", "/data/x"];
+    let fake = new_device().fail("POST /folders", ErrorCode::SetupUnanswered);
+    let ran = run(&fake, Lines::typing(&["no"]), &line).await;
+    assert_eq!(ran.code(), 1);
+    assert_eq!(fake.bodies("POST /folders").len(), 1);
+
+    let fake = fake.on("POST /folders", json!({ "ref": 7 }));
+    let ran = run(&fake, Lines::default(), &line).await;
+    assert_eq!(ran.code(), 1);
+    assert!(
+        ran.console
+            .notes()
+            .contains("licketysync setup --recommended")
+    );
+
+    // At a terminal the setup comes first, then the folder.
+    let fake = new_device()
+        .fail("POST /folders", ErrorCode::SetupUnanswered)
+        .on("POST /folders", json!({ "ref": 7 }));
+    let json = ["folder", "add", "/data/x", "--create", "--json"];
+    let ran = run(&fake, Lines::typing(&["yes"]), &json).await;
+    assert_eq!(ran.code(), 0);
+    assert_eq!(ran.console.out, ["{\"ref\":7}"]);
+    let body = json!({ "path": "/data/x", "create": true });
+    assert_eq!(fake.bodies("POST /folders"), [body.clone(), body]);
+}
+
+#[tokio::test]
+async fn settings_are_listed_with_what_is_not_answered() {
+    let fake = new_device();
+    let ran = run(&fake, Lines::default(), &["settings", "list"]).await;
+    let out = ran.console.out();
+    assert!(out.contains("settings set hole-punching=VALUE"), "{out}");
+    assert!(
+        out.contains("Desk") && out.contains("archive-days"),
+        "{out}"
+    );
+
+    let line = ["settings", "set", "lan-discovery=default", "advanced=on"];
+    let ran = run(&fake, Lines::default(), &line).await;
+    assert_eq!(ran.code(), 0);
+    let sent = json!({
+        "revision": 5, "advanced": true,
+        "connectivity": [{ "id": "lan-discovery", "state": "default" }],
+    });
+    assert_eq!(fake.bodies("PATCH /settings"), [sent]);
+    let out = ran.console.out();
+    assert!(
+        out.contains("lan-discovery") && !out.contains("hole-punching"),
+        "{out}"
+    );
+}
+
+#[tokio::test]
+async fn a_setting_is_applied_to_every_folder_once_confirmed() {
+    let route = "POST /settings/tor/apply-to-folders";
+    let fake = with_folder()
+        .with(route, 409, confirm_needed("c", "This turns on."))
+        .on(route, json!({}));
+    let ran = run(&fake, Lines::typing(&["y"]), &["settings", "apply", "tor"]).await;
+    assert_eq!(ran.code(), 0);
+    assert_eq!(fake.bodies(route).len(), 2);
+}
+
+/// Made up; no service checks it here.
+const KEY: &str = "lsr1madeup";
+
+#[cfg(unix)]
+#[tokio::test]
+async fn joining_reads_the_key_from_the_terminal_or_input() {
+    for console in [Lines::typing(&[KEY]), Lines::piped(&[KEY])] {
+        let fake = Fake::default()
+            .on("GET /service", service(false, "open"))
+            .on(
+                "POST /keys/inspect",
+                json!({ "tier": "read", "addresses": false }),
+            )
+            .on("POST /folders", json!({ "ref": 7 }));
+        let ran = run(&fake, console, &["join", "/data/x", "--name", "X"]).await;
+        assert_eq!(ran.code(), 0);
+        let sent = json!({ "path": "/data/x", "name": "X", "create": false, "key": KEY });
+        assert_eq!(fake.bodies("POST /folders"), [sent]);
+        assert!(!format!("{}{}", ran.console.out(), ran.console.notes()).contains(KEY));
+    }
+    let fake = Fake::default().on("GET /service", service(false, "open"));
+    let ran = run(&fake, Lines::piped(&[]), &["join", "/data/x"]).await;
+    assert_eq!((ran.code(), fake.seen().len()), (1, 1));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn joining_asks_for_no_key_that_could_not_be_used() {
+    let line = ["join", "/data/x"];
+    let asked = |ran: &Ran| ran.console.notes().contains("Folder key");
+    let away = Fake::default();
+    away.0.lock().unwrap().absent = 1;
+    let ran = run(&away, Lines::typing(&[KEY]), &line).await;
+    assert_eq!((ran.code(), asked(&ran)), (3, false));
+
+    for (state, code) in [
+        ("locked", ErrorCode::KeyStoreLocked),
+        ("missing", ErrorCode::KeyStoreMissing),
+    ] {
+        let fake = Fake::default().on("GET /service", service(false, state));
+        let ran = run(&fake, Lines::typing(&[KEY]), &line).await;
+        assert!(
+            ran.why().contains(code.message()) && !asked(&ran),
+            "{state}"
+        );
+    }
+
+    let mut unanswered = service(false, "open");
+    unanswered["setup_answered"] = false.into();
+    let fake = new_device().on("GET /service", unanswered);
+    let ran = run(&fake, Lines::piped(&[KEY]), &line).await;
+    assert!(ran.why().contains(ErrorCode::SetupUnanswered.message()) && !asked(&ran));
+    let ran = run(&fake, Lines::typing(&["yes", KEY]), &line).await;
+    assert!(asked(&ran));
+    assert_eq!(fake.bodies("PATCH /settings").len(), 1);
+    assert_eq!(fake.bodies("POST /keys/inspect"), [json!({ "key": KEY })]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn joining_with_a_higher_key_offers_it_to_the_folder_already_here() {
+    let inspected =
+        |held: &str| json!({ "tier": "read", "addresses": false, "ref": 7, "held": held });
+    let raise = "POST /folders/7/raise";
+    let fake = |held| {
+        Fake::default()
+            .on("GET /service", service(false, "open"))
+            .on("POST /keys/inspect", inspected(held))
+            .on(raise, json!({}))
+            .fail("POST /folders", ErrorCode::FolderExists)
+    };
+    let higher = fake("sealed");
+    let ran = run(&higher, Lines::typing(&[KEY, "yes"]), &["join", "/data/x"]).await;
+    assert_eq!(ran.code(), 0);
+    assert_eq!(higher.bodies(raise), [json!({ "key": KEY })]);
+
+    for console in [Lines::typing(&[KEY, "no"]), Lines::piped(&[KEY])] {
+        let higher = fake("sealed");
+        assert_eq!(run(&higher, console, &["join", "/data/x"]).await.code(), 1);
+        assert_eq!(higher.bodies(raise).len(), 0);
+        assert_eq!(higher.bodies("POST /folders").len(), 0);
+    }
+    for held in ["read", "write"] {
+        let same = fake(held);
+        let ran = run(&same, Lines::typing(&[KEY]), &["join", "/data/x"]).await;
+        assert!(ran.why().contains("already on this device"));
+        assert_eq!(same.bodies(raise).len(), 0);
+    }
+}
+
+#[tokio::test]
+async fn tm_39_tm_42_a_key_is_shown_after_its_warnings_and_apart_from_them() {
+    let show = "POST /folders/7/show-key";
+    let fake = with_folder().on(show, json!({ "key": KEY }));
+    let line = ["key", "show", "Photos", "--tier", "read"];
+    let ran = run(&fake, Lines::default(), &line).await;
+    assert_eq!(ran.console.out, [KEY]);
+    assert!(
+        ran.console
+            .notes()
+            .contains(&plain(Tier::Read.key_warning()))
+    );
+    assert_eq!(
+        fake.bodies(show),
+        [json!({ "tier": "read", "form": "string" })]
+    );
+
+    // Addresses only when asked for, and then said (TM-37).
+    let line = [&line[..], &["--form", "link", "--addresses"]].concat();
+    let ran = run(&fake, Lines::default(), &line).await;
+    assert!(ran.console.notes().contains("addresses"));
+    let sent = json!({ "tier": "read", "form": "link", "addresses": true });
+    assert_eq!(fake.bodies(show)[1], sent);
+}
+
+#[tokio::test]
+async fn tm_39_a_write_key_needs_the_prompt_or_the_passphrase() {
+    let show = "POST /folders/7/show-key";
+    let words = json!({ "key": "abandon ability able" });
+    let line = ["key", "show", "7", "--tier", "write", "--form", "words"];
+
+    let prompt = with_folder()
+        .on("GET /service", service(true, "open"))
+        .on(show, words.clone());
+    let ran = run(&prompt, Lines::typing(&[]), &line).await;
+    assert_eq!(ran.console.out, [" 1. abandon", " 2. ability", " 3. able"]);
+    let sent = json!({ "tier": "write", "form": KeyForm::Words });
+    assert_eq!(prompt.bodies(show), [sent]);
+
+    let headless = with_folder()
+        .on("GET /service", with_passphrase("open"))
+        .on(show, words.clone());
+    let ran = run(&headless, Lines::piped(&["my secret"]), &line).await;
+    assert_eq!(ran.console.out, ["abandon ability able"]);
+    assert_eq!(headless.bodies(show)[0]["passphrase"], "my secret");
+    assert!(!ran.console.notes().contains("my secret"));
+
+    // There seemed to be a prompt, but nothing that could show it.
+    let over_ssh = with_folder()
+        .on("GET /service", service(true, "open"))
+        .fail(show, ErrorCode::WrongPassphrase)
+        .on(show, words);
+    let ran = run(&over_ssh, Lines::typing(&["my secret"]), &line).await;
+    assert_eq!(ran.code(), 0);
+    assert_eq!(over_ssh.bodies(show)[1]["passphrase"], "my secret");
+    // A wrong passphrase is not asked for twice.
+    let wrong = with_folder()
+        .on("GET /service", with_passphrase("open"))
+        .fail(show, ErrorCode::WrongPassphrase);
+    let ran = run(&wrong, Lines::typing(&["a", "b"]), &line).await;
+    assert_eq!((ran.code(), wrong.bodies(show).len()), (1, 1));
+}
+
+#[tokio::test]
+async fn a_passphrase_is_not_asked_for_in_vain() {
+    let show = "POST /folders/7/show-key";
+    let line = ["key", "show", "7", "--tier", "write"];
+    let none = with_folder()
+        .on("GET /service", service(false, "open"))
+        .fail(show, ErrorCode::NeedsProtection);
+    let ran = run(&none, Lines::typing(&["x"]), &line).await;
+    assert!(ran.why().contains(ErrorCode::NeedsProtection.message()));
+    assert!(!ran.console.notes().contains("Passphrase:"));
+
+    let mut reads = folder(7, "Photos");
+    reads.tier = Tier::Read;
+    let reads = Fake::default()
+        .on("GET /folders", json!({ "items": [reads] }))
+        .on("GET /service", with_passphrase("open"));
+    let ran = run(&reads, Lines::typing(&["x"]), &line).await;
+    assert!(ran.why().contains(ErrorCode::KeyNotHeld.message()));
+    assert_eq!((ran.console.notes.len(), reads.seen().len()), (0, 1));
+}
+
+#[tokio::test]
+async fn a_passphrase_is_typed_twice_and_never_shown() {
+    let route = "POST /key-store/passphrase";
+    let fake = |state| {
+        let service = if state == "missing" {
+            service(false, state)
+        } else {
+            with_passphrase(state)
+        };
+        Fake::default()
+            .on("GET /service", service)
+            .on(route, json!({}))
+    };
+    let line = ["key", "passphrase"];
+
+    let new = fake("missing");
+    assert_eq!(
+        run(&new, Lines::typing(&["new", "new"]), &line)
+            .await
+            .code(),
+        0
+    );
+    assert_eq!(new.bodies(route), [json!({ "new": "new" })]);
+
+    let change = fake("open");
+    let ran = run(&change, Lines::piped(&["old", "new"]), &line).await;
+    assert_eq!(ran.code(), 0);
+    assert_eq!(
+        change.bodies(route),
+        [json!({ "old": "old", "new": "new" })]
+    );
+    assert!(
+        ran.console
+            .notes()
+            .contains("locked each time LicketySync starts")
+    );
+    assert!(ran.console.notes().contains("still has an old key"));
+
+    // A line too many or too few in a script, where an old passphrase could
+    // become the new one.
+    for (state, lines) in [
+        ("missing", &["old", "new"][..]),
+        ("open", &["old", "new", "more"]),
+        ("open", &["old"]),
+    ] {
+        let wrong = fake(state);
+        assert_eq!(run(&wrong, Lines::piped(lines), &line).await.code(), 1);
+        assert_eq!(wrong.bodies(route).len(), 0);
+    }
+
+    for typed in [&["new", "other"][..], &[""]] {
+        let wrong = fake("missing");
+        assert_eq!(run(&wrong, Lines::typing(typed), &line).await.code(), 1);
+        assert_eq!(wrong.bodies(route).len(), 0);
+    }
+}
+
+#[tokio::test]
+async fn a_passphrase_in_place_of_the_keyring_is_set_also_when_its_old_key_is_left() {
+    let route = "POST /key-store/passphrase";
+    let fake = || {
+        Fake::default()
+            .on("GET /service", opened_by("keyring", "open"))
+            .fail(route, ErrorCode::KeyringEntryLeft)
+    };
+    let set = fake();
+    let line = ["key", "passphrase"];
+    let ran = run(&set, Lines::typing(&["new", "new"]), &line).await;
+    assert_eq!(ran.code(), 0);
+    // There is no old one to ask for.
+    assert_eq!(set.bodies(route), [json!({ "new": "new" })]);
+    let notes = ran.console.notes();
+    for part in [
+        ErrorCode::KeyringEntryLeft.message(),
+        ErrorCode::KeyringEntryLeft.fix(),
+        "keyring may ask you",
+    ] {
+        assert!(notes.contains(part), "{part} in {notes}");
+    }
+    assert_eq!(ran.console.out(), "");
+
+    let line = ["key", "passphrase", "--json"];
+    let ran = run(&fake(), Lines::piped(&["new"]), &line).await;
+    assert_eq!(ran.code(), 0);
+    let answer: Value = serde_json::from_str(&ran.console.out()).unwrap();
+    assert_eq!(answer, json!(ApiError::new(ErrorCode::KeyringEntryLeft)));
+    let notes = ran.console.notes();
+    assert!(notes.contains(ErrorCode::KeyringEntryLeft.message()));
+
+    // Any other refusal is one.
+    let wrong = Fake::default()
+        .on("GET /service", opened_by("keyring", "open"))
+        .fail(route, ErrorCode::StoreFailed);
+    let ran = run(&wrong, Lines::piped(&["new"]), &line).await;
+    assert_eq!(ran.code(), 1);
+}
+
+#[test]
+fn a_wrong_key_is_explained() {
+    let mut error = ApiError::bad_key(KeyProblem::WordCount);
+    error.details.words = Some(23);
+    let raw = Vec::new().into();
+    let error = Box::new(error);
+    let text = Failure::Refused { error, raw }.to_string();
+    let parts = [
+        KeyProblem::WordCount.message(),
+        "You gave 23.",
+        KeyProblem::WordCount.fix(),
+    ];
+    for part in parts {
+        assert!(text.contains(part), "{part} in {text}");
+    }
+}
+
+#[tokio::test]
+async fn unlocking_sends_the_passphrase() {
+    let route = "POST /key-store/unlock";
+    let fake = Fake::default()
+        .on("GET /service", with_passphrase("locked"))
+        .on("GET /service", with_passphrase("locked"))
+        .fail(route, ErrorCode::WrongPassphrase)
+        .on(route, json!({}));
+    let ran = run(&fake, Lines::typing(&["pass"]), &["unlock"]).await;
+    assert_eq!(
+        (ran.code(), ran.why()),
+        (1, "That passphrase is not right. Try again.".to_owned())
+    );
+    assert_eq!(
+        run(&fake, Lines::typing(&["pass"]), &["unlock"])
+            .await
+            .code(),
+        0
+    );
+    assert_eq!(fake.bodies(route)[1], json!({ "passphrase": "pass" }));
+}
+
+#[tokio::test]
+async fn unlocking_asks_for_a_passphrase_set_in_the_meantime() {
+    let route = "POST /key-store/unlock";
+    let fake = Fake::default()
+        .on("GET /service", opened_by("keyring", "locked"))
+        .fail(route, ErrorCode::WrongPassphrase)
+        .on(route, json!({}));
+    let ran = run(&fake, Lines::typing(&["pass"]), &["unlock"]).await;
+    assert_eq!(ran.code(), 0);
+    let sent = [json!({}), json!({ "passphrase": "pass" })];
+    assert_eq!(fake.bodies(route), sent);
+}
+
+#[tokio::test]
+async fn unlocking_a_keyring_asks_for_no_passphrase() {
+    let route = "POST /key-store/unlock";
+    let locked = || Fake::default().on("GET /service", opened_by("keyring", "locked"));
+    let fake = locked().on(route, json!({}));
+    let ran = run(&fake, Lines::default(), &["unlock"]).await;
+    assert_eq!(ran.code(), 0);
+    assert_eq!(fake.bodies(route), [json!({})]);
+    assert!(ran.console.notes().contains("keyring may ask you"));
+
+    // Still locked: the service's words say why.
+    let refusal = ApiError::platform_keys_locked();
+    let fake = locked().with(route, 409, json!(refusal));
+    let ran = run(&fake, Lines::default(), &["unlock"]).await;
+    assert_eq!(ran.code(), 1);
+    assert!(ran.why().contains(&refusal.message));
+
+    // Nothing asks when there is nothing to unlock, or no key store yet.
+    for (service, code) in [
+        (opened_by("keyring", "open"), 0),
+        (service(false, "missing"), 1),
+    ] {
+        let fake = Fake::default().on("GET /service", service);
+        let fake = match code {
+            0 => fake.on(route, json!({})),
+            _ => fake.fail(route, ErrorCode::KeyStoreMissing),
+        };
+        let ran = run(&fake, Lines::default(), &["unlock"]).await;
+        assert_eq!((ran.code(), ran.console.notes()), (code, String::new()));
+    }
+}
+
+fn issue() -> Value {
+    json!({
+        "id": 3, "code": "conflict", "message": "Two versions.", "fix": "Pick one.",
+        "page": "conflict", "count": 2, "last_seen": 0, "ref": 7, "path": "a.txt",
+        "peer": { "device": "id1", "name": "Laptop" },
+        "actions": ["keep", "keep-all", "from-the-future"],
+        "versions": [{ "number": 1, "device": { "device": "id2" }, "time": 0, "size": 5 }],
+    })
+}
+
+#[tokio::test]
+async fn doctor_checks_first_and_its_exit_code_says_what_it_found() {
+    let fake = with_folder()
+        .on("GET /folders/7", json!(detail(7, "/a/Photos")))
+        .on("POST /checks", json!({}))
+        .on("GET /issues", json!({ "items": [issue()] }));
+    let ran = run(&fake, Lines::default(), &["doctor"]).await;
+    assert_eq!(ran.code(), 1);
+    assert_eq!(fake.seen()[0].route, "POST /checks");
+    let out = ran.console.out();
+    let parts = [
+        "Issue 3: Two versions.",
+        "Pick one.",
+        "Photos",
+        "a.txt",
+        "Laptop",
+        "2 times, last 10 minutes ago",
+        "Version 1: from id2, 5 bytes",
+        "licketysync issues run 3 keep --versions NUMBER",
+        "licketysync issues run 3 keep-all",
+        keep_note(30),
+    ];
+    for part in parts {
+        assert!(out.contains(part), "{part} in {out}");
+    }
+    assert!(!out.contains("other"));
+
+    // Where nothing is archived, a version left out is gone.
+    let mut without = detail(7, "/a/Photos");
+    without.archive_days.value = 0;
+    let gone = with_folder()
+        .on("GET /folders/7", json!(without))
+        .on("GET /issues", json!({ "items": [issue()] }));
+    let out = run(&gone, Lines::default(), &["issues"])
+        .await
+        .console
+        .out();
+    assert!(
+        out.contains(keep_note(0)) && !out.contains(keep_note(30)),
+        "{out}"
+    );
+
+    // Only looking is no failure, nor is a device without issues.
+    assert_eq!(run(&fake, Lines::default(), &["issues"]).await.code(), 0);
+    let well = Fake::default()
+        .on("POST /checks", json!({}))
+        .on("GET /issues", json!({ "items": [] }));
+    let ran = run(&well, Lines::default(), &["doctor"]).await;
+    assert_eq!(
+        (ran.code(), ran.console.out()),
+        (0, "No issues found.".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn an_issues_action_runs_with_its_choices() {
+    let fake = Fake::default().on("POST /issues/3/actions/keep", json!({}));
+    let line = ["issues", "run", "3", "keep", "--versions", "2,1"];
+    assert_eq!(run(&fake, Lines::default(), &line).await.code(), 0);
+    assert_eq!(fake.seen()[0].body, json!({ "versions": [2, 1] }));
+
+    let undo = "POST /issues/3/actions/undo";
+    let fake = Fake::default()
+        .with(undo, 409, confirm_needed("c", "x"))
+        .on(undo, json!({}));
+    let line = [
+        "issues", "run", "3", "undo", "--path", "a", "--path", "b", "--yes",
+    ];
+    assert_eq!(run(&fake, Lines::default(), &line).await.code(), 0);
+    assert_eq!(
+        fake.bodies(undo)[1],
+        json!({ "paths": ["a", "b"], "confirm": "c" })
+    );
+}
+
+#[tokio::test]
+async fn devices_are_listed_with_their_folders() {
+    let peers = json!({ "items": [
+        { "device": "id1", "name": "Laptop", "connected": true, "via": "lan", "folders": [7] },
+        { "device": "id2", "connected": false, "last_seen": 0, "folders": [] },
+    ]});
+    let fake = with_folder().on("GET /peers", peers);
+    let out = run(&fake, Lines::default(), &["peers"]).await.console.out();
+    assert!(out.contains("Laptop") && out.contains("Photos"), "{out}");
+    assert!(out.contains("No, last seen 10 minutes ago"), "{out}");
+
+    let peers = json!({ "items": [{
+        "device": "id1", "connected": true, "tier": "sealed", "bytes_needed": 1000,
+        "rate_down": 0, "rate_up": 2000, "paused": true,
+    }]});
+    let fake = with_folder().on("GET /folders/7/peers", peers);
+    let out = run(&fake, Lines::default(), &["peers", "Photos"])
+        .await
+        .console
+        .out();
+    for part in [
+        "id1",
+        "paused there",
+        Tier::Sealed.label(),
+        "1.0 kB",
+        "2.0 kB/s",
+        "not known",
+    ] {
+        assert!(out.contains(part), "{part} in {out}");
+    }
+    let fake = with_folder().on("GET /peers", json!({ "items": [] }));
+    assert!(
+        run(&fake, Lines::default(), &["peers"])
+            .await
+            .console
+            .out()
+            .contains("No other device")
+    );
+}
+
+#[tokio::test]
+async fn waiting_files_say_why() {
+    let file = json!({
+        "path": "a.txt", "reason": "held", "by": "brake", "issue": 3, "place": 2, "rate": 1000,
+        "peers": [{ "device": "id1", "name": "Laptop" }], "retry_at": 720_000,
+    });
+    let hidden = json!({ "reason": "cannot-read", "peers": [] });
+    let fake = with_folder()
+        .on(
+            "GET /folders/7/waiting?issue=3",
+            json!({ "items": [file, hidden] }),
+        )
+        .on(
+            "POST /folders/7/path-status",
+            json!({ "path": "b.txt", "peers": [] }),
+        );
+    let ran = run(
+        &fake,
+        Lines::default(),
+        &["waiting", "Photos", "--issue", "3"],
+    )
+    .await;
+    let out = ran.console.out();
+    let details = "(Laptop; number 2 in the queue; 1.0 kB/s; next try in 2 minutes; issue 3)";
+    assert!(out.contains("a.txt") && out.contains(details), "{out}");
+    assert!(out.contains(Reason::CannotRead.label()), "{out}");
+    let ran = run(&fake, Lines::default(), &["waiting", "Photos", "b.txt"]).await;
+    assert_eq!(ran.console.out, ["b.txt", "  In sync."]);
+    assert_eq!(
+        fake.bodies("POST /folders/7/path-status"),
+        [json!({ "path": "b.txt" })]
+    );
+
+    let totals = json!({ "items": [], "totals": [{ "reason": "queued", "files": 2, "bytes": 1 }] });
+    let sealed = with_folder().on("GET /folders/7/waiting", totals);
+    let out = run(&sealed, Lines::default(), &["waiting", "Photos"])
+        .await
+        .console
+        .out();
+    assert!(out.starts_with("2 files, 1 byte: "), "{out}");
+    let none = with_folder().on("GET /folders/7/waiting", json!({ "items": [] }));
+    let out = run(&none, Lines::default(), &["waiting", "Photos"])
+        .await
+        .console
+        .out();
+    assert_eq!(out, "Everything is in sync.");
+    // Others may wait for another reason.
+    let none = with_folder().on("GET /folders/7/waiting?issue=3", json!({ "items": [] }));
+    let line = ["waiting", "Photos", "--issue", "3"];
+    let out = run(&none, Lines::default(), &line).await.console.out();
+    assert_eq!(out, "No files wait because of this issue.");
+}
+
+#[tokio::test]
+async fn the_status_brings_everything_together() {
+    let mut info = service(false, "locked");
+    info["setup_answered"] = false.into();
+    info["stand_in"] = true.into();
+    let fake = with_folder()
+        .on("GET /service", info)
+        .on("GET /issues", json!({ "items": [issue()] }));
+    let out = run(&fake, Lines::default(), &["status"])
+        .await
+        .console
+        .out();
+    for part in [
+        "1.2.3",
+        "Desk",
+        "licketysync setup",
+        "Photos",
+        "There is 1 issue",
+        "made up",
+    ] {
+        assert!(out.contains(part), "{part} in {out}");
+    }
+    let ran = run(&fake, Lines::default(), &["status", "--json"]).await;
+    let status: Value = serde_json::from_str(&ran.console.out()).unwrap();
+    assert_eq!(status["service"]["version"], "1.2.3");
+    assert_eq!(status["folders"][0]["ref"], 7);
+    assert_eq!(status["issues"][0]["id"], 3);
+}
+
+#[tokio::test]
+async fn exit_codes_and_errors_say_what_happened() {
+    let fake = Fake::default();
+    fake.0.lock().unwrap().absent = 1;
+    let ran = run(&fake, Lines::default(), &["status"]).await;
+    assert_eq!(ran.code(), 3);
+    assert!(ran.why().contains("licketysync open"));
+
+    // With --json the service's error is the answer.
+    let fake = Fake::default().fail("GET /service", ErrorCode::StoreFailed);
+    let ran = run(&fake, Lines::default(), &["status", "--json"]).await;
+    let failure = ran.result.unwrap_err();
+    let mut console = Lines::default();
+    crate::report(&mut console, &failure, true);
+    let error: ApiError = serde_json::from_str(&console.out()).unwrap();
+    assert_eq!(error.code, ErrorCode::StoreFailed);
+    crate::report(&mut console, &failure, false);
+    assert!(console.notes().contains(ErrorCode::StoreFailed.message()));
+
+    // An error or answer that is none is not repeated.
+    let strange = Fake::default().with("GET /service", 500, json!("secret soup"));
+    let failure = run(&strange, Lines::default(), &["status"])
+        .await
+        .result
+        .unwrap_err();
+    let mut console = Lines::default();
+    crate::report(&mut console, &failure, true);
+    assert!(console.out().contains("internal") && !console.out().contains("soup"));
+    let strange = Fake::default().on("GET /service", json!("secret soup"));
+    let ran = run(&strange, Lines::default(), &["status"]).await;
+    assert_eq!(ran.code(), 1);
+    assert!(!ran.why().contains("soup"));
+}
+
+fn sign_in() -> Fake {
+    let code = json!({ "address": "127.9.8.7", "port": 4321, "code": "abc" });
+    Fake::default()
+        .on("GET /service", service(false, "open"))
+        .on("POST /sign-in-codes", code)
+}
+
+const LINK: &str = "http://127.9.8.7:4321/#code=abc";
+
+fn desk(browser: bool) -> Desk {
+    Desk {
+        browser,
+        ..Desk::default()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn open_starts_the_service_once_and_waits_for_it() {
+    let fake = sign_in();
+    fake.0.lock().unwrap().absent = 50;
+    let ran = run_on(&fake, Lines::typing(&[]), desk(true), &["open"]).await;
+    assert_eq!(ran.code(), 0);
+    assert_eq!(
+        (ran.desk.started, ran.desk.links),
+        (1, vec![LINK.to_owned()])
+    );
+
+    let ran = run_on(&sign_in(), Lines::typing(&[]), desk(true), &["open"]).await;
+    assert_eq!((ran.code(), ran.desk.started), (0, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn open_gives_up_when_the_service_does_not_start() {
+    let fake = sign_in();
+    fake.0.lock().unwrap().absent = usize::MAX;
+    let begun = tokio::time::Instant::now();
+    let ran = run_on(&fake, Lines::default(), desk(true), &["open"]).await;
+    assert!(ran.why().contains("too long"));
+    assert_eq!(begun.elapsed(), limits::OPEN_WAIT);
+    // Nobody sees a terminal, so the desktop says it.
+    assert_eq!(ran.desk.told, [ran.why()]);
+
+    fake.0.lock().unwrap().absent = usize::MAX;
+    let failing = Desk {
+        ended: Some(Ended::Failed),
+        ..Desk::default()
+    };
+    let ran = run_on(&fake, Lines::typing(&[]), failing, &["open"]).await;
+    assert!(ran.why().contains("licketysync serve"));
+    assert_eq!(ran.desk.told.len(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn open_waits_for_a_service_that_another_open_starts() {
+    let slower = || Desk {
+        ended: Some(Ended::OtherRuns),
+        browser: true,
+        ..Desk::default()
+    };
+    let fake = sign_in();
+    fake.0.lock().unwrap().absent = 100;
+    let ran = run_on(&fake, Lines::typing(&[]), slower(), &["open"]).await;
+    assert_eq!((ran.code(), ran.desk.started), (0, 1));
+
+    fake.0.lock().unwrap().absent = usize::MAX;
+    let ran = run_on(&fake, Lines::typing(&[]), slower(), &["open"]).await;
+    assert!(ran.why().contains("too long"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_service_that_never_answers_is_not_waited_for_forever() {
+    /// It takes the request and says nothing.
+    struct Silent;
+
+    impl Dial for Silent {
+        type Stream = DuplexStream;
+
+        async fn dial(&self) -> Result<DuplexStream, Failure> {
+            let (ours, theirs) = tokio::io::duplex(64 * 1024);
+            tokio::spawn(async move {
+                let _theirs = theirs;
+                std::future::pending::<()>().await;
+            });
+            Ok(ours)
+        }
+
+        fn token(&self) -> Result<Secret, Failure> {
+            Ok(Secret::from_bytes(&[1; 32]))
+        }
+    }
+
+    let options = ["licketysync", "status"].map(OsString::from);
+    let options = args::parse(&options).unwrap();
+    let mut app = App {
+        client: Client::new(Silent),
+        console: Lines::default(),
+        json: false,
+        yes: false,
+    };
+    let begun = tokio::time::Instant::now();
+    let done = crate::command_with(&mut app, options.command, &mut Desk::default()).await;
+    assert!(
+        done.unwrap_err()
+            .to_string()
+            .contains("did not answer in time")
+    );
+    // The keyring may ask the person twice, for 90 seconds each.
+    assert!(begun.elapsed() > std::time::Duration::from_secs(180));
+    let begun = tokio::time::Instant::now();
+    let done = app.open(&mut Desk::default(), true).await;
+    assert!(done.is_err());
+    assert_eq!(begun.elapsed(), limits::OPEN_WAIT);
+}
+
+#[tokio::test]
+async fn tm_21_the_link_is_printed_only_to_a_terminal() {
+    for works in [true, false] {
+        let ran = run_on(&sign_in(), Lines::typing(&[]), desk(works), &["open"]).await;
+        assert!(ran.console.out.contains(&LINK.to_owned()));
+
+        for line in [&["open"][..], &["open", "--json"]] {
+            let ran = run_on(&sign_in(), Lines::default(), desk(works), line).await;
+            assert_eq!(ran.code(), u8::from(!works));
+            let all = [
+                ran.console.out(),
+                ran.console.notes(),
+                ran.desk.told.join(""),
+            ]
+            .concat();
+            assert!(!all.contains("abc"), "{all}");
+            assert_eq!(ran.desk.told.len(), usize::from(!works));
+        }
+    }
+    let ran = run_on(
+        &sign_in(),
+        Lines::typing(&[]),
+        desk(true),
+        &["open", "--no-browser"],
+    )
+    .await;
+    assert!(ran.desk.links.is_empty() && ran.console.out.contains(&LINK.to_owned()));
+
+    // Without a terminal there is no code, and nobody blames a browser.
+    let fake = sign_in();
+    let line = ["open", "--no-browser"];
+    let ran = run_on(&fake, Lines::default(), desk(true), &line).await;
+    assert!(ran.why().contains("in a terminal only"));
+    assert_eq!(fake.bodies("POST /sign-in-codes").len(), 0);
+}

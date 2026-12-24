@@ -31,6 +31,7 @@ use crate::settings::{
     ChangeSettings, ConnectivitySetting, SettingChange, SettingId, SettingLevel, SettingState,
     check_changes,
 };
+use crate::texts;
 use crate::{
     ApiError, Empty, ErrorCode, Event, Page, ROUTES, Route, Secret, Types, Unfit, Wire as _, body,
     proof, session_proof,
@@ -442,6 +443,7 @@ fn everything_has_its_own_words() {
         SettingState::At(SettingLevel::Off),
     ];
     distinct(&states, SettingState::label);
+    distinct(&states, SettingState::folder_label);
     distinct(KeyStoreState::ALL, KeyStoreState::label);
     distinct(KeyStoreLock::ALL, KeyStoreLock::label);
     distinct(Tier::ALL, Tier::name);
@@ -464,6 +466,28 @@ fn everything_has_its_own_words() {
 fn tm_42_every_key_says_it_cannot_be_taken_back() {
     for tier in Tier::ALL {
         assert!(tier.key_warning().contains("cannot be taken back"));
+    }
+}
+
+#[test]
+fn versions_not_kept_come_back_only_from_an_archive() {
+    assert!(texts::keep_note(0).contains("cannot be brought back"));
+    for days in [1, 30] {
+        assert!(texts::keep_note(days).contains("get them back"));
+    }
+}
+
+#[test]
+fn tm_42_keeping_someone_out_says_what_it_does_not_do() {
+    for part in [
+        "pause the folder",
+        "bring back from the archive",
+        "unlink the folder on every device",
+        "still uses the old key keeps syncing",
+        "from scratch",
+        "keeps the old folder, its key",
+    ] {
+        assert!(texts::KEEP_OUT.contains(part), "{part}");
     }
 }
 

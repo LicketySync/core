@@ -65,6 +65,35 @@ changed and why.
   - SIGTERM and SIGINT are blocked and waited for by a thread, through `nix`, which `net` already builds
     on. `tokio`'s signals would add `signal-hook-registry`, whose handler is unsafe code that
     `cargo-geiger` cannot count: a type in it is written in the 2015 edition's syntax.
+- Command line: `licketysync` talks to the service over the private listener (TM-20, TM-21, TM-25,
+  TM-39, TM-42). Until now it printed its version.
+  - Commands: `serve`, `open`, `status`, `folder` (`list`, `add`, `show`, `pause`, `resume`,
+    `unlink`), `join`, `key show`, `key passphrase`, `unlock`, `peers`, `waiting`, `issues`, `issues
+    run`, `doctor`, `setup` and `settings` (`list`, `set`, `apply`). `--json` prints the service's
+    answer. Exit codes: 0 done, 1 not done or issues found, 2 not understood, 3 the service is not
+    running.
+  - Keys and passphrases are typed unseen or read from standard input, never arguments, which other
+    users can read and shells keep. Arguments with a key string anywhere in them, or with a dozen words
+    like a key's in a row, are refused without repeating them.
+  - A key's 24 words may be pasted over several lines, numbered as `key show` prints them. What is
+    pasted beyond an answer is dropped, so that it never runs in the shell or stays in its history;
+    a signal at a hidden question restores the terminal first, and Ctrl-Z does not leave one.
+  - `unlock` asks for a passphrase only where one is set; otherwise the keyring asks. A new passphrase
+    whose old keyring entry may be left counts as set, with a warning, since it is.
+  - The token goes only to a socket in a directory of this user's own, closed to others, with this
+    user's program at the other end.
+  - What a request will do is shown and asked about; `--yes` confirms it in a script. The setup asks
+    once, and "no" sends nothing but what the person then picks.
+  - Every line printed, usage errors included, loses control characters and the marks that reverse
+    text, so a device or file name cannot drive the terminal; JSON has them as escapes.
+  - Known gap: `hyper`'s client and std's buffer of standard output are not wiped, so the token, what
+    was typed and a key shown can stay in the command's memory until it ends (`suites.md` 4.1).
+  - Core dumps are off for the command and the service it runs: on Linux by making the process not
+    dumpable, since a size limit does not reach a program that collects the dumps.
+  - `clap`, with `clap_builder`, `clap_lex` and `anstyle` beneath it, reads the arguments: hand-written
+    help and errors for this many commands would drift from what is accepted, and the smaller parsers
+    (`lexopt`, `pico-args`) write neither. Without its derive, colours and suggestions it brings no
+    procedural macro. `hyper`'s client half brings `want` and `try-lock`.
 - API: the new `api` crate holds the local API of `spec/local-api.md` as types, so that the service,
   the command line and the web GUI cannot disagree (TM-6, TM-21, TM-25, TM-39, TM-42). It does no I/O
   and also builds for WebAssembly.

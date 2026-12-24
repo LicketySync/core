@@ -12,7 +12,38 @@ publish = false
 name = "licketysync"
 path = "src/main.rs"
 
+[features]
+# The service with made-up folders, to try the commands on.
+stand-in = ["licketysync-daemon/stand-in"]
+
 [dependencies]
+licketysync-api = { path = "../api" }
+licketysync-daemon = { path = "../daemon" }
+# Help, usage and error text. The builder alone: no derive (no procedural
+# macros), colours or suggestions.
+clap = { version = "4.6.10", default-features = false, features = ["std", "help", "usage", "error-context"] }
+# HTTP/1.1 over the private listener's socket, as the service speaks it.
+hyper = { version = "1.13.1", default-features = false, features = ["client", "http1"] }
+tokio = { version = "1.54.2", default-features = false, features = ["rt", "net", "time"] }
+serde_json = "1"
+# Buffers that hold a key or a passphrase on their way.
+zeroize = "1"
+
+[target.'cfg(unix)'.dependencies]
+# What std does not offer: reading without echo, opening without following a
+# link, the effective user, core dumps off, and a session of the service's own.
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "process", "stdio", "termios"] }
+# Signals held back and waited for, as in the daemon, which says why.
+nix = { version = "0.30.1", default-features = false, features = ["signal"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+# A terminal to type into.
+rustix = { version = "1.1.6", default-features = false, features = ["event", "pty"] }
+
+[dev-dependencies]
+# The service the tests talk to, over an in-memory pipe.
+hyper = { version = "1.13.1", default-features = false, features = ["server"] }
+tokio = { version = "1.54.2", default-features = false, features = ["io-util", "macros", "test-util"] }
 
 [lints]
 workspace = true

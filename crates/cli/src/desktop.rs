@@ -1,0 +1,116 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The computer `open` runs on: starting the service, the browser and desktop
+//! messages.
+
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+use licketysync_api::Secret;
+
+use crate::failure::{Failure, OTHER_RUNS};
+use crate::open::{Desktop, Ended};
+
+/// How long a program that starts the browser may take to say that it cannot.
+const BROWSER_TIME: Duration = Duration::from_secs(3);
+/// The time between two looks at it.
+const LOOK_AGAIN: Duration = Duration::from_millis(50);
+
+/// This computer.
+pub(crate) struct ThisComputer {
+    data: PathBuf,
+    service: Option<Child>,
+}
+
+impl ThisComputer {
+    /// With the service's data directory.
+    pub(crate) fn new(data: PathBuf) -> Self {
+        Self {
+            data,
+            service: None,
+        }
+    }
+}
+
+/// A program with nothing of this one's: no input, no output, and not the
+/// directory it runs in, where a relative entry of `PATH` could find another
+/// program.
+fn quiet(command: &mut Command) -> &mut Command {
+    command
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+}
+
+impl Desktop for ThisComputer {
+    fn start_service(&mut self) -> Result<(), Failure> {
+        // Semgrep's community rule flags every current_exe(): whoever starts
+        // a program can choose what it says. Here that is this user, who gets
+        // a service of their own either way.
+        // nosemgrep: rust.lang.security.current-exe.current-exe
+        let program = std::env::current_exe()?;
+        let mut command = Command::new(program);
+        command.arg("--data-dir").arg(&self.data);
+        command.args(["serve", "--background"]);
+        self.service = Some(quiet(&mut command).spawn()?);
+        Ok(())
+    }
+
+    fn ended(&mut self) -> Option<Ended> {
+        match self.service.as_mut()?.try_wait() {
+            Ok(None) => None,
+            Ok(Some(status)) if status.code() == Some(i32::from(OTHER_RUNS)) => {
+                Some(Ended::OtherRuns)
+            }
+            _ => Some(Ended::Failed),
+        }
+    }
+
+    async fn open_browser(&mut self, link: &Secret) -> bool {
+        let Some(program) = browser() else {
+            return false;
+        };
+        let mut command = Command::new(program);
+        let Ok(mut child) = quiet(command.arg(link.expose())).spawn() else {
+            return false;
+        };
+        let ended = async {
+            loop {
+                match child.try_wait() {
+                    Ok(None) => tokio::time::sleep(LOOK_AGAIN).await,
+                    Ok(Some(status)) => return status.success(),
+                    Err(_) => return false,
+                }
+            }
+        };
+        // One that still runs is the browser itself, or waits for it.
+        tokio::time::timeout(BROWSER_TIME, ended)
+            .await
+            .unwrap_or(true)
+    }
+
+    fn tell(&mut self, text: &str) {
+        if cfg!(target_os = "linux") {
+            let mut command = Command::new("notify-send");
+            command.args(["--app-name=LicketySync", "--", "LicketySync"]);
+            // Nobody is left to tell when there is no such program.
+            let _ = quiet(command.arg(crate::text::plain(text))).status();
+        }
+    }
+}
+
+/// The program that opens a link in the person's browser. None on Linux
+/// without a screen, where `xdg-open` would start a browser for terminals.
+fn browser() -> Option<&'static str> {
+    if cfg!(target_os = "macos") {
+        return Some("/usr/bin/open");
+    }
+    let screen = ["WAYLAND_DISPLAY", "DISPLAY"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()));
+    (cfg!(target_os = "linux") && screen).then_some("xdg-open")
+}

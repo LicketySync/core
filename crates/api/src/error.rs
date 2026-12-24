@@ -171,8 +171,8 @@ error_codes! {
         "Look on a device that can read the folder.";
     /// The issue does not offer this action.
     NotOffered = "not-offered", 409, None,
-        "That cannot be done about this problem now.",
-        "Look at the problem again to see what can be done.";
+        "That cannot be done about this issue now.",
+        "Look at the issue again to see what can be done.";
     /// Another prompt is open.
     PromptOpen = "prompt-open", 409, None,
         "This computer is already asking whether it is you.",

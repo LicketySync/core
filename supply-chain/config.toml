@@ -34,6 +34,11 @@ version = "0.11.1"
 criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-net, spike B, feature webtransport; for review): AES-GCM in snow's RustCrypto resolver, compiled on wasm32 only and never selected by libp2p-noise (ChaChaPoly only; deny.toml-wrapped to snow); its tag compared through ctutils; no unsafe code; RustCrypto. Not covered by the imported audits at this version."
 
+[[exemptions.anstyle]]
+version = "1.0.15"
+criteria = "safe-to-deploy"
+notes = "Phase 1 exemption (licketysync-cli): the style types in clap_builder's help text, with colours off; rust-cli (epage); src read (one unsafe block, from_utf8_unchecked over a buffer that only whole strings and digits are written to; no build script, files, network or processes). Not covered by the imported audits at this version."
+
 [[exemptions.anyhow]]
 version = "1.0.105"
 criteria = "safe-to-deploy"
@@ -193,6 +198,21 @@ notes = "Phase 0 exemption (licketysync-keys): the approved XChaCha20-Poly1305 (
 version = "0.5.2"
 criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-keys): cipher traits beneath chacha20, chacha20poly1305 and aes and, under licketysync-net's webtransport feature (for review), snow's aes-gcm and ctr on wasm32 only (deny.toml wrappers); RustCrypto. Not covered by the imported audits at this version."
+
+[[exemptions.clap]]
+version = "4.6.10"
+criteria = "safe-to-deploy"
+notes = "Phase 1 exemption (licketysync-cli): the command line's parser, without derive; clap-rs (epage), a thin crate over clap_builder that forbids unsafe code; no build script, files or network. Not covered by the imported audits at this version."
+
+[[exemptions.clap_builder]]
+version = "4.6.10"
+criteria = "safe-to-deploy"
+notes = "Phase 1 exemption (licketysync-cli): clap's parser, help and error text; clap-rs (epage); searched, not read in full: it forbids unsafe code, has no build script and opens no files or network connections; it can read the arguments, environment variables (the help's width, and arguments that name one, which needs the env feature, off here) and end the process in its exit methods, which are not called here. Not covered by the imported audits at this version."
+
+[[exemptions.clap_lex]]
+version = "1.1.2"
+criteria = "safe-to-deploy"
+notes = "Phase 1 exemption (licketysync-cli): splits arguments for clap_builder; clap-rs (epage); its unsafe code read: OsStr slices rebuilt with from_encoded_bytes_unchecked, always cut at a UTF-8 boundary (around a &str that was found there, at a char index, or at from_utf8's valid_up_to); no build script, files, network or processes. Not covered by the imported audits at this version."
 
 [[exemptions.cmake]]
 version = "0.1.58"
@@ -457,7 +477,7 @@ notes = "Phase 0 exemption (licketysync-keys): fixed-size array types beneath th
 [[exemptions.hyper]]
 version = "1.13.1"
 criteria = "safe-to-deploy"
-notes = "Phase 1 exemption (licketysync-daemon): the local API's HTTP/1 server, features http1 and server only; hyperium. Read: the unsafe code that build compiles (the read buffer, which trusts the count the daemon's own adapter gives through put_slice, and the header table, read only as far as httparse filled it) and how the request parser treats Content-Length and Transfer-Encoding; not the rest; the client, HTTP/2 and C interface are not compiled. Not covered by the imported audits at this version."
+notes = "Phase 1 exemption (licketysync-daemon, licketysync-cli): the local API's HTTP/1 server and the command line's client, features http1, server and client only; hyperium. Read: the unsafe code that build compiles (the read buffer, which trusts the count the daemon's own adapter gives through put_slice, and the header table, read only as far as httparse filled it) and how the request parser treats Content-Length and Transfer-Encoding; for the client, the unsafe code of its response parser (the header table again, read only as far as httparse filled it); not the rest; HTTP/2 and the C interface are not compiled. Not covered by the imported audits at this version."
 
 [[exemptions.idna]]
 version = "0.4.0"
@@ -1079,6 +1099,11 @@ version = "0.1.32"
 criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-net, spike A): build-time proc macro of tracing; tokio-rs; 0.1.32 read in the weekly refresh of 2026-12-24 (its diff from 0.1.31: syn 3 and corrected duplicate-argument checks; no unsafe code). Not covered by the imported audits at this version."
 
+[[exemptions.try-lock]]
+version = "0.2.5"
+criteria = "safe-to-deploy"
+notes = "Phase 1 exemption (licketysync-cli): the flag-guarded cell beneath want; hyperium (seanmonstar); read (unsafe: access to an UnsafeCell only while an atomic flag, taken by swap and cleared on drop, is held; Send and Sync for contents that are Send); no dependencies, build script or I/O. Not covered by the imported audits at this version."
+
 [[exemptions.typenum]]
 version = "1.20.1"
 criteria = "safe-to-deploy"
@@ -1113,6 +1138,11 @@ notes = "Phase 0 exemption (licketysync-net, spike A): URL parsing beneath multi
 version = "1.0.0"
 criteria = "safe-to-deploy"
 notes = "Phase 1 exemption (licketysync-net): UTF-8 and UTF-16 code-unit and sequence types beneath utf8_iter, beneath idna, beneath url; hsivonen; 1.0.0 read in the weekly refresh of 2026-12-09 (no_std, no dependency, build script or I/O; its unsafe code is unchecked constructors, each with a debug assertion and a checked twin, char::from_u32_unchecked on validated sequences and size-checked pointer casts, each with a SAFETY comment). Not covered by the imported audits at this version."
+
+[[exemptions.want]]
+version = "0.3.2"
+criteria = "safe-to-deploy"
+notes = "Phase 1 exemption (licketysync-cli): tells hyper's client that its connection is ready for a request; hyperium (seanmonstar); read (a state in an atomic number and a waker behind try-lock; no unsafe code, build script or I/O). Not covered by the imported audits at this version."
 
 [[exemptions.wasi]]
 version = "0.11.0+wasi-snapshot-preview1"

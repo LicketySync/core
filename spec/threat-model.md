@@ -767,7 +767,7 @@ proposed, for review): the WebTransport listener's certificate key is copied thr
 and rustls types that are not wiped on drop (`suites.md` 4.1); its rustls configuration keeps
 rustls's default key log, which writes nothing. A third: what a client sends to the local API,
 tokens, folder keys and the key store's passphrase included, passes through `hyper`'s read buffer,
-which is not wiped (`suites.md` 4.1).
+which is not wiped, and through its client's buffers in the command line (`suites.md` 4.1).
 
 **TM-7. No `unsafe` outside the platform-FFI crates.** The workspace lint `unsafe_code = "forbid"`
 applies everywhere; a platform-FFI crate opts out explicitly, is covered by Miri nightly and exports
