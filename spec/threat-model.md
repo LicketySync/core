@@ -457,7 +457,22 @@ free; it opens its watcher only while 8 more stay free beside it; when the kerne
 full while the device is inside its budget, the device gives back watches until that headroom is
 free again, and may then hold more than half of what the others leave free, but is granted no more;
 the directories beyond it are scanned every 10 minutes instead (its residuals are
-section 3.10's; the watcher that places watches within it is phase 1 work).
+section 3.10's); or keep a device's disk busy by a flood of changes: scans are of three kinds, the
+whole folder, subtrees and single directories, at most 256 in a batch of the last two, and after a
+batch of one kind the next of that kind waits four times as long as the batch took, 10 minutes at
+most. So each kind takes at most a fifth of the time, and a folder three fifths in all, with three
+exceptions: a batch that takes more than two and a half minutes takes more, since its rest is cut to
+10 minutes; the second scan of a folder just opened follows the first at once, and the rest after it
+counts both; and a scan still running after 10 minutes is taken for lost and may be started again
+beside itself. These shares hold for scans run one after another: a smaller scan run beside a larger
+one is not counted in full, so it can take more.
+The shares are each folder's: events the kernel drops cause a scan of every folder, so with many
+folders they add up. What this costs: a change waits for the rest of its own kind, never for
+another's. One saved file waits four times as long as the last batch of single directories took,
+which is seconds unless one of them holds very many files; one whose event the kernel dropped, or
+that changes at a moment when more than 256 directories wait, waits for a scan of the whole folder
+and up to 10 minutes of rest before it. A folder with that many directories on the 10-minute timer
+is looked at less often when its scan takes more than two minutes.
 
 ### 3.7 An attacker on the local network or a web page attacking the local API
 
@@ -586,13 +601,17 @@ The watch budget (section 3.6) rests on an estimate from `/proc`, a stated resid
 watchers that hold no watch, processes that may not be dumped and processes in another PID
 namespace, and counts a watcher whose descriptor is shared once per descriptor. A low estimate of
 watches is corrected only when the kernel refuses a watch, and then by the device giving back
-watches until the headroom is free; the give-back lasts only if the watcher, which comes later,
-carries the floor the refusal showed (the others hold at least the limit less what the device held)
-into every later budget, which it must. A low estimate of watchers is never corrected, so watchers
-it missed use up the 8 left free. On Linux, where `/proc/sys` cannot be read, no limit is known:
-every directory is watched and the watcher is opened however few are free, leaving no headroom of
-watches until the watcher falls back to timed scans on a refused watch, and none of watchers. Reading other processes' `fdinfo` keeps counts only: no process ID, inode or path is
-stored, logged or shown.
+watches until the headroom is free; the watcher carries the floor the refusal showed (the others
+hold at least the limit less what the device held) for an hour, then asks again, which can fill the
+pool for a moment. The device gives nothing back when the other programs grow after its watches were
+placed: they find the headroom, and then the kernel refuses them. The budget is shared by the
+device's folders in the order they ask, so a writer who fills one with directories leaves the others
+to the 10-minute scans. What a scan could not read is tried again every 10 minutes too. A low
+estimate of watchers is never corrected, so watchers it missed use up the 8 left free. On Linux,
+where `/proc/sys` cannot be read, no limit is known: every directory is watched and the watcher is
+opened however few are free, leaving no headroom of watches until the watcher falls back to timed
+scans on a refused watch, and none of watchers. Reading other processes' `fdinfo` keeps counts only:
+no process ID, inode or path is stored, logged or shown.
 Denial of service by sheer traffic volume is out of scope (3.12); a write holder's flood is section
 3.6's.
 
@@ -729,7 +748,9 @@ and, as text, the same calls inside a macro's arguments and with raw identifiers
 `resolver_re-exports-only-its-own-types` keeps the resolver's files from re-exporting anything but
 their own types. One other file of `fs` reads by a path: `procfs.rs` (and its tests), which reads
 Linux's `/proc` for the watch budget and no folder's disk; `procfs-reads-only-under-proc` refuses
-any absolute path in it but `/proc` and what lies beneath. Left to review, with TM-8: a macro that
+any absolute path in it but `/proc` and what lies beneath. The resolver's `inotify.rs` places a
+watch by the path `/proc/self/fd/<n>` of a directory the resolver holds open, so a watch is never
+placed through a link. Left to review, with TM-8: a macro that
 builds such a call from parts; a dependency, or another crate, that opens a path or re-exports one
 of those modules; `Path`'s functions called through a type alias or a re-export the rule cannot see;
 and a function of `std` outside those modules that takes a path.

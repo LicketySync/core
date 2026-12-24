@@ -77,6 +77,8 @@ use std::io;
 use crate::name::NameError;
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) mod inotify;
+#[cfg(any(target_os = "linux", target_os = "android"))]
 mod linux;
 #[cfg(not(unix))]
 mod other;

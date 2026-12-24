@@ -157,6 +157,43 @@ changed and why.
     help and errors for this many commands would drift from what is accepted, and the smaller parsers
     (`lexopt`, `pico-args`) write neither. Without its derive, colours and suggestions it brings no
     procedural macro. `hyper`'s client half brings `want` and `try-lock`.
+- Fs: the Linux watcher (`watch/linux.rs`), the second part of watching the disk; not yet used by the
+  engine. A `Watcher` names the parts of a folder to scan again (`Area`: one directory's names, or all
+  beneath it) and never says what changed: the scan stays the truth, and a deletion still needs two
+  scans that agree. The trait knows nothing of inotify, so that the engine can be tested on made-up
+  notices and Windows can have its own.
+  - No gap between a watch and a scan: the watcher learns of directories from the scan's result
+    (`scanned`), places their watches, and only then names them again, so the last scan of a watched
+    directory always begins after its watch was placed. Listing new directories itself would have
+    repeated the scanner's rules. A directory made or moved in is named with everything beneath it;
+    one renamed, removed or moved out loses its watch and those beneath it, since inotify's watch
+    follows the directory and would go on reporting its old path. A property test on the real kernel
+    makes changes, scans and dropped events in any order.
+  - Changes to a directory within 250 ms are one notice, and one that never rests is named every 2
+    seconds; more than 256 waiting directories, or events the kernel dropped, become the whole folder.
+    After a batch of scans the next waits four times as long as they took, 10 minutes at most, so that
+    a flood cannot keep the disk busy. The whole folder, subtrees and single directories are paced
+    apart: a file saved during or after a long scan of a large directory, or of everything, is still
+    named within seconds. The second scan after a folder opens follows the first at once, since only
+    it finds what changed before the watches were placed.
+  - `scanned` takes a scan's result, its failure included, and no area is forgotten until a scan has
+    read it: what failed, was not handed back, could not be read (the new problem `unreadable`), or
+    was left alone as another folder or file system is named again every 10 minutes, since no event
+    says that it can be read now. A folder on a network or FUSE disk (NFS, SMB, FUSE, 9P) has no
+    watches and is on that timer whole, which the new problem `network-disk` tells.
+  - Within the budget, watches go to the shallowest directories first; none is taken back for a
+    shallower one that comes later. The rest are named every 10 minutes and counted in `problems`. A
+    refused watch gives back `give_back`'s share, the last placed first, and what it showed of the
+    other programs' share holds for an hour. A refusal for another reason than a limit (no `/proc`,
+    for one) is a new problem, `watch-refused`. `choose`, which gave out all watches at once, is gone.
+  - A root that was removed, renamed or unmounted, or whose hidden directory was, is told once as lost
+    and never named for a scan, so nothing in it reads as deleted. Since the root is held open, the
+    system refuses an ordinary unmount until the folder is closed; a lazy one (`umount -l`) is not
+    reported.
+  - A watch is placed on the directory the resolver holds open, by its descriptor, never by a path
+    (TM-4); the hidden directory and other folders inside this one have none.
+- Fs: `scan_area` scans one directory's names or one subtree, as `scan` does the whole folder, and
+  says nothing of what lies outside it.
 - API: the new `api` crate holds the local API of `spec/local-api.md` as types, so that the service,
   the command line and the web GUI cannot disagree (TM-6, TM-21, TM-25, TM-39, TM-42). It does no I/O
   and also builds for WebAssembly.

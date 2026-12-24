@@ -97,7 +97,7 @@ pub(super) fn meta_from_stat(st: &Stat) -> Result<Meta, Errno> {
 
 /// A `stat` field as this crate keeps it. Generic, because the fields' types
 /// differ by platform and architecture.
-fn number<T: TryInto<U>, U>(value: T) -> Result<U, Errno> {
+pub(super) fn number<T: TryInto<U>, U>(value: T) -> Result<U, Errno> {
     value.try_into().map_err(|_| Errno::OVERFLOW)
 }
 
@@ -548,6 +548,12 @@ pub struct Dir {
 }
 
 impl Dir {
+    /// The descriptor of the directory held, to place a watch on it.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(super) fn held(&self) -> BorrowedFd<'_> {
+        self.fd.as_fd()
+    }
+
     /// A name admitted by another policy, judged again by this directory's.
     fn admit(&self, name: &Name) -> Result<(), ResolveError> {
         if name.policy() != self.policy {

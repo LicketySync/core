@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The watch budget: its arithmetic and its choice as properties, the
+//! The watch budget: its arithmetic as properties, the
 //! reading of `/proc` on made-up trees, and on Linux the real one.
 
 #![allow(
@@ -13,17 +13,13 @@
     reason = "test code"
 )]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::ErrorKind;
 
 use proptest::prelude::*;
 
 use super::*;
-use crate::name::NamePolicy;
-use crate::resolver::{Entry, FileId, Time};
-
-const POLICY: NamePolicy = NamePolicy::native();
 
 /// A process's descriptors' `fdinfo` texts, or the system error each meets;
 /// or the system error listing them meets.
@@ -588,124 +584,6 @@ proptest! {
     }
 }
 
-fn dir(path: &str, secs: i64) -> Found {
-    Found {
-        path: POLICY.index_path(path).unwrap(),
-        entry: Entry {
-            kind: Kind::Directory,
-            id: FileId { dev: 1, ino: 1 },
-            size: 4096,
-            mtime: Time { secs, nanos: 0 },
-            ctime: Time { secs, nanos: 0 },
-            mode: 0o755,
-            nlink: 2,
-        },
-    }
-}
-
-fn file(path: &str, secs: i64) -> Found {
-    let mut f = dir(path, secs);
-    f.entry.kind = Kind::File;
-    f
-}
-
-fn names(paths: &[IndexPath]) -> Vec<&str> {
-    paths.iter().map(IndexPath::as_str).collect()
-}
-
-fn watches(watches: u64) -> Budget {
-    more(watches, 524_288, 0, 0)
-}
-
-#[test]
-fn the_shallowest_then_the_most_recently_changed_are_watched() {
-    let found = [
-        dir("a", 5),
-        dir("a/deep", 100),
-        file("new.txt", 200),
-        dir("b", 9),
-        dir("a/deep/deeper", 300),
-        dir("c", 9),
-        file("a/x", 400),
-        dir("a/new", 50),
-    ];
-    let all = choose(&found, Budget::Unlimited);
-    assert!(all.root);
-    assert_eq!(
-        names(&all.watched),
-        ["b", "c", "a", "a/deep", "a/new", "a/deep/deeper"]
-    );
-    assert_eq!(names(&all.timed), [""; 0]);
-    assert_eq!(all.problem, None);
-    // Six directories and the root: seven watches are enough.
-    let enough = choose(&found, watches(7));
-    assert_eq!(enough, all);
-
-    let four = choose(&found, watches(4));
-    assert!(four.root);
-    assert_eq!(names(&four.watched), ["b", "c", "a"]);
-    assert_eq!(names(&four.timed), ["a/deep", "a/new", "a/deep/deeper"]);
-    assert_eq!(
-        four.problem,
-        Some(Problem::WatchLimit {
-            setting: Setting::MaxUserWatches,
-            unwatched: 3
-        })
-    );
-
-    let root_only = choose(&found, watches(1));
-    assert!(root_only.root);
-    assert_eq!(names(&root_only.watched), [""; 0]);
-    assert_eq!(root_only.timed.len(), 6);
-
-    let none = choose(&found, watches(0));
-    assert!(!none.root);
-    assert_eq!(names(&none.watched), [""; 0]);
-    assert_eq!(names(&none.timed), names(&all.watched));
-    assert_eq!(
-        none.problem,
-        Some(Problem::WatchLimit {
-            setting: Setting::MaxUserWatches,
-            unwatched: 7
-        })
-    );
-
-    let no_watcher = choose(
-        &found,
-        Budget::NoWatcher {
-            limit: 128,
-            in_use: 128,
-            unknown: 0,
-        },
-    );
-    assert!(!no_watcher.root);
-    assert_eq!(no_watcher.timed.len(), 6);
-    assert_eq!(
-        no_watcher.problem,
-        Some(Problem::WatchLimit {
-            setting: Setting::MaxUserInstances,
-            unwatched: 7
-        })
-    );
-}
-
-#[test]
-fn an_empty_folder_needs_one_watch() {
-    let empty = choose(&[], watches(1));
-    assert!(empty.root);
-    assert_eq!(empty.problem, None);
-    let starved = choose(&[file("f", 1)], watches(0));
-    assert!(!starved.root);
-    assert_eq!(names(&starved.timed), [""; 0]);
-    assert_eq!(
-        starved.problem,
-        Some(Problem::WatchLimit {
-            setting: Setting::MaxUserWatches,
-            unwatched: 1
-        })
-    );
-}
-
 #[test]
 fn the_problem_has_its_code_and_names_the_setting() {
     let problem = |setting, unwatched| Problem::WatchLimit { setting, unwatched };
@@ -731,60 +609,6 @@ fn the_problem_has_its_code_and_names_the_setting() {
     );
     assert_eq!(Setting::MaxUserWatches.file(), "max_user_watches");
     assert_eq!(Setting::MaxUserInstances.file(), "max_user_instances");
-}
-
-/// Directories at up to four levels, of a few names each, with times.
-fn tree() -> impl Strategy<Value = Vec<Found>> {
-    prop::collection::btree_map(prop::collection::vec(0..3_u8, 1..5), 0..4_i64, 0..40).prop_map(
-        |dirs| {
-            dirs.into_iter()
-                .map(|(path, secs)| {
-                    let path: Vec<String> = path.iter().map(|n| format!("n{n}")).collect();
-                    dir(&path.join("/"), secs)
-                })
-                .collect()
-        },
-    )
-}
-
-proptest! {
-    #[test]
-    fn every_directory_is_watched_or_timed_and_the_order_holds(
-        found in tree(),
-        allowed in 0..50_u64,
-        seed in any::<u64>(),
-    ) {
-        let choice = choose(&found, watches(allowed));
-        let taken = u64::from(choice.root) + choice.watched.len() as u64;
-        prop_assert!(taken <= allowed);
-        prop_assert_eq!(choice.root, allowed > 0);
-        // As many as the budget allows, every directory once.
-        prop_assert_eq!(taken, allowed.min(found.len() as u64 + 1));
-        let mut all: Vec<&str> = names(&choice.watched);
-        all.extend(names(&choice.timed));
-        let expected: BTreeSet<&str> = found.iter().map(|f| f.path.as_str()).collect();
-        prop_assert_eq!(all.len(), expected.len());
-        prop_assert_eq!(all.iter().copied().collect::<BTreeSet<_>>(), expected);
-        // Shallowest first, then the most recently changed, then by path.
-        let when: BTreeMap<&str, Time> =
-            found.iter().map(|f| (f.path.as_str(), f.entry.mtime)).collect();
-        let key = |p: &str| (p.split('/').count(), Reverse(when[p]), p.to_owned());
-        prop_assert!(all.windows(2).all(|w| key(w[0]) < key(w[1])));
-        let unwatched = choice.timed.len() as u64 + u64::from(!choice.root);
-        prop_assert_eq!(
-            choice.problem,
-            (unwatched > 0)
-                .then_some(Problem::WatchLimit { setting: Setting::MaxUserWatches, unwatched })
-        );
-        // The same choice whatever order the scan found them in.
-        let mut shuffled = found.clone();
-        let mut state = seed;
-        for i in (1..shuffled.len()).rev() {
-            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
-            shuffled.swap(i, usize::try_from(state >> 33).unwrap() % (i + 1));
-        }
-        prop_assert_eq!(choose(&shuffled, watches(allowed)), choice);
-    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]

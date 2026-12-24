@@ -2,7 +2,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! How many of a folder's directories this device may watch, and which.
+//! Watching a folder's directories: how many this device may watch, which,
+//! and what a [`Watcher`](hint::Watcher) tells the engine. Its Linux half is in
+//! `watch/linux.rs`.
+//!
+//! # The budget
 //!
 //! Linux limits the inotify watches all of one user's programs hold
 //! together (`fs.inotify.max_user_watches`) and the watchers they open
@@ -25,33 +29,37 @@
 //! descriptor is shared (duplicated, or inherited across a fork) is counted
 //! once per descriptor. When the estimate was low and the kernel refuses a
 //! watch for a full pool (`ENOSPC`) while this device is still inside its
-//! budget, the watcher (not yet written) is to give back [`give_back`] of
-//! its watches, the last chosen first, so that the headroom is free again,
-//! and scan those directories every [`TIMED_SCAN`] instead. The give-back
-//! lasts only if the watcher carries what the refusal showed, that the
-//! others hold at least the limit less what this device held, into later
-//! budgets as a floor under [`Usage::watches`]; else the next budget grants
-//! the same watches again.
+//! budget, the watcher gives back [`give_back`] of its watches, the last
+//! placed first, so that the headroom is free again, and those directories
+//! are scanned every [`TIMED_SCAN`] instead. The watcher carries what the
+//! refusal showed, that the others hold at least the limit less what this
+//! device held, into the budgets of the next hour as a floor under
+//! [`Usage::watches`]; else the next budget would grant the same watches
+//! again.
 //!
-//! [`choose`] then gives the watches to the root first, then to the
-//! shallowest directories, the most recently changed first among those at
-//! one depth; the rest are scanned every [`TIMED_SCAN`] instead, and the
-//! [`Choice`] carries the one [`Problem`] to tell the person, with the
-//! setting to raise. Nothing here raises a limit or changes a setting.
+//! The budget is the device's: the folder that asks first gets its watches
+//! first. It is asked only when a watch is wanted: programs that grow after
+//! this device's watches were placed find only the headroom, and get none
+//! back from it.
+//!
+//! A directory left without a watch is scanned every [`TIMED_SCAN`]
+//! instead, and the person is told by one [`Problem`], with the setting to
+//! raise. Nothing here raises a limit or changes a setting.
 //!
 //! Everything reads the system through [`Sys`]: [`System`] on Linux reads
 //! `/proc`, where an unreadable or malformed entry is skipped and counted
 //! as unknown, never a panic; elsewhere it knows no limit. Only counts are
 //! kept: no process ID, inode or path read there is stored or shown.
 
-use std::cmp::Reverse;
 use std::fmt;
 use std::io::{self, Read};
 use std::time::Duration;
 
-use crate::name::IndexPath;
-use crate::resolver::Kind;
-use crate::scan::Found;
+pub mod hint;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub mod linux;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod pending;
 
 /// How often a directory with no watch is scanned.
 pub const TIMED_SCAN: Duration = Duration::from_secs(10 * 60);
@@ -344,9 +352,8 @@ pub fn budget(limits: Option<Limits>, others: Usage, own: Own) -> Budget {
 /// of the limit is free again, or all of them. The pool being full, the
 /// other processes hold at least what this one does not, whatever their
 /// `usage` (`others`, read again) says; when that says more, that too is
-/// given back. The watcher, when written, is to call this, move the watches
-/// it gives back, the last chosen first, to timed scans, and keep the
-/// others' floor for later budgets.
+/// given back. The watcher moves the directories whose watches it gives back
+/// to timed scans, and keeps the others' floor for a while.
 #[must_use]
 pub fn give_back(limits: Limits, others: Usage, own: Own) -> u64 {
     let theirs = others
@@ -372,6 +379,24 @@ pub enum Problem {
         /// The directories, the root among them, that have no watch.
         unwatched: u64,
     },
+    /// The system refused to watch directories of the folder for a reason
+    /// other than its limits: they are scanned every [`TIMED_SCAN`].
+    WatchRefused {
+        /// The directories, the root among them, that have no watch.
+        unwatched: u64,
+    },
+    /// Directories could not be read, by a scan that failed or was refused
+    /// there: they are scanned again every [`TIMED_SCAN`].
+    Unreadable {
+        /// The directories, the root among them.
+        unwatched: u64,
+    },
+    /// The folder is on a network or FUSE disk, where not every change is
+    /// reported: its directories are scanned every [`TIMED_SCAN`].
+    NetworkDisk {
+        /// The directories, the root among them.
+        unwatched: u64,
+    },
 }
 
 impl Problem {
@@ -381,6 +406,21 @@ impl Problem {
     pub const fn code(&self) -> &'static str {
         match self {
             Self::WatchLimit { .. } => "watch-limit",
+            Self::WatchRefused { .. } => "watch-refused",
+            Self::Unreadable { .. } => "unreadable",
+            Self::NetworkDisk { .. } => "network-disk",
+        }
+    }
+
+    /// The directories, the root among them, that are scanned on the timer
+    /// for it.
+    #[must_use]
+    pub const fn unwatched(&self) -> u64 {
+        match self {
+            Self::WatchLimit { unwatched, .. }
+            | Self::WatchRefused { unwatched }
+            | Self::Unreadable { unwatched }
+            | Self::NetworkDisk { unwatched } => *unwatched,
         }
     }
 }
@@ -388,79 +428,35 @@ impl Problem {
 impl fmt::Display for Problem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::WatchLimit { setting, unwatched } => {
+            Self::WatchLimit { setting, .. } => {
                 let what = match setting {
                     Setting::MaxUserWatches => "inotify watches",
                     Setting::MaxUserInstances => "inotify watchers",
                 };
-                let (dirs, are) = if *unwatched == 1 {
-                    ("directory", "is")
-                } else {
-                    ("directories", "are")
-                };
                 write!(
                     f,
-                    "Linux's limit {} leaves too few {what}: {unwatched} {dirs} of this folder \
-                     {are} checked every {} minutes instead of at once",
-                    setting.sysctl(),
-                    TIMED_SCAN.as_secs() / 60,
-                )
+                    "Linux's limit {} leaves too few {what}",
+                    setting.sysctl()
+                )?;
+            }
+            Self::WatchRefused { .. } => f.write_str("The system refuses to watch directories")?,
+            Self::Unreadable { .. } => f.write_str("The system refuses to read directories")?,
+            Self::NetworkDisk { .. } => {
+                f.write_str("A network or FUSE disk does not report every change")?;
             }
         }
-    }
-}
-
-/// Which of a folder's directories get a watch.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Choice {
-    /// Whether the root has one. Without it, the whole folder is scanned on
-    /// a timer.
-    pub root: bool,
-    /// The directories beneath the root that have one, in the order they
-    /// were chosen.
-    pub watched: Vec<IndexPath>,
-    /// Those that are scanned every [`TIMED_SCAN`] instead, in the same
-    /// order.
-    pub timed: Vec<IndexPath>,
-    /// What to tell the person, when not every directory has a watch.
-    pub problem: Option<Problem>,
-}
-
-/// Gives the `budget`'s watches to the root and to the directories among
-/// `found` (a scan's, after the ignore rules): the shallowest first, then
-/// the most recently changed, then by path, so that the same folder always
-/// gets the same choice. Files among `found` are passed over.
-#[must_use]
-pub fn choose(found: &[Found], budget: Budget) -> Choice {
-    let mut dirs: Vec<&Found> = found
-        .iter()
-        .filter(|f| f.entry.kind == Kind::Directory)
-        .collect();
-    dirs.sort_by_cached_key(|f| {
-        (
-            f.path.names().count(),
-            Reverse(f.entry.mtime),
-            f.path.as_str().to_owned(),
+        let unwatched = self.unwatched();
+        let (dirs, are) = if unwatched == 1 {
+            ("directory", "is")
+        } else {
+            ("directories", "are")
+        };
+        write!(
+            f,
+            ": {unwatched} {dirs} of this folder {are} checked every {} minutes instead of at \
+             once",
+            TIMED_SCAN.as_secs() / 60,
         )
-    });
-    let (allowed, setting) = match budget {
-        Budget::Unlimited => (u64::MAX, Setting::MaxUserWatches),
-        Budget::NoWatcher { .. } => (0, Setting::MaxUserInstances),
-        Budget::Watches { watches, .. } => (watches, Setting::MaxUserWatches),
-    };
-    let root = allowed > 0;
-    let beneath = usize::try_from(allowed.saturating_sub(1)).unwrap_or(usize::MAX);
-    let mut paths = dirs.into_iter().map(|f| f.path.clone());
-    let watched: Vec<IndexPath> = paths.by_ref().take(beneath).collect();
-    let timed: Vec<IndexPath> = paths.collect();
-    let unwatched = u64::try_from(timed.len())
-        .unwrap_or(u64::MAX)
-        .saturating_add(u64::from(!root));
-    Choice {
-        root,
-        watched,
-        timed,
-        problem: (unwatched > 0).then_some(Problem::WatchLimit { setting, unwatched }),
     }
 }
 

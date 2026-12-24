@@ -34,6 +34,8 @@
 //! path agrees. So one scan never decides a deletion: it needs two
 //! consecutive scans that agree.
 //!
+//! [`scan_area`] does the same for one directory's names or one subtree.
+//!
 //! The root's own hidden directory is not listed. A scan holds one
 //! directory open at a time: each is reached again from the root, so a deep
 //! or wide tree costs no more descriptors than a shallow one.
@@ -56,6 +58,50 @@ pub trait Ignore {
 impl<F: Fn(&IndexPath, Kind) -> bool> Ignore for F {
     fn ignores(&self, path: &IndexPath, kind: Kind) -> bool {
         self(path, kind)
+    }
+}
+
+/// How far beneath its directory an [`Area`] reaches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Depth {
+    /// The directory's own names only.
+    Listing,
+    /// Everything beneath it.
+    Tree,
+}
+
+/// A part of a folder to scan.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Area {
+    /// The directory (`None`: the root). It may be gone by now.
+    pub dir: Option<IndexPath>,
+    /// How far beneath it.
+    pub depth: Depth,
+}
+
+impl Area {
+    /// The whole folder.
+    pub const WHOLE: Self = Self {
+        dir: None,
+        depth: Depth::Tree,
+    };
+
+    /// The names in `dir` (`None`: the root).
+    #[must_use]
+    pub const fn listing(dir: Option<IndexPath>) -> Self {
+        Self {
+            dir,
+            depth: Depth::Listing,
+        }
+    }
+
+    /// `dir` (`None`: the root) and everything beneath it.
+    #[must_use]
+    pub const fn tree(dir: Option<IndexPath>) -> Self {
+        Self {
+            dir,
+            depth: Depth::Tree,
+        }
     }
 }
 
@@ -111,7 +157,22 @@ impl Skip {
             ResolveError::NestedFolder => Self::NestedFolder,
             ResolveError::HiddenDirectory => Self::HiddenDirectory,
             ResolveError::Unstorable(e) => Self::Unstorable(e),
+            ResolveError::NotFound => Self::Vanished,
             e => Self::Unreadable(e),
+        }
+    }
+}
+
+impl Skip {
+    /// Whether a directory may be here whose content the scan does not know,
+    /// and which may become readable with no event to say so.
+    #[must_use]
+    pub const fn hides(&self) -> bool {
+        match self {
+            // A file now: its directory changed.
+            Self::Unreadable(ResolveError::NotADirectory) => false,
+            Self::OtherFileSystem | Self::NestedFolder | Self::Unreadable(_) => true,
+            _ => false,
         }
     }
 }
@@ -143,7 +204,7 @@ pub struct Skipped {
     /// could not be read, the directory itself.
     pub dir: Option<IndexPath>,
     /// The name as the directory listed it, raw; empty for a listing that
-    /// could not be read.
+    /// could not be read, and for the directory of the area scanned.
     pub raw: Vec<u8>,
     /// Its path, when its name is one an index path can hold; for a name
     /// refused only for not being in NFC, the path of its NFC form, which
@@ -165,6 +226,9 @@ pub struct Scan {
     unknown: HashSet<String>,
     /// The root's own listing was cut short: nothing is known to be absent.
     root_unknown: bool,
+    /// What every path in the area scanned starts with; `None`: the whole
+    /// folder was.
+    within: Option<String>,
 }
 
 impl Scan {
@@ -182,14 +246,21 @@ impl Scan {
     }
 
     /// Whether `path` is known to be gone from the disk: it was not found,
-    /// and neither it nor a directory above it was skipped or listed only in
-    /// part.
+    /// and neither it nor a directory above it was skipped, listed only in
+    /// part, or outside the area scanned.
     #[must_use]
     pub fn absent(&self, path: &IndexPath) -> bool {
         if self.root_unknown || self.seen.contains(path.as_str()) {
             return false;
         }
         let text = path.as_str();
+        if self
+            .within
+            .as_ref()
+            .is_some_and(|dir| !text.starts_with(dir.as_str()))
+        {
+            return false;
+        }
         let mut ancestors = text
             .match_indices('/')
             .map(|(at, _)| text.get(..at).unwrap_or(text))
@@ -242,20 +313,54 @@ impl Scan {
 /// scan's findings cannot be trusted. Every other refusal is a [`Skipped`]
 /// in the result.
 pub fn scan(root: &Root, ignore: &dyn Ignore) -> Result<Scan, ResolveError> {
-    let mut scan = Scan::default();
-    let top = match root.top() {
-        Ok(dir) => dir,
-        Err(ResolveError::RootChanged) => return Err(ResolveError::RootChanged),
-        Err(e) => {
+    scan_area(root, &Area::WHOLE, ignore)
+}
+
+/// As [`scan`], for one `area` of the folder: [`Scan::found`] holds what is
+/// in it, never its directory itself, and [`Scan::absent`] says nothing of
+/// what is outside it. An area whose directory cannot be opened, or is
+/// ignored, is one [`Skipped`].
+///
+/// # Errors
+/// As [`scan`].
+pub fn scan_area(root: &Root, area: &Area, ignore: &dyn Ignore) -> Result<Scan, ResolveError> {
+    let mut scan = Scan {
+        within: area.dir.as_ref().map(|d| format!("{}/", d.as_str())),
+        ..Scan::default()
+    };
+    let opened = match &area.dir {
+        None => root.top(),
+        Some(dir) => {
+            let ignored = above(dir).any(|d| ignore.ignores(&d, Kind::Directory));
+            if ignored {
+                scan.skip(
+                    parent_of(dir).as_ref(),
+                    Vec::new(),
+                    Some(dir.clone()),
+                    Skip::Ignored,
+                );
+                return Ok(scan);
+            }
+            root.dir(dir)
+        }
+    };
+    let top = match (opened, &area.dir) {
+        (Ok(top), _) => top,
+        (Err(ResolveError::RootChanged), _) => return Err(ResolveError::RootChanged),
+        (Err(e), None) => {
             scan.unread(None, e);
+            return Ok(scan);
+        }
+        (Err(e), Some(dir)) => {
+            let parent = parent_of(dir);
+            scan.skip(parent.as_ref(), Vec::new(), Some(dir.clone()), Skip::of(e));
             return Ok(scan);
         }
     };
     // Directories found and not yet listed, each with its raw name.
-    let mut pending = list(&mut scan, &top, None, root.policy(), ignore);
+    let mut pending = list(&mut scan, &top, area.dir.as_ref(), root.policy(), ignore);
     drop(top);
     while let Some((path, raw)) = pending.pop() {
-        let parent = parent_of(&path);
         let opened = root.dir(&path).and_then(|dir| {
             // What the directory held is, not what its name led to when it
             // was listed: another directory may have taken the name since.
@@ -265,21 +370,31 @@ pub fn scan(root: &Root, ignore: &dyn Ignore) -> Result<Scan, ResolveError> {
         let (dir, entry) = match opened {
             Ok(opened) => opened,
             Err(ResolveError::RootChanged) => return Err(ResolveError::RootChanged),
-            Err(ResolveError::NotFound) => {
-                scan.skip(parent.as_ref(), raw, Some(path), Skip::Vanished);
-                continue;
-            }
             Err(e) => {
+                let parent = parent_of(&path);
                 scan.skip(parent.as_ref(), raw, Some(path), Skip::of(e));
                 continue;
             }
         };
         scan.find(path.clone(), entry);
-        pending.extend(list(&mut scan, &dir, Some(&path), root.policy(), ignore));
+        match area.depth {
+            Depth::Tree => {
+                pending.extend(list(&mut scan, &dir, Some(&path), root.policy(), ignore));
+            }
+            // What it holds was not looked at.
+            Depth::Listing => {
+                scan.unknown.insert(path.as_str().to_owned());
+            }
+        }
     }
     // The last listings were made after the last check.
     root.top()?;
     Ok(scan)
+}
+
+/// `path` and each directory above it, but the root.
+fn above(path: &IndexPath) -> impl Iterator<Item = IndexPath> {
+    std::iter::successors(Some(path.clone()), parent_of)
 }
 
 /// For a disk name refused only for not being in NFC (on Linux, where its
@@ -296,7 +411,7 @@ fn nfc_alias(policy: NamePolicy, at: Option<&IndexPath>, raw: &[u8]) -> Option<I
 }
 
 /// The directory that holds `path`, `None` for the root.
-fn parent_of(path: &IndexPath) -> Option<IndexPath> {
+pub(crate) fn parent_of(path: &IndexPath) -> Option<IndexPath> {
     let (parent, _) = path.as_str().rsplit_once('/')?;
     path.policy().index_path(parent).ok()
 }

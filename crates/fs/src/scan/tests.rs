@@ -28,6 +28,41 @@ fn ip(s: &str) -> IndexPath {
     POLICY.index_path(s).unwrap()
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+impl Scan {
+    /// A scan that found `found`, for the watcher's tests.
+    pub(crate) fn of(found: Vec<Found>) -> Self {
+        let mut scan = Self::default();
+        for f in found {
+            scan.find(f.path, f.entry);
+        }
+        scan
+    }
+
+    /// A scan that the system refused `path` with `e`.
+    pub(crate) fn refused_at(path: IndexPath, e: ResolveError) -> Self {
+        let mut scan = Self::default();
+        let dir = parent_of(&path);
+        scan.skip(dir.as_ref(), Vec::new(), Some(path), Skip::of(e));
+        scan
+    }
+}
+
+#[test]
+fn a_skip_hides_what_no_event_uncovers() {
+    let io = || ResolveError::Io(std::io::ErrorKind::PermissionDenied.into());
+    for (skip, hides) in [
+        (Skip::NestedFolder, true),
+        (Skip::OtherFileSystem, true),
+        (Skip::Unreadable(io()), true),
+        (Skip::Unreadable(ResolveError::NotADirectory), false),
+        (Skip::Vanished, false),
+        (Skip::Symlink, false),
+    ] {
+        assert_eq!(skip.hides(), hides, "{skip}");
+    }
+}
+
 /// What `absent` says: a path found is not, a path beneath a skipped name
 /// is not, a sibling whose name only starts like a skipped one is.
 #[test]

@@ -25,8 +25,9 @@ use std::fs::{self, Permissions};
 use std::io::{ErrorKind, Read};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{PoisonError, RwLock};
 
 use rustix::fs::{FileType, Mode};
 use rustix::io::Errno;
@@ -213,12 +214,38 @@ pub(crate) fn as_root() -> bool {
     rustix::process::geteuid().is_root()
 }
 
+/// Held for writing while a process starts, for reading by the tests that
+/// need every descriptor they close to be closed.
+static FORK: RwLock<()> = RwLock::new(());
+
+/// While it is held, no test starts a process. Under `cargo test` all tests
+/// share one: a child being started holds a copy of every descriptor until
+/// it runs its program, and the kernel reports a directory's removal only
+/// once none is left. A thread holds one at a time.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) type NoFork = std::sync::RwLockReadGuard<'static, ()>;
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn no_fork() -> NoFork {
+    FORK.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Runs `command` to its end; it starts while no `NoFork` is held.
+fn output(command: &mut Command) -> std::io::Result<Output> {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let child = {
+        let _alone = FORK.write().unwrap_or_else(PoisonError::into_inner);
+        command.spawn()?
+    };
+    child.wait_with_output()
+}
+
 /// The variable that marks the child [`in_namespace`] starts.
 const CHILD: &str = "LICKETYSYNC_FS_TEST_IN_NAMESPACE";
 
 /// Whether this process is a child that [`in_namespace`] started, under a
 /// user and mount namespace of its own, where it may mount.
-fn in_child() -> bool {
+pub(super) fn in_child() -> bool {
     std::env::var_os(CHILD).is_some()
 }
 
@@ -227,7 +254,7 @@ fn in_child() -> bool {
 /// there. Where no such namespace can be made (no unshare, or the kernel or
 /// a security module forbids it to unprivileged users), prints why and
 /// returns; where the variable [`REQUIRE_NS`] is set, fails instead.
-fn in_namespace(test: &str) {
+pub(super) fn in_namespace(test: &str) {
     in_namespace_marked(test, None);
 }
 
@@ -255,7 +282,7 @@ fn skip(test: &str, why: &str) {
 /// [`REQUIRE_NS`] is unset): a child that skipped passes its test, and is no
 /// race.
 fn in_namespace_marked(test: &str, marker: Option<&str>) {
-    match Command::new("unshare").args(["-Urm", "true"]).output() {
+    match output(Command::new("unshare").args(["-Urm", "true"])) {
         Ok(out) if out.status.success() => {}
         Ok(out) => {
             let why = String::from_utf8_lossy(&out.stderr);
@@ -272,14 +299,14 @@ fn in_namespace_marked(test: &str, marker: Option<&str>) {
     // test's own binary, to start it again.
     // nosemgrep: rust.lang.security.current-exe.current-exe
     let exe = std::env::current_exe().unwrap();
-    let out = Command::new("unshare")
+    let mut unshare = Command::new("unshare");
+    unshare
         .arg("-Urm")
         .arg("--")
         .arg(exe)
         .args(["--exact", test, "--nocapture", "--test-threads=1"])
-        .env(CHILD, "1")
-        .output()
-        .unwrap();
+        .env(CHILD, "1");
+    let out = output(&mut unshare).unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -295,11 +322,11 @@ fn in_namespace_marked(test: &str, marker: Option<&str>) {
 
 /// A mount in the child's namespace, undone when dropped (before the
 /// scratch directory it is in, when declared after it).
-struct Mount(PathBuf);
+pub(super) struct Mount(PathBuf);
 
 impl Mount {
     /// `mount <args> <target>`, or `None`, saying why, when it fails.
-    fn new(args: &[&OsStr], target: &Path) -> Option<Self> {
+    pub(super) fn new(args: &[&OsStr], target: &Path) -> Option<Self> {
         let out = Command::new("mount")
             .args(args)
             .arg(target)
@@ -705,7 +732,7 @@ fn tm_4_hidden_directory_aliases_on_a_folding_file_system() {
     };
     let folder = mnt.join("root");
     fs::create_dir(&folder).unwrap();
-    match Command::new("chattr").arg("+F").arg(&folder).output() {
+    match output(Command::new("chattr").arg("+F").arg(&folder)) {
         Ok(out) if out.status.success() => {}
         Ok(out) => {
             let why = String::from_utf8_lossy(&out.stderr);

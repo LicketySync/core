@@ -84,6 +84,80 @@ fn a_tree_is_found_with_what_a_stat_says() {
     }
 }
 
+/// One directory's names, or one subtree: what is in it is found and what
+/// is not there is absent; of the rest, and of what a listing did not enter,
+/// the scan says nothing.
+#[test]
+fn an_area_is_scanned_alone() {
+    let s = Scratch::new();
+    s.dir("a/b/c");
+    s.file("a/f", b"1");
+    s.file("a/b/g", b"2");
+    s.file("ab", b"3");
+    for root in roots(&s.root()) {
+        let scan = |area: Area| scan_area(&root, &area, &nothing).unwrap();
+        let all = found(&scan(Area::WHOLE));
+        let paths = |scan: &Scan| {
+            for (path, entry) in found(scan) {
+                assert_eq!(all[&path], entry);
+            }
+            found(scan).into_keys().collect::<Vec<_>>()
+        };
+
+        let list = scan(Area::listing(Some(ip("a"))));
+        assert_eq!(paths(&list), ["a/b", "a/f"]);
+        assert!(list.absent(&ip("a/x")));
+        assert!(list.absent(&ip("a/x/y")));
+        for unknown in ["a", "a/f", "a/b", "a/b/x", "ab", "ac", "x"] {
+            assert!(!list.absent(&ip(unknown)), "{unknown}");
+        }
+
+        let tree = scan(Area::tree(Some(ip("a"))));
+        assert_eq!(paths(&tree), ["a/b", "a/b/c", "a/b/g", "a/f"]);
+        assert!(tree.absent(&ip("a/b/x")));
+        assert!(!tree.absent(&ip("x")));
+
+        let top = scan(Area::listing(None));
+        assert_eq!(paths(&top), ["a", "ab"]);
+        assert!(top.absent(&ip("x/y")));
+        assert!(!top.absent(&ip("a/x")));
+    }
+}
+
+/// TM-4: an area whose directory is gone, a link, a file, another folder or
+/// ignored is skipped, and nothing in it is absent.
+#[test]
+fn tm_4_an_area_that_cannot_be_entered_is_skipped_never_absent() {
+    let s = Scratch::new();
+    s.dir("i/in");
+    s.file("f", b"1");
+    s.link("l", &s.outside());
+    s.nested_folder("n");
+    let ignore = |p: &IndexPath, _: Kind| p.as_str() == "i";
+    for root in roots(&s.root()) {
+        for (dir, why) in [
+            ("gone", Skip::Vanished),
+            ("l", Skip::Symlink),
+            ("n", Skip::NestedFolder),
+            ("i", Skip::Ignored),
+            ("i/in", Skip::Ignored),
+            ("f", Skip::Unreadable(ResolveError::NotADirectory)),
+        ] {
+            let scan = scan_area(&root, &Area::tree(Some(ip(dir))), &ignore).unwrap();
+            assert_eq!(skipped(&scan), [(dir.to_owned(), why.to_string())]);
+            assert_eq!(scan.found(), []);
+            assert!(!scan.absent(&ip(dir)));
+            assert!(!scan.absent(&ip(&format!("{dir}/x"))));
+        }
+    }
+    let [root, _] = roots(&s.root());
+    s.rename(HIDDEN_DIR, "moved");
+    for area in [Area::listing(None), Area::tree(Some(ip("i")))] {
+        let refused = scan_area(&root, &area, &nothing);
+        assert!(matches!(refused, Err(ResolveError::RootChanged)));
+    }
+}
+
 #[test]
 fn an_empty_folder_holds_nothing_and_its_hidden_directory_is_not_listed() {
     let s = Scratch::new();
