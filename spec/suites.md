@@ -882,6 +882,17 @@ through these crates), so what a memory read could take is the device's transpor
 it upstream (an issue or a change to `libp2p-identity`) needs the owner's approval to post; until
 then it is recorded here, in the threat model's TM-6, and in the changelog.
 
+**Deviation: secrets in requests to the local API beneath `hyper`.** The service reads a request
+through a buffer of its own, which is wiped, and collects its body in another, also wiped. Between
+the two `hyper` 1.13.1 holds the bytes in its read buffer (`bytes`' `BytesMut`), of which the body's
+pieces and the header map's values are parts, and wipes none of it. So copies of what a client sends
+may stay in the service's memory after use: the API's token, session tokens, sign-in codes, folder
+keys on joining and the key store's passphrase. (An answer goes out from a wiped buffer.) A folder
+key and the store's passphrase are worth more than the transport keys of the deviations around this
+one; what stands against it is that only an administrator can read the process's memory and that
+its core dumps are off (section 4.3). Wiping the copies needs a change in `hyper` or another HTTP parser;
+until then it is recorded here, in TM-6 and in the changelog.
+
 **Deviation: the WebTransport certificate's key (spike B, feature `webtransport`; proposed, for
 review).** The listener's self-signed P-256 key is made by `wtransport`'s builder (`rcgen` on
 `aws-lc-rs`) and copied, as PKCS#8 DER, into `wtransport`'s `PrivateKey`, into a plain `Vec` and

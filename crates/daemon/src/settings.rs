@@ -1,0 +1,477 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The device's settings and the first-run setup (`spec/local-api.md` §7.2;
+//! TM-25), as every backend keeps them.
+
+use std::collections::BTreeMap;
+
+use licketysync_api::error::{ApiError, ErrorCode};
+use licketysync_api::folders::{
+    Brake, ChangeFolder, Consequence, ConsequenceKind, Folder, FolderDetail, FolderRef,
+};
+use licketysync_api::limits::MAX_ARCHIVE_DAYS;
+use licketysync_api::settings::{
+    ChangeSettings, ConnectivitySetting, NumberSetting, SettingChange, SettingId, SettingLevel,
+    SettingState, Settings, Setup, SwitchSetting, TextSetting, check_changes,
+};
+use licketysync_engine::brake::{DEFAULT_BRAKE_FILES, DEFAULT_BRAKE_PERCENT};
+use serde::{Deserialize, Serialize};
+
+use crate::service::{Answer, check_revision};
+
+/// How long replaced and deleted files are kept unless the person says
+/// otherwise.
+const ARCHIVE_DAYS: u32 = 30;
+/// The longest name of a device or a folder, in characters.
+const MAX_NAME: usize = 64;
+
+/// The settings as they are kept. What an older release did not write yet is
+/// at its default.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Book {
+    revision: u64,
+    /// Once true, for good.
+    answered: bool,
+    /// What the person chose. A setting that is missing is unconfirmed.
+    connectivity: BTreeMap<SettingId, SettingState>,
+    /// `None` is the computer's own name.
+    device_name: Option<String>,
+    archive_days: u32,
+    advanced: bool,
+}
+
+impl Default for Book {
+    fn default() -> Self {
+        Self {
+            revision: 1,
+            answered: false,
+            connectivity: BTreeMap::new(),
+            device_name: None,
+            archive_days: ARCHIVE_DAYS,
+            advanced: false,
+        }
+    }
+}
+
+impl Book {
+    /// The settings as the API shows them, with the connectivity settings
+    /// this release has.
+    #[must_use]
+    pub fn view(&self, has: &[SettingId], computer: &str) -> Settings {
+        Settings {
+            revision: self.revision,
+            setup: Setup {
+                answered: self.answered,
+                ask: has
+                    .iter()
+                    .copied()
+                    .filter(|id| self.state(*id) == SettingState::Unconfirmed)
+                    .collect(),
+            },
+            connectivity: has
+                .iter()
+                .map(|id| ConnectivitySetting {
+                    id: *id,
+                    state: self.state(*id),
+                    default: id.recommended(),
+                    effective: self.effective(*id),
+                    restarts: restarts(*id),
+                })
+                .collect(),
+            device_name: TextSetting {
+                value: self.device_name(computer).to_owned(),
+                default: computer.to_owned(),
+            },
+            archive_days: NumberSetting {
+                value: self.archive_days,
+                default: ARCHIVE_DAYS,
+            },
+            advanced: SwitchSetting {
+                value: self.advanced,
+                default: false,
+            },
+        }
+    }
+
+    /// The book with a change applied, wholly or not at all.
+    ///
+    /// # Errors
+    /// `changed-elsewhere` or `bad-setting`.
+    pub fn changed(&self, change: &ChangeSettings, has: &[SettingId]) -> Answer<Self> {
+        check_revision(change.revision, self.revision)?;
+        let mut new = self.clone();
+        change.check_values()?;
+        if let Some(changes) = &change.connectivity {
+            for change in changes {
+                if !has.contains(&change.id) {
+                    let mut error = ApiError::new(ErrorCode::BadSetting);
+                    error.details.setting = Some(change.id);
+                    return Err(error);
+                }
+                new.connectivity.insert(change.id, change.state);
+            }
+        }
+        if let Some(name) = &change.device_name {
+            new.device_name = Some(checked_name(name)?);
+        }
+        if let Some(days) = change.archive_days {
+            new.archive_days = checked_archive_days(days)?;
+        }
+        if let Some(advanced) = change.advanced {
+            new.advanced = advanced;
+        }
+        new.answered |= has
+            .iter()
+            .all(|id| new.state(*id) != SettingState::Unconfirmed);
+        new.revision += 1;
+        Ok(new)
+    }
+
+    /// Whether the first-run setup is answered.
+    #[must_use]
+    pub const fn is_answered(&self) -> bool {
+        self.answered
+    }
+
+    /// Refuses to make or join a folder before the setup is answered.
+    ///
+    /// # Errors
+    /// `setup-unanswered`.
+    pub fn check_answered(&self) -> Answer<()> {
+        if self.answered {
+            Ok(())
+        } else {
+            Err(ErrorCode::SetupUnanswered.into())
+        }
+    }
+
+    /// This device's name, on a computer of that name.
+    #[must_use]
+    pub fn device_name<'a>(&'a self, computer: &'a str) -> &'a str {
+        self.device_name.as_deref().unwrap_or(computer)
+    }
+
+    fn state(&self, id: SettingId) -> SettingState {
+        let state = self.connectivity.get(&id).copied();
+        state.unwrap_or(SettingState::Unconfirmed)
+    }
+
+    /// What a connectivity setting does now; nothing while it is unconfirmed.
+    #[must_use]
+    pub fn effective(&self, id: SettingId) -> SettingLevel {
+        level(self.state(id), id.recommended())
+    }
+}
+
+fn level(state: SettingState, default: SettingLevel) -> SettingLevel {
+    match state {
+        SettingState::Unconfirmed => SettingLevel::Off,
+        SettingState::Default => default,
+        SettingState::At(level) => level,
+    }
+}
+
+/// Whether applying a setting interrupts connections: all but finding
+/// devices, which makes none by itself.
+const fn restarts(id: SettingId) -> bool {
+    !matches!(id, SettingId::LanDiscovery | SettingId::InternetDiscovery)
+}
+
+/// What a person can change of a folder, as every backend keeps it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FolderBook {
+    /// Its name on this device.
+    pub name: String,
+    /// Whether the person paused it.
+    pub paused: bool,
+    revision: u64,
+    /// The switches that are not at default.
+    switches: BTreeMap<SettingId, SettingState>,
+    brake: Brake,
+    /// `None` is the device's setting.
+    archive_days: Option<u32>,
+}
+
+impl Default for FolderBook {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            paused: false,
+            revision: 1,
+            switches: BTreeMap::new(),
+            brake: Brake {
+                on: true,
+                percent: DEFAULT_BRAKE_PERCENT.into(),
+                files: DEFAULT_BRAKE_FILES,
+            },
+            archive_days: None,
+        }
+    }
+}
+
+impl FolderBook {
+    /// A new folder's, with the switches the person changed from default.
+    ///
+    /// # Errors
+    /// `bad-setting`.
+    pub fn new(name: &str, switches: Option<&Vec<SettingChange>>) -> Answer<Self> {
+        let mut book = Self {
+            name: checked_name(name)?,
+            ..Self::default()
+        };
+        let switches = switches.map(Vec::as_slice).unwrap_or_default();
+        check_changes(switches, true)?;
+        book.set_switches(switches);
+        Ok(book)
+    }
+
+    fn set_switches(&mut self, changes: &[SettingChange]) {
+        for change in changes {
+            if change.state == SettingState::Default {
+                self.switches.remove(&change.id);
+            } else {
+                self.switches.insert(change.id, change.state);
+            }
+        }
+    }
+
+    /// The book with a change applied, wholly or not at all.
+    ///
+    /// # Errors
+    /// `changed-elsewhere` or `bad-setting`.
+    pub fn changed(&self, change: &ChangeFolder) -> Answer<Self> {
+        check_revision(change.revision, self.revision)?;
+        change.check_values()?;
+        let mut new = self.clone();
+        if let Some(name) = &change.name {
+            new.name = checked_name(name)?;
+        }
+        new.set_switches(change.switches.as_deref().unwrap_or_default());
+        if let Some(brake) = &change.brake {
+            new.brake = Brake {
+                on: brake.on,
+                percent: brake.percent,
+                files: brake.files,
+            };
+        }
+        if let Some(days) = change.archive_days {
+            new.archive_days = Some(checked_archive_days(days)?);
+        }
+        new.revision += 1;
+        Ok(new)
+    }
+
+    /// Everything the API shows of the folder, `folder` being what its list
+    /// does.
+    #[must_use]
+    pub fn detail(
+        &self,
+        folder: Folder,
+        path: String,
+        folder_id: String,
+        device: &Book,
+        has: &[SettingId],
+    ) -> FolderDetail {
+        FolderDetail {
+            folder,
+            revision: self.revision,
+            path,
+            folder_id,
+            switches: self.switches(device, has),
+            brake: self.brake.clone(),
+            archive_days: NumberSetting {
+                value: self.archive_days.unwrap_or(device.archive_days),
+                default: device.archive_days,
+            },
+        }
+    }
+
+    /// The switches as the API shows them: a folder's default is the device's
+    /// setting.
+    fn switches(&self, device: &Book, has: &[SettingId]) -> Vec<ConnectivitySetting> {
+        has.iter()
+            .filter(|id| id.is_folder_switch())
+            .map(|id| {
+                let state = self.switches.get(id).copied();
+                let state = state.unwrap_or(SettingState::Default);
+                let default = device.effective(*id);
+                ConnectivitySetting {
+                    id: *id,
+                    state,
+                    default,
+                    effective: level(state, default),
+                    restarts: restarts(*id),
+                }
+            })
+            .collect()
+    }
+
+    /// Sets one switch to default (`POST /settings/{setting}/apply-to-folders`).
+    /// `false` when it was there already.
+    pub fn reset_switch(&mut self, id: SettingId) -> bool {
+        let changed = self.switches.remove(&id).is_some();
+        if changed {
+            self.revision += 1;
+        }
+        changed
+    }
+}
+
+/// What setting a switch to default in every folder does: a consequence for
+/// each folder where it turns on.
+#[must_use]
+pub fn turns_on<'a>(
+    device: &Book,
+    id: SettingId,
+    folders: impl IntoIterator<Item = (FolderRef, &'a FolderBook)>,
+) -> Vec<Consequence> {
+    let new = device.effective(id);
+    folders
+        .into_iter()
+        .filter(|(_, folder)| {
+            let state = folder.switches.get(&id).copied();
+            let now = level(state.unwrap_or(SettingState::Default), new);
+            // The levels come with the most private first.
+            let place = |level| id.levels().iter().position(|known| *known == level);
+            place(new) > place(now)
+        })
+        .map(|(number, folder)| Consequence {
+            kind: ConsequenceKind::SettingTurnsOn,
+            message: format!("This turns on for \"{}\".", folder.name),
+            r#ref: Some(number),
+            setting: Some(id),
+            files: None,
+        })
+        .collect()
+}
+
+/// What unlinking a folder does; `files` is how many it has, where that is
+/// known.
+#[must_use]
+pub fn unlinks(number: FolderRef, folder: &FolderBook, files: Option<u64>) -> Vec<Consequence> {
+    vec![Consequence {
+        kind: ConsequenceKind::FolderUnlinked,
+        message: format!(
+            "\"{}\" stops syncing on this device. Its files stay.",
+            folder.name
+        ),
+        r#ref: Some(number),
+        setting: None,
+        files,
+    }]
+}
+
+/// A name for a device or a folder, without the spaces around it.
+///
+/// # Errors
+/// `bad-setting` when it is empty, longer than 64 characters or holds a
+/// control character.
+fn checked_name(name: &str) -> Answer<String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > MAX_NAME || name.chars().any(char::is_control) {
+        return Err(ErrorCode::BadSetting.into());
+    }
+    Ok(name.to_owned())
+}
+
+/// A number of days to keep replaced and deleted files.
+///
+/// # Errors
+/// `bad-setting` above ten years.
+fn checked_archive_days(days: u32) -> Answer<u32> {
+    if days > MAX_ARCHIVE_DAYS {
+        return Err(ErrorCode::BadSetting.into());
+    }
+    Ok(days)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "test code")]
+
+    use licketysync_api::folders::{Brake, ChangeFolder};
+    use serde_json::json;
+
+    use super::*;
+
+    fn change(change: &serde_json::Value) -> ChangeFolder {
+        // As a request comes: from text.
+        serde_json::from_str(&change.to_string()).unwrap()
+    }
+
+    fn code<T: std::fmt::Debug>(answer: Answer<T>) -> ErrorCode {
+        answer.unwrap_err().code
+    }
+
+    #[test]
+    fn a_name_is_one_line_of_at_most_64_characters() {
+        assert_eq!(checked_name("  Photos ").unwrap(), "Photos");
+        assert!(checked_name(&"ä".repeat(64)).is_ok());
+        for name in ["", "   ", "two\nlines", &"a".repeat(65)] {
+            assert_eq!(code(checked_name(name)), ErrorCode::BadSetting, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_folders_change_applies_wholly_or_not_at_all() {
+        let book = FolderBook::new("Photos", None).unwrap();
+        let brake = |percent| json!({ "on": false, "percent": percent, "files": 5 });
+        let good = change(&json!({
+            "revision": 1, "name": "Pictures", "brake": brake(100), "archive_days": 3650,
+        }));
+        let new = book.changed(&good).unwrap();
+        assert_eq!((new.name.as_str(), new.revision), ("Pictures", 2));
+        assert_eq!(new.archive_days, Some(3650));
+        assert_eq!(
+            new.brake,
+            Brake {
+                on: false,
+                percent: 100,
+                files: 5
+            }
+        );
+        assert_eq!(code(new.changed(&good)), ErrorCode::ChangedElsewhere);
+        for bad in [
+            json!({ "revision": 1, "brake": brake(101) }),
+            json!({ "revision": 1, "archive_days": 3651 }),
+            json!({ "revision": 1, "name": "" }),
+        ] {
+            assert_eq!(code(book.changed(&change(&bad))), ErrorCode::BadSetting);
+        }
+    }
+
+    #[test]
+    fn a_new_folder_has_the_engines_change_brake() {
+        let brake = FolderBook::default().brake;
+        assert!(brake.on);
+        assert_eq!(brake.percent, u32::from(DEFAULT_BRAKE_PERCENT));
+        assert_eq!(brake.files, DEFAULT_BRAKE_FILES);
+    }
+
+    #[test]
+    fn a_level_turns_on_only_where_it_is_lower() {
+        let id = SettingId::HolePunching;
+        let folder = |level: &str| {
+            let switch = json!([{ "id": "hole-punching", "state": level }]);
+            let switch = serde_json::from_str(&switch.to_string()).unwrap();
+            FolderBook::new(level, Some(&switch)).unwrap()
+        };
+        let folders = ["off", "folder-peers", "known-devices"].map(folder);
+        let turned_on = |device: &str| {
+            let book = json!({ "connectivity": { "hole-punching": device } });
+            let book: Book = serde_json::from_str(&book.to_string()).unwrap();
+            let named = (1..).filter_map(FolderRef::new).zip(&folders);
+            let what = turns_on(&book, id, named);
+            what.iter()
+                .filter_map(|what| what.r#ref.map(FolderRef::get))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(turned_on("off"), [] as [u64; 0]);
+        assert_eq!(turned_on("folder-peers"), [1]);
+        assert_eq!(turned_on("known-devices"), [1, 2]);
+    }
+}

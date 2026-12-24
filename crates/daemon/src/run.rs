@@ -1,0 +1,230 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The `run/` directory (`spec/local-api.md` §2): the service's lock, its
+//! token and its socket, where only the person's own programs reach them.
+
+use std::path::{Path, PathBuf};
+
+/// The directory's name in the data directory.
+pub const RUN_DIR: &str = "run";
+/// The private listener's socket in it.
+pub const SOCKET: &str = "api.sock";
+/// The API token in it: 43 base64url characters and nothing else.
+pub const TOKEN: &str = "token";
+
+/// The private listener's socket for the service with this data directory.
+#[must_use]
+pub fn socket_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(RUN_DIR).join(SOCKET)
+}
+
+/// The API token's file for the service with this data directory.
+#[must_use]
+pub fn token_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(RUN_DIR).join(TOKEN)
+}
+
+/// Where the service keeps its data unless told otherwise; `None` when the
+/// environment names no home directory.
+#[must_use]
+pub fn default_data_dir() -> Option<PathBuf> {
+    let set = |name| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    if cfg!(windows) {
+        return Some(set("LOCALAPPDATA")?.join("LicketySync"));
+    }
+    if cfg!(target_os = "macos") {
+        return Some(set("HOME")?.join("Library/Application Support/LicketySync"));
+    }
+    set("XDG_DATA_HOME")
+        .or_else(|| Some(set("HOME")?.join(".local/share")))
+        .map(|dir| dir.join("licketysync"))
+}
+
+#[cfg(unix)]
+pub(crate) use unix::RunDir;
+#[cfg(unix)]
+pub use unix::check_run_dir;
+
+#[cfg(unix)]
+mod unix {
+    use std::fs::File;
+    use std::io::{self, Write};
+    use std::os::fd::{AsFd, OwnedFd};
+    use std::os::unix::net::{SocketAddr, UnixListener};
+    use std::path::{Path, PathBuf};
+
+    use licketysync_api::Secret;
+    use rustix::fs::{AtFlags, FileType, FlockOperation, Mode, OFlags};
+    use rustix::io::Errno;
+
+    use super::{RUN_DIR, SOCKET, TOKEN, socket_path};
+    use crate::serve::ServeError;
+
+    /// The lock's name.
+    const LOCK: &str = "lock";
+    /// The token until it is whole.
+    const NEW_TOKEN: &str = "token.new";
+
+    const DIRECTORY: OFlags = OFlags::RDONLY
+        .union(OFlags::DIRECTORY)
+        .union(OFlags::NOFOLLOW)
+        .union(OFlags::CLOEXEC);
+
+    /// `run/`, checked and locked. Whoever has it is the only service with
+    /// this data directory; dropped, it removes the socket and the token,
+    /// then gives up the lock.
+    #[derive(Debug)]
+    pub(crate) struct RunDir {
+        path: PathBuf,
+        dir: OwnedFd,
+        /// Held for its lock, which ends with it.
+        _lock: File,
+    }
+
+    impl RunDir {
+        /// Opens `run/` in `data_dir`, making both where they are missing,
+        /// and takes the lock. What is in `run/` is opened and removed from
+        /// the directory that was checked, not by its path; only the socket
+        /// has to be bound by path. Whoever could rename the data directory
+        /// could so have it bound elsewhere, and the directories above it are
+        /// not checked: it belongs where only the person can write.
+        pub(crate) fn open(data_dir: &Path) -> Result<Self, ServeError> {
+            let data_dir = std::path::absolute(data_dir)?;
+            make_data_dir(&data_dir)?;
+            // The data directory may be reached through a link of the
+            // person's own; `run/` may not be one.
+            let data = rustix::fs::open(
+                &data_dir,
+                DIRECTORY.difference(OFlags::NOFOLLOW),
+                Mode::empty(),
+            )?;
+            check(&data, 0o022, &data_dir)?;
+
+            let path = data_dir.join(RUN_DIR);
+            match rustix::fs::mkdirat(&data, RUN_DIR, Mode::RWXU) {
+                Ok(()) | Err(Errno::EXIST) => {}
+                Err(e) => return Err(e.into()),
+            }
+            let opened = rustix::fs::openat(&data, RUN_DIR, DIRECTORY, Mode::empty());
+            let dir = checked_run_dir(opened, &path)?;
+            // Before the lock is taken, so that nothing is left behind.
+            SocketAddr::from_pathname(socket_path(&data_dir))
+                .map_err(|_| ServeError::PathTooLong(data_dir.clone()))?;
+
+            let lock = File::from(rustix::fs::openat(
+                &dir,
+                LOCK,
+                OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::RUSR | Mode::WUSR,
+            )?);
+            match rustix::fs::flock(&lock, FlockOperation::NonBlockingLockExclusive) {
+                Ok(()) => {}
+                Err(Errno::WOULDBLOCK) => return Err(ServeError::AlreadyRunning),
+                Err(e) => return Err(e.into()),
+            }
+            Ok(Self {
+                path,
+                dir,
+                _lock: lock,
+            })
+        }
+
+        /// Writes the token's file whole, in place of the last start's.
+        pub(crate) fn write_token(&self, token: &Secret) -> Result<(), ServeError> {
+            self.remove(NEW_TOKEN)?;
+            let mut file = File::from(rustix::fs::openat(
+                &self.dir,
+                NEW_TOKEN,
+                OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::RUSR | Mode::WUSR,
+            )?);
+            file.write_all(token.expose().as_bytes())?;
+            rustix::fs::renameat(&self.dir, NEW_TOKEN, &self.dir, TOKEN)?;
+            Ok(())
+        }
+
+        /// Opens the socket, in place of one a crash left.
+        pub(crate) fn listen(&self) -> Result<UnixListener, ServeError> {
+            self.remove(SOCKET)?;
+            let listener = UnixListener::bind(self.path.join(SOCKET))?;
+            listener.set_nonblocking(true)?;
+            Ok(listener)
+        }
+
+        fn remove(&self, name: &str) -> io::Result<()> {
+            match rustix::fs::unlinkat(&self.dir, name, AtFlags::empty()) {
+                Ok(()) | Err(Errno::NOENT) => Ok(()),
+                Err(e) => Err(e.into()),
+            }
+        }
+    }
+
+    impl Drop for RunDir {
+        fn drop(&mut self) {
+            // Best effort: the next start replaces what is left.
+            for name in [SOCKET, TOKEN, NEW_TOKEN] {
+                let _ = self.remove(name);
+            }
+        }
+    }
+
+    /// Makes the data directory, and what is missing above it, for the person
+    /// alone.
+    fn make_data_dir(dir: &Path) -> io::Result<()> {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+    }
+
+    /// Checks that `run/` in `data_dir` is this user's alone, as the service
+    /// left it: what a client does before it sends the token there. Answers
+    /// the directory, to read the token's file from the one that was checked.
+    ///
+    /// # Errors
+    /// [`ServeError`]; `Io` with `NotFound` when there is none.
+    pub fn check_run_dir(data_dir: &Path) -> Result<OwnedFd, ServeError> {
+        let path = data_dir.join(RUN_DIR);
+        let opened = rustix::fs::open(&path, DIRECTORY, Mode::empty());
+        checked_run_dir(opened, &path)
+    }
+
+    fn checked_run_dir(
+        opened: rustix::io::Result<OwnedFd>,
+        path: &Path,
+    ) -> Result<OwnedFd, ServeError> {
+        let dir = match opened {
+            Ok(dir) => dir,
+            // A link gives one or the other, by system.
+            Err(Errno::NOTDIR | Errno::LOOP) => {
+                return Err(ServeError::NotADirectory(path.to_owned()));
+            }
+            Err(e) => return Err(e.into()),
+        };
+        check(&dir, 0o077, path)?;
+        Ok(dir)
+    }
+
+    /// Refuses a directory that is not the user's or gives group or others
+    /// any of the rights in `closed`.
+    fn check(dir: impl AsFd, closed: u32, path: &Path) -> Result<(), ServeError> {
+        let stat = rustix::fs::fstat(dir)?;
+        if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
+            return Err(ServeError::NotADirectory(path.to_owned()));
+        }
+        if stat.st_uid != rustix::process::geteuid().as_raw() {
+            return Err(ServeError::NotOwned(path.to_owned()));
+        }
+        if Mode::from_raw_mode(stat.st_mode).as_raw_mode() & closed as rustix::fs::RawMode != 0 {
+            return Err(ServeError::Exposed(path.to_owned()));
+        }
+        Ok(())
+    }
+}

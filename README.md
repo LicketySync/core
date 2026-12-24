@@ -41,7 +41,7 @@ Licensed under the Mozilla Public License 2.0.
 | `licketysync-fs` | A folder's disk: the name policy for Linux, macOS and Windows, and the one resolver beneath a folder's root, which never follows a symbolic link (Linux and macOS; Windows in phase 3); not yet used by the engine |
 | `licketysync-net` | Networking on rust-libp2p: QUIC and TCP on TLS 1.3 with X25519MLKEM768, the device's libp2p identity, connection, stream and memory limits, and the protocol's byte stream; not yet wired to the engine |
 | `licketysync-api` | The local API's types, route table, limits, error and issue codes, `openapi.json` and the words people read, shared by the service, the command line and the web GUI |
-| `licketysync-daemon` | The service; today the device's store: the engine's storage on SQLite |
+| `licketysync-daemon` | The service; today the device's store (the engine's storage on SQLite) and the local API's server on Linux and macOS, which keeps the settings but cannot add a folder yet |
 | `licketysync-cli` | Placeholder: the `licketysync` command |
 | `licketysync-sim` | Deterministic multi-peer simulator: seeded clock, network and storage with fault injection, and the engine's gate scenarios with the oracle that checks they converge |
 | `licketysync-decrypt` | Placeholder: the offline decrypt and verify tool |
@@ -52,7 +52,7 @@ Now: phase 1, "LAN sync from the command line". Its gate: two Linux machines
 pass the fault-test suite. Every gate scenario on the simulator ends with the
 same records on every peer and the same files on every read and write peer.
 The libp2p transports connect two peers on loopback, the daemon has its SQLite
-store and the fs crate its resolver, but nothing syncs on a real disk or over
+store and the local API's server, and the fs crate its resolver, but nothing syncs on a real disk or over
 a real network yet, and there is nothing to install.
 
 Phase 1 builds, by the plan's roadmap: the folder keys in use, LAN discovery

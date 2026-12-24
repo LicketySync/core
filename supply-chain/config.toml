@@ -69,6 +69,11 @@ version = "0.7.0"
 criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-net, spike B, feature webtransport; for review): framing of Noise messages inside libp2p-noise; used across rust-libp2p. Not covered by the imported audits at this version."
 
+[[exemptions.atomic-waker]]
+version = "1.1.2"
+criteria = "safe-to-deploy"
+notes = "Phase 1 exemption (licketysync-daemon): beneath hyper's server; smol-rs. One waker behind an atomic state, whose unsafe register and take were read (the cell is touched only by whoever holds the state's lock bit); no dependencies, no build script. Not covered by the imported audits at this version."
+
 [[exemptions.autocfg]]
 version = "1.5.2"
 criteria = "safe-to-deploy"
@@ -419,10 +424,35 @@ version = "0.3.4"
 criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-net, spike B, feature webtransport; for review): HPACK/QPACK Huffman coding beneath wtransport-proto (WebTransport's HTTP/3 headers, parsing peer bytes: TM-3). Not covered by the imported audits at this version."
 
+[[exemptions.http]]
+version = "1.6.0"
+criteria = "safe-to-deploy"
+notes = "Phase 1 exemption (licketysync-daemon): HTTP's types (methods, header maps, URIs) beneath hyper; hyperium. Every unsafe block's place listed and those on untrusted bytes read (text taken as UTF-8 after a table has passed each byte; uninitialised scratch read only as far as written); the header map's raw-pointer iterators seen, not checked line by line; no build script, files, network or processes. Not covered by the imported audits at this version."
+
+[[exemptions.http-body]]
+version = "1.1.0"
+criteria = "safe-to-deploy"
+notes = "Phase 1 exemption (licketysync-daemon): the body trait between hyper and the daemon; hyperium. Its only unsafe code, two pin projections, read; no build script, files, network or processes. Not covered by the imported audits at this version."
+
+[[exemptions.httparse]]
+version = "1.10.1"
+criteria = "safe-to-deploy"
+notes = "Phase 1 exemption (licketysync-daemon): the HTTP/1 parser beneath hyper, the first code to read a local API connection's untrusted bytes (TM-21); hyperium. Read: the cursor, the word-at-a-time and SSE4.2 matchers and the unsafe blocks of src/lib.rs (each advance follows a length check); not the AVX2 and NEON matchers; the build script runs only rustc --version and sets cfgs. Not covered by the imported audits at this version."
+
+[[exemptions.httpdate]]
+version = "1.0.4"
+criteria = "safe-to-deploy"
+notes = "Phase 1 exemption (licketysync-daemon): the Date header beneath hyper; pyfisch. No unsafe code, no build script, no dependencies. Not covered by the imported audits at this version."
+
 [[exemptions.hybrid-array]]
 version = "0.4.16"
 criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-keys): fixed-size array types beneath the RustCrypto crates; RustCrypto; 0.4.16 read in the weekly refresh of 2026-12-24 (its diff from 0.4.15: new sizes, a const assume_init, and mem::forget after transmute_copy in place of a wrapper). Not covered by the imported audits at this version."
+
+[[exemptions.hyper]]
+version = "1.13.1"
+criteria = "safe-to-deploy"
+notes = "Phase 1 exemption (licketysync-daemon): the local API's HTTP/1 server, features http1 and server only; hyperium. Read: the unsafe code that build compiles (the read buffer, which trusts the count the daemon's own adapter gives through put_slice, and the header table, read only as far as httparse filled it) and how the request parser treats Content-Length and Transfer-Encoding; not the rest; the client, HTTP/2 and C interface are not compiled. Not covered by the imported audits at this version."
 
 [[exemptions.idna]]
 version = "0.4.0"

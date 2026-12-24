@@ -8,6 +8,15 @@ repository.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# A made-up backend for working on the command line and the web GUI, and the
+# reading of the page's files from a directory. Never in a release.
+stand-in = []
+
+[[example]]
+name = "stand_in"
+required-features = ["stand-in"]
+
 [dependencies]
 # The runtime's Storage trait, which the store implements.
 licketysync-engine = { path = "../engine" }
@@ -16,13 +25,34 @@ licketysync-engine = { path = "../engine" }
 # pins rather than whatever the system has. The statement cache, nothing else.
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache"] }
 
+# HTTP/1.1 for the local API, the server half alone.
+hyper = { version = "1.13.1", default-features = false, features = ["http1", "server"] }
+bytes = "1.12"
+tokio = { version = "1.54.2", default-features = false, features = ["net", "rt", "sync", "time", "macros", "io-util"] }
+# Tokens, codes and proof keys (suites.md 4.3).
+getrandom = "0.4.4"
+# Buffers that held a secret are wiped.
+zeroize = "1"
+
 [target.'cfg(unix)'.dependencies]
+# The service itself, which runs on Unix alone so far.
+# The local API's types, routes, limits and errors (spec/local-api.md).
+licketysync-api = { path = "../api" }
+# What the backends keep.
+serde = { version = "1", features = ["derive"] }
 # The store's files opened without following a link or blocking on a FIFO
 # (O_NOFOLLOW, O_NONBLOCK), and the effective user they must belong to:
-# std offers neither flag by name, nor geteuid. Already beneath async-io.
-rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "process"] }
+# std offers neither flag by name, nor geteuid. Also the clocks that count and
+# do not count sleep, and the computer's name. Already beneath async-io.
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "process", "system", "time"] }
+# SIGTERM and SIGINT in safe code (sigwait), where tokio's signals need
+# signal-hook-registry's handler. The release that rtnetlink, beneath net, has
+# in Cargo.lock already, so that there is one nix.
+nix = { version = "0.30.1", default-features = false, features = ["signal"] }
 
 [dev-dependencies]
+# Requests and answers as the other end writes and reads them.
+serde_json = "1"
 # The storage conformance suite (runtime::conformance).
 licketysync-engine = { path = "../engine", features = ["testkit"] }
 # commit_hook, to make a commit fail in tests as a full disk does; set_limit,

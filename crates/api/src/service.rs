@@ -27,8 +27,8 @@ answers! {
         pub platform: String,
         /// This device's name.
         pub device_name: String,
-        /// This device's ID.
-        pub device_id: String,
+        /// This device's ID, once its keys are made.
+        pub device_id: Option<String>,
         /// The key store's state.
         pub key_store: KeyStoreState,
         /// Whether the system can ask the person before a write key is shown.

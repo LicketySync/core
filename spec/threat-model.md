@@ -765,7 +765,9 @@ secret key in types that are not wiped on drop and are cloned into the TLS and Q
 gives every TLS configuration rustls's key-log writer. A second (spike B, feature `webtransport`;
 proposed, for review): the WebTransport listener's certificate key is copied through `wtransport`
 and rustls types that are not wiped on drop (`suites.md` 4.1); its rustls configuration keeps
-rustls's default key log, which writes nothing.
+rustls's default key log, which writes nothing. A third: what a client sends to the local API,
+tokens, folder keys and the key store's passphrase included, passes through `hyper`'s read buffer,
+which is not wiped (`suites.md` 4.1).
 
 **TM-7. No `unsafe` outside the platform-FFI crates.** The workspace lint `unsafe_code = "forbid"`
 applies everywhere; a platform-FFI crate opts out explicitly, is covered by Miri nightly and exports
@@ -778,7 +780,8 @@ without `unsafe`), and cargo-geiger counts no macro body. So Semgrep rules in `.
 spelling, each but for the crates its allow-list names, which only a reviewed change extends: in
 every file rustc reads for a workspace crate (under `crates/`, every `.rs` file, every `Cargo.toml`,
 the root's `clippy.toml`, the fuzz seeds; `ci/scope.py`), the words of the constructs the lint
-forbids (`unsafe`, `no_mangle`, `export_name`, `link_section`, `global_asm`) as text, and the
+forbids (`unsafe`, `no_mangle`, `export_name`, `link_section`, `global_asm`) as text (but for the
+security policy's `'wasm-unsafe-eval'`, which cannot be code: `eval'` is a syntax error), and the
 keyword `extern`, since an extern block links native code that can run before `main`, a macro of a
 crate on edition 2021 or earlier writes one without `unsafe`, and a macro can build one from the
 keyword wherever it is written

@@ -5,6 +5,37 @@ changed and why.
 
 ## Unreleased
 
+- Daemon: the service's local API server (`spec/local-api.md`; TM-4, TM-21, TM-25, TM-39), on Linux with
+  both listeners and on macOS with the private one. Settings and the first-run setup are kept; adding a
+  folder, keys and everything that needs a running engine still answer `not-supported`.
+  - The private listener is a Unix socket in `run/`, a directory only the person can enter, held by a
+    lock; it takes only connections whose process runs as the same user.
+  - The browser listener opens at a random loopback address while there is a session or an unused
+    sign-in code, and closes with the last one. A connection is dropped unless the kernel's table says
+    that the same user owns its other end; `Host`, `Origin` and `Sec-Fetch-Site` are checked before
+    anything in the request is used.
+  - Requests are dispatched from the `api` crate's route table, so a route cannot exist in one place
+    only, and each limit is checked before the memory is taken.
+  - Every answer has the security headers, also those hyper would give by itself to what is not HTTP:
+    the connection is watched for them and they are replaced.
+  - The Semgrep rule that bans the word `unsafe` lets the policy's keyword `'wasm-unsafe-eval'` pass,
+    quotes included, which cannot be code.
+  - A warning's confirm value is computed from what the warning said, so nothing is stored and it stops
+    working when the consequences change.
+  - A directory for a folder is judged by what it is and what holds it, not by its name, so a link does
+    not lead a browser into a directory of settings, a hidden one or the service's own data.
+  - Known gap: `hyper` does not wipe its read buffer, so copies of tokens, and of keys and passphrases
+    once requests carry them, can stay in the service's memory (`suites.md` 4.1, TM-6).
+  - A client that leaves an answer unread for 30 seconds loses its connection, which would otherwise
+    hold one of the 64 places for good.
+  - The feature `stand-in` adds made-up folders whose downloads move, to try the command line and the
+    web GUI against; no release build has it.
+  - New crates: `hyper` (HTTP/1 server only), with `http`, `http-body`, `httparse`, `httpdate` and
+    `atomic-waker` beneath it. A framework or `hyper-util` would bring more code than the few lines they
+    save.
+  - SIGTERM and SIGINT are blocked and waited for by a thread, through `nix`, which `net` already builds
+    on. `tokio`'s signals would add `signal-hook-registry`, whose handler is unsafe code that
+    `cargo-geiger` cannot count: a type in it is written in the 2015 edition's syntax.
 - API: the new `api` crate holds the local API of `spec/local-api.md` as types, so that the service,
   the command line and the web GUI cannot disagree (TM-6, TM-21, TM-25, TM-39, TM-42). It does no I/O
   and also builds for WebAssembly.

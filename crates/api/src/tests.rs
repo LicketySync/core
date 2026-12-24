@@ -806,6 +806,10 @@ fn the_limits_are_the_specs() {
             HEADERS_TIME.as_secs(),
             BODY_TIME.as_secs()
         ),
+        format!(
+            "does not read | {} s without taking any",
+            UNREAD_TIME.as_secs()
+        ),
         format!("| {MAX_REQUESTS} for each listener, event streams aside;"),
         format!("aside; {MAX_PASSPHRASE_REQUESTS} with a passphrase |"),
         format!("| {MAX_SESSION_STREAMS} for each browser session, {MAX_PRIVATE_STREAMS} on"),
@@ -814,6 +818,7 @@ fn the_limits_are_the_specs() {
             ALIVE_INTERVAL.as_secs()
         ),
         format!("| {PAGE_ENTRIES} in a page of a list; 10 000 read from a directory |"),
+        format!("| Archive days | {MAX_ARCHIVE_DAYS} |"),
         format!(
             "| {} s; {} s after a refusal |",
             PROMPT_TIME.as_secs(),

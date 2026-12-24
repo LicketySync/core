@@ -501,6 +501,14 @@ pub fn is_unsafe_free(cell: &std::cell::UnsafeCell<u8>) -> bool {
 }
 // ok: unsafe_code-only-in-ffi-crates
 pub fn not_unsafe() {}
+// The content security policy's keyword passes whole, quotes included, and no
+// part of it does.
+// ok: unsafe_code-only-in-ffi-crates
+pub const POLICY: &str = "script-src 'wasm-unsafe-eval'";
+// ruleid: unsafe_code-only-in-ffi-crates
+pub const INLINE: &str = "script-src 'unsafe-eval'";
+// ruleid: unsafe_code-only-in-ffi-crates
+pub const UNQUOTED: &str = "script-src 'wasm-unsafe-evil'";
 
 // extern_keyword-only-in-ffi-crates: the keyword, in every form: blocks, linking or empty, a
 // nested comment, the forms that name a crate or declare Rust, and the

@@ -303,7 +303,11 @@ rules:
       # The platform-FFI crates, each "/crates/<name>/**", added by a reviewed
       # change. Miri covers them nightly, and none exports a macro. None yet.
       exclude: []
-    pattern-regex: '\b(?:unsafe|no_mangle|export_name|link_section|global_asm)\b'
+    # But for the content security policy's keyword, quotes included, which
+    # lets the web GUI's page compile its WebAssembly (local-api.md 3.3). It
+    # cannot be code: since edition 2021 a name with a quote right after it
+    # (eval') is a syntax error, also among a macro's tokens.
+    pattern-regex: '\b(?:(?<!''wasm-)unsafe|unsafe(?!-eval'')|no_mangle|export_name|link_section|global_asm)\b'
   # TM-7: an extern block links native code: #[link(name = ..., modifiers =
   # "+verbatim")] extern "C" {} runs a library's code before main, from a file
   # in this repository. Edition 2024, which the workspace's crates are on,

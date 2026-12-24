@@ -46,6 +46,9 @@ pub const MAX_BODY: usize = 256 * 1024;
 pub const HEADERS_TIME: Duration = Duration::from_secs(10);
 /// How long a request's body may take to arrive.
 pub const BODY_TIME: Duration = Duration::from_secs(30);
+/// How long a client may leave an answer or an event stream without taking any
+/// of what waits; then its connection closes.
+pub const UNREAD_TIME: Duration = Duration::from_secs(30);
 
 /// Requests at work on each listener, event streams aside.
 pub const MAX_REQUESTS: usize = 32;
@@ -67,6 +70,9 @@ pub const ALIVE_MISSED: u32 = 3;
 pub const PAGE_ENTRIES: usize = 500;
 /// Entries read from one directory.
 pub const DIRECTORY_ENTRIES: usize = 10_000;
+
+/// The most days replaced and deleted files can be kept: ten years.
+pub const MAX_ARCHIVE_DAYS: u32 = 3650;
 
 /// How long the write key's prompt waits.
 pub const PROMPT_TIME: Duration = Duration::from_secs(60);

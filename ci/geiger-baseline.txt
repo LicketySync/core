@@ -51,7 +51,7 @@
 cargo-geiger 0.14.0
 api 54 3448 7 0 128
 cli 0 0 0 0 0
-daemon 199 11416 126 5 285
+daemon 305 19215 253 9 544
 decrypt 0 0 0 0 0
 engine 99 6251 72 2 105
 fs 167 7715 81 3 153

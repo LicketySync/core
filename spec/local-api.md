@@ -117,11 +117,12 @@ The page loads nothing from any other host.
 
 - **It ends** when it has been idle too long (no request but proofs, and no open event stream), at
   its greatest age, at sign-out (`DELETE /api/v1/session`), when the person ends all of them
-  (`DELETE /api/v1/sessions`, from either listener), when a sign-in passes the limit and it is the
-  one used least recently, and when the service stops: sessions and codes live only in its memory.
-  Its event stream ends with it; a service that stops ends the streams before it releases the port.
+  (`DELETE /api/v1/sessions`, from either listener, which also spends every unused code), when a
+  sign-in passes the limit and it is the one used least recently, and when the service stops:
+  sessions and codes live only in its memory. Its event stream ends with it; a service that stops
+  ends the streams before it releases the port.
 - **The listener closes** when the last session and the last code are gone: it takes no new
-  connection and lets requests under way finish.
+  connection from then on, and lets requests under way finish.
 - **One tab has the session.** It has one event stream (§6). A duplicated tab that opens another
   takes the session over: the first gets `replaced`, forgets the token and the proof key, clears
   what it shows and says that LicketySync is open in another tab.
@@ -155,7 +156,8 @@ The page loads nothing from any other host.
 - A browser extension allowed to read the page, or script injected into it, holds the session, and
   can share, read and change files, not only look (TM-21). §7.3 keeps the browser listener from the
   usual directories of settings and keys; others that hold programs or scripts, such as `~/bin` or a
-  source tree, stay within reach.
+  source tree, stay within reach. So does a directory with a plain name that a hidden link leads to,
+  such as `~/dotfiles/ssh` behind `~/.ssh`.
 - After the service stops, another user's program can take the address and answer a reload of an old
   tab with a page that looks like this one. It gets no working token, but could ask for a folder
   key, as the real page does when joining.
@@ -176,8 +178,9 @@ The page loads nothing from any other host.
   keeps, which means nothing elsewhere, so browser history (and its sync) never holds a folder ID.
   The page's own addresses follow the same rule, and its views live in the fragment.
 - **Logs** hold the method, the route's pattern, the status and the time taken, never a body, a
-  header or a full address (TM-6). Buffers that held a key (the proof key included), a code, a token
-  or a passphrase are zeroised.
+  header or a full address (TM-6). The service's own buffers that held a key (the proof key
+  included), a code, a token or a passphrase are zeroised; those of its HTTP library are not
+  (`suites.md` §4.1).
 - **Text from elsewhere** (device names, file names, folder names) is plain text to be shown as text
   (TM-20).
 - **Versions.** `v1` only gains: new routes, fields and values. A client ignores fields it does not
@@ -276,7 +279,8 @@ is open. An event names what changed, not its new value; the client reads that a
   request had `?challenge=` (§3.4). A client reads everything after that line, each time it opens a
   stream, so it misses nothing. There is no replay.
 - For each stream the service keeps one mark per thing that changed and limits how often it sends
-  each, so a slow client costs a bounded amount of memory and is never cut off for being slow.
+  each, so a slow client costs a bounded amount of memory and is cut off only when it reads nothing
+  (§9).
 - `{"event":"alive"}` comes at a fixed interval. `{"event":"replaced"}` ends a browser session's
   stream when the session opens another.
 
@@ -289,8 +293,8 @@ file-manager icons.
 
 ### 7.1 Service
 
-`GET /service`: version, platform, this device's name and ID, the key store's state and whether
-there is a prompt (§5), and whether the setup is answered.
+`GET /service`: version, platform, this device's name, its ID once its keys are made, the key
+store's state and whether there is a prompt (§5), and whether the setup is answered.
 
 ### 7.2 Settings and first-run setup
 
@@ -348,9 +352,11 @@ say the same.
   then skips it. A directory that is the service's data directory, holds it or lies in it is
   `bad-path`, or the key store would sync.
 - **From the browser**, `needs-command-line` answers a `path` that is the home directory or holds
-  it, or that is, or lies in, a hidden directory (a component starting with `.`) or one where
-  programs keep the person's settings: `$XDG_CONFIG_HOME`, `~/Library` or `AppData`. Those hold
-  keys, and files that run at sign-in (§3.5).
+  it, or that lies in a hidden directory (a component starting with `.`) or is one, or that is,
+  holds or lies in one where programs keep the person's settings: `$XDG_CONFIG_HOME`, `~/.config`,
+  `~/Library` or `~/AppData`. Those hold keys, and files that run at sign-in (§3.5). They are looked
+  up as the `path` is, links followed, also when they are not there yet; when one cannot be, a
+  browser chooses no place.
 - **`POST /directories`** reads through a listing of its own in `fs`, not the resolver, which makes
   a hidden directory in what it opens and stops at mounted disks (TM-4). It opens the directory
   asked for, creates and changes nothing, follows no link among the entries, and returns names only;
@@ -432,10 +438,12 @@ policy, which §3.2 refuses.
 | Connections | 64 for each listener; more are closed at once; 60 s idle |
 | Request headers, body | 16 KiB, 256 KiB, checked before allocation |
 | Time to send a request | 10 s for the headers, 30 s for the body |
+| An answer or event stream the client does not read | 30 s without taking any of what waits; then the connection closes |
 | Requests at work | 32 for each listener, event streams aside; 1 with a passphrase |
 | Event streams | 1 for each browser session, 16 on the private listener |
 | Events | 4 a second for each thing that changed; `alive` every 30 s |
 | Entries | 500 in a page of a list; 10 000 read from a directory |
+| Archive days | 3650 |
 | Write-key prompt | 60 s; 10 s after a refusal |
 | A key on show in the GUI | 2 minutes; words 10 minutes |
 
