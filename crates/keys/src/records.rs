@@ -14,8 +14,8 @@
 //! from the record type the body declares ([`FolderVerifier::verify_record`]),
 //! so a cleanup body signed under the index label, or the reverse, is forged.
 //! Verifiers treat the body as opaque bytes: hashed, signed and forwarded
-//! exactly as received, never re-encoded. There are no key records: no key
-//! ever travels inside a folder.
+//! exactly as received, never re-encoded. There are no key records: no secret
+//! key ever travels inside a folder.
 //!
 //! # One parse for the envelope
 //!
@@ -33,7 +33,7 @@
 //!   anything is decoded;
 //! - the envelope's shape: fields 1 and 2 at most once each, no group wire
 //!   type, no field number above 2^29 − 1, other fields skipped;
-//! - the signature's 64 bytes;
+//! - the signature's 3 309 bytes;
 //! - the body's common prefix: fields 1 to 3 at most once each, `suite` and
 //!   `record_type` within 32 bits, `record_type` 16 or 17 (every other value
 //!   is malformed), which [`SignedRecord::record_type`] then exposes; and,
@@ -62,7 +62,8 @@ use prost::bytes::Buf;
 use crate::folder::{FolderVerifier, WriteKey};
 use crate::ids::RecordHash;
 use crate::labels::{self, SigLabel, labelled_hash};
-use crate::sig::{self, Signature, SignatureError};
+use crate::sig::{self, SignError, Signature, SignatureError};
+use crate::suite::sizes;
 
 /// The largest encoded [`SignedRecord`] (`protocol.md` 2,
 /// `MAX_INDEX_RECORD_BYTES`), judged at parse, before the duplicate check.
@@ -114,7 +115,7 @@ impl RecordType {
     }
 }
 
-/// The signed envelope (section 5.1): a body and the folder key's Ed25519
+/// The signed envelope (section 5.1): a body and the folder key's ML-DSA-65
 /// signature over it, and the record type the body declares. The body is kept
 /// exactly as received; it is what is hashed, verified, stored and forwarded,
 /// never re-encoded. Made only by [`WriteKey::sign_index_record`],
@@ -156,7 +157,7 @@ pub enum Malformed {
     /// The varint value of the `uint32` field with this number does not fit
     /// 32 bits (prost would keep its low 32 bits).
     VarintRange(u32),
-    /// The signature is not 64 bytes.
+    /// The signature is not 3 309 bytes.
     SignatureSize(usize),
 }
 
@@ -170,12 +171,46 @@ impl fmt::Display for Malformed {
             }
             Self::DuplicateField(n) => write!(f, "field number {n} occurs more than once"),
             Self::VarintRange(n) => write!(f, "the value of field number {n} does not fit 32 bits"),
-            Self::SignatureSize(n) => write!(f, "signature is {n} bytes, not 64"),
+            Self::SignatureSize(n) => {
+                write!(f, "signature is {n} bytes, not {}", sizes::ML_DSA_65_SIG)
+            }
         }
     }
 }
 
 impl std::error::Error for Malformed {}
+
+/// Why a write key signed nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignRecordError {
+    /// The body is not one this record type may hold.
+    Malformed(Malformed),
+    /// The cryptography library could not sign.
+    Signing(SignError),
+}
+
+impl fmt::Display for SignRecordError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Malformed(e) => write!(f, "{e}"),
+            Self::Signing(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for SignRecordError {}
+
+impl From<Malformed> for SignRecordError {
+    fn from(e: Malformed) -> Self {
+        Self::Malformed(e)
+    }
+}
+
+impl From<SignError> for SignRecordError {
+    fn from(e: SignError) -> Self {
+        Self::Signing(e)
+    }
+}
 
 /// The common prefix of every body: field numbers 1 to 3 mean this in every
 /// record type, so a parser can read the suite and type before anything else.
@@ -196,7 +231,7 @@ impl SignedRecord {
         &self.body
     }
 
-    /// The signature, 64 bytes.
+    /// The signature, 3 309 bytes.
     #[must_use]
     pub fn signature(&self) -> &Signature {
         &self.signature
@@ -224,25 +259,29 @@ impl SignedRecord {
     /// omits a default.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
-        use prost::encoding::bytes;
-        let signature = self.signature.as_bytes().to_vec();
+        use prost::encoding::{WireType, bytes, encode_key, encode_varint, encoded_len_varint};
+        let signature = self.signature.as_bytes();
+        let signature_len = signature.len() as u64;
         let body_len = if self.body.is_empty() {
             0
         } else {
             bytes::encoded_len(1, &self.body)
         };
-        let mut out = Vec::with_capacity(body_len + bytes::encoded_len(2, &signature));
+        let mut out =
+            Vec::with_capacity(body_len + 1 + encoded_len_varint(signature_len) + signature.len());
         if !self.body.is_empty() {
             bytes::encode(1, &self.body, &mut out);
         }
-        bytes::encode(2, &signature, &mut out);
+        encode_key(2, WireType::LengthDelimited, &mut out);
+        encode_varint(signature_len, &mut out);
+        out.extend_from_slice(signature);
         out
     }
 
     /// Decodes an envelope in the order `protocol.md` 2 and `keys.md` 5.1 fix,
     /// with the checks the module documentation lists: the encoded size
     /// against [`MAX_INDEX_RECORD_BYTES`], before anything is decoded; the
-    /// envelope's shape; the signature's 64 bytes; and the body's
+    /// envelope's shape; the signature's 3 309 bytes; and the body's
     /// `record_type`, read strictly from its common prefix, 16 or 17.
     ///
     /// # Errors
@@ -253,8 +292,8 @@ impl SignedRecord {
             return Err(Malformed::TooLarge(bytes.len()));
         }
         let envelope: Envelope = decode_strict(bytes, &Shape::new(2, &[]))?;
-        let signature = Signature::from_slice(&envelope.signature)
-            .ok_or(Malformed::SignatureSize(envelope.signature.len()))?;
+        let signature =
+            Signature::from_vec(envelope.signature).map_err(Malformed::SignatureSize)?;
         // The prefix's fields are judged strictly here; the rest of the body
         // reads as unknown fields until the protocol crate's parser judges them.
         let prefix: Prefix = decode_strict(&envelope.body, &Shape::new(3, &[1, 2]))?;
@@ -275,12 +314,13 @@ impl WriteKey {
     ///
     /// # Errors
     ///
-    /// [`Malformed`], and nothing is signed, for a body whose common prefix
+    /// [`SignRecordError::Malformed`], and nothing is signed, for a body whose common prefix
     /// does not decode as [`SignedRecord::from_bytes`] decodes it, that does
     /// not declare record type 16, or whose envelope would pass
     /// [`MAX_INDEX_RECORD_BYTES`]: so every [`SignedRecord`] declares the type
-    /// it was signed for, and reads back as itself.
-    pub fn sign_index_record(&self, body: Vec<u8>) -> Result<SignedRecord, Malformed> {
+    /// it was signed for, and reads back as itself;
+    /// [`SignRecordError::Signing`] when the cryptography library cannot sign.
+    pub fn sign_index_record(&self, body: Vec<u8>) -> Result<SignedRecord, SignRecordError> {
         self.sign_record(RecordType::Index, body)
     }
 
@@ -289,9 +329,9 @@ impl WriteKey {
     ///
     /// # Errors
     ///
-    /// [`Malformed`], as for [`WriteKey::sign_index_record`], for a body that
-    /// does not declare record type 17.
-    pub fn sign_cleanup_record(&self, body: Vec<u8>) -> Result<SignedRecord, Malformed> {
+    /// [`SignRecordError`], as for [`WriteKey::sign_index_record`], for a body
+    /// that does not declare record type 17.
+    pub fn sign_cleanup_record(&self, body: Vec<u8>) -> Result<SignedRecord, SignRecordError> {
         self.sign_record(RecordType::Cleanup, body)
     }
 
@@ -299,24 +339,24 @@ impl WriteKey {
         &self,
         record_type: RecordType,
         body: Vec<u8>,
-    ) -> Result<SignedRecord, Malformed> {
+    ) -> Result<SignedRecord, SignRecordError> {
         let prefix: Prefix = decode_strict(&body, &Shape::new(3, &[1, 2]))?;
         if RecordType::from_code(prefix.record_type) != Some(record_type) {
-            return Err(Malformed::RecordType(prefix.record_type));
+            return Err(Malformed::RecordType(prefix.record_type).into());
         }
         // The envelope's length, worked out before anything is signed: the
         // body field (omitted when empty, as proto3 omits a default) and the
-        // signature field, whose 64 bytes are fixed.
+        // signature field, whose 3 309 bytes are fixed.
         let field = |len: usize| 1 + prost::encoding::encoded_len_varint(len as u64) + len;
         let encoded = if body.is_empty() {
             0
         } else {
             field(body.len())
-        } + field(64);
+        } + field(sizes::ML_DSA_65_SIG);
         if encoded > MAX_INDEX_RECORD_BYTES {
-            return Err(Malformed::TooLarge(encoded));
+            return Err(Malformed::TooLarge(encoded).into());
         }
-        let signature = sig::sign(self.signing_key(), record_type.label(), &body);
+        let signature = sig::sign(self.signing_key(), record_type.label(), &body)?;
         Ok(SignedRecord {
             body,
             signature,
@@ -336,7 +376,7 @@ pub(crate) fn signed_under_for_test(
     body: Vec<u8>,
 ) -> Option<SignedRecord> {
     use prost::Message as _;
-    let signature = sig::sign(key.signing_key(), label, &body);
+    let signature = sig::sign(key.signing_key(), label, &body).ok()?;
     let bytes = Envelope {
         body,
         signature: signature.as_bytes().to_vec(),
@@ -358,7 +398,7 @@ impl FolderVerifier {
     /// folder key and that label: the record is forged.
     pub fn verify_record(&self, record: &SignedRecord) -> Result<(), SignatureError> {
         sig::verify(
-            self.verifying_key().key(),
+            self.key(),
             record.record_type.label(),
             &record.body,
             &record.signature,
@@ -457,6 +497,8 @@ mod tests {
     use prost::Message as _;
     use prost::encoding::{WireType, encode_key, encode_varint};
 
+    const SIG: usize = sizes::ML_DSA_65_SIG;
+
     /// A body with the common prefix and one unknown field, as an index
     /// record's would begin.
     fn body(record_type: u32) -> Vec<u8> {
@@ -481,11 +523,11 @@ mod tests {
         let w = write_key(1);
         let record = w.sign_index_record(body(16)).unwrap();
         assert_eq!(record.body(), &body(16)[..]);
-        assert_eq!(
-            w.sign_index_record(body(16)),
-            Ok(record.clone()),
-            "deterministic through the production signing path"
-        );
+        // Signed twice, one record with two signatures, both valid.
+        let again = w.sign_index_record(body(16)).unwrap();
+        assert_ne!(again.signature(), record.signature(), "hedged");
+        assert_eq!(again.hash(), record.hash());
+        assert_eq!(w.verifier().verify_record(&again), Ok(()));
         let v = w.verifier();
         assert_eq!(v.verify_record(&record), Ok(()));
         assert_eq!(
@@ -497,12 +539,18 @@ mod tests {
         assert_eq!(v.verify_record(&flipped), Err(SignatureError));
         // Every write holder signs with the same key; the read and sealed
         // keys verify what it signs.
-        assert_eq!(w.read_key().verifier().verify_record(&record), Ok(()));
-        assert_eq!(w.sealed_key().verifier().verify_record(&record), Ok(()));
+        assert_eq!(
+            w.read_key().verifier().unwrap().verify_record(&record),
+            Ok(())
+        );
+        assert_eq!(
+            w.sealed_key().verifier().unwrap().verify_record(&record),
+            Ok(())
+        );
         // The signature is over the index label, so it is no device proof.
         assert!(
             sig::verify(
-                v.verifying_key().key(),
+                v.key(),
                 labels::SIG_DEVICE_PROOF,
                 record.body(),
                 record.signature()
@@ -516,7 +564,7 @@ mod tests {
         // Equal bodies are one record, whatever the signatures.
         let other = SignedRecord {
             body: record.body.clone(),
-            signature: Signature::from_bytes([0; 64]),
+            signature: Signature::from_bytes([0; SIG]),
             record_type: RecordType::Index,
         };
         assert_eq!(other.hash(), record.hash());
@@ -537,7 +585,7 @@ mod tests {
         // included.
         for t in [0, 1, 2, 8, 15, 18, u32::MAX] {
             assert_eq!(
-                SignedRecord::from_bytes(&envelope(body(t), vec![0; 64])),
+                SignedRecord::from_bytes(&envelope(body(t), vec![0; SIG])),
                 Err(Malformed::RecordType(t))
             );
         }
@@ -565,16 +613,16 @@ mod tests {
         encode_varint(1, &mut unknown);
         unknown.push(0);
         assert_eq!(SignedRecord::from_bytes(&unknown), Ok(record.clone()));
-        // A signature of 63 and of 65 bytes, a body that is not a message, a
-        // group.
-        for len in [0, 63, 65] {
+        // A signature of any length but 3 309 bytes, 64 included, a
+        // body that is not a message, a group.
+        for len in [0, 64, 3308, 3310] {
             assert_eq!(
                 SignedRecord::from_bytes(&envelope(body(16), vec![0; len])),
                 Err(Malformed::SignatureSize(len))
             );
         }
         assert_eq!(
-            SignedRecord::from_bytes(&envelope(vec![0xff], vec![0; 64])),
+            SignedRecord::from_bytes(&envelope(vec![0xff], vec![0; SIG])),
             Err(Malformed::Decode)
         );
         assert_eq!(SignedRecord::from_bytes(&[0x0b]), Err(Malformed::Decode));
@@ -583,14 +631,14 @@ mod tests {
         encode_key(2, WireType::Varint, &mut wide);
         encode_varint((1u64 << 32) + 16, &mut wide);
         assert_eq!(
-            SignedRecord::from_bytes(&envelope(wide, vec![0; 64])),
+            SignedRecord::from_bytes(&envelope(wide, vec![0; SIG])),
             Err(Malformed::VarintRange(2))
         );
         let mut type_twice = body(16);
         encode_key(2, WireType::Varint, &mut type_twice);
         encode_varint(16, &mut type_twice);
         assert_eq!(
-            SignedRecord::from_bytes(&envelope(type_twice, vec![0; 64])),
+            SignedRecord::from_bytes(&envelope(type_twice, vec![0; SIG])),
             Err(Malformed::DuplicateField(2))
         );
         // An empty body is omitted from the canonical envelope, as prost
@@ -598,10 +646,10 @@ mod tests {
         // makes such a record, so it is built by hand.
         let empty = SignedRecord {
             body: Vec::new(),
-            signature: Signature::from_bytes([5; 64]),
+            signature: Signature::from_bytes([5; SIG]),
             record_type: RecordType::Index,
         };
-        assert_eq!(empty.to_bytes(), envelope(vec![], vec![5; 64]));
+        assert_eq!(empty.to_bytes(), envelope(vec![], vec![5; SIG]));
         assert_eq!(
             SignedRecord::from_bytes(&empty.to_bytes()),
             Err(Malformed::RecordType(0))
@@ -613,7 +661,7 @@ mod tests {
     fn both_record_types_through_from_bytes() {
         let w = write_key(4);
         for (t, kind) in [(16, RecordType::Index), (17, RecordType::Cleanup)] {
-            let bytes = envelope(body(t), vec![0; 64]);
+            let bytes = envelope(body(t), vec![0; SIG]);
             let record = SignedRecord::from_bytes(&bytes).unwrap();
             assert_eq!(record.record_type(), kind);
             assert_eq!(record.record_type().code(), t);
@@ -638,21 +686,24 @@ mod tests {
         let w = write_key(7);
         assert_eq!(
             w.sign_index_record(body(17)),
-            Err(Malformed::RecordType(17))
+            Err(SignRecordError::Malformed(Malformed::RecordType(17)))
         );
         assert_eq!(
             w.sign_cleanup_record(body(16)),
-            Err(Malformed::RecordType(16))
+            Err(SignRecordError::Malformed(Malformed::RecordType(16)))
         );
         assert_eq!(
             w.sign_index_record(Vec::new()),
-            Err(Malformed::RecordType(0))
+            Err(SignRecordError::Malformed(Malformed::RecordType(0)))
         );
         assert_eq!(
             w.sign_cleanup_record(Vec::new()),
-            Err(Malformed::RecordType(0))
+            Err(SignRecordError::Malformed(Malformed::RecordType(0)))
         );
-        assert_eq!(w.sign_index_record(vec![0xff]), Err(Malformed::Decode));
+        assert_eq!(
+            w.sign_index_record(vec![0xff]),
+            Err(SignRecordError::Malformed(Malformed::Decode))
+        );
         // The same strict decode as from_bytes: a record type twice, or one
         // past 32 bits.
         let mut twice = body(16);
@@ -660,12 +711,15 @@ mod tests {
         encode_varint(16, &mut twice);
         assert_eq!(
             w.sign_index_record(twice),
-            Err(Malformed::DuplicateField(2))
+            Err(SignRecordError::Malformed(Malformed::DuplicateField(2)))
         );
         let mut wide = Vec::new();
         encode_key(2, WireType::Varint, &mut wide);
         encode_varint((1u64 << 32) + 16, &mut wide);
-        assert_eq!(w.sign_index_record(wide), Err(Malformed::VarintRange(2)));
+        assert_eq!(
+            w.sign_index_record(wide),
+            Err(SignRecordError::Malformed(Malformed::VarintRange(2)))
+        );
         // At the cap the record is signed; one byte over, refused.
         let signed = w
             .sign_index_record(padded_body(MAX_INDEX_RECORD_BYTES))
@@ -674,7 +728,9 @@ mod tests {
         assert_eq!(SignedRecord::from_bytes(&signed.to_bytes()), Ok(signed));
         assert_eq!(
             w.sign_index_record(padded_body(MAX_INDEX_RECORD_BYTES + 1)),
-            Err(Malformed::TooLarge(MAX_INDEX_RECORD_BYTES + 1))
+            Err(SignRecordError::Malformed(Malformed::TooLarge(
+                MAX_INDEX_RECORD_BYTES + 1
+            )))
         );
     }
 
@@ -692,11 +748,11 @@ mod tests {
         let total = |b: &Vec<u8>| {
             Envelope {
                 body: b.clone(),
-                signature: vec![0; 64],
+                signature: vec![0; SIG],
             }
             .encoded_len()
         };
-        let mut pad = envelope_len - 100;
+        let mut pad = envelope_len - SIG - 40;
         while total(&with(pad)) > envelope_len {
             pad -= 1;
         }
@@ -715,10 +771,13 @@ mod tests {
         let v = w.verifier();
         let cleanup = w.sign_cleanup_record(body(17)).unwrap();
         assert_eq!(v.verify_record(&cleanup), Ok(()));
-        assert_eq!(w.sealed_key().verifier().verify_record(&cleanup), Ok(()));
         assert_eq!(
-            cleanup.signature,
-            sig::sign(w.signing_key(), labels::SIG_CLEANUP, &body(17))
+            w.sealed_key().verifier().unwrap().verify_record(&cleanup),
+            Ok(())
+        );
+        assert_eq!(
+            sig::verify(v.key(), labels::SIG_CLEANUP, &body(17), cleanup.signature()),
+            Ok(())
         );
         // A cleanup body signed under sig/index, read back from the wire
         // (only a test can sign one: the signing functions refuse it).
@@ -729,13 +788,6 @@ mod tests {
         let read_back = signed_under_for_test(&w, labels::SIG_CLEANUP, body(16)).unwrap();
         assert_eq!(read_back.record_type(), RecordType::Index);
         assert_eq!(v.verify_record(&read_back), Err(SignatureError));
-        // One body, two labels, two signatures.
-        assert_ne!(
-            signed_under_for_test(&w, labels::SIG_INDEX, body(17))
-                .unwrap()
-                .signature,
-            cleanup.signature
-        );
         assert!(signed_under_for_test(&w, labels::SIG_INDEX, vec![0xff]).is_none());
         // Another folder's key forges.
         assert_eq!(
@@ -802,7 +854,7 @@ mod tests {
             Malformed::TooLarge(1),
             Malformed::RecordType(1),
             Malformed::DuplicateField(4),
-            Malformed::SignatureSize(63),
+            Malformed::SignatureSize(64),
         ] {
             assert_ne!(m.to_string(), "");
         }
@@ -882,11 +934,11 @@ mod tests {
             }
         }
 
-        /// The same with a 64-byte signature and any body, so that the
+        /// The same with a 3 309-byte signature and any body, so that the
         /// prefix's checks are reached.
         #[test]
         fn any_body_in_a_well_formed_envelope(body in proptest::collection::vec(any::<u8>(), 0..120)) {
-            let bytes = envelope(body.clone(), vec![1; 64]);
+            let bytes = envelope(body.clone(), vec![1; SIG]);
             match SignedRecord::from_bytes(&bytes) {
                 Ok(record) => {
                     prop_assert_eq!(record.body(), &body[..]);

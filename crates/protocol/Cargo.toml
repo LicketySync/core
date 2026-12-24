@@ -19,6 +19,8 @@ licketysync-keys = { path = "../keys" }
 prost = "0.14"
 
 [dev-dependencies]
+# Signatures that reproduce to the byte (suites.md 2.2).
+licketysync-keys = { path = "../keys", features = ["deterministic-signing"] }
 # Property tests over the framing and every codec (plan: Tests).
 proptest = { version = "1", default-features = false, features = ["std"] }
 # The test vectors of protocol.md 8 are JSON data files, as the keys crate's.

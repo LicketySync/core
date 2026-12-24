@@ -109,6 +109,20 @@ pub(crate) fn draw_epoch(rng: &mut RandomFill<'_>) -> u64 {
     u64::from_le_bytes(b).max(1)
 }
 
+/// The folder key does not know the folder's verification key (`keys.md` 1.4),
+/// so no record could be verified: no index opens, and nothing in the store is
+/// judged or changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoVerifyingKey;
+
+impl fmt::Display for NoVerifyingKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the folder's verification key is not known yet")
+    }
+}
+
+impl std::error::Error for NoVerifyingKey {}
+
 /// What an open did not take in, and what it found (`protocol.md` 4.4,
 /// "Opening a folder"; 4.7 item 8).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -316,9 +330,15 @@ impl Index {
     /// epoch is drawn, the next local sequence number is 1 (4.5). The change
     /// set holds that metadata, for the engine to persist when it creates the
     /// store.
-    #[must_use]
-    pub fn create(key: FolderKey, own: DeviceId, rng: &mut RandomFill<'_>) -> (Self, ChangeSet) {
-        let mut ix = Self::empty(key, own);
+    ///
+    /// # Errors
+    /// [`NoVerifyingKey`].
+    pub fn create(
+        key: FolderKey,
+        own: DeviceId,
+        rng: &mut RandomFill<'_>,
+    ) -> Result<(Self, ChangeSet), NoVerifyingKey> {
+        let mut ix = Self::empty(key, own)?;
         ix.s.meta = StoredMeta {
             hw: 0,
             next_seq: 1,
@@ -329,18 +349,18 @@ impl Index {
             meta: Some(ix.s.meta),
             ..ChangeSet::default()
         };
-        (ix, changes)
+        Ok((ix, changes))
     }
 
-    fn empty(key: FolderKey, own: DeviceId) -> Self {
-        Self {
-            verifier: *key.verifier(),
+    fn empty(key: FolderKey, own: DeviceId) -> Result<Self, NoVerifyingKey> {
+        Ok(Self {
+            verifier: key.verifier().ok_or(NoVerifyingKey)?.clone(),
             keys: key.record_keys(),
             key,
             own,
             s: State::default(),
             bounds: Bounds::SPEC,
-        }
+        })
     }
 
     /// Opens a transaction.
@@ -360,6 +380,12 @@ impl Index {
     #[must_use]
     pub fn key(&self) -> &FolderKey {
         &self.key
+    }
+
+    /// What verifies the folder's records.
+    #[must_use]
+    pub fn verifier(&self) -> &FolderVerifier {
+        &self.verifier
     }
 
     /// The folder.
@@ -475,13 +501,16 @@ impl Index {
     /// other. At a write holder, each stored arrival is read back as it was
     /// stored, checked against nothing, and one the store lacks takes
     /// `clock_us` (4.4, "Arrivals when a folder opens").
+    ///
+    /// # Errors
+    /// [`NoVerifyingKey`]: nothing stored was judged.
     pub fn open(
         key: FolderKey,
         own: DeviceId,
         stored: Stored,
         clock_us: u64,
         rng: &mut RandomFill<'_>,
-    ) -> (Self, OpenReport) {
+    ) -> Result<(Self, OpenReport), NoVerifyingKey> {
         let threads = std::thread::available_parallelism().map_or(1, usize::from);
         Self::open_with_threads(key, own, stored, clock_us, rng, threads)
     }
@@ -495,8 +524,9 @@ impl Index {
         clock_us: u64,
         rng: &mut RandomFill<'_>,
         threads: usize,
-    ) -> (Self, OpenReport) {
-        crate::open::open(Self::empty(key, own), stored, clock_us, rng, threads)
+    ) -> Result<(Self, OpenReport), NoVerifyingKey> {
+        let empty = Self::empty(key, own)?;
+        Ok(crate::open::open(empty, stored, clock_us, rng, threads))
     }
 }
 

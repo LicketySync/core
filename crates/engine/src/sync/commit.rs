@@ -38,7 +38,7 @@ use crate::issues::{Counters, Issue, IssueKind, Issues, Subject, bump};
 use crate::runtime::{Context, PeerId, StorageError};
 use crate::store::{free_key, stage_changes, stage_chunk, stage_chunk_delete};
 use crate::work::Work;
-use crate::write::WriteFailure;
+use crate::write::{WriteFailure, write_error};
 
 /// What one folder's transaction leaves for after the commit.
 struct Done<'a> {
@@ -332,11 +332,14 @@ fn run_folder<'f>(
                         paths.extend(written_paths);
                     }
                     Err(Stop::Store(e)) => return Err(e),
-                    // The index refuses a batch before it stages anything of
-                    // it (`Txn::write`), so the transaction goes on.
+                    // The index signs a batch whole before it stages anything
+                    // of it (`Txn::write`), so the transaction goes on.
                     Err(Stop::Refused(why)) => {
                         if why == WriteFailure::CounterExhausted {
                             counter_exhausted(folder, shared);
+                        }
+                        if why == WriteFailure::Signing {
+                            bump(&mut shared.counters.signing_failures);
                         }
                         shared.sync.written = Some(Err(why));
                     }
@@ -454,8 +457,8 @@ fn check_watermark(
             counter_exhausted(folder, shared);
             Check::Made
         }
-        Err(_) => {
-            shared.counters.bug();
+        Err(e) => {
+            not_signed(&e, shared);
             Check::Made
         }
     }
@@ -490,7 +493,18 @@ fn round_cleanups(
             paths.extend(w.paths);
         }
         Err(WriteError::CounterExhausted) => counter_exhausted(folder, shared),
-        Err(_) => shared.counters.bug(),
+        Err(e) => not_signed(&e, shared),
+    }
+}
+
+/// The index could not make a cleanup or a watermark, and staged nothing:
+/// counted, a library that could not sign apart from an engine bug. The notes
+/// it would have named stay for the next round's end.
+fn not_signed(e: &WriteError, shared: &mut Shared<'_>) {
+    if write_error(e) == WriteFailure::Signing {
+        bump(&mut shared.counters.signing_failures);
+    } else {
+        shared.counters.bug();
     }
 }
 

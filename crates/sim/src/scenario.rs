@@ -11,8 +11,8 @@ use core::time::Duration;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 
 use licketysync_engine::runtime::{
-    Clock, Context, Entry, Instant, MAX_CHUNK, Peer, PeerId, Randomness, SendError, Storage,
-    StorageError, TimerId, Timers, Transport,
+    Clock, Context, Entry, Instant, MAX_CHUNK, Peer, PeerChannel, PeerId, Randomness, SendError,
+    Storage, StorageError, TimerId, Timers, Transport,
 };
 
 use crate::network::{Links, NetworkConfig, Partition, Piece, Probability, Stream};
@@ -747,6 +747,12 @@ impl Transport for SimContext<'_> {
         } else {
             0
         }
+    }
+
+    fn channel(&self, peer: PeerId) -> Option<PeerChannel> {
+        self.connected
+            .contains(&peer)
+            .then_some(PeerChannel::SIMULATOR)
     }
 
     fn close(&mut self, to: PeerId) {

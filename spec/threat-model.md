@@ -15,11 +15,12 @@ tm_4_symlink_then_directory()`). Section 6 says how a reviewer uses them.
 
 Vocabulary, shared with `keys.md` and `protocol.md`: a **folder** is the unit of sharing. It has
 three shared secret **keys**, as in Resilio Sync: the **write key** is a random 32-byte **write
-secret** from which the folder's Ed25519 **signing key** (and its public **verification key**), its
-**data key** and its **folder ID** derive; the **read key** carries the verification key and the
-data key; the **sealed key** carries the verification key and the **access key**, which derives from
-the data key and admits a peer to the folder's handshake. Holding a key is the access: there is no
-owner key, no per-person key, no expiry and no revocation, and nobody records who changed what. A
+secret** from which the folder's ML-DSA-65 **signing key** (and its public **verification key**),
+its **data key** and its **folder ID**, the hash of the verification key, derive; the **read key**
+carries the folder ID and the data key; the **sealed key** carries the folder ID and the **access
+key**, which derives from the data key and admits a peer to the folder's handshake; their holders
+get the verification key from a peer and check it against the ID (`keys.md` §1.4). Holding a key is
+the access: there is no owner key, no per-person key, no expiry and no revocation, and nobody records who changed what. A
 **tier** is write, read or sealed. A **key string** is one key in Bech32m text with a checksum; the
 write key can also be shown as 24 **words**. An **invite** is a key string sent as a link, QR code
 or file. A **device** has a device key, a **device ID** (the labelled hash of its public key) and a
@@ -57,10 +58,10 @@ design and are listed as leaks in section 5 rather than promised away.
 | Names and structure | Paths, tree shape, true sizes, modification times, modes, symlink targets | Write and read key holders | All three |
 | The index | Per folder: each path's latest versions with size, time, mode, the versions they replace (version vectors), chunk list and deletion marker, and the tree deletes, as records signed by the folder key | Write and read key holders decrypt it; sealed peers carry it opaque | Integrity against everyone without the write key; confidentiality against sealed peers and relays. Write holders are trusted with it |
 | Write key | The write secret, and so the signing key and every other key of the folder | Write key holders | Disclosure is full control of the folder for as long as it exists: nothing revokes it, and the remedy is sharing again (TM-42) |
-| Read key | The verification key and the data key | Write and read key holders | Disclosure is permanent reading of the folder, past and future |
-| Sealed key | The verification key and the access key | Holders of every tier | Disclosure lets a party join as a sealed peer: hold, verify and serve ciphertext, and see what section 5 lists for sealed peers |
+| Read key | The folder ID and the data key | Write and read key holders | Disclosure is permanent reading of the folder, past and future |
+| Sealed key | The folder ID and the access key | Holders of every tier | Disclosure lets a party join as a sealed peer: hold, verify and serve ciphertext, and see what section 5 lists for sealed peers |
 | Device identity | Device key pair; device ID = hash of its public key | Public to anyone who completes a connection: the DeviceProof proves the key and ID before any folder is named, and the Hello carries the lists (section 5); the name is sent only after a folder has opened on the connection, so only a peer that has opened a folder with the device learns its name | Integrity: a device cannot claim another's ID at the handshake |
-| Local key store | The device seed and one key per folder the device holds | That device | Confidentiality: its theft is the theft of every key in it (section 3.4) |
+| Local key store | The device seed, one key per folder the device holds and, for a read or sealed key, a second copy of the folder's verification key, which is public | That device | Confidentiality: its theft is the theft of every key in it (section 3.4) |
 | Catalogue (phase 5) | Which folders a person's linked devices hold, and at which tiers | Those linked devices | Confidentiality against everyone else |
 | Local API token, sign-in codes and browser sessions | Authenticate the CLI and web UI to the service | The local user | Confidentiality against other local users and web pages |
 | Metadata that leaks | Padded sizes, chunk counts, record counts and rates, timing, the salted folder and announcer hashes on the LAN with each beacon's ports and the bucket of its number of folders, the daily discovery hash, the lookups for it and the stable identifiers a device publishes with it on the DHT, that two addresses talk, device IDs and names, and to whoever completes a connection the libp2p peer ID, the protocols it offers in multistream-select, the device key, the suite, compression, hash and feature lists and limits, and a coarse count of the folders it holds (proof-result timing) | Sealed peers, relays, network observers, as section 5 states | Not protected; documented |
@@ -155,9 +156,10 @@ transport): blocking can force the choice of transport, never of the protocol wi
 WebSocket path it can force a dialer onto is still encrypted and authenticated (TM-1); downgrade the
 suite (TM-30); open recorded traffic later with a quantum computer beyond what a sealed peer sees,
 because content is encrypted under the folder's symmetric keys before it leaves the device and no
-folder key ever travels inside the protocol (TM-33, section 5); link one day's DHT announcements to
-the next without the folder ID, a stable address or a stable published identifier (TM-24);
-impersonate a peer, because peers authenticate by key, not address (TM-32).
+secret folder key ever travels inside the protocol (TM-33, section 5); link one day's DHT
+announcements to the next without the folder ID, a stable address or a stable published identifier
+(TM-24); impersonate a peer, because peers authenticate by key, not address (TM-32), except as TM-33
+states of a quantum forger.
 
 What a network observer who answers at an address can also learn: **a dialer's libp2p identity**.
 `net` dials with the peer ID it expects, but `libp2p-tls` builds its client configuration without
@@ -836,9 +838,10 @@ merge, and cargo-audit runs daily in CI as the advisory feed, so a vulnerability
 crate was added is caught without a code change. Stops a malicious or abandoned crate reaching the
 build. Enforced by `gate.sh` and CI.
 
-**TM-9. Updates are accepted only when signed by the folder's write key, and no key travels inside a
-folder.** Every index record is verified with the folder's verification key, which every key at
-every tier carries, before anything in it is charged to anyone, and is stored only if it verifies
+**TM-9. Updates are accepted only when signed by the folder's write key, and no secret key travels
+inside a folder.** Every index record is verified with the folder's verification key, to which the
+folder ID in every key at every tier commits, before anything in it is charged to anyone, and is
+stored only if it verifies
 (an exact duplicate of a record already held, a tombstone, tree delete or cleanup that a watermark
 held has expired, and an obsolete record, one that something held replaces, by a name, a cleanup
 group that applies, coverage or a tree delete above it, and that replaces nothing held, are ignored
@@ -846,7 +849,12 @@ unverified, since nothing of them would be kept, `protocol.md` §4.4 steps 2 and
 verifies one before it notes it as a stale copy to name); a record whose vector covers held versions
 drops them only once its signature has verified; read and sealed holders cannot sign, so every peer
 rejects a change they make. Nothing a peer sends can add, replace or change a folder's keys, because
-no record carries key material: keys move only as key strings outside the protocol and, between a
+no record carries key material, and the one key a peer supplies, the public verification key a read
+or sealed holder lacks at first, is accepted only when it hashes to the folder ID that holder's own
+key string carries (`protocol.md` §3.5): another key with that ID is a second preimage of BLAKE3,
+about 2^128 work even for a quantum computer. Until the key arrives no record is verified, stored or
+buffered; a wrong key closes the connection that brought it and the holder still takes the right one
+from any other peer. Secret keys move only as key strings outside the protocol and, between a
 person's linked devices, over an authenticated channel (`keys.md` §8.3); a record handed over by a
 sealed peer is data to be verified, never a reason to act. A device's own index store, and any
 backup of it restored into it, is trusted to keep its records but not for their authenticity: a
@@ -873,8 +881,14 @@ and the device draws a new index epoch, so index sync fetches every genuine reco
 missing again from the peers that hold it. A store changed at rest can therefore at worst lose or
 withhold records, or bring a watermark forward, with the residuals section 3.12 states; it can no
 longer make the device apply a change no write holder signed, serve records its peers refuse as
-forged, or count a junk record in a set digest. The check costs one Ed25519 verification per stored
-record: opening 100 000 records of 100 writers took 5.6 to 6.1 s on one thread and 2.5 to 3.3 s on
+forged, or count a junk record in a set digest. The verification key a read or sealed holder keeps
+in the same store is checked against the folder ID first; one that fails is replaced from the key
+store's copy, or asked for again when both fail, with no record dropped for it. The check costs one
+ML-DSA-65 verification per stored record, about 43 µs on one core of a laptop (`suites.md` §2.2).
+The times here were measured with Ed25519, whose 41 µs is close, and stand as estimates until they
+are taken again with ML-DSA-65, a phone and a Raspberry Pi 4 included: opening 100 000 records of
+100 writers took 5.6 to 6.1 s on one
+thread and 2.5 to 3.3 s on
 all eight threads of a four-core laptop processor, against 0.5 to 0.8 s without the check (release
 build, measured 2026-10-25 on a machine shared with other builds, whose clock moved between 1.3 and
 2.5 GHz, so the figures are ranges). A labelled keyed checksum per stored record, which would need a
@@ -909,7 +923,12 @@ validly signed body keeps the connection, because the sender may be an honest fo
 "ghost key", where a missing key became an all-zero default and failures were skipped silently
 (Nextcloud 2024). Enforced by `keys`, `protocol`, `index` and `engine`: every verifying function
 returns a typed error and every caller propagates it to the connection; `clippy::unwrap_used` and
-`expect_used` are denied.
+`expect_used` are denied. Residual: `aws-lc-rs` reports a verification that failed for want of memory
+exactly as it reports a bad signature. On a device out of memory a genuine record or DeviceProof can
+therefore be refused as forged, the connection closed and an honest peer named in an issue, and a
+genuine stored record dropped when its folder opens: it is fetched again from the peers that hold it,
+and lost if none does. Nothing forged is ever accepted, and a peer can bring this about only by
+exhausting memory, which TM-22 bounds once its residuals are closed.
 
 **TM-11. Every purpose key has its own label, and associated data binds every ciphertext to its
 place.** Every symmetric key, nonce key, chunk-hash key, handshake hint and payload key and signing
@@ -1102,8 +1121,9 @@ is, until it is refused and drained or times out; 10 000 Initials cost about 412
 (measured, about 41 KB each) and seconds of CPU, and connections refused while they lasted. The cost therefore
 scales with the attacker's send rate; quinn's Retry (address validation before any state) or its
 incoming-connection cap would bound it, and `libp2p-quic` exposes neither. **Required before 1.0**;
-phase 1 item "QUIC Initial limit": Retry under load or a lower incoming cap, through an upstream
-change or QUIC configured by `net` itself, and a QUIC Initial flood test with the bound it then
+phase 1 item "QUIC Initial limit": Retry under load or a lower incoming cap, through `net`'s own
+QUIC transport, which TM-33's channel binding also needs, and a QUIC Initial flood test with the
+bound it then
 states. (b) **Pending slots shared by
 source, not yet validated on QUIC.** `max_pending_incoming` (32) connections may be in their
 handshake, each ended at the handshake timeout (5 s, on QUIC and TCP), and `net`'s admission
@@ -1266,9 +1286,17 @@ masquerades (some routers, a container's userland proxy) makes every internet so
 connections whose peer has not yet proved a key to a folder, which `net` closes when they open no
 sync stream within `HELLO_TIMEOUT` (10 s). Stops resource exhaustion through unbounded streams, connections and
 registrations, and amplification through QUIC (go-libp2p and rust-libp2p 2022; rendezvous 2026). The
-stated costs: any Hello that passes its checks costs one Ed25519 signature (the DeviceProof sent in
-answer) and one verification; a FolderProof from a peer with no key to the folder costs a lookup in
-the connection's hint table and nothing else, so an outsider cannot make a device verify anything;
+stated costs: any Hello that passes its checks costs one ML-DSA-65 signature (the DeviceProof sent
+in answer, about 135 µs on a laptop core on average, with a random number of retries) and one
+verification, about 43 µs, so a stranger who completes the transport handshake, which costs both
+sides more, gains no amplification of work; the Hello and DeviceProof that answer it are at most
+7 826 bytes, sent only over a channel that has proved its peer's address; a `FolderKey` costs the
+receiver one hash of 1 954 bytes, at most once per folder per connection and only from a peer that
+holds a key to the folder, a wrong one closes the connection, and nothing waits on the peer that
+sent it; one sent to a peer that claims to need it costs the sender 1 995 bytes, once per folder per
+connection, so at most 125 KB at 64 open folders; a FolderProof from a peer with no key to the
+folder costs a lookup in the connection's hint table and nothing else, so an outsider cannot make a
+device verify anything for a folder;
 once a folder is open, each record received costs one BLAKE3 hash of its body, and an exact
 duplicate stops there, and an expired or obsolete record after a look at what is held at its tag
 (for a tree delete, at most two index queries per entry of its vector, at most 32 entries, each `O(L
@@ -1289,8 +1317,8 @@ that check indirectly, once per failure), and a peer of any tier can make it ver
 signatures as it brings new records,
 plus stale copies to note, none of them noted already and at
 most `MAX_NOTE_VERIFICATIONS` (4 096) per connection per 10 s, one budget shared by every folder
-open on it, which at about 60 µs a
-verification is at most about 2.4 % of one core per connection opened, however many folders are open
+open on it, which at about 43 µs a
+verification is at most about 1.8 % of one core per connection opened, however many folders are open
 on it, on average (the window is fixed, so a burst across its boundary can spend two windows'
 budget; and a peer that reconnects
 starts a new budget, so the total is bounded by the rate of connections, a phase 1 connection
@@ -1318,7 +1346,7 @@ where a change of the greatest watermark owes a round toward a sealed peer at mo
 `WATERMARK_INTERVAL` (a day) on each connection, each itself forgotten once a later watermark passes
 it, a year or more later (sooner while a write holder's clock is wrong or faked, TM-40), and named
 in turn: 64 write holders, each with a connection to a sealed peer, in a folder whose watermarks
-rise daily, add at most 64 a day through those rounds, about 23 000 a year, about 9 MB held and 1.4
+rise daily, add at most 64 a day through those rounds, about 23 000 a year, about 84 MB held and 1
 s more at each open, as much again as the watermarks, and at most one more per round that comes for
 another reason; a write holder
 checks for a watermark when a folder opens, when the device resumes from sleep, and at least once an
@@ -1328,9 +1356,9 @@ and across openings by its wall clock, and only when its candidate passes the gr
 held and at least one tombstone, tree delete or cleanup with a group whose `because` is not empty,
 never for case-(c) or watermark-only cleanups alone, so that another's watermark spares it only
 when it arrives before its check: up
-to one watermark a day per write holder, each a cleanup of about 400 bytes that every read and write
+to one watermark a day per write holder, each a cleanup of about 3.6 KB that every read and write
 holder keeps a year or more and verifies at every open, so that 64 write holders in a folder where
-deletions arrive daily can sign about 23 000 a year, about 9 MB held and about 1.4 s of one core
+deletions arrive daily can sign about 23 000 a year, about 84 MB held and about 1 s of one core
 more at each open, a wall clock that steps between opens adds at most one per open, and once
 deletions stop no write holder signs again only to forget the watermark-only and case-(c) cleanups
 of the last year, which stay held at every tier, at most one watermark-only cleanup per write holder
@@ -1765,7 +1793,8 @@ over circuit relay v2). From phase 2:
   coordinator's circuit, that it holds a key to such a folder: the sync protocol's handshake up to
   the folder
   proof, on a stream that only the device to be reached opens, and only for a requester it does not
-  know, a few small messages and no record, within the circuit's bounds and the punch attempt's 10 s
+  know, at most about 16 KB of Hellos and DeviceProofs, the folder proofs and no record, within the
+  circuit's bounds and the punch attempt's 10 s
   (`protocol.md` §3.1). It knows the requester by the circuit relay v2 STOP message, which names the
   initiator's peer ID, and by the end-to-end channel inside the circuit, which authenticates it; a
   requester whose authenticated peer ID differs from the STOP's is refused. Until the requester is
@@ -1811,7 +1840,8 @@ over circuit relay v2). From phase 2:
   service (above), which the limits in all still bound. So a coordinator carries at most 64 circuits
   of at most 64 KiB at once, and opens at most 120 in any minute: about 7.5 MiB a minute over a long
   run, and at most about 11.5 MiB in any one minute (the 120 opened in it and up to 64 still open
-  from before it), against the few kilobytes a punch needs: much less than a relay, which
+  from before it), against the some 20 KB a punch needs with its Hellos, DeviceProofs and
+  TLS handshake (an estimate): much less than a relay, which
   carries whole transfers.
 - **What a punch may be aimed at.** Each side of a punch, the device to be reached and the requester
   alike, takes at most 8 addresses from the other side's DCUtR messages, and only global unicast
@@ -2046,9 +2076,9 @@ most once per `WATERMARK_INTERVAL` (a day) toward one that reports the sealed ti
 them: a false report gains a peer nothing it could not have by withholding records or by opening the
 folder again on a new connection. Knowing a folder ID is not enough to open a proof or to learn, by
 connecting, whether a device holds the folder, though its LAN beacons and DHT announcements show
-that to whoever knows the ID (section 5); and a device ID is the hash of the device's public key,
-canonically encoded, which it proves in the same handshake. Stops impersonation, uninvited
-connection and probing for folders by connecting. Enforced by `protocol` and `keys`,
+that to whoever knows the ID (section 5); and a device ID is the hash of the device's ML-DSA-65
+public key, which has one encoding and which it proves in the same handshake. Stops impersonation,
+uninvited connection and probing for folders by connecting. Enforced by `protocol` and `keys`,
 and `engine` for the rounds the reported tier decides.
 
 **TM-33. Content is encrypted under symmetric keys before it leaves a device, and the public-key
@@ -2056,16 +2086,54 @@ part is stated, not overclaimed.** Contents, names and structure are encrypted u
 derived from the folder's data key, which never travels inside the protocol (key strings move
 outside it, and between linked devices only over TLS 1.3 with the hybrid X25519MLKEM768 group,
 `keys.md` §8.3), so recorded traffic yields at most what a sealed peer sees, even to a future
-quantum computer, and no party stores a key wrapped for someone else. Signatures are Ed25519 alone:
-a future quantum computer able to break Ed25519 would let anyone who holds the folder's verification
-key (every read and sealed holder), and perhaps anyone who recorded signed records, derive the
-signing key and forge updates. In 1.0 index records, cleanup records and the DeviceProof are signed
-with ML-DSA-65 alone instead (`suites.md` section 2), which is designed to resist a quantum
-computer, and this item is rewritten with that change; the libp2p identity and DHT keys stay
-Ed25519, so a quantum forger could still pose as a device's libp2p identity on the transport, or
-forge its DHT items (phase 2), though it could not pass that device's DeviceProof. Where a suite
-pairs two algorithms, both must verify. Stops "harvest now, decrypt later" against content and keys.
-Enforced by `keys`; the construction is `suites.md` section 2.
+quantum computer, and no party stores a key wrapped for someone else. Index records, cleanup records
+and the DeviceProof are signed with ML-DSA-65 alone (FIPS 204, NIST security category 3), which is
+designed to resist a quantum computer, so one that breaks Ed25519 can neither forge an update nor
+sign a device's DeviceProof, whatever verification keys and signatures it has recorded. A key
+string's 32-byte folder ID commits to the verification key with about 2^128 quantum work against a
+second preimage. **What a quantum forger can still do**: libp2p has no post-quantum identity key and
+BEP 44 fixes Ed25519, so it can take a device's libp2p identity, and from phase 2 its DHT key. A
+peer ID contains the public key, so the private key can be computed once, offline, at any time
+before the connection, from a peer ID recorded years earlier; after that the forger needs no quantum
+computer until the device has a new seed. With one forged identity it is a stranger that peers know
+by a stolen peer ID: it can hold that ID's relay and coordinator reservations and connection slots
+and have a punch admitted as a known peer's (TM-25), but it fails the DeviceProof and opens no
+folder. With both ends' identities it can try to **sit between two honest devices**, steering them
+to itself with a forged DHT record or a replayed beacon: it ends the transport on each side and
+passes their Hellos, DeviceProofs and FolderProofs through unchanged.
+
+- **Where the channel is bound** (`protocol.md` §3.3), this fails: the transcript covers a TLS
+  exporter value, the forger's two sessions have two values, and neither DeviceProof verifies on the
+  other side. **Required before 1.0** on every TCP, QUIC and native-circuit connection: TCP and
+  circuits through a wrapper in `net`, QUIC through `net`'s own transport (TM-22 (a)). Until then
+  their binding is empty, and they are as exposed as the Noise paths below, and also to a forger
+  that dials both devices or that both dial.
+- **On the Noise paths** (WebSocket, WebTransport, WebRTC and circuits with a browser client at one
+  end) no session value is reachable or used. The transcript covers the kind of path and the
+  dialer's libp2p identity, as each side's own transport reports them, so this fails when the
+  forger dialled both devices, when both dialled it, or when the two paths differ in kind. It works,
+  and is a stated residual, when one device dials the forger and the forger dials the other over the
+  same kind of path. Between two native devices that takes one dialing over WebSocket, which someone
+  who blocks UDP and raw TCP can force (TM-1), and the other with its WebSocket listener on. The
+  forger then reads that session as a sealed peer reads the folder (section 5), and can delay, drop
+  or inject frames; it cannot read contents or names, or forge a record, a cleanup or a chunk.
+
+It must be active on the connection: forging an identity opens no recorded session. The
+linked-device channel (phase 5), which sends folder keys, runs only where the channel is bound and
+seals them besides (`keys.md` §8.3).
+
+**What this rests on.** ML-DSA-65 has no classical second half: a break of module lattices by any
+means would let anyone with a folder's verification key forge updates, and the remedy is a new suite
+and new folders. The implementations are young. AWS-LC's, on every native platform, has no named
+audit of its ML-DSA; `ml-dsa`, which the browser client (phase 6) needs, states that it was never
+audited, and its past advisories include accepting malformed signatures and leaking timing
+(`suites.md` §3.1). A verifier that accepts what another refuses would split a folder's peers, and
+one that accepts a forgery would admit changes. What stands against that is the shared vectors,
+NIST's ACVP and Wycheproof's, that both must pass alike, and that no native production build uses
+`ml-dsa`; the browser client does not ship signing with it before that is reviewed again. Where a
+suite pairs two algorithms, both must verify. Stops "harvest now, decrypt later" against content and
+keys, and forgery of updates by a future quantum computer. Enforced by `keys`; the construction is
+`suites.md` section 2.
 
 **TM-34. Retired.** Was "Every change is attributable to a key, and to the device its holder
 claims". Nobody records who changed what: a record names only a device ID its signer chooses, used
@@ -2418,8 +2486,8 @@ key travels encrypted, so a passive observer does not learn which device is talk
 completes a connection to a device, with no key to anything, learns more: its libp2p peer ID, which
 is stable because it derives from the device's libp2p identity key, so the device can be recognised
 across networks, days and folders (the hashed form in LAN beacons confirms it to anyone who already
-holds the key; DHT address records carry no peer ID); its device ID and public key, proven by the
-DeviceProof before any folder is named; the protocols it offers in multistream-select; its suite,
+holds the key; DHT address records carry no peer ID); its device ID and ML-DSA-65 public key, proven
+by the DeviceProof before any folder is named; the protocols it offers in multistream-select; its suite,
 compression, hash and feature lists and limits from the Hello (which carries no clock,
 `protocol.md` §3.2); and, from the time its first REJECTED folder proof takes, a coarse
 count of the folders the device holds (about 6 µs at 1 folder and 1.4 ms at 2000; a constant-cost
@@ -2625,11 +2693,13 @@ end-to-end channel is Noise, classical, so a relay that records one could later 
 folder ID that TM-25 keeps from it today; between two native ends a circuit runs TLS 1.3 with
 X25519MLKEM768 first today, and only that group before 1.0 (TM-1, `suites.md`, transport), whose
 recording a quantum computer does not open once the hybrid is chosen. Content, names and structure
-are encrypted under the folder's symmetric keys before transport, and no folder key crosses a
-transport session in the protocol, so the recovered session reveals what a sealed peer sees, less
-the verification key, and nothing more. A quantum computer that can break Ed25519 is a forger, not a
-reader (TM-33); in 1.0 records and the DeviceProof are signed with ML-DSA-65 instead (`suites.md`
-section 2).
+are encrypted under the folder's symmetric keys before transport, and no secret folder key crosses a
+transport session in the protocol, so the recovered session reveals what a sealed peer sees, the
+folder's verification key included when a `FolderKey` crossed it, and nothing more. That key is
+public: it verifies records and signs nothing. A quantum computer that breaks Ed25519 is a forger,
+not a reader of recordings, and what it can forge is a device's libp2p identity and its DHT items,
+not a record, a cleanup or a DeviceProof, which ML-DSA-65 signs; what a forged identity gains it on
+a live connection is TM-33's.
 
 ## 6. How to use this document
 

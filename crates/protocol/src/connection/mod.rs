@@ -92,6 +92,7 @@ use core::time::Duration;
 use licketysync_keys::device::DeviceKey;
 use licketysync_keys::{DeviceId, FolderId, Role, Suite, Tier};
 
+use crate::channel::Channel;
 #[cfg(doc)]
 use crate::exchange::IndexView;
 use crate::exchange::Prefix;
@@ -197,9 +198,13 @@ pub struct Config {
     pub max_records: u32,
     /// The Ed25519 public key of this device's libp2p identity (`keys.md` 8.1).
     pub libp2p_identity: [u8; 32],
-    /// From phase 1, the peer's transport-authenticated identity key, which
-    /// its Hello's `libp2p_identity` must equal; `None` in phase 0 (3.1).
+    /// The peer's transport-authenticated identity key, which its Hello's
+    /// `libp2p_identity` must equal (3.1). `None` on the simulator's channel
+    /// only.
     pub transport_identity: Option<[u8; 32]>,
+    /// The path this connection runs on and its binding, as this side's own
+    /// transport reports them; the transcript binds both (3.3, TM-33).
+    pub channel: Channel,
     /// Self-reported, at most 64 bytes, no control characters; sent in the
     /// first Status after the first folder opens.
     pub device_name: String,
@@ -209,9 +214,9 @@ pub struct Config {
 
 impl Config {
     /// The defaults of major 1 for a device whose libp2p identity key is
-    /// `libp2p_identity`. No Hello carries a clock (4.2).
+    /// `libp2p_identity`, on the path `channel`. No Hello carries a clock (4.2).
     #[must_use]
-    pub fn new(libp2p_identity: [u8; 32]) -> Self {
+    pub fn new(libp2p_identity: [u8; 32], channel: Channel) -> Self {
         Self {
             suites: vec![Suite::ONE],
             compressions: vec![COMPRESSION_NONE.to_owned()],
@@ -222,6 +227,7 @@ impl Config {
             max_records: 0,
             libp2p_identity,
             transport_identity: None,
+            channel,
             device_name: String::new(),
             timing: Timing::SPEC,
         }
@@ -240,6 +246,9 @@ pub enum ConfigError {
     Hello(CloseReason),
     /// The Hello does not fit `PRE_HELLO_LIMIT`.
     HelloTooLarge,
+    /// The channel is not the simulator's and the transport named no
+    /// authenticated peer identity, so the check of 3.1 could not run.
+    NoTransportIdentity,
 }
 
 impl fmt::Display for ConfigError {
@@ -248,6 +257,9 @@ impl fmt::Display for ConfigError {
             Self::Limits => f.write_str("a limit is out of range"),
             Self::Hello(r) => write!(f, "a peer would refuse this Hello ({})", r.name()),
             Self::HelloTooLarge => f.write_str("the Hello does not fit the pre-Hello limit"),
+            Self::NoTransportIdentity => {
+                f.write_str("the transport authenticated no identity for the peer")
+            }
         }
     }
 }
@@ -739,7 +751,7 @@ impl Connection {
     ///
     /// # Errors
     /// [`ConfigError`] when the configuration could not produce a Hello a peer
-    /// would accept.
+    /// would accept, or names no transport identity on a channel that has one.
     pub fn new(
         device: &DeviceKey,
         config: Config,
@@ -750,6 +762,9 @@ impl Connection {
             || !(1..=MAX_REQUESTS_IN_FLIGHT).contains(&config.max_requests_in_flight)
         {
             return Err(ConfigError::Limits);
+        }
+        if config.channel != Channel::Simulator && config.transport_identity.is_none() {
+            return Err(ConfigError::NoTransportIdentity);
         }
         if !is_device_name(&config.device_name) {
             return Err(ConfigError::Hello(CloseReason::ProtocolError));
@@ -782,7 +797,7 @@ impl Connection {
         let mut connection = Self {
             decoder: FrameDecoder::new(PRE_HELLO_LIMIT),
             hello,
-            device_public: *device.public(),
+            device_public: device.public().clone(),
             state: State::AwaitingHello,
             peer: None,
             role: None,

@@ -104,6 +104,16 @@ pub fn link_proof(key: &LinkConfirmKey, th: &[u8; 32], role: Role) -> [u8; 32] {
     keyed_hash(key.expose(), &[th, &[role.as_u8()]])
 }
 
+/// `BLAKE3_keyed(derive_key("licketysync/v1/link/seal", link_secret), th ||
+/// u8(role))`: the key that seals what the side in `role` sends on the linking
+/// connection whose transcript hash is `th`, so that no two connections or
+/// directions share one.
+#[must_use]
+pub fn link_seal_key(secret: &LinkSecret, th: &[u8; 32], role: Role) -> Zeroizing<[u8; 32]> {
+    let root = derive_key(labels::LINK_SEAL, secret.expose());
+    Zeroizing::new(keyed_hash(&root, &[th, &[role.as_u8()]]))
+}
+
 /// Whether `proof` is the link proof for `th` and `role` under `key`, compared
 /// in constant time.
 #[must_use]
@@ -183,6 +193,25 @@ mod tests {
         let mut flipped = a;
         flipped[31] ^= 1;
         assert!(!verify_link_proof(&key, &th, Role::A, &flipped));
+    }
+
+    /// `keys.md` 8.3: one sealing key per secret, connection and direction,
+    /// and none of them the link proof.
+    #[test]
+    fn link_seal_keys_are_one_per_connection_and_direction() {
+        let secret = LinkSecret::from_bytes([1; 32]);
+        let other = LinkSecret::from_bytes([2; 32]);
+        let keys = [
+            link_seal_key(&secret, &[3; 32], Role::A),
+            link_seal_key(&secret, &[3; 32], Role::B),
+            link_seal_key(&secret, &[4; 32], Role::A),
+            link_seal_key(&other, &[3; 32], Role::A),
+        ];
+        let distinct: std::collections::BTreeSet<_> = keys.iter().map(|k| **k).collect();
+        assert_eq!(distinct.len(), 4);
+        let proof = link_proof(&link_confirm_key(&secret), &[3; 32], Role::A);
+        assert!(!distinct.contains(&proof));
+        assert_eq!(*keys[0], *link_seal_key(&secret, &[3; 32], Role::A));
     }
 
     use proptest::prelude::*;

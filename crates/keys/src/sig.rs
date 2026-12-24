@@ -2,30 +2,51 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Ed25519 over labelled messages (`keys.md` 0.2, `suites.md` 2.2): every
-//! signature in LicketySync is pure Ed25519 (RFC 8032, no prehash, no
-//! context) over `M = label || 0x00 || body`, verified with `verify_strict`,
-//! which rejects small-order and non-canonical components. Signing is
-//! deterministic, so the same key and body always give the same signature and
-//! the test vectors reproduce through this, the production signing path.
+//! ML-DSA-65 over labelled messages (`keys.md` 0.2, `suites.md` 2.2): every
+//! signature on a record or a device proof is pure ML-DSA-65 (FIPS 204, no
+//! prehash, an empty context string) over `M = label || 0x00 || body`.
 //!
-//! The keys that sign are [`crate::folder::WriteKey`] (index records) and
-//! [`crate::device::DeviceKey`] (the device proof); this module holds the
-//! signature type, the two operations they share, and the check every public
-//! key received from anywhere passes before it is used (`keys.md` 0.3).
+//! Signing is hedged: each signature mixes in fresh randomness, so one body
+//! signed twice has two signatures, both valid, and nothing depends on a
+//! signature's bytes. A key asked for [`Signing::Deterministic`], which only
+//! the feature `deterministic-signing` offers, signs with FIPS 204's
+//! deterministic variant, for test vectors and the simulator; a verifier
+//! cannot tell the two apart.
+//!
+//! The keys that sign are [`crate::folder::WriteKey`] (index records and
+//! cleanups) and [`crate::device::DeviceKey`] (the device proof); this module
+//! holds the signature type and the two operations they share.
 
 use core::fmt;
 
-use ed25519_dalek::{Signer as _, SigningKey, VerifyingKey};
-
 use crate::ids::hex;
 use crate::labels::{SigLabel, signed_message};
+use crate::mldsa::{PublicKey, SecretKey};
 use crate::suite::sizes;
 
-/// An Ed25519 signature, exactly 64 bytes. Validity is judged by the
+/// How a key signs. The runtime chooses, as it supplies randomness: a
+/// production runtime never names anything but the default, whatever features
+/// are built in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Signing {
+    /// FIPS 204's default: 32 fresh random bytes in every signature.
+    #[default]
+    Hedged,
+    /// FIPS 204's deterministic variant, 32 zero bytes in their place, so
+    /// that a simulator run and the test vectors reproduce to the byte.
+    #[cfg(any(test, feature = "deterministic-signing"))]
+    Deterministic,
+    /// As `Deterministic`, but the key's signature of this number, counted
+    /// from 0, fails, as a library out of memory would; those after it do
+    /// not. For tests of what a failure to sign leaves behind.
+    #[cfg(any(test, feature = "deterministic-signing"))]
+    FailingAt(u32),
+}
+
+/// An ML-DSA-65 signature, exactly 3 309 bytes. Validity is judged by the
 /// verifier, never here.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Signature([u8; sizes::ED25519_SIG]);
+#[derive(Clone, PartialEq, Eq)]
+pub struct Signature(Box<[u8; sizes::ML_DSA_65_SIG]>);
 
 impl fmt::Debug for Signature {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -38,30 +59,41 @@ impl fmt::Debug for Signature {
 }
 
 impl Signature {
-    /// Reads a signature from exactly 64 bytes; any other length is
+    /// Reads a signature from exactly 3 309 bytes; any other length is
     /// malformed, judged before any verification runs.
     #[must_use]
     pub fn from_slice(bytes: &[u8]) -> Option<Signature> {
-        <[u8; sizes::ED25519_SIG]>::try_from(bytes)
-            .ok()
-            .map(Signature)
+        if bytes.len() != sizes::ML_DSA_65_SIG {
+            return None;
+        }
+        Box::<[u8]>::from(bytes).try_into().ok().map(Signature)
     }
 
-    /// Wraps 64 bytes.
-    #[must_use]
-    pub fn from_bytes(bytes: [u8; sizes::ED25519_SIG]) -> Signature {
-        Signature(bytes)
+    /// Takes a signature's bytes without copying them; the length of any
+    /// other string.
+    pub(crate) fn from_vec(bytes: Vec<u8>) -> Result<Signature, usize> {
+        let bytes: Box<[u8; sizes::ML_DSA_65_SIG]> = bytes
+            .into_boxed_slice()
+            .try_into()
+            .map_err(|b: Box<[u8]>| b.len())?;
+        Ok(Signature(bytes))
     }
 
-    /// The 64 bytes.
+    /// Wraps 3 309 bytes.
     #[must_use]
-    pub fn as_bytes(&self) -> &[u8; sizes::ED25519_SIG] {
+    pub fn from_bytes(bytes: [u8; sizes::ML_DSA_65_SIG]) -> Signature {
+        Signature(Box::new(bytes))
+    }
+
+    /// The 3 309 bytes.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8; sizes::ML_DSA_65_SIG] {
         &self.0
     }
 }
 
-/// A signature did not verify: wrong key, wrong label, wrong body, a weak key
-/// or a non-canonical component. One error on purpose.
+/// A signature did not verify: wrong key, wrong label, wrong body, or an
+/// encoding FIPS 204 refuses. One error on purpose.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SignatureError;
 
@@ -73,36 +105,37 @@ impl fmt::Display for SignatureError {
 
 impl std::error::Error for SignatureError {}
 
-/// Reads an Ed25519 public key received from anywhere (a key string, a
-/// Hello): it must be the canonical encoding of a point, so that decoding it
-/// and encoding the point again gives back the same 32 bytes, and the point
-/// must not be of small order (`keys.md` 0.3, `suites.md` 2.2). One key
-/// therefore has exactly one encoding and one ID. `ed25519-dalek` decodes by
-/// ZIP-215's rules, which accept non-canonical encodings, hence the
-/// re-encoding.
-pub(crate) fn canonical_public_key(bytes: &[u8; sizes::ED25519_PK]) -> Option<VerifyingKey> {
-    let key = VerifyingKey::from_bytes(bytes).ok()?;
-    (key.to_edwards().compress().as_bytes() == bytes && !key.is_weak()).then_some(key)
+/// The cryptography library could not sign, for want of memory, say. The
+/// write or the handshake stops, and nothing is sent unsigned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SignError;
+
+impl fmt::Display for SignError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the cryptography library could not sign")
+    }
 }
 
-/// `Sign(sk, label, body) = Ed25519.Sign(sk, label || 0x00 || body)`.
-pub(crate) fn sign(key: &SigningKey, label: SigLabel, body: &[u8]) -> Signature {
-    Signature(key.sign(&signed_message(label, body)).to_bytes())
+impl std::error::Error for SignError {}
+
+/// `Sign(sk, label, body) = ML-DSA-65.Sign(sk, label || 0x00 || body, ctx = "")`.
+pub(crate) fn sign(key: &SecretKey, label: SigLabel, body: &[u8]) -> Result<Signature, SignError> {
+    key.sign(&signed_message(label, body)).map(Signature)
 }
 
-/// `Verify(pk, label, body, sig) = Ed25519.VerifyStrict(pk, label || 0x00 ||
-/// body, sig)`; the 64-byte length is the [`Signature`] type's.
+/// `Verify(pk, label, body, sig) = ML-DSA-65.Verify(pk, label || 0x00 || body,
+/// sig, ctx = "")`; the two lengths are the types'.
 pub(crate) fn verify(
-    key: &VerifyingKey,
+    key: &PublicKey,
     label: SigLabel,
     body: &[u8],
     sig: &Signature,
 ) -> Result<(), SignatureError> {
-    key.verify_strict(
-        &signed_message(label, body),
-        &ed25519_dalek::Signature::from_bytes(&sig.0),
-    )
-    .map_err(|_| SignatureError)
+    if key.verify(&signed_message(label, body), &sig.0) {
+        Ok(())
+    } else {
+        Err(SignatureError)
+    }
 }
 
 #[cfg(test)]
@@ -110,121 +143,84 @@ pub(crate) fn verify(
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::indexing_slicing,
-    clippy::panic,
     reason = "test code"
 )]
-pub(crate) mod tests {
+mod tests {
     use super::*;
     use crate::labels::{SIG_DEVICE_PROOF, SIG_INDEX};
 
-    #[test]
-    fn signatures_bind_label_body_and_key_and_are_deterministic() {
-        let key = SigningKey::from_bytes(&[7u8; 32]);
-        let vk = key.verifying_key();
-        let sig = sign(&key, SIG_INDEX, b"body");
-        assert_eq!(sign(&key, SIG_INDEX, b"body"), sig, "deterministic");
-        assert_eq!(verify(&vk, SIG_INDEX, b"body", &sig), Ok(()));
-        assert_eq!(
-            verify(&vk, SIG_DEVICE_PROOF, b"body", &sig),
-            Err(SignatureError)
-        );
-        assert_eq!(verify(&vk, SIG_INDEX, b"bodz", &sig), Err(SignatureError));
-        let other = SigningKey::from_bytes(&[8u8; 32]).verifying_key();
-        assert_eq!(
-            verify(&other, SIG_INDEX, b"body", &sig),
-            Err(SignatureError)
-        );
-        // The message is the label, a zero byte and the body: plain Ed25519.
-        assert!(
-            vk.verify_strict(
-                b"licketysync/v1/sig/index\0body",
-                &ed25519_dalek::Signature::from_bytes(sig.as_bytes())
-            )
-            .is_ok()
-        );
-        assert!(Signature::from_slice(&[0u8; 63]).is_none());
-        assert!(Signature::from_slice(&[0u8; 65]).is_none());
-        assert_eq!(
-            Signature::from_slice(sig.as_bytes()),
-            Some(Signature::from_bytes(*sig.as_bytes()))
-        );
-        assert!(format!("{sig:?}").starts_with("Signature("));
-        assert_eq!(SignatureError.to_string(), "signature did not verify");
+    fn key(byte: u8, signing: Signing) -> SecretKey {
+        SecretKey::from_seed(&[byte; 32], signing).unwrap()
     }
 
-    /// A non-canonical encoding of a valid point that is not of small order:
-    /// `y + p` for a small `y`, with either sign bit. The first such encoding
-    /// is found by search, as the curve fixes it.
-    pub(crate) fn non_canonical_point() -> [u8; 32] {
-        for k in 0u8..19 {
-            for sign in [0u8, 0x80] {
-                // p + k = 2^255 - 19 + k, little-endian.
-                let mut bytes = [0xffu8; 32];
-                bytes[0] = 0xed + k;
-                bytes[31] = 0x7f | sign;
-                if let Ok(key) = VerifyingKey::from_bytes(&bytes)
-                    && !key.is_weak()
-                {
-                    return bytes;
-                }
-            }
+    #[test]
+    fn signatures_bind_label_body_and_key() {
+        for signing in [Signing::Hedged, Signing::Deterministic] {
+            let key7 = key(7, signing);
+            assert_eq!(key7.signing(), signing);
+            let pk = key7.public();
+            let sig = sign(&key7, SIG_INDEX, b"body").unwrap();
+            assert_eq!(verify(pk, SIG_INDEX, b"body", &sig), Ok(()));
+            assert_eq!(
+                verify(pk, SIG_DEVICE_PROOF, b"body", &sig),
+                Err(SignatureError)
+            );
+            assert_eq!(verify(pk, SIG_INDEX, b"bodz", &sig), Err(SignatureError));
+            assert_eq!(
+                verify(key(8, signing).public(), SIG_INDEX, b"body", &sig),
+                Err(SignatureError)
+            );
+            // The message is the label, a zero byte and the body.
+            assert!(pk.verify(b"licketysync/v1/sig/index\0body", sig.as_bytes()));
         }
-        panic!("no non-canonical encoding of a large-order point below p + 19")
+    }
+
+    /// `suites.md` 4.4, "Hedging": the default signs one body twice with two
+    /// different signatures, both valid; the deterministic variant repeats
+    /// itself, and the two are one key.
+    #[test]
+    fn signing_is_hedged_unless_asked_to_be_deterministic() {
+        assert_eq!(Signing::default(), Signing::Hedged);
+        let hedged = key(7, Signing::default());
+        let (a, b) = (
+            sign(&hedged, SIG_INDEX, b"body").unwrap(),
+            sign(&hedged, SIG_INDEX, b"body").unwrap(),
+        );
+        assert_ne!(a, b);
+        let fixed = key(7, Signing::Deterministic);
+        assert_eq!(hedged.public().as_bytes(), fixed.public().as_bytes());
+        let c = sign(&fixed, SIG_INDEX, b"body").unwrap();
+        assert_eq!(sign(&fixed, SIG_INDEX, b"body").unwrap(), c);
+        for sig in [a, b, c] {
+            assert_eq!(verify(fixed.public(), SIG_INDEX, b"body", &sig), Ok(()));
+        }
     }
 
     #[test]
-    fn public_keys_must_be_canonical_and_not_of_small_order() {
-        let good = SigningKey::from_bytes(&[3u8; 32])
-            .verifying_key()
-            .to_bytes();
-        assert_eq!(
-            canonical_public_key(&good).map(|k| k.to_bytes()),
-            Some(good)
-        );
-        // Decodes (ZIP-215) but is not canonical.
-        let nc = non_canonical_point();
-        let lax = VerifyingKey::from_bytes(&nc).unwrap();
-        assert_ne!(lax.to_edwards().compress().as_bytes(), &nc);
-        assert!(canonical_public_key(&nc).is_none());
-        // The identity point: canonical and of small order.
-        let mut identity = [0u8; 32];
-        identity[0] = 1;
-        assert!(VerifyingKey::from_bytes(&identity).unwrap().is_weak());
-        assert!(canonical_public_key(&identity).is_none());
-        // Not a point at all.
-        let undecodable = (0u8..=255)
-            .find(|&b| VerifyingKey::from_bytes(&[b; 32]).is_err())
-            .unwrap();
-        assert!(canonical_public_key(&[undecodable; 32]).is_none());
+    fn a_key_told_to_fail_fails_once_at_that_signature() {
+        let k = key(7, Signing::FailingAt(1));
+        assert_eq!(k.signing(), Signing::FailingAt(1));
+        let made = [0; 4].map(|_| sign(&k, SIG_INDEX, b"body").is_ok());
+        assert_eq!(made, [true, false, true, true]);
+        let a = sign(&k, SIG_INDEX, b"body").unwrap();
+        let fixed = key(7, Signing::Deterministic);
+        assert_eq!(a, sign(&fixed, SIG_INDEX, b"body").unwrap());
     }
 
-    /// A small-order public key (the identity point) with the signature
-    /// `R = identity, s = 0` verifies under RFC 8032's cofactorless equation
-    /// for every message, so the lax `verify` accepts it; the strict check
-    /// this crate uses refuses it.
     #[test]
-    fn a_weak_key_passes_lax_verify_but_not_verify_strict() {
-        use ed25519_dalek::Verifier as _;
-        let mut identity = [0u8; 32];
-        identity[0] = 1;
-        let weak = VerifyingKey::from_bytes(&identity).unwrap();
-        assert!(weak.is_weak());
-        let mut forged = [0u8; 64];
-        forged[0] = 1;
-        let m = signed_message(SIG_INDEX, b"any body");
-        assert!(
-            weak.verify(&m, &ed25519_dalek::Signature::from_bytes(&forged))
-                .is_ok(),
-            "the cofactorless check accepts it"
-        );
+    fn a_signature_is_exactly_3309_bytes() {
+        for len in [0, 64, 3308, 3310] {
+            assert!(Signature::from_slice(&vec![0u8; len]).is_none(), "{len}");
+        }
+        let bytes: [u8; 3309] = core::array::from_fn(|i| u8::try_from(i % 251).unwrap());
+        let sig = Signature::from_slice(&bytes).unwrap();
+        assert_eq!(sig.as_bytes(), &bytes);
+        assert_eq!(sig, Signature::from_bytes(bytes));
+        assert_eq!(format!("{sig:?}"), "Signature(0001020304050607..)");
+        assert_eq!(SignatureError.to_string(), "signature did not verify");
         assert_eq!(
-            verify(
-                &weak,
-                SIG_INDEX,
-                b"any body",
-                &Signature::from_bytes(forged)
-            ),
-            Err(SignatureError)
+            SignError.to_string(),
+            "the cryptography library could not sign"
         );
     }
 }

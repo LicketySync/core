@@ -28,7 +28,7 @@ use std::rc::Rc;
 use licketysync_engine::inspect::RecordState;
 use licketysync_engine::runtime::{Instant, PeerId};
 use licketysync_engine::{Engine, EngineConfig, Issue, IssueKind, Subject};
-use licketysync_keys::{CipherHash, FolderId, FolderKey, RecordHash, Tier};
+use licketysync_keys::{CipherHash, FolderId, FolderKey, RecordHash, Signing, Tier};
 use licketysync_protocol::{Cause, CloseReason};
 use licketysync_sim::member::{Ledger, Member, default_workload};
 use licketysync_sim::network::Partition;
@@ -84,6 +84,7 @@ fn setup_in(
             return TestPeer::Adversary(Adversary::new(0x99, &k, attack, Rc::clone(&a)));
         }
         let mut config = EngineConfig::new(world.device_seed(id), world.keys_of(id));
+        config.signing = Signing::Deterministic;
         tweak(&mut config);
         let steps = default_workload(
             id,

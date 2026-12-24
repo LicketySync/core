@@ -418,7 +418,7 @@ impl ReadKey {
     /// This folder's record keys: `rk`, `tk` and the folder ID.
     #[must_use]
     pub fn record_keys(&self) -> RecordKeys {
-        RecordKeys::new(self.data_key(), self.verifier().folder_id())
+        RecordKeys::new(self.data_key(), self.folder_id())
     }
 }
 

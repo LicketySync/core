@@ -76,7 +76,7 @@ mod write;
 #[cfg(test)]
 mod tests;
 
-pub use index::{Accepted, Arrival, Index, NotNoted, OpenReport, Pending, Txn};
+pub use index::{Accepted, Arrival, Index, NoVerifyingKey, NotNoted, OpenReport, Pending, Txn};
 pub use serve::{RecordsReply, SincePlan, SinceReply};
 pub use store::{
     BaseSlot, ChangeSet, Commit, MemoryStore, PeerState, Place, Store, StoreError, Stored,

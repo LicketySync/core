@@ -29,8 +29,7 @@ use crate::wire::WireError;
 /// watermark"); a receiver skips either as unknown.
 #[derive(Clone, PartialEq, Eq, ::prost::Message)]
 pub struct Hello {
-    /// `be16(suite) || Ed25519 public key`, canonical and not of small order;
-    /// 34 bytes under suite 1.
+    /// `be16(suite) || ML-DSA-65 public key`; 1 954 bytes under suite 1.
     #[prost(bytes = "vec", tag = "1")]
     pub device_public_key: Vec<u8>,
     /// Implemented suites, preferred first; 1 to 16 entries, each 1 to 65 535,
@@ -200,7 +199,7 @@ pub struct Unsupported {
 /// The device key's signature over the transcript (4.3).
 #[derive(Clone, PartialEq, Eq, ::prost::Message)]
 pub struct DeviceProof {
-    /// `Sign(device key, "licketysync/v1/sig/device-proof", th || role)`; 64 bytes.
+    /// `Sign(device key, "licketysync/v1/sig/device-proof", th || role)`; 3 309 bytes.
     #[prost(bytes = "vec", tag = "1")]
     pub signature: Vec<u8>,
 }
@@ -227,6 +226,10 @@ pub struct ProofPayload {
     /// sealed; any other value is REJECTED.
     #[prost(uint32, tag = "4")]
     pub tier: u32,
+    /// 1: the prover holds the folder's verification key; 2: it needs it; any
+    /// other value is REJECTED. A write holder always says 1.
+    #[prost(uint32, tag = "5")]
+    pub folder_key: u32,
 }
 
 /// The answer to one `FolderProof` (4.3). Fields 3 and 4 are reserved (they
@@ -851,8 +854,12 @@ mod tests {
         }
         .encode_to_vec();
         assert_eq!(packed, vec![0x1a, 2, 1, 2], "repeated scalars are packed");
-        // The proof payload's one field is number 4: `2001` for write.
-        assert_eq!(ProofPayload { tier: 1 }.encode_to_vec(), vec![0x20, 1]);
+        // The proof payload's fields are 4 and 5: `20012801` for a write holder.
+        let payload = ProofPayload {
+            tier: 1,
+            folder_key: 1,
+        };
+        assert_eq!(payload.encode_to_vec(), vec![0x20, 1, 0x28, 1]);
     }
 
     #[test]

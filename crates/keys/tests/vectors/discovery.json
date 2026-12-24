@@ -1,11 +1,28 @@
 {
   "announcer_libp2p_pk": "a041bdf0dc39697abeb554da4bb7bc26c0a8256e65e35c380f2dc23a383c49c8",
   "day": 20833,
-  "dht_id_today": "c04561d26cf31923e2035d4bf93caceb6f09cae8",
-  "dht_id_tomorrow": "ce9fd29c21cacec2939bf7c6c88978e76fbfa875",
-  "dht_id_yesterday": "7488ad41756dba5bba668be0fec2a2ac6ff196d8",
-  "folder_id": "68ef115ca66db962389a36adaeffaf9a8b2fc89c10a320181b9e16d4fbd18891",
-  "lan_id": "f966f1d7547df8e8415019633f327d20",
+  "dht_id_today": "ed0a1818b7fa8af38b9971ca009a285bf39adda6",
+  "dht_id_tomorrow": "38642cb5770c5c08e98b920351341ff25b729bd5",
+  "dht_id_yesterday": "004cc59ef0d0fa5486b6b0bbb481aafca893770f",
+  "folder_id": "04954a848c32aa16ab1702d7cea2ea20e26be7603cfd93a549e66ead3bff4e7d",
+  "lan_id": "1455cdb581f27b8a9881e793d99fdac9",
+  "lan_ids_a_listener_tries": [
+    "b20e7d838c604eee4dacef5769320f12",
+    "08277868efa3dd38c2a1f1187948667a",
+    "0682892958f7c141def09691675f5e82",
+    "abe0817f8b48b8aad4833bd398ae4d8d",
+    "874fca8462f42c4a6c7188c9b7d995a5",
+    "1455cdb581f27b8a9881e793d99fdac9",
+    "4681bec0f5ed7e9e677271861da7d8c8",
+    "aaf94d65eac7f4af267ee6cb78007176",
+    "1f0c1d022bf655d0c868451263bbdb7a",
+    "61ada225158b20f394b7cc77295c1061",
+    "67ca34e12026865b44c655cb9a1c164c"
+  ],
+  "lan_ids_refused": {
+    "minute_minus_6": "0fee1b128c0cf9765bd78bdb14140fc9",
+    "minute_plus_6": "3dee694365a9aad0928bfaa06e115c68"
+  },
   "minute": 30000000,
   "mismatched_identity": "db5b9a4a15ba7b7d35fbe2fc4252b1c1fc4154dfdd57521c2aaff894df7425e8",
   "mismatched_peer_tag": "33e570bc4b61237a89a04fd2c2a345d2",

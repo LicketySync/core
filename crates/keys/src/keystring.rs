@@ -8,8 +8,8 @@
 //!
 //! ```text
 //! payload_write  = be16(suite) || ws                     # 34 bytes, "lsw", 65 characters
-//! payload_read   = be16(suite) || folder_vk || dk        # 66 bytes, "lsr", 116 characters
-//! payload_sealed = be16(suite) || folder_vk || ak        # 66 bytes, "lss", 116 characters
+//! payload_read   = be16(suite) || folder_id || dk        # 66 bytes, "lsr", 116 characters
+//! payload_sealed = be16(suite) || folder_id || ak        # 66 bytes, "lss", 116 characters
 //! ```
 //!
 //! The link carries a key string after `#`, where browsers never send it
@@ -76,9 +76,8 @@ pub enum KeyStringError {
     /// is not zero (BIP-173).
     Padding,
     /// The payload is refused, in the order of `keys.md` 6.1: shorter than
-    /// its suite, suite 0, a suite this release does not implement, a length
-    /// that is not its prefix's under that suite, or a verification key that
-    /// is not canonical or is of small order.
+    /// its suite, suite 0, a suite this release does not implement, or a
+    /// length that is not its prefix's under that suite.
     Key(KeyError),
 }
 
@@ -522,15 +521,12 @@ mod tests {
                 "this key needs a newer release of LicketySync"
             );
         }
-        // A verification key of small order.
-        let mut small = payload.to_vec();
-        small[2..34].fill(0);
-        small[2] = 1;
-        assert_eq!(
-            FolderKey::from_key_string(&bech32m_encode(hrp_of(Tier::Sealed), &small, false))
-                .unwrap_err(),
-            KeyStringError::Key(KeyError::VerifyingKey)
-        );
+        // Any 32 bytes are a folder ID: the key they stand for is checked when
+        // it arrives (section 1.4).
+        let mut any_id = payload.to_vec();
+        any_id[2..34].fill(0xff);
+        let any = FolderKey::from_key_string(&bech32m_encode(hrp_of(Tier::Sealed), &any_id, false));
+        assert_eq!(any.unwrap().folder_id().0, [0xff; 32]);
         assert_eq!(
             FolderKey::from_key_string("lsw1").unwrap_err(),
             KeyStringError::Checksum
@@ -559,7 +555,7 @@ mod tests {
             KeyStringError::Checksum,
             KeyStringError::Prefix,
             KeyStringError::Padding,
-            KeyStringError::Key(KeyError::VerifyingKey),
+            KeyStringError::Key(KeyError::Library),
         ] {
             assert_ne!(e.to_string(), "");
         }

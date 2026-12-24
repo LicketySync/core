@@ -246,6 +246,10 @@ step cargo test --workspace --doc
 step env RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --document-private-items
 step cargo deny check
 step cargo deny --config deny-production.toml check bans
+# The daemon, the command line and the decrypt tool never build the simulator's
+# deterministic signer.
+step ci/test-no-test-signer.sh
+step ci/no-test-signer.sh
 step cargo audit
 # fuzz/ is a workspace of its own, so its lockfile is audited on its own.
 step cargo audit --file fuzz/Cargo.lock

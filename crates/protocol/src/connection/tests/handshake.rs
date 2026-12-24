@@ -22,12 +22,15 @@ use licketysync_keys::{CipherHash, FolderId, Role, Tier};
 use prost::Message as _;
 
 use crate::Parse as _;
+use crate::channel::Channel;
 use crate::connection::{
     ChunkAnswer, Config, ConfigError, Connection, Event, Keys, ProveError, SendError, Side, State,
     Tick,
 };
 use crate::frame::Frame;
-use crate::limits::{MAX_PROOFS_PER_CONNECTION, MAX_REQUESTS_IN_FLIGHT, PRE_HELLO_LIMIT};
+use crate::limits::{
+    DEVICE_SIGNATURE_LEN, MAX_PROOFS_PER_CONNECTION, MAX_REQUESTS_IN_FLIGHT, PRE_HELLO_LIMIT,
+};
 use crate::messages::{
     ChunkReply, ChunkRequest, Close, CloseReason, DeviceProof, FolderProof, FolderStatus, Hello,
     IndexRecords, IndexRequest, Message, ProofResult, ReconcileReply, ReconcileRequest, Status,
@@ -166,7 +169,7 @@ fn hello_timeout_closes() {
 fn the_first_frame_must_be_hello_or_close() {
     for first in [
         frame(&Message::DeviceProof(DeviceProof {
-            signature: vec![0; 64],
+            signature: vec![0; DEVICE_SIGNATURE_LEN],
         })),
         raw(0x0003, b""),
         raw(0x800c, b""),
@@ -244,7 +247,7 @@ fn before_the_device_proof_only_it_or_close_is_accepted() {
     p.a.receive(
         p.now,
         &frame(&Message::DeviceProof(DeviceProof {
-            signature: vec![7; 64],
+            signature: vec![7; DEVICE_SIGNATURE_LEN],
         })),
     );
     assert_eq!(
@@ -318,7 +321,7 @@ fn hello_check_failures_close_with_their_reasons() {
         }))),
     );
     assert_eq!(closed(&p.a).map(|c| c.0), Some(CloseReason::ProtocolError));
-    // From phase 1, a transport identity that differs from the Hello's.
+    // A transport identity that differs from the Hello's.
     let mut p = Pair::with(
         0xa0,
         0xb0,
@@ -334,7 +337,7 @@ fn hello_check_failures_close_with_their_reasons() {
 /// A FolderProof from B for the folder, under the established transcript.
 fn proof_from_b(p: &Pair, role: Role) -> FolderProof {
     let th = *p.a.conn.transcript_hash().unwrap();
-    let cred = FolderCredential::new(&write());
+    let cred = FolderCredential::new(&write()).unwrap();
     let mut rng = Rng(5);
     cred.prove(&th, role, &mut |b| rng.fill(b)).unwrap()
 }
@@ -400,7 +403,9 @@ fn folder_proof_verification_steps() {
         let (nonce, sealed) = match tier_byte {
             None => ([4u8; 24], vec![0; 18]),
             Some(t) => keys
-                .seal_proof(&th.0, role_b, &[0x20, t], &mut |b: &mut [u8]| b.fill(4))
+                .seal_proof(&th.0, role_b, &[0x20, t, 0x28, 1], &mut |b: &mut [u8]| {
+                    b.fill(4);
+                })
                 .unwrap(),
         };
         p.a.receive(
@@ -582,7 +587,7 @@ fn held_not_open(how: NotOpen) -> Pair {
     // B's answers reach A but for the one `how` loses, found by its hint:
     // B's ProofResult carries A's hint, B's FolderProof B's own.
     let th = *p.a.conn.transcript_hash().unwrap();
-    let credential = FolderCredential::new(&other());
+    let credential = FolderCredential::new(&other()).unwrap();
     let lost = match how {
         NotOpen::Rejected => None,
         NotOpen::Unanswered => Some(credential.hint(&th, p.a.conn.role().unwrap())),
@@ -615,10 +620,7 @@ fn held_not_open(how: NotOpen) -> Pair {
 /// TM-32).
 #[test]
 fn a_folder_held_and_proven_but_not_open_is_refused_both_ways() {
-    let (f, g) = (
-        write().verifier().folder_id(),
-        other().verifier().folder_id(),
-    );
+    let (f, g) = (write().folder_id(), other().folder_id());
     let id = g.0.to_vec();
     let record = signed(&folder(0x20), 1, 1, 1).to_bytes();
     let page = |request_id, records: Vec<Vec<u8>>| IndexRecords {
@@ -802,7 +804,7 @@ fn closing_and_the_flush() {
 fn configuration_errors_and_proving_errors() {
     let (key, libp2p) = device(0xa0);
     let mut rng = Rng(1);
-    let mut bad = Config::new(libp2p);
+    let mut bad = Config::new(libp2p, Channel::Simulator);
     bad.max_message_size = 1;
     assert_eq!(
         Connection::new(&key, bad, &mut |b| rng.fill(b), Tick::default()).err(),
@@ -815,7 +817,7 @@ fn configuration_errors_and_proving_errors() {
         (MAX_REQUESTS_IN_FLIGHT, true),
         (MAX_REQUESTS_IN_FLIGHT + 1, false),
     ] {
-        let mut c = Config::new(libp2p);
+        let mut c = Config::new(libp2p, Channel::Simulator);
         c.max_requests_in_flight = n;
         let made = Connection::new(&key, c, &mut |b| rng.fill(b), Tick::default());
         assert_eq!(made.is_ok(), ok, "max_requests_in_flight {n}");
@@ -823,16 +825,16 @@ fn configuration_errors_and_proving_errors() {
             assert_eq!(made.err(), Some(ConfigError::Limits));
         }
     }
-    let mut bad = Config::new(libp2p);
+    let mut bad = Config::new(libp2p, Channel::Simulator);
     bad.compressions.clear();
     assert!(matches!(
         Connection::new(&key, bad, &mut |b| rng.fill(b), Tick::default()),
         Err(ConfigError::Hello(_))
     ));
-    let mut bad = Config::new(libp2p);
+    let mut bad = Config::new(libp2p, Channel::Simulator);
     bad.device_name = "a\u{7}".into();
     assert!(Connection::new(&key, bad, &mut |b| rng.fill(b), Tick::default()).is_err());
-    let mut bad = Config::new(libp2p);
+    let mut bad = Config::new(libp2p, Channel::Simulator);
     bad.features = vec!["f".repeat(32); 32];
     bad.compressions = (0..32).map(|i| format!("c{i:0>19}")).collect();
     bad.hashes = std::iter::once("blake3".to_string())
@@ -843,7 +845,24 @@ fn configuration_errors_and_proving_errors() {
         Connection::new(&key, bad, &mut |b| rng.fill(b), Tick::default()).is_ok(),
         "the largest Hello fits"
     );
+    // No channel but the simulator's goes without an identity to check.
+    for channel in [
+        Channel::TlsExporter([1; 32]),
+        Channel::TlsUnbound,
+        Channel::QuicUnbound,
+        Channel::NoiseWebTransport([1; 32]),
+    ] {
+        let mut c = Config::new(libp2p, channel);
+        assert_eq!(
+            Connection::new(&key, c.clone(), &mut |b| rng.fill(b), Tick::default()).err(),
+            Some(ConfigError::NoTransportIdentity),
+            "{channel:?}"
+        );
+        c.transport_identity = Some([9; 32]);
+        assert!(Connection::new(&key, c, &mut |b| rng.fill(b), Tick::default()).is_ok());
+    }
     for e in [
+        ConfigError::NoTransportIdentity,
         ConfigError::Limits,
         ConfigError::Hello(CloseReason::ProtocolError),
         ConfigError::HelloTooLarge,
@@ -1002,12 +1021,14 @@ fn a_folder_joined_after_the_first_proof_matches_once_refreshed() {
             &frame(&Message::FolderProof(proof_from_b(&p, role_b))),
         );
         let joined = FolderKey::from(folder(0x20));
-        p.a.credentials.push(FolderCredential::new(&joined));
+        p.a.credentials
+            .push(FolderCredential::new(&joined).unwrap());
         if refreshed {
             p.a.conn.refresh_folders();
         }
         let mut rng = Rng(6);
         let proof = FolderCredential::new(&joined)
+            .unwrap()
             .prove(&th, role_b, &mut |b| rng.fill(b))
             .unwrap();
         p.a.receive(p.now, &frame(&Message::FolderProof(proof)));
@@ -1092,7 +1113,7 @@ fn a_hello_carrying_the_removed_clock_days_is_accepted_and_no_clock_is_compared(
     let (key, libp2p) = device(0xa0);
     let (_, out) = Connection::new(
         &key,
-        Config::new(libp2p),
+        Config::new(libp2p, Channel::Simulator),
         &mut |b| b.fill(1),
         Tick::default(),
     )

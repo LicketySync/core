@@ -690,7 +690,11 @@ fn held_unsigned(d: &mut Dev, n: u32) -> Vec<RecordHash> {
         b.path_tag = tag.to_vec();
         let mut env = Vec::new();
         prost::encoding::bytes::encode(1, &b.encode_to_vec(), &mut env);
-        prost::encoding::bytes::encode(2, &vec![0x5a; 64], &mut env);
+        prost::encoding::bytes::encode(
+            2,
+            &vec![0x5a; licketysync_keys::suite::sizes::ML_DSA_65_SIG],
+            &mut env,
+        );
         let signed = licketysync_keys::records::SignedRecord::from_bytes(&env).unwrap();
         let record = Record::parse(signed, super::kit::write_key().verifier()).unwrap();
         out.push(record.hash());
@@ -846,7 +850,11 @@ fn records_by_key_over_shared_tags_cleanups_and_changes() {
         };
         let mut env = Vec::new();
         prost::encoding::bytes::encode(1, &b.encode_to_vec(), &mut env);
-        prost::encoding::bytes::encode(2, &vec![0x5a; 64], &mut env);
+        prost::encoding::bytes::encode(
+            2,
+            &vec![0x5a; licketysync_keys::suite::sizes::ML_DSA_65_SIG],
+            &mut env,
+        );
         let signed = licketysync_keys::records::SignedRecord::from_bytes(&env).unwrap();
         let record = Record::parse(signed, super::kit::write_key().verifier()).unwrap();
         let h = record.hash();
@@ -1034,7 +1042,11 @@ fn held_at_one_tag(d: &mut Dev, tag: [u8; 32], n: u32) -> Vec<RecordHash> {
         b.chunks[0].cipher_hash = cipher;
         let mut env = Vec::new();
         prost::encoding::bytes::encode(1, &b.encode_to_vec(), &mut env);
-        prost::encoding::bytes::encode(2, &vec![0x5a; 64], &mut env);
+        prost::encoding::bytes::encode(
+            2,
+            &vec![0x5a; licketysync_keys::suite::sizes::ML_DSA_65_SIG],
+            &mut env,
+        );
         let signed = licketysync_keys::records::SignedRecord::from_bytes(&env).unwrap();
         let record = Record::parse(signed, super::kit::write_key().verifier()).unwrap();
         out.push(record.hash());

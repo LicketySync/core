@@ -17,6 +17,8 @@ use std::collections::BTreeSet;
 use licketysync_keys::chunk::PlainHash;
 use licketysync_keys::records::SignedRecord;
 use licketysync_keys::secret::WriteSecret;
+use licketysync_keys::sig::Signing;
+use licketysync_keys::suite::sizes::ML_DSA_65_SIG;
 use licketysync_keys::{
     CipherHash, DeviceId, FolderKey, PathTag, RecordHash, SetDigest, Suite, Tier, WriteKey,
 };
@@ -42,7 +44,10 @@ pub(crate) fn fixed32(start: u8) -> [u8; 32] {
 
 /// The write key of the keys crate's vectors: write secret `10 11 .. 2f`.
 pub(crate) fn write_key() -> WriteKey {
-    WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes(fixed32(0x10))).unwrap()
+    WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes(fixed32(0x10)))
+        .unwrap()
+        .with_signing(Signing::Deterministic)
+        .unwrap()
 }
 
 /// The folder key at `tier`.
@@ -52,7 +57,10 @@ pub(crate) fn folder_key(tier: Tier) -> FolderKey {
 
 /// Another folder's write key.
 pub(crate) fn other_key() -> WriteKey {
-    WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes(fixed32(0x40))).unwrap()
+    WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes(fixed32(0x40)))
+        .unwrap()
+        .with_signing(Signing::Deterministic)
+        .unwrap()
 }
 
 /// A device ID: 32 bytes of `n`.
@@ -151,7 +159,8 @@ impl Dev {
     /// committed).
     pub(crate) fn new(tier: Tier, own: u8) -> Self {
         let mut rng = Rng(u64::from(own) << 16 | 7);
-        let (ix, created) = Index::create(folder_key(tier), dev(own), &mut |b| rng.fill(b));
+        let (ix, created) =
+            Index::create(folder_key(tier), dev(own), &mut |b| rng.fill(b)).unwrap();
         let mut store = MemoryStore::new();
         store.commit(&created).unwrap();
         Self {
@@ -313,7 +322,7 @@ impl Dev {
         peer: DeviceId,
         signed: &SignedRecord,
     ) -> Result<Accepted, Cause> {
-        let record = Record::parse(signed.clone(), self.ix.key().verifier()).unwrap();
+        let record = Record::parse(signed.clone(), self.ix.verifier()).unwrap();
         self.archive.insert(signed.hash(), signed.clone());
         let Self {
             ix,
@@ -441,7 +450,7 @@ impl Dev {
         let own = self.ix.own();
         let stored = self.store.load().unwrap();
         let mut rng = self.rng.clone();
-        let (ix, report) = Index::open(key, own, stored, self.clock, &mut |b| rng.fill(b));
+        let (ix, report) = Index::open(key, own, stored, self.clock, &mut |b| rng.fill(b)).unwrap();
         self.rng = rng;
         self.ix = ix;
         self.store.commit(&report.changes).unwrap();
@@ -512,7 +521,11 @@ pub(crate) fn unsigned(
 ) -> SignedRecord {
     let mut env = Vec::new();
     prost::encoding::bytes::encode(1, &forge_body(tag_path, chunks, meta, replaces), &mut env);
-    prost::encoding::bytes::encode(2, &vec![0x5a; 64], &mut env);
+    prost::encoding::bytes::encode(
+        2,
+        &vec![0x5a; licketysync_keys::suite::sizes::ML_DSA_65_SIG],
+        &mut env,
+    );
     SignedRecord::from_bytes(&env).unwrap()
 }
 
@@ -644,10 +657,10 @@ pub(crate) fn forged(r: &SignedRecord) -> SignedRecord {
 
 /// `r` with a signature of garbage bytes.
 pub(crate) fn garbage(r: &SignedRecord) -> SignedRecord {
-    with_signature(r, &[0x5a; 64])
+    with_signature(r, &[0x5a; ML_DSA_65_SIG])
 }
 
-fn with_signature(r: &SignedRecord, sig: &[u8; 64]) -> SignedRecord {
+fn with_signature(r: &SignedRecord, sig: &[u8; ML_DSA_65_SIG]) -> SignedRecord {
     let mut out = Vec::new();
     prost::encoding::bytes::encode(1, &r.body().to_vec(), &mut out);
     prost::encoding::bytes::encode(2, &sig.to_vec(), &mut out);

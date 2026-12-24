@@ -1729,7 +1729,9 @@ fn a_tree_delete_above_a_copy_with_no_name_takes_it_only_past_a_later_record_of_
 
 /// Node `n`'s device ID, from its config's device seed.
 fn device_of(n: u8) -> DeviceId {
-    licketysync_keys::device::DeviceKey::from_device_seed(&config(n, vec![]).device_seed)
+    let c = config(n, vec![]);
+    licketysync_keys::device::DeviceKey::from_device_seed(&c.device_seed, c.signing)
+        .unwrap()
         .device_id()
 }
 
@@ -1842,8 +1844,8 @@ const PLANTED: u64 = 1_767_225_600_000_000;
 /// The modification times of node 0's copy and another device's of
 /// `s.txt`, found by trying times until the two records' hashes shared
 /// their first four bytes, and so their copy name.
-const OWN_MTIME: i64 = 66_867;
-const OTHER_MTIME: i64 = 1_076_100;
+const OWN_MTIME: i64 = 10_876;
+const OTHER_MTIME: i64 = 75_613;
 
 /// Nodes 0 and 1, apart, node 0 holding at `s.txt` a first version by a
 /// third device and two conflict copies whose names are one: another

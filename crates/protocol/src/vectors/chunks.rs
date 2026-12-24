@@ -24,7 +24,7 @@ fn frame(m: &Message) -> Vec<u8> {
 #[test]
 fn vector_chunks() {
     let key = folder(0x10);
-    let v = *key.verifier();
+    let v = key.verifier().clone();
     let f = v.folder_id();
     // The keys crate's chunk vector (keys.md 9 item 6): its 300 raw bytes,
     // byte i being 7i mod 256, sealed under the same fixed folder. Its stored

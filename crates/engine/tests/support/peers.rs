@@ -30,7 +30,10 @@ use licketysync_keys::chunk::{PlainHash, seal_chunk};
 use licketysync_keys::device::{DeviceKey, Libp2pIdentity};
 use licketysync_keys::records::SignedRecord;
 use licketysync_keys::secret::{DeviceSeed, WriteSecret};
-use licketysync_keys::{CipherHash, DeviceId, FolderId, FolderKey, RecordHash, Suite, WriteKey};
+use licketysync_keys::suite::sizes::ML_DSA_65_SIG;
+use licketysync_keys::{
+    CipherHash, DeviceId, FolderId, FolderKey, RecordHash, Signing, Suite, WriteKey,
+};
 use licketysync_protocol::connection::{
     ChunkAnswer, Config, Connection, Event, Judgement, Keys, Output, Tick,
 };
@@ -54,7 +57,10 @@ pub(crate) const FOLDER_B: [u8; 32] = [0x11; 32];
 
 /// A write key from its secret.
 pub(crate) fn write_key(secret: [u8; 32]) -> WriteKey {
-    WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes(secret)).unwrap()
+    WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes(secret))
+        .unwrap()
+        .with_signing(Signing::Deterministic)
+        .unwrap()
 }
 
 /// What an adversary does.
@@ -236,12 +242,12 @@ fn varint(mut n: usize, out: &mut Vec<u8>) {
 
 /// The envelope `SignedRecord::to_bytes` lays out, with any body and
 /// signature: what a peer may send.
-fn envelope(body: &[u8], signature: &[u8; 64]) -> SignedRecord {
+fn envelope(body: &[u8], signature: &[u8; ML_DSA_65_SIG]) -> SignedRecord {
     let mut out = vec![0x0a];
     varint(body.len(), &mut out);
     out.extend_from_slice(body);
     out.push(0x12);
-    out.push(64);
+    varint(signature.len(), &mut out);
     out.extend_from_slice(signature);
     SignedRecord::from_bytes(&out).unwrap()
 }
@@ -256,7 +262,7 @@ impl Adversary {
         log: Rc<RefCell<AdversaryLog>>,
     ) -> Self {
         let s = DeviceSeed::from_bytes([seed; 32]);
-        let device = DeviceKey::from_device_seed(&s);
+        let device = DeviceKey::from_device_seed(&s, Signing::Deterministic).unwrap();
         let libp2p = Libp2pIdentity::from_device_seed(&s).public_key();
         let folder = folder_a.folder_id();
         let a = write_key(FOLDER_A);
@@ -264,7 +270,7 @@ impl Adversary {
         let mut adv = Self {
             device,
             libp2p,
-            credentials: vec![FolderCredential::new(folder_a)],
+            credentials: vec![FolderCredential::new(folder_a).unwrap()],
             signer: if attack == Attack::OtherFolderKey {
                 write_key(FOLDER_B)
             } else {
@@ -379,7 +385,8 @@ impl Adversary {
             Attack::DeepPath => {
                 for leaf in 'a'..='p' {
                     let r = signed(a, me, CLOCK_US, &deep_path(leaf), vec![], vec![], 0);
-                    self.on_open.push(envelope(r.body(), &[0x42; 64]));
+                    self.on_open
+                        .push(envelope(r.body(), &[0x42; ML_DSA_65_SIG]));
                 }
             }
             Attack::UnsolicitedReply
@@ -705,7 +712,7 @@ impl Adversary {
                 .sign(&a, &a.record_keys(), &mut |b: &mut [u8]| b.fill(0x5b))
                 .unwrap();
                 let r = if forged {
-                    envelope(r.body(), &[0x43; 64])
+                    envelope(r.body(), &[0x43; ML_DSA_65_SIG])
                 } else {
                     r
                 };
@@ -801,7 +808,9 @@ impl Peer for Adversary {
     }
 
     fn on_connected(&mut self, cx: &mut dyn Context, peer: PeerId) {
-        let mut config = Config::new(self.libp2p);
+        let on = cx.channel(peer).unwrap();
+        let mut config = Config::new(self.libp2p, on.channel);
+        config.transport_identity = on.identity;
         "adversary".clone_into(&mut config.device_name);
         let t = Self::tick(cx, peer);
         let (conn, out) = Connection::new(

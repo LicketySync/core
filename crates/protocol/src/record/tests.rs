@@ -15,7 +15,7 @@
 
 use licketysync_keys::WriteKey;
 use licketysync_keys::folder::FolderKey;
-use licketysync_keys::records::Malformed;
+use licketysync_keys::records::{Malformed, SignRecordError};
 use proptest::prelude::*;
 
 use super::*;
@@ -1022,7 +1022,7 @@ fn the_largest_records_fit() {
 
 /// A draft's record with an unknown field of `extra` bytes added to its body,
 /// signed again: what a later release's writer may send.
-fn padded(key: &WriteKey, extra: usize) -> Result<SignedRecord, Malformed> {
+fn padded(key: &WriteKey, extra: usize) -> Result<SignedRecord, SignRecordError> {
     let base = sign(key, &draft(1)).unwrap();
     let mut body = base.body().to_vec();
     prost::encoding::bytes::encode(99, &vec![7u8; extra], &mut body);
@@ -1033,7 +1033,7 @@ fn padded(key: &WriteKey, extra: usize) -> Result<SignedRecord, Malformed> {
 fn a_record_of_exactly_max_index_record_bytes_is_accepted() {
     // The cap is inclusive, and judged on the encoded envelope.
     let key = folder(0x10);
-    let mut extra = MAX_INDEX_RECORD_BYTES - 2_000;
+    let mut extra = MAX_INDEX_RECORD_BYTES - 6_000;
     let mut exact = padded(&key, extra).unwrap();
     for _ in 0..8 {
         let len = envelope_len(&exact);
@@ -1052,7 +1052,9 @@ fn a_record_of_exactly_max_index_record_bytes_is_accepted() {
     // of such an envelope are refused before anything is decoded.
     assert_eq!(
         padded(&key, extra + 1),
-        Err(Malformed::TooLarge(MAX_INDEX_RECORD_BYTES + 1))
+        Err(SignRecordError::Malformed(Malformed::TooLarge(
+            MAX_INDEX_RECORD_BYTES + 1
+        )))
     );
     let mut over = bytes.clone();
     over.push(0);
@@ -1074,7 +1076,7 @@ proptest! {
     #[test]
     fn envelope_len_is_the_encoded_length(len in 0usize..70_000, byte in any::<u8>()) {
         let body = vec![byte; len];
-        let signed = crate::testkit::record_of_any(&body, &[byte; 64]);
+        let signed = crate::testkit::record_of_any(&body, &[byte; licketysync_keys::suite::sizes::ML_DSA_65_SIG]);
         prop_assert_eq!(envelope_len(&signed), signed.to_bytes().len());
     }
 

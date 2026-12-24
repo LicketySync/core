@@ -21,6 +21,73 @@ changed and why.
     supersedes the other.
   - The Codecov upload asked for a push event, so it would never have run again; it now runs for any
     run of this repository's `main` but a pull request's.
+- Specs: index records, cleanup records and the handshake's DeviceProof are signed with ML-DSA-65
+  (FIPS 204) alone, so that a future quantum computer cannot forge updates (TM-33). Suite 1 is
+  redefined, since nothing is released; test keys and folders made before stop working (an old write
+  key opens a new, empty folder, and an old read or sealed key one nobody has) and are made again.
+  The code for all but the `FolderKey` message is in the next entry.
+  - The write secret stays 32 bytes and yields ML-DSA's 32-byte seed, so the 24 words and all three
+    key strings keep their lengths. New labels (`folder/ml-dsa-65`, `key/device-ml-dsa-65`) replace
+    the Ed25519 ones, so no seed serves two algorithms.
+  - Read and sealed key strings carry the folder ID, which is already the hash of the verification
+    key, in place of the key, whose 1 952 bytes would make a QR code too dense to scan easily. A new
+    `FolderKey` message (0x8006) brings the key from any peer that holds it, before any record; the
+    folder proof says who needs it. It is checked against the ID before use, so a wrong key costs
+    its sender the connection and the receiver one hash. Putting the key in every folder proof was
+    simpler but sent 2 KB on every connection for ever.
+  - Hello carries the full 1 952-byte device key, so a device ID is always the hash of a key that
+    verified. The largest Hello grows from 2 587 to 4 508 bytes and a DeviceProof from 72 to 3 318.
+  - Signatures are hedged, FIPS 204's default and all that `aws-lc-rs` offers; vectors and the
+    simulator use the deterministic variant. The context string is empty, because `aws-lc-rs` has it
+    only as unstable; the label inside the message separates signatures as before.
+  - A small file's record grows from about 520 bytes to about 3.8 KB, and a watermark from about 400
+    bytes to about 3.6 KB. Checking is as fast as Ed25519 was on a laptop (43 µs against 41 µs), so
+    opening a folder takes about as long.
+  - `aws-lc-rs` signs and verifies on native platforms. `ml-dsa`, never audited and with three past
+    advisories, is for the browser client and the simulator only; both must pass the same NIST ACVP
+    and Wycheproof vectors.
+  - The libp2p identity and DHT keys stay Ed25519, since libp2p has no post-quantum identity key and
+    BEP 44 fixes Ed25519. Someone who forged both ends' identities could sit between two devices
+    and see what a sealed peer sees, so the handshake transcript now covers the kind of channel and
+    32 bytes of the TLS session's exporter (`protocol.md` 3.3). TCP, QUIC and native circuits must
+    supply them before 1.0; until then they say they are unbound. The Noise paths (WebSocket and
+    browsers) cannot, and bind only which side dialled, so a forger between a device that dials and
+    one that listens there remains, which TM-33 states. The linked-device channel (phase 5) requires
+    the binding and also seals the key strings and the folder list it sends (`keys.md` 8.3).
+  - A read or sealed holder keeps the verification key in its key store as well as beside the index,
+    so a damaged index store does not leave the only surviving copy waiting for a peer.
+  - SLH-DSA-128s was rejected for taking about 2.3 s a signature on a Raspberry Pi 4, and a hybrid
+    for keeping a classical half.
+- Keys, protocol, index, engine, simulator: ML-DSA-65 signs records and the DeviceProof, as the
+  entry above specifies. A folder key read from a string names its folder but knows no verification
+  key, so it proves nothing and opens no index until one is learned; the `FolderKey` message that
+  brings it is not built yet.
+  - `aws-lc-rs` signs (hedged) and verifies everywhere. `ml-dsa` signs the vectors and the
+    simulator's runs, which must repeat to the byte, behind the keys crate's feature
+    `deterministic-signing`; `ci/no-test-signer.sh` fails if the daemon, the command line, the
+    decrypt tool or `net` would build it. The runtime chooses the signer (`EngineConfig.signing`, hedged
+    unless set). NIST's ACVP and Wycheproof's vectors pass on both crates.
+  - `aws-lc-rs` reads a public key as DER before it reads it as raw bytes, and ignores what follows
+    the DER: a 1 952-byte key that begins like a smaller ML-DSA key's DER was refused, where `ml-dsa`
+    took it. The keys crate wraps every key in the one DER header itself, so both crates agree on
+    every key.
+  - The handshake transcript covers the channel's kind and binding (`protocol.md` 3.3). The runtime
+    reports the channel, and a connection whose transport reports none is dropped; nothing falls back
+    to the simulator's.
+  - cargo-geiger: `aws-lc-rs`, `aws-lc-sys` and `libc` now sit beneath the keys crate, so every crate
+    on it counts five functions, 1 823 expressions, 49 impls and 39 methods more. The simulator adds
+    `keccak` and `sponge-cursor`. `typos` skips `fuzz/seeds`, whose raw bytes can spell anything.
+  - Signing can fail, so it returns an error. A write or a round's end signs every record and cleanup
+    before it stages any, because the engine commits what a refused write leaves in its transaction:
+    a failure partway keeps nothing. A write reports `WriteFailure::Signing`, the failures are counted
+    apart from engine bugs, and the cleanups are tried again at the next round's end. In the handshake
+    a failure closes the connection (`UNSPECIFIED`) with a log line; no peer is blamed.
+  - The transport reports the peer's authenticated identity with the channel, and the Hello's identity
+    is checked against it. On any channel but the simulator's a missing identity ends the connection
+    before Hello; it used to skip the check.
+  - `keys.md` 9 and `protocol.md` 8's vectors are generated again, with new ones for the
+    verification key's check, the transcript under every kind of channel, bindings of a wrong length,
+    pairs whose channels differ and Noise relayed between two listeners or two dialers (all refused).
 - Specs: the local API for the command line and the web GUI (`spec/local-api.md`, new; TM-4, TM-21 and
   TM-39 follow). Nothing said how a browser first gets its token.
   - `licketysync open` hands the browser a one-time code in the link's fragment, exchanged for a
@@ -88,15 +155,6 @@ changed and why.
     eight and two, `hybrid-array` one); net by four functions, 76 expressions and two methods, which
     adds `aws-lc-rs` (35 expressions; the functions `hmac_ctx_init` and `hmac_final`), `socket2` (20),
     `tokio` (11; the function `wake_join`), `tracing-core` (one) and an `aws-lc-sys` function.
-- Specs: in 1.0, index records, cleanup records and the handshake's DeviceProof are to be signed
-  with ML-DSA-65 (FIPS 204) alone, with no Ed25519 half, so that a future quantum computer cannot
-  forge updates (TM-33); the libp2p identity and DHT keys stay Ed25519, since libp2p has no
-  post-quantum identity key and BEP 44 fixes Ed25519. ML-DSA-65's 3 309-byte signature and 1
-  952-byte public key make a small file's index record about 3.8 KB instead of about half a
-  kilobyte, and it signs and verifies fast enough on a Raspberry Pi 4. SLH-DSA-128s was rejected for
-  taking about 2.3 s a signature there without batch signing, and a hybrid for keeping a classical
-  half. `suites.md` 1, 2 and 5, `keys.md` 0.1, TM-33 and the threat model's quantum entry note the
-  change; their rewrite, and the code, follow.
 - Specs: every WebSocket runs inside TLS; a plain WebSocket (`/ws`) is never dialed, listened on,
   accepted or advertised, on a local network or anywhere else (`suites.md` 2.6, TM-1). A listener
   with neither its own certificate nor Let's Encrypt's serves a self-signed one (P-256 through

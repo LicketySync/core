@@ -7,4 +7,5 @@ extend-ignore-re = ["(?i)licketysync", "Padm[eé]", "FastCDC", "Noise_XX", "UPnP
 certifi = "certifi"
 
 [files]
-extend-exclude = ["target/", "Cargo.lock"]
+# fuzz/seeds holds raw bytes, in which any two letters can stand together.
+extend-exclude = ["target/", "Cargo.lock", "fuzz/seeds/"]

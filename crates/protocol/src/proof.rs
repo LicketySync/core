@@ -4,7 +4,8 @@
 
 //! Step 4 of the handshake (`protocol.md` 3.5): the folder proof, one for
 //! every tier. The prover seals a `ProofPayload` naming the tier
-//! it reports under the proof key of the transcript, with the hint as
+//! it reports, and that it holds the folder's verification key, under the
+//! proof key of the transcript, with the hint as
 //! associated data; a payload that opens proves that its sender holds the
 //! folder's access key (TM-32). Every value is the keys crate's
 //! ([`HandshakeKeys`], `keys.md` 4, which draws each proof's nonce from the
@@ -35,14 +36,16 @@ pub struct FolderCredential {
 }
 
 impl FolderCredential {
-    /// The credential of the folder `key` is a key to, at its tier.
+    /// The credential of the folder `key` is a key to, at its tier; `None` for
+    /// a key that does not know the folder's verification key yet (`keys.md`
+    /// 1.4), which can verify no record.
     #[must_use]
-    pub fn new(key: &FolderKey) -> Self {
-        Self {
+    pub fn new(key: &FolderKey) -> Option<Self> {
+        Some(Self {
             keys: key.handshake_keys(),
-            verifier: *key.verifier(),
+            verifier: key.verifier()?.clone(),
             tier: key.tier(),
-        }
+        })
     }
 
     /// The folder's verifier.
@@ -80,14 +83,14 @@ impl FolderCredential {
     ///
     /// # Errors
     /// [`SealError`] only for a payload beyond the cipher's limit, which a
-    /// two-byte payload never is.
+    /// four-byte payload never is.
     pub fn prove(
         &self,
         th: &TranscriptHash,
         role: Role,
         rng: &mut RandomFill<'_>,
     ) -> Result<FolderProof, SealError> {
-        seal_proof(&self.keys, th, role, self.tier, rng)
+        seal_proof(&self.keys, th, role, self.tier, HOLDS_KEY, rng)
     }
 
     /// Opens a peer's `FolderProof` whose hint matched this folder (3.5 steps
@@ -113,9 +116,20 @@ impl FolderCredential {
             .open_proof(&th.0, peer_role, &nonce, &proof.sealed)
             .map_err(|_| ProofFailure::Seal)?;
         let payload = ProofPayload::parse(&opened).map_err(|_| ProofFailure::Payload)?;
-        Tier::from_wire(payload.tier).ok_or(ProofFailure::Tier(payload.tier))
+        let tier = Tier::from_wire(payload.tier).ok_or(ProofFailure::Tier(payload.tier))?;
+        match payload.folder_key {
+            // Sending the FolderKey (3.5) needs this value returned too.
+            HOLDS_KEY | NEEDS_KEY => Ok(tier),
+            other => Err(ProofFailure::FolderKey(other)),
+        }
     }
 }
+
+/// `ProofPayload.folder_key`: the prover holds the folder's verification key,
+/// as every [`FolderCredential`] does.
+pub(crate) const HOLDS_KEY: u32 = 1;
+/// `ProofPayload.folder_key`: the prover needs the verification key.
+pub(crate) const NEEDS_KEY: u32 = 2;
 
 /// Why a `FolderProof` whose hint matched did not open the folder (3.5 steps
 /// 3 and 4). Each is answered with the same uniform REJECTED.
@@ -127,11 +141,13 @@ pub enum ProofFailure {
     Payload,
     /// The reported tier is not 1, 2 or 3.
     Tier(u32),
+    /// The `folder_key` value is not 1 or 2.
+    FolderKey(u32),
 }
 
 /// The `FolderProof` of the folder whose handshake keys are `keys`, for the
-/// transcript `th` and the prover's `role`, reporting `tier`: the hint, and the
-/// keys crate's `seal_proof` of `ProofPayload { tier }` (24 fresh bytes from
+/// transcript `th` and the prover's `role`, reporting `tier` and `folder_key`: the hint, and
+/// the keys crate's `seal_proof` of `ProofPayload { tier, folder_key }` (24 fresh bytes from
 /// `rng` as the nonce, the hint as associated data). Crate-private: a device
 /// proves through [`FolderCredential::prove`], which reports its own tier; the
 /// vectors seal every tier under one folder's keys.
@@ -140,10 +156,12 @@ pub(crate) fn seal_proof(
     th: &TranscriptHash,
     role: Role,
     tier: Tier,
+    folder_key: u32,
     rng: &mut RandomFill<'_>,
 ) -> Result<FolderProof, SealError> {
     let payload = ProofPayload {
         tier: tier.to_wire(),
+        folder_key,
     }
     .encode_to_vec();
     let (nonce, sealed) = keys.seal_proof(&th.0, role, &payload, rng)?;
@@ -182,12 +200,12 @@ mod tests {
         let th = TranscriptHash([3; 32]);
         let mut fill = |b: &mut [u8]| b.fill(0x55);
         for prover in tiers(1) {
-            let p = FolderCredential::new(&prover);
+            let p = FolderCredential::new(&prover).unwrap();
             let proof = p.prove(&th, Role::A, &mut fill).unwrap();
-            assert_eq!(proof.sealed.len(), 18, "a full payload seals to 18 bytes");
+            assert_eq!(proof.sealed.len(), 20, "a full payload seals to 20 bytes");
             assert_eq!(proof.nonce, vec![0x55; 24]);
             for verifier in tiers(1) {
-                let v = FolderCredential::new(&verifier);
+                let v = FolderCredential::new(&verifier).unwrap();
                 assert_eq!(v.hint(&th, Role::A), proof.hint.as_slice());
                 assert_eq!(v.open(&th, Role::A, &proof), Ok(prover.tier()));
             }
@@ -199,7 +217,7 @@ mod tests {
         let th = TranscriptHash([3; 32]);
         let mut fill = |b: &mut [u8]| b.fill(1);
         let [w, _, _] = tiers(1);
-        let c = FolderCredential::new(&w);
+        let c = FolderCredential::new(&w).unwrap();
         assert_eq!(c.folder_id(), w.folder_id());
         assert_eq!(c.suite(), Suite::ONE);
         assert_eq!(c.tier(), Tier::Write);
@@ -216,7 +234,7 @@ mod tests {
         assert_eq!(c.open(&th, Role::B, &moved), Err(ProofFailure::Seal));
         // Another folder's key opens nothing.
         let [other, _, _] = tiers(2);
-        let o = FolderCredential::new(&other);
+        let o = FolderCredential::new(&other).unwrap();
         assert_ne!(o.hint(&th, Role::A), proof.hint.as_slice());
         assert_eq!(o.open(&th, Role::A, &proof), Err(ProofFailure::Seal));
         let mut bad_nonce = proof.clone();
@@ -224,12 +242,25 @@ mod tests {
         assert_eq!(c.open(&th, Role::A, &bad_nonce), Err(ProofFailure::Seal));
     }
 
+    /// A read or sealed key that does not know the verification key makes no
+    /// credential: it could open the folder but verify nothing in it.
+    #[test]
+    fn a_key_without_its_verification_key_makes_no_credential() {
+        for key in tiers(1) {
+            let bare = FolderKey::from_payload(key.tier(), &key.payload()).unwrap();
+            assert_eq!(
+                FolderCredential::new(&bare).is_some(),
+                key.tier() == Tier::Write
+            );
+        }
+    }
+
     #[test]
     fn a_payload_that_opens_but_is_wrong_is_refused() {
         let th = TranscriptHash([3; 32]);
         let [w, _, _] = tiers(1);
         let keys = w.handshake_keys();
-        let c = FolderCredential::new(&w);
+        let c = FolderCredential::new(&w).unwrap();
         let seal = |payload: &[u8]| {
             let (nonce, sealed) = keys
                 .seal_proof(&th.0, Role::A, payload, &mut |b: &mut [u8]| b.fill(9))
@@ -241,11 +272,11 @@ mod tests {
             }
         };
         assert_eq!(
-            c.open(&th, Role::A, &seal(&[0x20, 0])),
+            c.open(&th, Role::A, &seal(&[0x20, 0, 0x28, 1])),
             Err(ProofFailure::Tier(0))
         );
         assert_eq!(
-            c.open(&th, Role::A, &seal(&[0x20, 4])),
+            c.open(&th, Role::A, &seal(&[0x20, 4, 0x28, 1])),
             Err(ProofFailure::Tier(4))
         );
         assert_eq!(c.open(&th, Role::A, &seal(&[])), Err(ProofFailure::Tier(0)));
@@ -255,8 +286,21 @@ mod tests {
         );
         // Fields a later release adds are skipped.
         assert_eq!(
-            c.open(&th, Role::A, &seal(&[0x28, 1, 0x20, 3])),
+            c.open(&th, Role::A, &seal(&[0x30, 1, 0x20, 3, 0x28, 1])),
             Ok(Tier::Sealed)
+        );
+        // folder_key absent, 1, 2 and any other value.
+        assert_eq!(
+            c.open(&th, Role::A, &seal(&[0x20, 3])),
+            Err(ProofFailure::FolderKey(0))
+        );
+        assert_eq!(
+            c.open(&th, Role::A, &seal(&[0x20, 3, 0x28, 2])),
+            Ok(Tier::Sealed)
+        );
+        assert_eq!(
+            c.open(&th, Role::A, &seal(&[0x20, 3, 0x28, 3])),
+            Err(ProofFailure::FolderKey(3))
         );
     }
 }

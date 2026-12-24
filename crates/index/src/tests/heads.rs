@@ -541,7 +541,8 @@ fn base_failing_at_open() -> Value {
         stored,
         d.clock,
         &mut |b| rng.fill(b),
-    );
+    )
+    .unwrap();
     d.ix = ix;
     assert_eq!(report.dropped.len(), 1, "dropped and reported");
     assert!(report.epoch_redrawn);

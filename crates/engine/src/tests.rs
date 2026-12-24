@@ -18,6 +18,7 @@
 use core::time::Duration;
 
 use licketysync_keys::FolderId;
+use licketysync_keys::suite::sizes::ML_DSA_65_SIG;
 use licketysync_protocol::frame::Frame;
 use licketysync_protocol::{Cause, CloseReason};
 
@@ -432,7 +433,7 @@ fn the_open_issue_gives_the_counts_and_at_most_sixteen_hashes() {
     stored.extend(
         records_of(1, 2, 20)
             .iter()
-            .map(|r| with_signature(r, [7; 64])),
+            .map(|r| with_signature(r, &[7; ML_DSA_65_SIG])),
     );
     store_records(&mut storage, stored);
     let net = engine_over(storage);

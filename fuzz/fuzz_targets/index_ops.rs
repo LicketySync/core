@@ -47,6 +47,7 @@ use licketysync_index::{
     Arrival, Change, ChangeSet, Commit, Index, MemoryStore, PeerState, Place, Put, Store,
     StoredMeta,
 };
+use licketysync_keys::suite::sizes::ML_DSA_65_SIG;
 use licketysync_keys::chunk::PlainHash;
 use licketysync_keys::records::SignedRecord;
 use licketysync_keys::sealed_meta::RecordKeys;
@@ -165,7 +166,7 @@ fn variant(r: SignedRecord, how: u8) -> Option<SignedRecord> {
             sig[0] ^= 1;
             with_signature(&r, &sig)
         }
-        2 => with_signature(&r, &[0x5a; 64]),
+        2 => with_signature(&r, &[0x5a; ML_DSA_65_SIG]),
         _ => Some(r),
     }
 }
@@ -395,7 +396,8 @@ impl World {
             stored,
             self.clock,
             &mut |b: &mut [u8]| rng.fill(b),
-        );
+        )
+        .expect("the key knows its folder");
         if self.store.commit(&report.changes).is_err() {
             self.ix = None;
             return;
@@ -468,7 +470,8 @@ impl World {
             stored,
             self.clock,
             &mut |b: &mut [u8]| rng.fill(b),
-        );
+        )
+        .expect("the key knows its folder");
         assert_eq!(
             held(&again),
             want,

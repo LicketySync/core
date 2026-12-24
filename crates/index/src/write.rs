@@ -221,6 +221,13 @@ struct Plan {
     covers: Vec<RecordHash>,
 }
 
+/// A batch signed whole, nothing of it staged yet.
+struct SignedBatch {
+    records: Vec<(Record, Plan)>,
+    /// The cleanups that go with the records.
+    cleanups: Vec<Record>,
+}
+
 /// The names a batch gives each offering peer's noted copies, counted against
 /// that peer's `MAX_PEER_NAMES` window, as the round's cleanups are ("at most
 /// `MAX_PEER_NAMES` in writes and cleanups together", 4.5).
@@ -660,10 +667,9 @@ impl Txn<'_> {
     /// written (4.4, "The writer's rule"), even at the counter ceiling.
     ///
     /// # Errors
-    /// [`WriteError`]. The refusals of the batch itself (no write key, the
-    /// counter exhausted, a path, one path twice, a record a reader would
-    /// refuse) come before anything is staged; on any error the handler drops
-    /// the transaction, which undoes whatever was.
+    /// [`WriteError`]. Every record and cleanup of the batch is signed before
+    /// anything is staged, so on an error, a failure to sign included, the
+    /// transaction is as it was.
     pub fn write(
         &mut self,
         changes: &[Change],
@@ -730,15 +736,15 @@ impl Txn<'_> {
 
     /// Gives the plans consecutive counters from one reading of `clock_us`,
     /// refusing a batch whose records and cleanups would pass `MAX_COUNTER`,
-    /// and signs each, checked as a reader would before anything is staged:
-    /// the records with their plans, and the counter the batch's cleanups
-    /// take next.
+    /// and signs each, checked as a reader would: the records with their
+    /// plans, and the cleanups that go with them, whose counters follow. It
+    /// stages nothing.
     fn sign_plans(
         &self,
         plans: Vec<Plan>,
         clock_us: u64,
         rng: &mut RandomFill<'_>,
-    ) -> Result<(Vec<(SignedRecord, Plan)>, u64), WriteError> {
+    ) -> Result<SignedBatch, WriteError> {
         let (Some(key), Some(keys)) = (self.ix.key.write_key(), self.ix.keys.as_ref()) else {
             return Err(WriteError::NotWriteKey);
         };
@@ -759,7 +765,8 @@ impl Txn<'_> {
             return Err(WriteError::CounterExhausted);
         }
         let mut counter = first;
-        let mut signed: Vec<(SignedRecord, Plan)> = Vec::with_capacity(plans.len());
+        let mut signed: Vec<(Record, Plan)> = Vec::with_capacity(plans.len());
+        let mut cleanups: Vec<CleanupDraft> = Vec::new();
         for plan in plans {
             let meta = Meta {
                 path: plan.put.path.clone(),
@@ -783,14 +790,27 @@ impl Txn<'_> {
                 replaces: plan.replaces.clone(),
             };
             let record = draft.sign(key, keys, rng).map_err(WriteError::Draft)?;
+            let record = self.own_record(record)?;
+            cleanups.extend(cleanups_because(self.ix.own, record.hash(), &plan, per));
             signed.push((record, plan));
             counter += 1;
         }
-        Ok((signed, counter))
+        // Every cleanup carries the greatest watermark held, which holding
+        // the records above, none a cleanup, leaves as it is.
+        let watermark = self.ix.s.watermark();
+        for c in &mut cleanups {
+            c.forget_before = watermark;
+        }
+        let cleanups = self.sign_cleanups(cleanups, counter, rng)?;
+        Ok(SignedBatch {
+            records: signed,
+            cleanups,
+        })
     }
 
-    /// Gives the plans their counters, signs and holds them, then the
-    /// cleanups that go with them, and sets the bases.
+    /// Gives the plans their counters, signs them and the cleanups that go
+    /// with them, then holds them all and sets the bases. Nothing after the
+    /// signing fails.
     ///
     /// Every record this device signs is held, applied, which the `.ok()` on
     /// `Txn::store` below relies on. Its signed record passed a reader's
@@ -810,16 +830,10 @@ impl Txn<'_> {
         clock_us: u64,
         rng: &mut RandomFill<'_>,
     ) -> Result<Written, WriteError> {
-        let per = self.ix.bounds.cleanup_entries;
-        let own = self.ix.own;
-        let (signed, mut counter) = self.sign_plans(plans, clock_us, rng)?;
-        // Every record is checked before anything is staged; now hold them.
+        let batch = self.sign_plans(plans, clock_us, rng)?;
         let mut written = Written::default();
         let mut out = Accepted::scratch();
-        let mut cleanups: Vec<CleanupDraft> = Vec::new();
-        for (record, plan) in &signed {
-            let parsed = Record::parse(record.clone(), &self.ix.verifier)
-                .map_err(|e| WriteError::Draft(DraftError::Refused(e)))?;
+        for (parsed, plan) in batch.records {
             let hash = parsed.hash();
             let verdict = self.ix.verdict(&parsed);
             let applied = verdict.as_ref().and_then(|v| v.as_ref().ok()).cloned();
@@ -858,7 +872,7 @@ impl Txn<'_> {
             }
             if let Some(meta) = applied.as_ref().and_then(|a| a.meta()) {
                 let base = BaseRecord {
-                    record: parsed.clone(),
+                    record: parsed,
                     meta: meta.clone(),
                 };
                 self.ix.s.set_base(
@@ -868,18 +882,10 @@ impl Txn<'_> {
                     Some(&mut self.undo),
                 );
             }
-            cleanups.extend(cleanups_because(own, hash, plan, per));
         }
-        // Every cleanup carries the greatest watermark held, which the
-        // records above, none a cleanup, left as it was.
-        let watermark = self.ix.s.watermark();
-        for mut c in cleanups {
-            c.forget_before = watermark;
-            c.dot.counter = counter;
-            counter += 1;
-            let record = self.sign_cleanup(&c, rng)?;
-            self.hold_own(record, clock_us, rng, &mut written, &mut out)?;
-            written.cleanup = true;
+        written.cleanup = !batch.cleanups.is_empty();
+        for record in batch.cleanups {
+            self.hold_own(record, clock_us, rng, &mut written, &mut out);
         }
         written.dropped = out.dropped;
         written.paths = out.paths;
@@ -891,14 +897,12 @@ impl Txn<'_> {
     /// Holds a record this device signed (a cleanup).
     fn hold_own(
         &mut self,
-        record: SignedRecord,
+        parsed: Record,
         clock_us: u64,
         rng: &mut RandomFill<'_>,
         written: &mut Written,
         out: &mut Accepted,
-    ) -> Result<(), WriteError> {
-        let parsed = Record::parse(record, &self.ix.verifier)
-            .map_err(|e| WriteError::Draft(DraftError::Refused(e)))?;
+    ) {
         let hash = parsed.hash();
         let verdict = self.ix.verdict(&parsed);
         let applied = verdict.as_ref().and_then(|v| v.as_ref().ok()).cloned();
@@ -908,7 +912,29 @@ impl Txn<'_> {
             .ok();
         written.records.push((hash, seq));
         self.wrote_cleanup = true;
-        Ok(())
+    }
+
+    /// A record this device signed, as it holds it.
+    fn own_record(&self, signed: SignedRecord) -> Result<Record, WriteError> {
+        Record::parse(signed, &self.ix.verifier)
+            .map_err(|e| WriteError::Draft(DraftError::Refused(e)))
+    }
+
+    /// Signs `drafts` with consecutive counters from `first`, and stages
+    /// none.
+    fn sign_cleanups(
+        &self,
+        drafts: Vec<CleanupDraft>,
+        first: u64,
+        rng: &mut RandomFill<'_>,
+    ) -> Result<Vec<Record>, WriteError> {
+        (first..)
+            .zip(drafts)
+            .map(|(counter, mut d)| {
+                d.dot.counter = counter;
+                self.sign_cleanup(&d, rng)
+            })
+            .collect()
     }
 
     /// Signs a cleanup with the folder's write key.
@@ -916,11 +942,11 @@ impl Txn<'_> {
         &self,
         draft: &CleanupDraft,
         rng: &mut RandomFill<'_>,
-    ) -> Result<SignedRecord, WriteError> {
+    ) -> Result<Record, WriteError> {
         let (Some(key), Some(keys)) = (self.ix.key.write_key(), self.ix.keys.as_ref()) else {
             return Err(WriteError::NotWriteKey);
         };
-        draft.sign(key, keys, rng).map_err(WriteError::Draft)
+        self.own_record(draft.sign(key, keys, rng).map_err(WriteError::Draft)?)
     }
 
     /// A noted record named: its note goes, and the name counts against its
@@ -929,6 +955,13 @@ impl Txn<'_> {
         if let Some(peer) = self.ix.s.notes.get(hash).map(|n| n.peer) {
             self.ix.s.remove_note(hash, Some(&mut self.undo));
             self.count_names(&peer, 1, clock_us);
+        }
+    }
+
+    /// Removes these records' notes.
+    fn remove_notes(&mut self, hashes: &[RecordHash]) {
+        for h in hashes {
+            self.ix.s.remove_note(h, Some(&mut self.undo));
         }
     }
 
@@ -958,7 +991,9 @@ impl Txn<'_> {
     /// `every_record_this_device_signs_is_held`).
     ///
     /// # Errors
-    /// [`WriteError::CounterExhausted`] or [`WriteError::Draft`].
+    /// [`WriteError::CounterExhausted`] or [`WriteError::Draft`]. Every
+    /// cleanup is signed before anything is staged, so on an error the
+    /// transaction is as it was, every note kept for the next round's end.
     pub fn end_round(
         &mut self,
         clock_us: u64,
@@ -977,6 +1012,7 @@ impl Txn<'_> {
         let mut groups: BTreeMap<Option<RecordHash>, Vec<RecordHash>> = BTreeMap::new();
         let mut spent: BTreeMap<DeviceId, u64> = BTreeMap::new();
         let mut named = Vec::new();
+        let mut moot = Vec::new();
         let watermark = self.ix.s.watermark();
         for (h, from, noted) in notes {
             let already = self.ix.s.named_by_any_group(&h)
@@ -1008,10 +1044,11 @@ impl Txn<'_> {
                     groups.entry(b).or_default().push(h);
                     named.push(h);
                 }
-                _ => self.ix.s.remove_note(&h, Some(&mut self.undo)),
+                _ => moot.push(h),
             }
         }
         if named.is_empty() {
+            self.remove_notes(&moot);
             return Ok(Written::default());
         }
         let drafts = page_groups(
@@ -1029,16 +1066,14 @@ impl Txn<'_> {
         if first.saturating_add(n.saturating_sub(1)) > MAX_COUNTER {
             return Err(WriteError::CounterExhausted);
         }
+        let cleanups = self.sign_cleanups(drafts, first, rng)?;
         let mut written = Written::default();
         let mut out = Accepted::scratch();
-        for (counter, mut d) in (first..).zip(drafts) {
-            d.dot.counter = counter;
-            let record = self.sign_cleanup(&d, rng)?;
-            self.hold_own(record, clock_us, rng, &mut written, &mut out)?;
+        for record in cleanups {
+            self.hold_own(record, clock_us, rng, &mut written, &mut out);
         }
-        for h in &named {
-            self.ix.s.remove_note(h, Some(&mut self.undo));
-        }
+        self.remove_notes(&moot);
+        self.remove_notes(&named);
         for (from, n) in spent {
             self.count_names(&from, n, clock_us);
         }
@@ -1076,7 +1111,8 @@ impl Txn<'_> {
     /// a check that signs must see the records its commit holds.
     ///
     /// # Errors
-    /// [`WriteError::CounterExhausted`] or [`WriteError::Draft`].
+    /// [`WriteError::CounterExhausted`] or [`WriteError::Draft`], with
+    /// nothing staged.
     pub fn check_watermark(
         &mut self,
         clock_us: u64,
@@ -1118,7 +1154,7 @@ impl Txn<'_> {
         let record = self.sign_cleanup(&draft, rng)?;
         let mut written = Written::default();
         let mut out = Accepted::scratch();
-        self.hold_own(record, clock_us, rng, &mut written, &mut out)?;
+        self.hold_own(record, clock_us, rng, &mut written, &mut out);
         let meta = crate::store::StoredMeta {
             last_signed_us: Some(clock_us),
             ..self.ix.s.meta

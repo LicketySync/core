@@ -15,7 +15,7 @@ resolver = "2"
 libfuzzer-sys = "0.4"
 licketysync-fs = { path = "../crates/fs" }
 licketysync-index = { path = "../crates/index" }
-licketysync-keys = { path = "../crates/keys" }
+licketysync-keys = { path = "../crates/keys", features = ["deterministic-signing"] }
 licketysync-protocol = { path = "../crates/protocol" }
 prost = "0.14"
 

@@ -13,9 +13,10 @@
 //! labels of the other modes are covered by the vectors that use them. To
 //! regenerate the files after a reviewed change of format, run
 //! `LICKETYSYNC_REGENERATE_VECTORS=1 cargo test -p licketysync-keys vector_`
-//! and review the diff. Ed25519 signing is deterministic and every random
-//! input is a fixed byte, so the files reproduce exactly through the
-//! production signing path (`keys.md` 0.2).
+//! and review the diff. Signatures are the deterministic variant's and
+//! every random input is a fixed byte, so the files reproduce exactly
+//! (`keys.md` 0.2 and section 9); [`checked`] verifies each under both ML-DSA
+//! crates, and a hedged signature of the same body besides.
 
 #![allow(
     clippy::unwrap_used,
@@ -38,11 +39,12 @@ use crate::folder::{FolderKey, WriteKey};
 use crate::handshake::Role;
 use crate::ids::{PathTag, RecordHash, SetDigest};
 use crate::keystring::{HRP_READ, HRP_SEALED, HRP_WRITE, LINK_PREFIX, Link, bech32m_encode};
-use crate::labels::{self, REGISTRY, derive_key};
+use crate::labels::{self, REGISTRY, derive_key, labelled_hash};
 use crate::linking::{self, LinkCode};
 use crate::records::{RecordType, SignedRecord};
 use crate::sealed_meta::MAX_INDEX_SEALED_BYTES;
 use crate::secret::{DeviceSeed, LinkSecret, WriteSecret};
+use crate::sig::{Signature, Signing};
 use crate::suite::{Suite, Tier};
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/vectors/");
@@ -107,14 +109,21 @@ fn check(name: &str, generated: &Value) {
     );
 }
 
+fn write_key(start: u8) -> WriteKey {
+    WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes(fixed32(start)))
+        .unwrap()
+        .with_signing(Signing::Deterministic)
+        .unwrap()
+}
+
 /// The vectors' folder: the write secret `00 01 .. 1f` plus `0x10`.
 fn folder_key() -> WriteKey {
-    WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes(fixed32(0x10))).unwrap()
+    write_key(0x10)
 }
 
 /// A second folder, for "another folder's key".
 fn other_folder_key() -> WriteKey {
-    WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes(fixed32(0x20))).unwrap()
+    write_key(0x20)
 }
 
 /// Section 9 item 1.
@@ -137,8 +146,8 @@ fn vector_folder_derivations() {
         &json!({
             "suite": 1,
             "write_secret": h(w.secret().expose()),
-            "folder_signing_seed": h(&*derive_key(labels::FOLDER_SIGNING_KEY, w.secret().expose())),
-            "folder_vk": h(w.verifier().verifying_key().as_bytes()),
+            "folder_signing_seed": h(&*derive_key(labels::FOLDER_ML_DSA_65, w.secret().expose())),
+            "folder_vk": h(w.verifier().verifying_key()),
             "folder_id": h(&w.verifier().folder_id().0),
             "data_key": h(dk.expose()),
             "access_key": h(dk.access_key().expose()),
@@ -185,7 +194,8 @@ fn vector_key_string() {
     let write_payload = w.payload().to_vec();
     let read_string = r.to_key_string().to_string();
     let mut mixed = read_string.clone();
-    mixed.replace_range(10..11, &read_string[10..11].to_ascii_uppercase());
+    let letter = 10 + read_string[10..].find(char::is_alphabetic).unwrap();
+    mixed[letter..=letter].make_ascii_uppercase();
     let flip = |c: char| if c == 'q' { "p" } else { "q" };
     let mut flipped = read_string.clone();
     flipped.replace_range(20..21, flip(read_string.as_bytes()[20] as char));
@@ -208,16 +218,6 @@ fn vector_key_string() {
         p[1] = suite;
         p
     };
-    let undecodable = (0u8..=255)
-        .find(|&b| ed25519_dalek::VerifyingKey::from_bytes(&[b; 32]).is_err())
-        .unwrap();
-    let mut not_a_point = read_payload.clone();
-    not_a_point[2..34].fill(undecodable);
-    let mut non_canonical = read_payload.clone();
-    non_canonical[2..34].copy_from_slice(&crate::sig::tests::non_canonical_point());
-    let mut small_order = read_payload.clone();
-    small_order[2..34].fill(0);
-    small_order[2] = 1;
     let rejected: Vec<Value> = [
         ("mixed case", mixed),
         ("one flipped character", flipped),
@@ -259,12 +259,6 @@ fn vector_key_string() {
             "suite 2, not implemented, with a length other than suite 1's",
             enc(HRP_WRITE, &with_suite(&read_payload, 2)),
         ),
-        ("folder_vk not a point", enc(HRP_READ, &not_a_point)),
-        (
-            "folder_vk a non-canonical encoding of a valid point",
-            enc(HRP_READ, &non_canonical),
-        ),
-        ("folder_vk of small order", enc(HRP_SEALED, &small_order)),
     ]
     .iter()
     .map(|(name, s)| {
@@ -282,9 +276,51 @@ fn vector_key_string() {
             "this key needs a newer release of LicketySync"
         );
     }
+    // The verification key a read or sealed holder is sent (section 1.4).
+    let write = folder_key();
+    let v = write.verifier();
+    let (one, vk) = (Suite::ONE, v.verifying_key());
+    assert_eq!(
+        crate::FolderVerifier::check(one, v.folder_id(), vk).as_ref(),
+        Ok(v)
+    );
+    let mut bit = *vk;
+    bit[0] ^= 1;
+    // Another suite number, in the key's own field and in the hash.
+    let id_of = |label, suite: u8| crate::FolderId(labelled_hash(label, &[&[0, suite], vk]));
+    let two = Suite::from_wire(2).unwrap();
+    let refused: Vec<Value> = [
+        ("one bit flipped", one, v.folder_id(), bit.to_vec()),
+        ("one byte short", one, v.folder_id(), vk[..1951].to_vec()),
+        ("one byte long", one, v.folder_id(), [&vk[..], &[0]].concat()),
+        ("under suite 2", two, v.folder_id(), vk.to_vec()),
+        (
+            "against the ID it would have under suite 2",
+            one,
+            id_of(labels::HASH_ID_FOLDER, 2),
+            vk.to_vec(),
+        ),
+        (
+            "against the ID a device key's hash would give it",
+            one,
+            id_of(labels::HASH_ID_DEVICE, 1),
+            vk.to_vec(),
+        ),
+    ]
+    .iter()
+    .map(|(name, suite, id, vk)| {
+        let e = crate::FolderVerifier::check(*suite, *id, vk).unwrap_err();
+        json!({ "name": name, "suite": suite.as_u16(), "folder_id": h(&id.0), "folder_vk": h(vk), "error": dbg(&e) })
+    })
+    .collect();
     check(
         "key_string",
-        &json!({ "write_secret": h(&fixed32(0x10)), "strings": strings, "rejected": rejected }),
+        &json!({
+            "write_secret": h(&fixed32(0x10)),
+            "strings": strings,
+            "rejected": rejected,
+            "verification_key": { "folder_id": h(&v.folder_id().0), "folder_vk": h(vk), "refused": refused },
+        }),
     );
 }
 
@@ -409,6 +445,26 @@ fn device_seed(start: u8) -> DeviceSeed {
     DeviceSeed::from_bytes(fixed32(start))
 }
 
+fn device_key(start: u8) -> DeviceKey {
+    DeviceKey::from_device_seed(&device_seed(start), Signing::Deterministic).unwrap()
+}
+
+/// A vector's signature, once both ML-DSA crates verify it over `label || 0x00
+/// || body` and a hedged signature of the same body verifies too.
+fn checked<'s>(
+    pk: &[u8; 1952],
+    label: labels::SigLabel,
+    body: &[u8],
+    signature: &'s Signature,
+    hedged: &Signature,
+) -> &'s [u8] {
+    let message = [label.as_str().as_bytes(), &[0], body].concat();
+    for sig in [signature, hedged] {
+        crate::mldsa::tests::both_verify(pk, &message, sig.as_bytes());
+    }
+    signature.as_bytes()
+}
+
 /// Section 9 item 4. The peer ID is the identity multihash of the protobuf
 /// encoding of the Ed25519 public key (libp2p peer-ids specification); the
 /// `net` crate's `peer_id_of_the_keys_test_seed_is_the_keys_vector` checks
@@ -416,7 +472,8 @@ fn device_seed(start: u8) -> DeviceSeed {
 #[test]
 fn vector_device() {
     let seed = device_seed(0xa0);
-    let device = DeviceKey::from_device_seed(&seed);
+    let device = device_key(0xa0);
+    let hedged = DeviceKey::from_device_seed(&seed, Signing::Hedged).unwrap();
     let identity = Libp2pIdentity::from_device_seed(&seed);
     let dht = DhtKey::from_device_seed(&seed);
     let mut peer_id = vec![0x00, 0x24, 0x08, 0x01, 0x12, 0x20];
@@ -425,8 +482,8 @@ fn vector_device() {
     assert!(text.starts_with("12D3KooW"), "{text}");
     let item = b"bep44 test item";
     let th = fixed32(0x70);
-    let proof_a = device.sign_device_proof(&th, Role::A);
-    let proof_b = device.sign_device_proof(&th, Role::B);
+    let proof_a = device.sign_device_proof(&th, Role::A).unwrap();
+    let proof_b = device.sign_device_proof(&th, Role::B).unwrap();
     for (role, proof) in [(Role::A, &proof_a), (Role::B, &proof_b)] {
         assert_eq!(
             device.public().verify_device_proof(&th, role, proof),
@@ -438,13 +495,29 @@ fn vector_device() {
                 .verify_device_proof(&th, role.peer(), proof)
                 .is_err()
         );
+        checked(
+            device.public().key_bytes(),
+            labels::SIG_DEVICE_PROOF,
+            &[&th[..], &[role.as_u8()]].concat(),
+            proof,
+            &hedged.sign_device_proof(&th, role).unwrap(),
+        );
+    }
+    for (name, role, proof) in [
+        ("role-a", Role::A, &proof_a),
+        ("role-b", Role::B, &proof_b),
+        ("the-other-role", Role::A, &proof_b),
+    ] {
+        let hello = device.public().to_hello();
+        let input = [&hello[..], proof.as_bytes(), &th, &[role.as_u8()]].concat();
+        crate::test_vectors::seed("device_proof_verify", name, &input);
     }
     check(
         "device",
         &json!({
             "device_seed": h(seed.expose()),
-            "device_key_seed": h(&*derive_key(labels::KEY_ED25519, seed.expose())),
-            "device_pk": h(device.public().ed25519_bytes()),
+            "device_key_seed": h(&*derive_key(labels::KEY_DEVICE_ML_DSA_65, seed.expose())),
+            "device_pk": h(device.public().key_bytes()),
             "hello_device_public_key": h(&device.public().to_hello()),
             "device_id": h(&device.device_id().0),
             "libp2p_identity_seed": h(&*identity.expose_seed()),
@@ -485,6 +558,14 @@ fn vector_discovery() {
         !discovery::minute_in_window(minute, minute + 6)
             && !discovery::minute_in_window(minute, minute - 6)
     );
+    // The 11 IDs a listener tries at that minute (section 9 item 5).
+    let lan_id_at = |m: u64| discovery::lan_id(&salt, &folder, &tag, m);
+    let tried: Vec<[u8; 16]> = (minute - 5..=minute + 5).map(lan_id_at).collect();
+    assert_eq!(tried.len(), 11);
+    for (m, found) in [(5, true), (6, false)] {
+        assert_eq!(tried.contains(&lan_id_at(minute - m)), found);
+        assert_eq!(tried.contains(&lan_id_at(minute + m)), found);
+    }
     let day = discovery::unix_day(now);
     let ids = discovery::dht_lookup_ids(&folder, day);
     check(
@@ -497,6 +578,8 @@ fn vector_discovery() {
             "minute": minute,
             "peer_tag": h(&tag),
             "lan_id": h(&discovery::lan_id(&salt, &folder, &tag, minute)),
+            "lan_ids_a_listener_tries": tried.iter().map(|id| h(id)).collect::<Vec<_>>(),
+            "lan_ids_refused": { "minute_minus_6": h(&lan_id_at(minute - 6)), "minute_plus_6": h(&lan_id_at(minute + 6)) },
             "window": { "accepted": [minute - 5, minute + 5], "refused": [minute - 6, minute + 6] },
             "mismatched_identity": h(&other),
             "mismatched_peer_tag": h(&discovery::peer_tag(&salt, &other)),
@@ -870,6 +953,8 @@ struct CleanupMeta {
     device_id: Vec<u8>,
     #[prost(uint64, tag = "2")]
     counter: u64,
+    #[prost(uint64, tag = "3")]
+    forget_before: u64,
 }
 
 /// `be32(len) || meta || zeros` to `total` bytes: a plaintext sealed by hand
@@ -885,15 +970,12 @@ fn padded_plain(meta: &[u8], total: usize) -> Vec<u8> {
 #[test]
 fn vector_index_record() {
     let w = folder_key();
-    let v = *w.verifier();
+    let v = w.verifier();
     let folder = v.folder_id();
     let keys = w.record_keys();
-    let device = DeviceKey::from_device_seed(&device_seed(0xa0)).device_id();
+    let device = device_key(0xa0).device_id();
     // The vector's two devices, ascending by device ID (keys.md 5.2 rule 5).
-    let mut writers = [
-        DeviceKey::from_device_seed(&device_seed(0xb0)).device_id(),
-        DeviceKey::from_device_seed(&device_seed(0xc0)).device_id(),
-    ];
+    let mut writers = [device_key(0xb0).device_id(), device_key(0xc0).device_id()];
     writers.sort();
     let chunk = seal_chunk(&w.chunk_keys(), &raw_chunk()).unwrap();
     let path = "docs/report.txt";
@@ -977,6 +1059,7 @@ fn vector_index_record() {
     let cleanup_meta = CleanupMeta {
         device_id: device.0.to_vec(),
         counter: counter + 1,
+        forget_before: counter - 40_000_000_000_000,
     }
     .encode_to_vec();
     let cleanup_nonce = [0x5cu8; 24];
@@ -1009,6 +1092,51 @@ fn vector_index_record() {
         .open_cleanup_meta(&CleanupRecord::decode(c.body()).unwrap().sealed)
         .unwrap();
     assert_eq!(*c_opened, cleanup_meta);
+    // A cleanup with no group, which carries only a watermark.
+    let watermark_meta = CleanupMeta {
+        device_id: device.0.to_vec(),
+        counter: counter + 2,
+        forget_before: counter - 30_000_000_000_000,
+    }
+    .encode_to_vec();
+    let watermark_sealed = keys
+        .seal_cleanup_meta(&watermark_meta, &mut |b| b.fill(0x5d))
+        .unwrap();
+    let watermark_body = CleanupRecord {
+        suite: 1,
+        record_type: 17,
+        folder_id: folder.0.to_vec(),
+        groups: Vec::new(),
+        sealed: watermark_sealed.clone(),
+    }
+    .encode_to_vec();
+    let watermark = w.sign_cleanup_record(watermark_body).unwrap();
+    assert_eq!(v.verify_record(&watermark), Ok(()));
+    assert_eq!(
+        *keys.open_cleanup_meta(&watermark_sealed).unwrap(),
+        watermark_meta
+    );
+    let hedged = FolderKey::from(folder_key())
+        .with_signing(Signing::Hedged)
+        .unwrap();
+    let hedged = hedged.write_key().unwrap();
+    checked(
+        v.verifying_key(),
+        labels::SIG_INDEX,
+        r.body(),
+        r.signature(),
+        hedged.sign_index_record(body.clone()).unwrap().signature(),
+    );
+    for cleanup in [&c, &watermark] {
+        let twin = hedged.sign_cleanup_record(cleanup.body().to_vec()).unwrap();
+        checked(
+            v.verifying_key(),
+            labels::SIG_CLEANUP,
+            cleanup.body(),
+            cleanup.signature(),
+            twin.signature(),
+        );
+    }
     // The same body signed under sig/index, which only a test can do: the
     // signing functions refuse a body of another type.
     let c_as_index =
@@ -1120,6 +1248,13 @@ fn vector_index_record() {
                 "verifies": v.verify_record(&c).is_ok(),
                 "signed_under_sig_index": { "record": record(&c_as_index), "error": dbg(&v.verify_record(&c_as_index).err()) },
             },
+            "cleanup_with_only_a_watermark": {
+                "cleanup_meta": h(&watermark_meta),
+                "seal_nonce": h(&[0x5d; 24]),
+                "sealed": h(&watermark_sealed),
+                "record": record(&watermark),
+                "verifies": v.verify_record(&watermark).is_ok(),
+            },
             "non_zero_padding": { "sealed": h(&bad_padding), "error": dbg(&keys.open_index_meta(&tag, &bad_padding).err()) },
             "metadata_of_300_bytes": { "meta": h(&meta300), "cases": padding_cases },
             "sealed_lengths": lengths,
@@ -1193,18 +1328,21 @@ fn vector_path_tags() {
 }
 
 /// `ProofPayload` of `protocol.md` 4.3, mirrored here for the vectors only:
-/// the tier the prover reports.
+/// the tier the prover reports, and whether it holds the folder's verification
+/// key (1) or needs it (2).
 #[derive(Clone, PartialEq, prost::Message)]
 struct ProofPayload {
     #[prost(uint32, tag = "4")]
     tier: u32,
+    #[prost(uint32, tag = "5")]
+    folder_key: u32,
 }
 
 /// Section 9 item 9, shared with the protocol crate's vectors: for a fixed
 /// transcript hash (the protocol crate's vectors build it from fixed Hellos
 /// and feed it here) and the fixed folder, the hints for both roles, the proof
-/// key, and the sealed payload for each reported tier in both roles under
-/// fixed nonces, opened again; the same payload failing under another `th` and
+/// key, and the sealed payload for each reported tier, with each `folder_key`
+/// value an honest holder sends, in both roles under fixed nonces, opened again; the same payload failing under another `th` and
 /// under the other role's hint; and a sealed key made of two folders' halves.
 #[test]
 fn vector_handshake() {
@@ -1226,14 +1364,22 @@ fn vector_handshake() {
     let mut payloads = Vec::new();
     for (r, role) in [Role::A, Role::B].into_iter().enumerate() {
         let hint = hs.hint(&th, role);
-        for (t, tier) in Tier::ALL.into_iter().enumerate() {
+        let said = [
+            (Tier::Write, 1),
+            (Tier::Read, 1),
+            (Tier::Read, 2),
+            (Tier::Sealed, 1),
+            (Tier::Sealed, 2),
+        ];
+        for (t, (tier, folder_key)) in said.into_iter().enumerate() {
             let payload = ProofPayload {
                 tier: tier.to_wire(),
+                folder_key,
             }
             .encode_to_vec();
             // A fixed nonce, through the production sealing path: the
             // closure stands in for the caller's randomness.
-            let fixed = 0x71 + u8::try_from(r * 3 + t).unwrap();
+            let fixed = 0x71 + u8::try_from(r * said.len() + t).unwrap();
             let (nonce, sealed) = hs
                 .seal_proof(&th, role, &payload, &mut |b| b.fill(fixed))
                 .unwrap();
@@ -1256,6 +1402,7 @@ fn vector_handshake() {
             payloads.push(json!({
                 "role": role.as_u8(),
                 "reported_tier": tier.as_u8(),
+                "folder_key": folder_key,
                 "payload": h(&payload),
                 "nonce": h(&nonce),
                 "sealed": h(&sealed),
@@ -1288,7 +1435,7 @@ fn vector_handshake() {
             "proof_key": h(proof_key.expose()),
             "payloads": payloads,
             "sealed_key_of_two_folders": {
-                "folder_vk_of": h(&w.verifier().folder_id().0),
+                "folder_id_of": h(&w.verifier().folder_id().0),
                 "access_key_of": h(&other.verifier().folder_id().0),
                 "hint_role_a": h(&mixed_hint),
                 "matches_this_folder": mixed_hint == hs.hint(&th, Role::A),
@@ -1334,7 +1481,7 @@ fn vector_link() {
 /// Section 9 item 12 (phase 5).
 #[test]
 fn vector_linking() {
-    let device = DeviceKey::from_device_seed(&device_seed(0xa0)).device_id();
+    let device = device_key(0xa0).device_id();
     let secret = LinkSecret::from_bytes(fixed32(0xd0));
     let code = LinkCode {
         device_id: device,
@@ -1356,6 +1503,8 @@ fn vector_linking() {
             "transcript_hash": h(&th),
             "link_proof_a": h(&linking::link_proof(&key, &th, Role::A)),
             "link_proof_b": h(&linking::link_proof(&key, &th, Role::B)),
+            "link_seal_key_a": h(&*linking::link_seal_key(&secret, &th, Role::A)),
+            "link_seal_key_b": h(&*linking::link_seal_key(&secret, &th, Role::B)),
         }),
     );
 }
@@ -1386,7 +1535,7 @@ macro_rules! label_vectors {
 }
 
 label_vectors! {
-    vector_derive_key_folder_signing_key: FOLDER_SIGNING_KEY;
+    vector_derive_key_folder_ml_dsa_65: FOLDER_ML_DSA_65;
     vector_derive_key_folder_data_key: FOLDER_DATA_KEY;
     vector_derive_key_data_access_key: DATA_ACCESS_KEY;
     vector_derive_key_data_chunk_key: DATA_CHUNK_KEY;
@@ -1398,11 +1547,12 @@ label_vectors! {
     vector_derive_key_data_path_tag_key: DATA_PATH_TAG_KEY;
     vector_derive_key_handshake_hint_key: HANDSHAKE_HINT_KEY;
     vector_derive_key_handshake_payload_key: HANDSHAKE_PAYLOAD_KEY;
-    vector_derive_key_ed25519: KEY_ED25519;
+    vector_derive_key_device_ml_dsa_65: KEY_DEVICE_ML_DSA_65;
     vector_derive_key_libp2p_identity: KEY_LIBP2P_IDENTITY;
     vector_derive_key_dht_bep44: KEY_DHT_BEP44;
     vector_derive_key_link_discovery: LINK_DISCOVERY;
     vector_derive_key_link_confirm: LINK_CONFIRM;
+    vector_derive_key_link_seal: LINK_SEAL;
 }
 
 fn check_label(label: &str, generated: &Value) {
@@ -1439,6 +1589,6 @@ fn vector_labels_file() {
         registered, covered,
         "every registered derive_key label has a vector, and only those"
     );
-    assert_eq!(entries.len(), 17);
+    assert_eq!(entries.len(), 18);
     check("labels", &Value::Object(file));
 }

@@ -40,7 +40,7 @@ use crate::conn::Conn;
 use crate::folder::FolderState;
 use crate::inflight::{InFlight, patience};
 use crate::issues::{Counters, Issue, IssueKind, Issues, Subject, bump};
-use crate::runtime::{Context, Instant, Peer, PeerId, TimerId};
+use crate::runtime::{Context, Instant, Peer, PeerChannel, PeerId, TimerId};
 use crate::timers::{Purpose, TimerTable};
 use crate::work::{Carried, Work, pop};
 
@@ -190,16 +190,22 @@ impl Engine {
     /// [`ConfigError`] for a config that could not run.
     pub fn new(config: EngineConfig) -> Result<Self, ConfigError> {
         let settings = config::check(&config)?;
-        let device = DeviceKey::from_device_seed(&config.device_seed);
+        let device = DeviceKey::from_device_seed(&config.device_seed, config.signing)
+            .map_err(|_| ConfigError::Keys)?;
         let libp2p = Libp2pIdentity::from_device_seed(&config.device_seed).public_key();
         let own = device.device_id();
-        let EngineConfig { folders, .. } = config;
+        let to_open = config
+            .folders
+            .into_iter()
+            .map(|key| key.with_signing(config.signing))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| ConfigError::Keys)?;
         Ok(Self {
             device,
             own,
             libp2p,
             settings,
-            to_open: folders,
+            to_open,
             folders: BTreeMap::new(),
             credentials: Vec::new(),
             conns: BTreeMap::new(),
@@ -244,9 +250,10 @@ impl Engine {
         self.conns.keys().copied()
     }
 
-    /// The protocol configuration every connection starts from.
-    fn connection_config(&self) -> Config {
-        let mut c = Config::new(self.libp2p);
+    /// The protocol configuration a connection on `on` starts from.
+    fn connection_config(&self, on: PeerChannel) -> Config {
+        let mut c = Config::new(self.libp2p, on.channel);
+        c.transport_identity = on.identity;
         c.device_name.clone_from(&self.settings.device_name);
         c.max_message_size = self.settings.max_message_size;
         c.max_requests_in_flight = self.settings.max_requests_in_flight;
@@ -665,7 +672,14 @@ impl Engine {
     }
 
     fn connect(&mut self, cx: &mut dyn Context, work: &mut Work, peer: PeerId) {
-        let config = self.connection_config();
+        let Some(channel) = cx.channel(peer) else {
+            // The runtime reports no channel for the connection it just
+            // announced: nothing binds the handshake to it, so no Hello goes.
+            self.counters.bug();
+            cx.close(peer);
+            return;
+        };
+        let config = self.connection_config(channel);
         let t = tick(cx, peer);
         let made = Connection::new(
             &self.device,
@@ -674,8 +688,10 @@ impl Engine {
             t,
         );
         let Ok((conn, out)) = made else {
-            // The config was checked in `Engine::new`.
+            // The rest of the config was checked in `Engine::new`: the runtime
+            // named no identity for the peer, so no Hello goes.
             self.counters.bug();
+            cx.close(peer);
             return;
         };
         let order = self.in_flight.connected();

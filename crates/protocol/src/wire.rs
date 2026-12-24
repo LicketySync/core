@@ -804,7 +804,7 @@ mod tests {
             (WireError::Grammar { what: "x" }, "x: grammar violated"),
             (
                 WireError::from(Malformed::SignatureSize(3)),
-                "record: signature is 3 bytes, not 64",
+                "record: signature is 3 bytes, not 3309",
             ),
         ] {
             assert_eq!(e.to_string(), text);

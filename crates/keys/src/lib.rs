@@ -6,7 +6,7 @@
 //! shared secret keys, as in Resilio Sync, and holding a key is the access.
 //!
 //! - [`folder`]: the 32-byte write secret and everything it derives (the
-//!   folder's Ed25519 signing key, its data key, its folder ID), the read and
+//!   folder's ML-DSA-65 key pair, its data key, its folder ID), the read and
 //!   sealed keys, and the stored form of a folder key.
 //! - [`records`]: the signed envelope that every update travels in, index
 //!   records and cleanups, signed with the folder's write key under the label
@@ -44,12 +44,14 @@
 //!
 //! # Where randomness comes from
 //!
-//! The crate never reads a random source of its own. The few operations that
+//! The crate reads no random source of its own but the one below. The few operations that
 //! need randomness (a write secret, a device seed, a link secret, the nonce of
 //! sealed metadata or of a folder proof) take a [`rng::RandomFill`], a
 //! `&mut dyn FnMut(&mut [u8])` that fills a buffer. The daemon passes the operating system's generator;
-//! the simulator passes its seeded one. Ed25519 signing and chunk encryption
-//! are deterministic.
+//! the simulator passes its seeded one. Chunk encryption is deterministic.
+//! ML-DSA-65 signing is hedged: AWS-LC draws its 32 bytes from its own
+//! generator, and the caller has no part in it; the simulator asks its keys
+//! for the deterministic variant instead ([`sig::Signing`], `suites.md` 4.3).
 //!
 //! # Time
 //!
@@ -77,6 +79,7 @@ pub mod ids;
 pub mod keystring;
 pub mod labels;
 pub mod linking;
+mod mldsa;
 pub mod records;
 pub mod rng;
 pub mod sealed_meta;
@@ -95,7 +98,7 @@ pub use ids::{CipherHash, DeviceId, FolderId, PathTag, RecordHash, SetDigest};
 pub use records::{RecordType, SignedRecord};
 pub use rng::RandomFill;
 pub use secret::{DataKey, WriteSecret};
-pub use sig::Signature;
+pub use sig::{Signature, Signing};
 pub use suite::{Suite, Tier};
 
 // The integration tests' dev-dependencies, which the unit-test build of the

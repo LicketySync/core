@@ -57,10 +57,10 @@ pub(crate) fn h(bytes: &[u8]) -> Value {
     Value::String(hex::encode(bytes))
 }
 
-/// An input as a vector records it: in full up to 4 KiB, otherwise its
+/// An input as a vector records it: in full up to 8 KiB, otherwise its
 /// length and first 64 bytes (the test that writes it feeds the whole).
 pub(crate) fn input(bytes: &[u8]) -> Value {
-    if bytes.len() <= 4096 {
+    if bytes.len() <= 8192 {
         h(bytes)
     } else {
         json!({ "len": bytes.len(), "prefix": h(&bytes[..64]) })

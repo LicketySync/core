@@ -256,15 +256,16 @@ impl Parse for FolderProof {
 
 impl Parse for ProofPayload {
     /// The opened payload. A failure here is the folder proof's step 4,
-    /// answered REJECTED, never a close; the tier's range is judged there too.
+    /// answered REJECTED, never a close; the ranges of the two fields are judged there too.
     fn parse(body: &[u8]) -> Result<Self, WireError> {
         let mut r = Reader::new(body);
         let mut m = Self::default();
         let mut seen = Seen::default();
         while let Some((field, wt)) = r.next_tag()? {
-            seen.check(field, &[4])?;
+            seen.check(field, &[4, 5])?;
             match field {
                 4 => m.tier = r.uint32(wt, field, "tier")?,
+                5 => m.folder_key = r.uint32(wt, field, "folder_key")?,
                 // Fields 1 to 3 are reserved and skipped.
                 _ => r.skip(wt)?,
             }
@@ -297,7 +298,7 @@ impl Parse for ProofResult {
 
 /// One `SignedRecord` embedded as field `field`: at most
 /// `MAX_INDEX_RECORD_BYTES`, and decoded by the keys crate's strict decoder
-/// (`keys.md` 5.1: each field once, no groups, the signature's 64 bytes, the
+/// (`keys.md` 5.1: each field once, no groups, the signature's 3 309 bytes, the
 /// record type 16 or 17 of the body's common prefix), which every embedded
 /// record passes before anything else reads it. Returns the raw bytes and the
 /// decoded envelope, so that a caller keeps whichever it needs and nothing

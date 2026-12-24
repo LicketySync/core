@@ -34,12 +34,14 @@ use licketysync_keys::device::{DeviceKey, Libp2pIdentity};
 use licketysync_keys::folder::FolderKey;
 use licketysync_keys::records::SignedRecord;
 use licketysync_keys::secret::{DeviceSeed, WriteSecret};
+use licketysync_keys::suite::sizes::ML_DSA_65_SIG;
 use licketysync_keys::{
-    DeviceId, FolderId, FolderVerifier, RecordHash, SetDigest, Suite, WriteKey,
+    DeviceId, FolderId, FolderVerifier, RecordHash, SetDigest, Signing, Suite, WriteKey,
 };
 
 use prost::Message as _;
 
+use crate::channel::Channel;
 use crate::connection::{
     Config, Connection, Event, IndexServe, Judgement, Keys, Output, ReconcileServe, SendError,
     State, Tick,
@@ -90,14 +92,17 @@ pub(crate) fn proptest_config(cases: u32) -> proptest::test_runner::Config {
 pub(crate) fn device(seed: u8) -> (DeviceKey, [u8; 32]) {
     let s = DeviceSeed::from_bytes(fixed32(seed));
     (
-        DeviceKey::from_device_seed(&s),
+        DeviceKey::from_device_seed(&s, Signing::Deterministic).unwrap(),
         Libp2pIdentity::from_device_seed(&s).public_key(),
     )
 }
 
 /// The write key of `seed` (the keys crate's vectors use `0x10`).
 pub(crate) fn folder(seed: u8) -> WriteKey {
-    WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes(fixed32(seed))).unwrap()
+    WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes(fixed32(seed)))
+        .unwrap()
+        .with_signing(Signing::Deterministic)
+        .unwrap()
 }
 
 /// A deterministic generator: the bytes of a counter, stepped per byte.
@@ -211,15 +216,15 @@ pub(crate) fn envelope(body: &[u8], signature: &[u8]) -> Vec<u8> {
     out
 }
 
-/// `body` and a 64-byte `signature`, through the keys crate's decoder.
-pub(crate) fn record_of(body: &[u8], signature: &[u8; 64]) -> SignedRecord {
+/// `body` and a `signature`, through the keys crate's decoder.
+pub(crate) fn record_of(body: &[u8], signature: &[u8; ML_DSA_65_SIG]) -> SignedRecord {
     SignedRecord::from_bytes(&envelope(body, signature)).unwrap()
 }
 
-/// `body` (any bytes, not only a record's) and a 64-byte `signature` as a
+/// `body` (any bytes, not only a record's) and a `signature` as a
 /// `SignedRecord`: a folder key signs any body, and the keys crate's decoder
 /// would refuse one without the record prefix.
-pub(crate) fn record_of_any(body: &[u8], signature: &[u8; 64]) -> SignedRecord {
+pub(crate) fn record_of_any(body: &[u8], signature: &[u8; ML_DSA_65_SIG]) -> SignedRecord {
     let mut prefixed = crate::messages::IndexRecord {
         suite: 1,
         record_type: 16,
@@ -233,15 +238,15 @@ pub(crate) fn record_of_any(body: &[u8], signature: &[u8; 64]) -> SignedRecord {
 }
 
 /// `r` with another signature (garbage, or one bit flipped).
-pub(crate) fn resigned(r: &SignedRecord, signature: [u8; 64]) -> SignedRecord {
-    record_of(r.body(), &signature)
+pub(crate) fn resigned(r: &SignedRecord, signature: &[u8; ML_DSA_65_SIG]) -> SignedRecord {
+    record_of(r.body(), signature)
 }
 
 /// `r`'s signature with one bit flipped.
 pub(crate) fn flipped(r: &SignedRecord, byte: usize) -> SignedRecord {
     let mut sig = *r.signature().as_bytes();
     sig[byte] ^= 1;
-    resigned(r, sig)
+    resigned(r, &sig)
 }
 
 /// One record the toy index holds.
@@ -507,14 +512,17 @@ pub(crate) struct Side {
 impl Side {
     fn new(seed: u8, folders: &[FolderKey], config: impl FnOnce(&mut Config)) -> (Self, Output) {
         let (key, libp2p) = device(seed);
-        let mut cfg = Config::new(libp2p);
+        let mut cfg = Config::new(libp2p, Channel::Simulator);
         cfg.device_name = format!("device-{seed:02x}");
         config(&mut cfg);
         let mut rng = Rng(u64::from(seed));
         let (conn, out) =
             Connection::new(&key, cfg, &mut |b| rng.fill(b), Tick::default()).unwrap();
         let side = Self {
-            credentials: folders.iter().map(FolderCredential::new).collect(),
+            credentials: folders
+                .iter()
+                .map(|k| FolderCredential::new(k).unwrap())
+                .collect(),
             key,
             conn,
             rng,
@@ -570,7 +578,7 @@ impl Side {
     }
 
     pub(crate) fn verifier(&self) -> FolderVerifier {
-        *self.credentials[0].verifier()
+        self.credentials[0].verifier().clone()
     }
 
     /// Receives `bytes` from the peer.

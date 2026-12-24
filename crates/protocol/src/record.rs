@@ -38,8 +38,9 @@
 use core::fmt;
 
 use licketysync_keys::chunk::PlainHash;
-use licketysync_keys::records::{RecordType, SignedRecord};
+use licketysync_keys::records::{RecordType, SignRecordError, SignedRecord};
 use licketysync_keys::sealed_meta::{MetaError, RecordKeys};
+use licketysync_keys::sig::SignError;
 use licketysync_keys::{
     CipherHash, DeviceId, FolderId, FolderVerifier, PathTag, RandomFill, RecordHash, WriteKey,
 };
@@ -125,7 +126,7 @@ fn hashes(list: &[Vec<u8>], what: &'static str) -> Result<Vec<RecordHash>, WireE
 
 /// The length of `signed`'s wire bytes (`SignedRecord::to_bytes`), computed
 /// without encoding it: the body field (omitted when empty, as proto3 omits a
-/// default) and the 64-byte signature field.
+/// default) and the 3 309-byte signature field.
 #[must_use]
 pub fn envelope_len(signed: &SignedRecord) -> usize {
     let field = |len: usize| 1 + prost::encoding::encoded_len_varint(len as u64) + len;
@@ -148,8 +149,8 @@ impl Record {
     /// of 4.4, its `suite` the folder's and its `folder_id` the folder's. The
     /// keys crate has checked the envelope's shape and encoded size (its
     /// decoder before anything is decoded, its signer before signing: no
-    /// [`SignedRecord`] passes `MAX_INDEX_RECORD_BYTES`), the signature's 64
-    /// bytes and the record type.
+    /// [`SignedRecord`] passes `MAX_INDEX_RECORD_BYTES`), the signature's
+    /// 3 309 bytes and the record type.
     ///
     /// # Errors
     /// [`WireError`]: malformed, the sender's fault.
@@ -927,6 +928,8 @@ pub enum DraftError {
     /// Unreachable for a draft within the caps above, since the largest one
     /// encodes below `MAX_INDEX_RECORD_BYTES` (section 2's sizing; tested).
     Refused(WireError),
+    /// The cryptography library could not sign; nothing was written.
+    Signing(SignError),
 }
 
 impl fmt::Display for DraftError {
@@ -952,6 +955,7 @@ impl fmt::Display for DraftError {
             Self::Fault(e) => write!(f, "{e}"),
             Self::Seal(e) => write!(f, "{e}"),
             Self::Refused(e) => write!(f, "a reader would refuse it: {e}"),
+            Self::Signing(e) => write!(f, "{e}"),
         }
     }
 }
@@ -1001,6 +1005,13 @@ fn check_dot(dot: &Dot) -> Result<(), DraftError> {
         Ok(())
     } else {
         Err(DraftError::Counter(dot.counter))
+    }
+}
+
+fn not_signed(e: SignRecordError) -> DraftError {
+    match e {
+        SignRecordError::Malformed(e) => DraftError::Refused(WireError::Record(e)),
+        SignRecordError::Signing(e) => DraftError::Signing(e),
     }
 }
 
@@ -1119,9 +1130,7 @@ impl IndexDraft {
             replaces: replaces.iter().map(|h| h.0.to_vec()).collect(),
         }
         .encode_to_vec();
-        let signed = key
-            .sign_index_record(body)
-            .map_err(|e| DraftError::Refused(WireError::Record(e)))?;
+        let signed = key.sign_index_record(body).map_err(not_signed)?;
         as_reader_would(signed, key, keys)
     }
 }
@@ -1186,9 +1195,7 @@ impl CleanupDraft {
             sealed,
         }
         .encode_to_vec();
-        let signed = key
-            .sign_cleanup_record(body)
-            .map_err(|e| DraftError::Refused(WireError::Record(e)))?;
+        let signed = key.sign_cleanup_record(body).map_err(not_signed)?;
         as_reader_would(signed, key, keys)
     }
 }

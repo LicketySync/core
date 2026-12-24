@@ -77,15 +77,15 @@ pub const MAX_CLOSE_DETAIL_BYTES: usize = 256;
 
 // Section 4.3: proofs.
 
-/// `DeviceProof.signature`: exactly this many bytes (Ed25519).
-pub const DEVICE_SIGNATURE_LEN: usize = 64;
+/// `DeviceProof.signature`: exactly this many bytes (ML-DSA-65).
+pub const DEVICE_SIGNATURE_LEN: usize = licketysync_keys::suite::sizes::ML_DSA_65_SIG;
 /// `FolderProof.hint` and `ProofResult.hint`: exactly this many bytes.
 pub const HINT_LEN: usize = 32;
 /// `FolderProof.nonce`: exactly this many bytes.
 pub const PROOF_NONCE_LEN: usize = 24;
 /// `FolderProof.sealed`: at least the AEAD tag.
 pub const MIN_PROOF_SEALED: usize = 16;
-/// `FolderProof.sealed`: at most this many bytes (a full payload seals to 18).
+/// `FolderProof.sealed`: at most this many bytes (a full payload seals to 20).
 pub const MAX_PROOF_SEALED: usize = 1_024;
 
 // Section 4.4: the index record and the cleanup.

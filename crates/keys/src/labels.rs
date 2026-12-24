@@ -44,6 +44,10 @@ pub struct HashLabel(&'static str);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SigLabel(&'static str);
 
+/// A label for the exporter of a TLS 1.3 session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExporterLabel(&'static str);
+
 macro_rules! as_str {
     ($($t:ident),*) => {$(
         impl $t {
@@ -55,9 +59,10 @@ macro_rules! as_str {
         }
     )*};
 }
-as_str!(DeriveLabel, HashLabel, SigLabel);
+as_str!(DeriveLabel, HashLabel, SigLabel, ExporterLabel);
 
-/// Which BLAKE3 use a label belongs to.
+/// Which use a label belongs to: one of BLAKE3's, a signature's or the TLS
+/// exporter's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     /// BLAKE3 derive-key context.
@@ -66,6 +71,8 @@ pub enum Mode {
     Hash,
     /// Prefix of the signed message `M`.
     SigPrefix,
+    /// Label of a TLS 1.3 exporter, never given to BLAKE3.
+    TlsExporter,
 }
 
 /// One registry row.
@@ -90,8 +97,8 @@ const fn s(label: &'static str) -> SigLabel {
     SigLabel(label)
 }
 
-/// The Ed25519 seed of the folder signing key, from the write secret (section 1.2).
-pub const FOLDER_SIGNING_KEY: DeriveLabel = d("licketysync/v1/folder/signing-key");
+/// The ML-DSA-65 seed of the folder signing key, from the write secret (section 1.2).
+pub const FOLDER_ML_DSA_65: DeriveLabel = d("licketysync/v1/folder/ml-dsa-65");
 /// The data key `dk`, from the write secret (section 1.2).
 pub const FOLDER_DATA_KEY: DeriveLabel = d("licketysync/v1/folder/data-key");
 /// The access key `ak`, from the data key (section 3.1).
@@ -117,8 +124,8 @@ pub const DATA_PATH_TAG_KEY: DeriveLabel = d("licketysync/v1/data/path-tag-key")
 pub const HANDSHAKE_HINT_KEY: DeriveLabel = d("licketysync/v1/handshake/hint-key");
 /// The handshake's payload key, from the access key (section 4).
 pub const HANDSHAKE_PAYLOAD_KEY: DeriveLabel = d("licketysync/v1/handshake/payload-key");
-/// The Ed25519 seed of the device key, from the device seed (section 8.1).
-pub const KEY_ED25519: DeriveLabel = d("licketysync/v1/key/ed25519");
+/// The ML-DSA-65 seed of the device key, from the device seed (section 8.1).
+pub const KEY_DEVICE_ML_DSA_65: DeriveLabel = d("licketysync/v1/key/device-ml-dsa-65");
 /// The Ed25519 seed of the libp2p identity, from the device seed (section 8.1).
 pub const KEY_LIBP2P_IDENTITY: DeriveLabel = d("licketysync/v1/key/libp2p-identity");
 /// The Ed25519 seed of the BEP 44 DHT key, from the device seed (section 8.1).
@@ -127,6 +134,14 @@ pub const KEY_DHT_BEP44: DeriveLabel = d("licketysync/v1/key/dht-bep44");
 pub const LINK_DISCOVERY: DeriveLabel = d("licketysync/v1/link/discovery");
 /// The link proof's keyed-BLAKE3 key, from the link secret (section 8.3).
 pub const LINK_CONFIRM: DeriveLabel = d("licketysync/v1/link/confirm");
+/// The keyed-BLAKE3 key that gives each linking connection's sealing keys,
+/// from the link secret (section 8.3).
+pub const LINK_SEAL: DeriveLabel = d("licketysync/v1/link/seal");
+
+/// The label of the channel binding (`protocol.md` 3.3), given to TLS 1.3's
+/// exporter with an empty context for 32 bytes, never to BLAKE3.
+pub const HANDSHAKE_CHANNEL_BINDING: ExporterLabel =
+    ExporterLabel("licketysync/v1/handshake/channel-binding");
 
 /// Folder ID over `be16(suite) || folder_vk` (section 0.3).
 pub const HASH_ID_FOLDER: HashLabel = h("licketysync/v1/hash/id/folder");
@@ -172,7 +187,7 @@ macro_rules! entry {
 /// Every label in use, with its mode. Adding a label is a change to
 /// `keys.md` section 10 first.
 pub const REGISTRY: &[Entry] = &[
-    entry!(FOLDER_SIGNING_KEY, DeriveKey, "write secret"),
+    entry!(FOLDER_ML_DSA_65, DeriveKey, "write secret"),
     entry!(FOLDER_DATA_KEY, DeriveKey, "write secret"),
     entry!(DATA_ACCESS_KEY, DeriveKey, "data key"),
     entry!(DATA_CHUNK_KEY, DeriveKey, "data key"),
@@ -184,11 +199,17 @@ pub const REGISTRY: &[Entry] = &[
     entry!(DATA_PATH_TAG_KEY, DeriveKey, "data key"),
     entry!(HANDSHAKE_HINT_KEY, DeriveKey, "access key"),
     entry!(HANDSHAKE_PAYLOAD_KEY, DeriveKey, "access key"),
-    entry!(KEY_ED25519, DeriveKey, "device seed"),
+    entry!(
+        HANDSHAKE_CHANNEL_BINDING,
+        TlsExporter,
+        "empty context, 32 bytes"
+    ),
+    entry!(KEY_DEVICE_ML_DSA_65, DeriveKey, "device seed"),
     entry!(KEY_LIBP2P_IDENTITY, DeriveKey, "device seed"),
     entry!(KEY_DHT_BEP44, DeriveKey, "device seed"),
     entry!(LINK_DISCOVERY, DeriveKey, "link secret"),
     entry!(LINK_CONFIRM, DeriveKey, "link secret"),
+    entry!(LINK_SEAL, DeriveKey, "link secret"),
     entry!(
         HASH_ID_FOLDER,
         Hash,
@@ -217,7 +238,7 @@ pub const REGISTRY: &[Entry] = &[
     entry!(
         HASH_TRANSCRIPT,
         Hash,
-        "protocol ID, both libp2p identity keys, both Hellos"
+        "protocol ID, channel kind, channel binding, both libp2p identity keys, both Hellos"
     ),
     entry!(SIG_INDEX, SigPrefix, "index record body"),
     entry!(SIG_CLEANUP, SigPrefix, "cleanup record body"),
@@ -253,7 +274,7 @@ pub(crate) fn derive_key_into(label: DeriveLabel, material: &[u8; 32], out: &mut
     finish_into(hasher, out);
 }
 
-/// [`derive_key_into`] for a key that is used at once (an Ed25519 seed, a
+/// [`derive_key_into`] for a key that is used at once (a signing seed, a
 /// beacon ID), in a buffer that is wiped when dropped.
 #[must_use]
 pub(crate) fn derive_key(label: DeriveLabel, material: &[u8; 32]) -> Zeroizing<[u8; 32]> {
@@ -306,7 +327,7 @@ pub(crate) fn keyed_hash(key: &[u8; 32], parts: &[&[u8]]) -> [u8; 32] {
     out
 }
 
-/// The bytes an Ed25519 signature signs: `M = label || 0x00 || body`
+/// The bytes an ML-DSA-65 signature signs: `M = label || 0x00 || body`
 /// (`keys.md` 0.2, `suites.md` 2.2).
 #[must_use]
 pub(crate) fn signed_message(label: SigLabel, body: &[u8]) -> Vec<u8> {
@@ -371,28 +392,29 @@ mod tests {
             );
             assert!(seen.insert(e.label), "{} is registered twice", e.label);
         }
-        assert_eq!(REGISTRY.len(), 30);
+        assert_eq!(REGISTRY.len(), 32);
         let count = |m: Mode| REGISTRY.iter().filter(|e| e.mode == m).count();
         assert_eq!(
             (
                 count(Mode::DeriveKey),
                 count(Mode::Hash),
-                count(Mode::SigPrefix)
+                count(Mode::SigPrefix),
+                count(Mode::TlsExporter)
             ),
-            (17, 10, 3)
+            (18, 10, 3, 1)
         );
     }
 
     #[test]
     fn grammar() {
-        assert!(is_well_formed("licketysync/v1/key/ed25519"));
+        assert!(is_well_formed("licketysync/v1/key/device-ml-dsa-65"));
         assert!(is_well_formed("licketysync/v1/hash/id/folder"));
-        assert!(!is_well_formed("licketysync/v2/key/ed25519"));
+        assert!(!is_well_formed("licketysync/v2/key/device-ml-dsa-65"));
         assert!(!is_well_formed("licketysync/v1/key"));
         assert!(!is_well_formed("licketysync/v1/key/"));
         assert!(!is_well_formed("licketysync/v1//ed25519"));
         assert!(!is_well_formed("licketysync/v1/Key/ed25519"));
-        assert!(!is_well_formed("licketysync/v1/key/ed25519 "));
+        assert!(!is_well_formed("licketysync/v1/key/device-ml-dsa-65 "));
         assert!(!is_well_formed("other/v1/key/ed25519"));
     }
 
@@ -441,10 +463,13 @@ mod tests {
             b"licketysync/v1/sig/index\0body"
         );
         assert_eq!(
-            &*derive_key(KEY_ED25519, &[1u8; 32]),
-            &blake3::derive_key("licketysync/v1/key/ed25519", &[1u8; 32])
+            &*derive_key(KEY_DEVICE_ML_DSA_65, &[1u8; 32]),
+            &blake3::derive_key("licketysync/v1/key/device-ml-dsa-65", &[1u8; 32])
         );
-        assert_eq!(KEY_ED25519.as_str(), "licketysync/v1/key/ed25519");
+        assert_eq!(
+            KEY_DEVICE_ML_DSA_65.as_str(),
+            "licketysync/v1/key/device-ml-dsa-65"
+        );
         assert_eq!(HASH_CHUNK.as_str(), "licketysync/v1/hash/chunk");
         assert_eq!(
             HANDSHAKE_PAYLOAD_KEY.as_str(),

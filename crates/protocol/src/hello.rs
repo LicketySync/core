@@ -5,8 +5,8 @@
 //! Step 3 of the handshake (`protocol.md` 3.2 to 3.4): the Hello checks, the
 //! role rule, the transcript hash, and the bytes a `DeviceProof` signs. Every
 //! key and hash is the keys crate's: the device key is read with
-//! [`DevicePublicKey::from_hello`] (canonical and not of small order, so one
-//! device has one device ID), the transcript is
+//! [`DevicePublicKey::from_hello`] (its length is all there is to check, so
+//! one device has one device ID), the transcript is
 //! [`licketysync_keys::labels::labelled_hash`] under
 //! `licketysync/v1/hash/transcript`, and the proof is
 //! [`licketysync_keys::device::DeviceKey::sign_device_proof`] and
@@ -16,10 +16,11 @@ use std::collections::BTreeSet;
 
 use core::fmt;
 
-use licketysync_keys::device::DevicePublicKey;
+use licketysync_keys::device::{DeviceKeyError, DevicePublicKey};
 use licketysync_keys::labels::{HASH_TRANSCRIPT, labelled_hash};
 use licketysync_keys::{DeviceId, Role, Suite};
 
+use crate::channel::Channel;
 use crate::features::{COMPRESSION_NONE, HASH_BLAKE3};
 use crate::frame::Frame;
 use crate::limits::{HELLO_NONCE_LEN, LIBP2P_IDENTITY_LEN, MAX_MESSAGE_SIZE, MIN_MESSAGE_SIZE};
@@ -48,12 +49,14 @@ impl TranscriptHash {
 }
 
 /// `th = H("licketysync/v1/hash/transcript", be32(len(protocol_id)) ||
-/// protocol_id || be32(32) || libp2p_identity_A || be32(32) ||
-/// libp2p_identity_B || be32(len(hello_A)) || hello_A || be32(len(hello_B)) ||
-/// hello_B)` (3.3), each Hello its frame's `type || body` exactly as sent.
+/// protocol_id || be32(len(channel_kind)) || channel_kind ||
+/// be32(len(binding)) || binding || be32(32) || libp2p_identity_A || be32(32)
+/// || libp2p_identity_B || be32(len(hello_A)) || hello_A || be32(len(hello_B))
+/// || hello_B)` (3.3), each Hello its frame's `type || body` exactly as sent.
 #[must_use]
 pub fn transcript_hash(
     protocol_id: &str,
+    channel: &Channel,
     libp2p_a: &[u8; 32],
     libp2p_b: &[u8; 32],
     hello_a: &[u8],
@@ -61,11 +64,16 @@ pub fn transcript_hash(
 ) -> TranscriptHash {
     let len = |b: &[u8]| u32::try_from(b.len()).unwrap_or(u32::MAX).to_be_bytes();
     let id = protocol_id.as_bytes();
+    let (kind, binding) = (channel.kind().as_bytes(), channel.binding());
     TranscriptHash(labelled_hash(
         HASH_TRANSCRIPT,
         &[
             &len(id),
             id,
+            &len(kind),
+            kind,
+            &len(binding),
+            binding,
             &len(libp2p_a),
             libp2p_a,
             &len(libp2p_b),
@@ -78,12 +86,12 @@ pub fn transcript_hash(
     ))
 }
 
-/// The role rule (3.2): the side whose Ed25519 device key is byte-wise
+/// The role rule (3.2): the side whose ML-DSA-65 device key is byte-wise
 /// smaller is A; `None` when the keys are equal (a device connected to
 /// itself: `Close(PROTOCOL_ERROR)`).
 #[must_use]
 pub fn role_of(own: &DevicePublicKey, peer: &DevicePublicKey) -> Option<Role> {
-    match own.ed25519_bytes().cmp(peer.ed25519_bytes()) {
+    match own.key_bytes().cmp(peer.key_bytes()) {
         core::cmp::Ordering::Less => Some(Role::A),
         core::cmp::Ordering::Greater => Some(Role::B),
         core::cmp::Ordering::Equal => None,
@@ -110,8 +118,7 @@ pub struct PeerHello {
 }
 
 /// Checks a peer's Hello against 3.2, in the spec's order: the device key
-/// (exactly `be16(suite) || ed25519_pk` of an implemented suite, canonical and
-/// not of small order), the libp2p identity (32 bytes, and equal to the
+/// (exactly `be16(suite) || device_pk` of an implemented suite), the libp2p identity (32 bytes, and equal to the
 /// transport-authenticated key when one is known), the suite list (non-empty,
 /// no duplicates, sharing an implemented suite with `ours`, else
 /// `NO_COMMON_SUITE`), `none` and `blake3`, the message-size floor (else
@@ -128,8 +135,11 @@ pub fn check_peer_hello(
     ours: &[Suite],
     transport_identity: Option<&[u8; 32]>,
 ) -> Result<PeerHello, CloseReason> {
-    let device = DevicePublicKey::from_hello(&hello.device_public_key)
-        .map_err(|_| CloseReason::ProtocolError)?;
+    let device = DevicePublicKey::from_hello(&hello.device_public_key).map_err(|e| match e {
+        // Ours, not the peer's: nobody is blamed.
+        DeviceKeyError::Library => CloseReason::Unspecified,
+        _ => CloseReason::ProtocolError,
+    })?;
     let libp2p_identity = <[u8; LIBP2P_IDENTITY_LEN]>::try_from(hello.libp2p_identity.as_slice())
         .map_err(|_| CloseReason::ProtocolError)?;
     if transport_identity.is_some_and(|t| *t != libp2p_identity) {
@@ -170,6 +180,7 @@ pub fn check_peer_hello(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing, reason = "test code")]
 mod tests {
+    use licketysync_keys::Signing;
     use licketysync_keys::device::DeviceKey;
     use licketysync_keys::secret::DeviceSeed;
     use prost::Message as _;
@@ -177,8 +188,10 @@ mod tests {
     use super::*;
     use crate::frame::MessageType;
 
+    const SIM: Channel = Channel::Simulator;
+
     fn device(byte: u8) -> DeviceKey {
-        DeviceKey::from_device_seed(&DeviceSeed::from_bytes([byte; 32]))
+        DeviceKey::from_device_seed(&DeviceSeed::from_bytes([byte; 32]), Signing::Hedged).unwrap()
     }
 
     fn hello(key: &DeviceKey) -> Hello {
@@ -229,11 +242,12 @@ mod tests {
             check(h, None).err()
         };
         let pe = Some(CloseReason::ProtocolError);
-        assert_eq!(bad(&|h| h.device_public_key.truncate(33)), pe);
+        assert_eq!(bad(&|h| h.device_public_key.truncate(1953)), pe);
+        assert_eq!(bad(&|h| h.device_public_key.push(0)), pe);
         assert_eq!(
-            bad(&|h| h.device_public_key = vec![0; 1986]),
+            bad(&|h| h.device_public_key.truncate(34)),
             pe,
-            "the drafts' form"
+            "the Ed25519 form"
         );
         assert_eq!(
             bad(&|h| h.device_public_key[1] = 2),
@@ -255,25 +269,40 @@ mod tests {
         );
         assert_eq!(bad(&|h| h.max_requests_in_flight = 0), pe);
         assert_eq!(bad(&|h| h.nonce.truncate(31)), pe);
-        // From phase 1 the transport's key must equal the Hello's.
+        // The transport's key must equal the Hello's.
         assert_eq!(check(hello(&key), Some(&[8; 32])).err(), pe);
     }
 
+    /// 3.3, TM-33: the kind and the binding are both in the hash, each with
+    /// its length, and an empty binding is not no binding.
     #[test]
-    fn non_canonical_and_small_order_device_keys_are_refused() {
-        let key = device(1);
-        // The identity point encoded with y = p + 1 (non-canonical), and the
-        // canonical identity (small order).
-        let mut non_canonical = [0xffu8; 32];
-        non_canonical[0] = 0xee;
-        non_canonical[31] = 0x7f;
-        let mut identity = [0u8; 32];
-        identity[0] = 1;
-        for pk in [non_canonical, identity] {
-            let mut h = hello(&key);
-            h.device_public_key = [&[0, 1][..], &pk].concat();
-            assert_eq!(check(h, None).err(), Some(CloseReason::ProtocolError));
-        }
+    fn the_transcript_binds_the_channel() {
+        let th = |channel: Channel| {
+            transcript_hash(
+                "/licketysync/sync/1",
+                &channel,
+                &[1; 32],
+                &[2; 32],
+                b"ha",
+                b"hb",
+            )
+            .0
+        };
+        let all = [
+            Channel::TlsExporter([1; 32]),
+            Channel::TlsExporter([2; 32]),
+            Channel::TlsUnbound,
+            Channel::QuicUnbound,
+            Channel::NoiseWebSocket([1; 32]),
+            Channel::NoiseWebSocket([2; 32]),
+            Channel::NoiseWebTransport([1; 32]),
+            Channel::NoiseWebRtc([1; 32]),
+            Channel::NoiseCircuit([1; 32]),
+            Channel::Simulator,
+        ];
+        let distinct: BTreeSet<[u8; 32]> = all.into_iter().map(th).collect();
+        assert_eq!(distinct.len(), all.len());
+        assert_eq!(th(Channel::TlsUnbound), th(Channel::TlsUnbound));
     }
 
     #[test]
@@ -285,26 +314,58 @@ mod tests {
         );
         assert_eq!(ra.peer(), rb, "the rule gives the two sides the two roles");
         assert_eq!(role_of(a.public(), a.public()), None);
-        let th = transcript_hash("/licketysync/sync/1", &[1; 32], &[2; 32], b"ha", b"hb");
-        assert_ne!(
-            th,
-            transcript_hash("/licketysync/sync/1", &[2; 32], &[1; 32], b"ha", b"hb")
+        let th = transcript_hash(
+            "/licketysync/sync/1",
+            &SIM,
+            &[1; 32],
+            &[2; 32],
+            b"ha",
+            b"hb",
         );
         assert_ne!(
             th,
-            transcript_hash("/licketysync/sync/2", &[1; 32], &[2; 32], b"ha", b"hb")
+            transcript_hash(
+                "/licketysync/sync/1",
+                &SIM,
+                &[2; 32],
+                &[1; 32],
+                b"ha",
+                b"hb"
+            )
+        );
+        assert_ne!(
+            th,
+            transcript_hash(
+                "/licketysync/sync/2",
+                &SIM,
+                &[1; 32],
+                &[2; 32],
+                b"ha",
+                b"hb"
+            )
         );
         // Length prefixes keep boundaries: moving a byte between the Hellos
         // changes the hash.
         assert_ne!(
             th,
-            transcript_hash("/licketysync/sync/1", &[1; 32], &[2; 32], b"h", b"ahb")
+            transcript_hash(
+                "/licketysync/sync/1",
+                &SIM,
+                &[1; 32],
+                &[2; 32],
+                b"h",
+                b"ahb"
+            )
         );
         let manual = labelled_hash(
             HASH_TRANSCRIPT,
             &[
                 &19u32.to_be_bytes(),
                 b"/licketysync/sync/1",
+                &9u32.to_be_bytes(),
+                b"simulator",
+                &32u32.to_be_bytes(),
+                &[1; 32],
                 &32u32.to_be_bytes(),
                 &[1; 32],
                 &32u32.to_be_bytes(),
@@ -319,7 +380,7 @@ mod tests {
         assert_eq!(th.as_bytes(), &manual);
         assert_eq!(format!("{th:?}").len(), "TranscriptHash()".len() + 64);
         // The device proof signs th || role and verifies only for that role.
-        let sig = a.sign_device_proof(&th.0, Role::A);
+        let sig = a.sign_device_proof(&th.0, Role::A).unwrap();
         assert!(a.public().verify_device_proof(&th.0, Role::A, &sig).is_ok());
         assert!(
             a.public()

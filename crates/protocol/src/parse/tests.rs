@@ -10,6 +10,7 @@
     reason = "test code"
 )]
 
+use licketysync_keys::suite::sizes::ML_DSA_65_SIG;
 use proptest::prelude::*;
 use prost::Message as _;
 use prost::encoding::{WireType as PWT, encode_key, encode_varint};
@@ -44,7 +45,7 @@ fn hello() -> Hello {
 }
 
 fn signed(body: &IndexRecord) -> Vec<u8> {
-    crate::testkit::envelope(&body.encode_to_vec(), &[5; 64])
+    crate::testkit::envelope(&body.encode_to_vec(), &[5; ML_DSA_65_SIG])
 }
 
 fn record() -> IndexRecord {
@@ -125,14 +126,17 @@ fn every_message_round_trips() {
         message_type: 0x7fff,
     });
     round_trip(&DeviceProof {
-        signature: vec![1; 64],
+        signature: vec![1; ML_DSA_65_SIG],
     });
     round_trip(&FolderProof {
         hint: vec![1; 32],
         sealed: vec![2; 18],
         nonce: vec![3; 24],
     });
-    round_trip(&ProofPayload { tier: 3 });
+    round_trip(&ProofPayload {
+        tier: 3,
+        folder_key: 1,
+    });
     round_trip(&ProofResult {
         hint: vec![1; 32],
         status: 2,
@@ -401,13 +405,13 @@ fn close_detail_grammar_and_the_reason_kept_without_it() {
 #[test]
 fn proof_messages_sizes() {
     let mut body = Vec::new();
-    bytes_field(&mut body, 1, &[1; 63]);
+    bytes_field(&mut body, 1, &[1; 64]);
     assert_eq!(
         DeviceProof::parse(&body),
         Err(WireError::WrongLength {
             what: "signature",
-            expected: 64,
-            got: 63
+            expected: 3_309,
+            got: 64
         })
     );
     assert!(DeviceProof::parse(&[]).is_err(), "absent is malformed");
@@ -1106,7 +1110,7 @@ fn index_records_pages_and_embedded_envelopes() {
     ));
     // Every embedded record passes keys' envelope decoder, both types
     // included, and the connection's form agrees.
-    let c = crate::testkit::envelope(&cleanup().encode_to_vec(), &[5; 64]);
+    let c = crate::testkit::envelope(&cleanup().encode_to_vec(), &[5; ML_DSA_65_SIG]);
     let both = page(vec![one.clone(), c], false, 1).encode_to_vec();
     assert_eq!(IndexRecords::parse(&both).unwrap().records.len(), 2);
     let rp = parse_records_page(&both).unwrap();
@@ -1126,7 +1130,7 @@ fn index_records_pages_and_embedded_envelopes() {
                 ..record()
             }
             .encode_to_vec(),
-            &[0; 64],
+            &[0; ML_DSA_65_SIG],
         );
         assert!(matches!(
             IndexRecords::parse(&page(vec![other], false, 1).encode_to_vec()),

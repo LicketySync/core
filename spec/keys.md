@@ -17,7 +17,7 @@ key and its 24-word recovery phrase, the master secret, the identity key and its
 issued, per-person and child keys, key IDs, grants and their chains, `may_share`, expiry and
 renewal, revocation, suspension, lift, rotation, epochs of data keys and their ladder, wrapping a
 data key to a public key (X-Wing through HPKE), the key-record quotas and refusal memory, per-key
-device admission, fork evidence, hybrid ML-DSA signatures, the exported root file,
+device admission, fork evidence, hybrid signatures, the exported root file,
 the Folder record, separate handshake proofs per tier and the drafts' version vectors
 (version vectors of another form are `protocol.md` §4.4's). The
 drafts never shipped, so their field numbers, record types and labels carry no compatibility duty:
@@ -28,7 +28,7 @@ where this file still marks one `reserved` or "never used", that is only a readi
 
 | Drafts | Now |
 | --- | --- |
-| 0 Notation; 0.1 sizes; 0.2 hybrid signatures; 0.3 key pair sets; 0.4 identity hashes | 0; 0.1; 0.2 Ed25519 signatures; removed; 0.3 |
+| 0 Notation; 0.1 sizes; 0.2 hybrid signatures; 0.3 key pair sets; 0.4 identity hashes | 0; 0.1; 0.2 ML-DSA-65 signatures; removed; 0.3 |
 | 1 Derivation tree: 1.1 phrase and master secret, 1.2 from the master secret, 1.3 device keys, 1.4 issued keys | 1 Folder keys (new); removed; removed; 8.1; removed |
 | 2 Folder identity: 2.1 folder ID and root key ID, 2.2 Folder record, 2.3 discovery hashes | 2: 2.1 folder ID; removed; 2.2 |
 | 3 Data key and epochs: 3.1 definitions, 3.2 keys from a data key, 3.3 chunks, 3.4 Padmé | 3 Data encryption: removed; 3.1; 3.2; 3.3; and 3.4 sealed metadata (new) |
@@ -70,20 +70,17 @@ where this file still marks one `reserved` or "never used", that is only a readi
 
 ### 0.1 Suite 1 sizes
 
-**Superseded for 1.0; the rewrite is pending.** In 1.0 the record and DeviceProof signatures are
-ML-DSA-65 alone (`suites.md` section 2); until this file is rewritten, its signatures, keys, key
-strings and sizes describe Ed25519, as the code stands.
-
-Suite 1 is the whole set in `suites.md`: Ed25519 signatures, XChaCha20-Poly1305 for data, BLAKE3
+Suite 1 is the whole set in `suites.md`: ML-DSA-65 signatures, XChaCha20-Poly1305 for data, BLAKE3
 for hashing and key derivation, and Argon2id for passphrases (phase 1, the local key store, §8.2).
 Sizes the keys crate checks on every parse:
 
 | Item | Bytes |
 | --- | --- |
-| Ed25519 public key / signature / seed | 32 / 64 / 32 |
+| ML-DSA-65 public key / signature / seed | 1 952 / 3 309 / 32 |
 | Write secret, data key, access key and every key derived from them | 32 |
 | Folder ID, device ID, record hash, ciphertext hash, path tag | 32 |
-| Device public key as Hello carries it, `be16(suite) \|\| ed25519_pk` | 34 |
+| Device public key as Hello carries it, `be16(suite) \|\| device_pk` | 1 954 |
+| libp2p identity and DHT public keys (Ed25519) | 32 |
 | Sealed part of an index record / of a cleanup (§3.4) | 40 + 2^k, 2^8 ≤ 2^k ≤ 2^21 / 40 + 256, 512 or 1 024 |
 | Key string payload: write / read / sealed (§6.1) | 34 / 66 / 66 |
 | Key string: write / read / sealed (§6.1) | 65 / 116 / 116 characters |
@@ -97,25 +94,25 @@ malformed (`protocol.md` §5), since the folder's key exists under one suite onl
 
 ### 0.2 Signatures
 
-Every signature in LicketySync is pure Ed25519 (RFC 8032: no prehash, no context string) over the
-body prefixed with a label, so a signature made for one purpose can never be presented for another
-(`suites.md` §2.2):
+Every signature on a record or a DeviceProof is pure ML-DSA-65 (FIPS 204, `ML-DSA.Sign`: no prehash,
+an empty context string) over the body prefixed with a label, so a signature made for one purpose
+can never be presented for another (`suites.md` §2.2):
 
 ```
 M = label || 0x00 || body                          # label = licketysync/v1/sig/<type>, ASCII
-Sign(sk, label, body)        = Ed25519.Sign(sk, M)                          # 64 bytes
-Verify(pk, label, body, sig) = len(sig) == 64 AND Ed25519.VerifyStrict(pk, M, sig)
+Sign(sk, label, body)        = ML-DSA-65.Sign(sk, M, ctx = "")              # 3 309 bytes, hedged
+Verify(pk, label, body, sig) = len(pk) == 1952 AND len(sig) == 3309 AND ML-DSA-65.Verify(pk, M, sig, ctx = "")
 ```
 
 There are three labels: `sig/index` for index records and `sig/cleanup` for cleanup records (§5),
-and `sig/device-proof` for the DeviceProof (`protocol.md` §3.4). Ed25519 signing is deterministic:
-the same key and body always give the same signature, so test vectors reproduce through the
-production signing path and need no test-only signing mode. Verification is always `verify_strict`,
-which rejects small-order and non-canonical components, and every public key is checked as section
-0.3 says before it is used.
+and `sig/device-proof` for the DeviceProof (`protocol.md` §3.4). Signing is **hedged**: each
+signature mixes in fresh randomness, so signing one body twice gives two different signatures, both
+valid. Nothing depends on a signature's bytes: a record is identified by the hash of its body
+(§5.1). Test vectors and the simulator use FIPS 204's deterministic variant (`suites.md` §2.2,
+"Signing is hedged"); a verifier cannot tell the two apart.
 
-Deviation from the drafts: there
-is no hybrid signature anywhere, neither on records nor in the handshake.
+The transport's Ed25519 keys (the libp2p identity and, in phase 2, the DHT key, §8.1) sign only what
+libp2p and BEP 44 define, never a layout with a label of this file.
 
 ### 0.3 Identity hashes and canonical keys
 
@@ -124,17 +121,24 @@ folder_id = H("licketysync/v1/hash/id/folder", be16(suite) || folder_vk)    # 32
 device_id = H("licketysync/v1/hash/id/device", be16(suite) || device_pk)    # 32 bytes, §8.1
 ```
 
-`folder_vk` is the folder's Ed25519 verification key (§1.2) and `device_pk` a device's Ed25519
-public key (§8.1). The two kinds use two labels, so that a device key presented as a folder key, or
-the reverse, can never produce a matching ID. Hashes of other public data (records, chunks,
-discovery, the transcript, path tags, set digests) use `H` under their own
-`licketysync/v1/hash/<purpose>` labels.
+`folder_vk` is the folder's ML-DSA-65 verification key (§1.2) and `device_pk` a device's ML-DSA-65
+public key (§8.1), 1 952 bytes each, so each hash covers 1 954 bytes. The two kinds use two labels,
+so that a device key presented as a folder key, or the reverse, can never produce a matching ID.
+Hashes of other public data (records, chunks, discovery, the transcript, path tags, set digests) use
+`H` under their own `licketysync/v1/hash/<purpose>` labels.
 
-**Canonical keys.** A verification key or device public key received from anywhere (a key string,
-§6.1; a Hello, `protocol.md` §3.2) must be the canonical encoding of an Ed25519 point: decoding it
-and encoding the point again gives back the same 32 bytes. It must also not be of small order. Any
-other is malformed. One key therefore has exactly one encoding and one ID. A key a device derives
-itself is canonical by construction.
+**The folder ID is the hash of the verification key**, and the only one: key strings, hints, beacons
+and messages carry the 32-byte ID, and the 1 952-byte key travels in one message, to a peer that
+says it needs it (§1.4).
+
+**Canonical keys.** An ML-DSA-65 public key is a 32-byte seed and 1 536 coefficients of exactly 10
+bits, so every string of 1 952 bytes is the encoding of exactly one key, and a key has one encoding
+and one ID. There is no point to validate and no small-order key. Degenerate keys exist (`t1` = 0,
+say, for which anyone can sign), but only a key's maker can choose one, which is the same as
+publishing the secret. The length is the only check on a
+received key, made before the crate's parser sees it, since that parser also takes DER (`suites.md`
+§2.2). A received libp2p identity key, which is Ed25519, must still be the canonical encoding of a
+point that is not of small order (`suites.md` §2.6).
 
 ## 1. Folder keys
 
@@ -157,8 +161,8 @@ and no record of who holds which key: holding a key is the access.
 
 ```
 ws: the write secret, 32 random bytes
-├── folder signing seed = derive_key("licketysync/v1/folder/signing-key", ws)
-│     → the folder's Ed25519 key pair (folder_sk, folder_vk)
+├── folder signing seed = derive_key("licketysync/v1/folder/ml-dsa-65", ws)            the seed ξ of ML-DSA.KeyGen
+│     → the folder's ML-DSA-65 key pair (folder_sk, folder_vk)
 │     → folder_id = H("licketysync/v1/hash/id/folder", be16(suite) || folder_vk)          §0.3
 └── data key dk = derive_key("licketysync/v1/folder/data-key", ws)
       ├── access key      ak  = derive_key("licketysync/v1/data/access-key", dk)        the sealed key's secret
@@ -174,8 +178,10 @@ ws: the write secret, 32 random bytes
 ```
 
 Every derived key is 32 bytes and nothing below a node yields the node: `ak` does not give `dk`,
-`dk` does not give `ws` or `folder_sk`, and `folder_vk` gives nothing secret. Paths exist only
-inside an index record's sealed metadata, under `rk` with the rest of the metadata, and,
+`dk` does not give `ws` or `folder_sk`, and `folder_vk` gives nothing secret. The signing seed is
+all ML-DSA-65 needs: FIPS 204's key generation expands 32 uniformly random bytes into the whole key
+pair, so the write secret stays 32 bytes, and with it the 24 words and the write key string. Paths
+exist only inside an index record's sealed metadata, under `rk` with the rest of the metadata, and,
 as keyed path tags that name no path to anyone without `tk`, in the record's clear fields (§3.5).
 The keys last as long as the folder. There are no epochs: a folder that needs new
 keys is a new folder (§7).
@@ -185,23 +191,57 @@ keys is a new folder (§7).
 | Tier | Byte | The key holds | Its holder can | Its holder cannot |
 | --- | --- | --- | --- | --- |
 | Write | 1 | `ws` | Derive every key in §1.2; sign index records and cleanups; verify, decrypt, change and delete anything; give out any tier | — |
-| Read | 2 | `folder_vk`, `dk` | Verify every record; decrypt contents, names and structure; derive `ak` and every key under `dk`; give out read or sealed | Sign: every peer rejects a change it makes, and its own edits are never sent (what the engine shows for them is phase 1's design) |
-| Sealed | 3 | `folder_vk`, `ak` | Verify every record and every chunk against the hashes the signed records name; store, serve and forward ciphertext; give out sealed | Decrypt anything; test by hashes whether the folder holds a known file (TM-14), or by chunk lengths beyond what its size, its number of chunks and identical 64-byte windows show (§3.2: a window decides alike wherever it recurs, so a lightly edited copy of a known file can show; `threat-model.md` §5); sign |
+| Read | 2 | `folder_id`, `dk` | Verify every record; decrypt contents, names and structure; derive `ak` and every key under `dk`; give out read or sealed | Sign: every peer rejects a change it makes, and its own edits are never sent (what the engine shows for them is phase 1's design) |
+| Sealed | 3 | `folder_id`, `ak` | Verify every record and every chunk against the hashes the signed records name; store, serve and forward ciphertext; give out sealed | Decrypt anything; test by hashes whether the folder holds a known file (TM-14), or by chunk lengths beyond what its size, its number of chunks and identical 64-byte windows show (§3.2: a window decides alike wherever it recurs, so a lightly edited copy of a known file can show; `threat-model.md` §5); sign |
 
-Read and sealed keys both carry `folder_vk`, so every holder verifies every update and computes the
-folder ID. The two halves of a read or sealed key are not bound to each other by the key itself: a
-key made by hand from halves of two different folders computes handshake hints that match no
-peer's, because the hint covers the folder ID (§4), and so opens nothing anywhere.
+Read and sealed keys both carry the folder ID, which commits to `folder_vk`: their holder gets the
+verification key from a peer and checks it against the ID (§1.4), and from then on verifies every
+update. The two halves of a read or sealed key are not bound to each other by the key itself: a key
+made by hand from halves of two different folders computes handshake hints that match no peer's,
+because the hint covers the folder ID (§4), and so opens nothing anywhere.
 
 A holder derives the lower keys from its own: the app shows a write holder all three key strings
 and a read holder the read and sealed ones. **Lowering** a device means the device replaces its
-stored key with a lower one; nothing lets one device lower another. **Raising** a device means
+stored key with a lower one; one lowered from write first stores `folder_vk` in both places of §1.4,
+and only then erases `ws`. Nothing lets one device lower another. **Raising** a device means
 giving it a higher key; a device raised from sealed simply decrypts the ciphertext it already
 holds, since the data key is the folder's for its whole life.
 
 An **invite** is one of the three key strings sent as a link, a QR code or a file (§6). It is not a
 separate kind: it has no expiry, no use count and no approval step, and any number of devices may
 join with it (plan, Folder keys).
+
+### 1.4 The verification key: from whom, and how it is checked
+
+A write holder derives `folder_vk` from `ws`. A read or sealed holder starts with the folder ID
+alone and gets the key from a peer:
+
+- **Asking.** Its FolderProof says, under the seal, that it needs the key (`protocol.md` §3.5).
+- **From whom.** Any peer that has the folder open with it and holds the key, whatever its tier,
+  sends it in a `FolderKey` message before any record (`protocol.md` §4.3). A device that holds one
+  record of the folder holds the key, since it verified the record, so whoever has something to send
+  can send the key first, and one peer online is enough for an invite to work. Two devices that both
+  lack the key have no records to offer either; each waits for a third.
+- **Checking.** The receiver requires 1 952 bytes whose hash is the folder ID,
+  `H("licketysync/v1/hash/id/folder", be16(suite) || key) == folder_id`, with the ID and suite of
+  its own key string, before anything uses or stores the key. A wrong key closes the connection that
+  brought it and changes nothing else: the receiver
+  still needs the key and takes it from any other peer. The cost to it is one hash of 1 954 bytes,
+  at most once per folder per connection.
+- **Storing.** The key is committed to the folder's index store before any record, and is checked
+  against the ID again each time the folder opens. A second copy lies in the key store (§8.2) and
+  replaces one that is missing or fails, so a device that holds the only surviving copy of a folder
+  never waits for a peer to read it; the key is asked for again only when both copies fail. A key
+  store that cannot take its copy is a log line and is tried again at the next open.
+- **Before it arrives** the device verifies, stores and applies no record, and starts no round
+  (`protocol.md` §3.5). It can already announce the folder, prove it, and give out its own key and
+  lower ones, since none of these needs `folder_vk`. The folder shows as waiting for a peer.
+
+**Why the hash is enough.** Making another key with the same ID is a second preimage of BLAKE3:
+about 2^256 work, about 2^128 for a quantum computer. The person who makes a folder could look for
+two keys with one ID (a collision, about 2^128 work), and would gain nothing the write key does not
+already give. The ID comes from the key string, outside the protocol, so a peer can withhold the
+verification key, as it can withhold records (TM-41), but never choose it.
 
 ## 2. Folder identity
 
@@ -525,8 +565,8 @@ three to seven 512, eight to eighteen 1 024, and nineteen or more, up to a full 
 shorter path moves each boundary up by about one device for every 46 bytes, and every 34 bytes of
 plaintext hashes (one per chunk) pushes it the same way, so the class cannot be told apart into
 those causes. The cost is up to half of the sealed part, about a quarter on average, against Padmé's
-3 %: a typical record grows from about 470 to about 520 bytes (`protocol.md` §2, `threat-model.md`
-§5).
+3 %: about 50 bytes on a typical record of about 3.8 KB, most of which is its signature
+(`protocol.md` §2, `threat-model.md` §5).
 
 ### 3.5 Path tags (file IDs)
 
@@ -565,7 +605,8 @@ proof_key   = BLAKE3_keyed(payload_key, folder_id || th)                  # 32 b
   (`protocol.md` §3.5). Only a holder of `ak` derives `proof_key`, so a payload that opens proves
   that its sender holds `ak`; `proof_key` covers `th`, so it cannot be replayed into another
   connection, and the hint, which is the associated data, covers the role, so it cannot be
-  reflected back to its sender. The payload names the tier the prover reports; nothing checks it,
+  reflected back to its sender. The payload names the tier the prover reports, and says whether the
+  prover needs the folder's verification key (§1.4); nothing checks the tier,
   and it is shown marked "reported", like a device name, and relied on only to tell how soon a
   change of the greatest watermark owes a round on the connection (`protocol.md` §3.5), since
   nothing else in the protocol gives a peer more for a higher tier: records and chunks are verified
@@ -585,14 +626,15 @@ There are two kinds of signed record: the index record and the cleanup (`protoco
 are public within the folder: every peer, sealed ones included, stores, verifies and forwards it.
 Everything signed is a Protocol Buffers body that the signer serialises canonically and that every
 verifier treats as opaque bytes: hashed, signed and forwarded exactly as received, never re-encoded.
-There are no key records: no key ever travels inside a folder (TM-9).
+There are no key records: no secret key ever travels inside a folder, and the one public key that
+does, `folder_vk`, is accepted only when it hashes to the folder ID (§1.4, TM-9).
 
 ### 5.1 The signed envelope
 
 ```proto
 message SignedRecord {
   bytes body      = 1;   // canonical bytes of an index record or a cleanup (protocol.md §4.4)
-  bytes signature = 2;   // Sign(folder_sk, label, body), the label of the body's record type; 64 bytes
+  bytes signature = 2;   // Sign(folder_sk, label, body), the label of the body's record type; 3 309 bytes
   reserved 3;            // was key_signature, a grant's proof of possession
 }
 ```
@@ -600,7 +642,8 @@ message SignedRecord {
 `record_hash = H("licketysync/v1/hash/record", body)`. Two SignedRecords with equal bodies are the
 same record, whatever their signatures: a receiver that already holds a record with that hash
 ignores the second without verifying it (`protocol.md` §4.4 step 2). A `signature` of any length but
-64 is malformed, and so is an encoded `SignedRecord` larger than `MAX_INDEX_RECORD_BYTES` (4 000 000
+3 309 is malformed, and so is an encoded `SignedRecord` larger than `MAX_INDEX_RECORD_BYTES` (4 000
+000
 bytes, `protocol.md` §2), judged at parse, before the duplicate check. Every body begins with the
 same three fields, so a parser can read the suite and type before anything else:
 
@@ -658,10 +701,11 @@ record says which person made it.
 
 ## 6. Key strings, words, QR codes, links and files
 
-What a person hands to another person is one key string, nothing else: the folder ID, the
-verification key and every key the tier needs are in it or derive from it. The string is designed
-for QR codes and links, not for typing: a camera reads it in one go, and the checksum catches a
-damaged scan or a stray edit. The write key can also be written down as words (§6.2).
+What a person hands to another person is one key string, nothing else: the folder ID and every
+secret the tier needs are in it or derive from it, and the ID checks the verification key that a
+peer sends (§1.4), whose 1 952 bytes would not fit a QR code a phone reads easily. The string is
+designed for QR codes and links, not for typing: a camera reads it in one go, and the checksum
+catches a damaged scan or a stray edit. The write key can also be written down as words (§6.2).
 
 Showing a write key in any of these forms, or exporting it, requires the operating system's own user
 authentication on that device (`threat-model.md` TM-39), since it is full control of the folder: the
@@ -679,8 +723,8 @@ sealed key is shown on the person's explicit action alone, since neither can cha
 
 ```
 payload_write  = be16(suite) || ws                     # 34 bytes
-payload_read   = be16(suite) || folder_vk || dk        # 66 bytes
-payload_sealed = be16(suite) || folder_vk || ak        # 66 bytes
+payload_read   = be16(suite) || folder_id || dk        # 66 bytes
+payload_sealed = be16(suite) || folder_id || ak        # 66 bytes
 key_string     = Bech32m(hrp, to_5bit(payload))        # BIP-350; hrp "lsw" write, "lsr" read, "lss" sealed
 ```
 
@@ -710,8 +754,7 @@ key_string     = Bech32m(hrp, to_5bit(payload))        # BIP-350; hrp "lsw" writ
   bytes: suite 0 is malformed, and a suite this release does not implement is refused with "this
   key needs a newer release of LicketySync", whatever the payload's length; (4) the length, under
   that suite: for suite 1, 34 bytes for `lsw` and 66 for `lsr` and `lss`, and any other is
-  malformed; (5) for a read or sealed key, a `folder_vk` that is not canonical or is of small order
-  (§0.3) is malformed.
+  malformed. A folder ID has no further check: a wrong one names a folder no peer has.
 - The secret parts of a decoded string are zeroised as soon as the key is stored (§8.2).
 - The drafts' single `lsk` prefix, whose payload was a folder ID and an issued key's seed, is gone.
 
@@ -843,18 +886,20 @@ No record, message or protocol change supports any of this, and nothing in the o
 Each device draws a 32-byte **device seed** through the runtime's randomness trait at first run and
 keeps it in its key store (§8.2). From it:
 
-- The **device key**: the Ed25519 key pair whose seed is
-  `derive_key("licketysync/v1/key/ed25519", device_seed)`. It signs only the DeviceProof
+- The **device key**: the ML-DSA-65 key pair whose seed is
+  `derive_key("licketysync/v1/key/device-ml-dsa-65", device_seed)`. It signs only the DeviceProof
   (`protocol.md` §3.4). **Device ID** = `H("licketysync/v1/hash/id/device", be16(suite) || device_pk)`
-  (§0.3); Hello carries `be16(suite) || device_pk`, 34 bytes.
+  (§0.3); Hello carries `be16(suite) || device_pk`, 1 954 bytes, so a peer always has the full key
+  and computes the ID itself.
 - The device's **libp2p identity**, a separate Ed25519 key,
   `Ed25519.FromSeed(derive_key("licketysync/v1/key/libp2p-identity", device_seed))`, used for
   nothing but the transport. The DeviceProof binds the two: the transcript it signs covers both
-  sides' libp2p identity keys exactly as the Hellos carry them, so a device key cannot be presented
-  over another device's channel. The libp2p peer ID is stable for the life of the device seed and is
+  sides' libp2p identity keys exactly as the Hellos carry them, and the transport session's own
+  binding where the path has one (`protocol.md` §3.3), so a device key cannot be presented over
+  another device's channel. The libp2p peer ID is stable for the life of the device seed and is
   therefore a handle by which one observer can recognise the same device across folders and
   networks; the threat model lists it as a leak.
-- The device's **DHT key** (phase 2), a third Ed25519 key,
+- The device's **DHT key** (phase 2), a second Ed25519 key,
   `Ed25519.FromSeed(derive_key("licketysync/v1/key/dht-bep44", device_seed))`, which signs nothing
   but the BEP 44 mutable items the device publishes in the Mainline DHT (§2.2). It is separate from
   the libp2p identity so that a DHT crawler cannot tie an announcement to a peer ID by key equality;
@@ -881,7 +926,9 @@ installation, so clearing a session does not add a device to the vectors of the 
 
 A device keeps its device seed and, per folder, the one key it holds (its tier byte and that tier's
 key string payload, §6.1). Nothing derived is stored: every key in §1.2 is recomputed from the
-stored key when needed, and lives in memory only in zeroised types.
+stored key when needed, and lives in memory only in zeroised types. A read or sealed holder also
+keeps here a second copy of `folder_vk`, which is public, beside the one in the folder's index store
+(§1.4).
 
 - **With a platform keystore** (Keychain, Credential Manager, Secret Service, Android Keystore), the
   keystore holds a random 32-byte store key, and the key store is a file encrypted with
@@ -893,7 +940,7 @@ stored key when needed, and lives in memory only in zeroised types.
   fixed by the change that adds the daemon's key store; phase 0 stores no key on disk and uses no
   Argon2id. The browser client's store is phase 6's design.
 - A device erases a folder's key from the store when the folder is unlinked (§7.3) or lowered
-  (§1.3, replaced by the lower key).
+  (§1.3, replaced by the lower key); unlinking also removes the copy of `folder_vk` here.
 
 ### 8.3 Linked devices (phase 5)
 
@@ -913,10 +960,18 @@ string of each folder the new device chooses, at the tier it chooses (Full, Sele
 on this device) and at most the existing device's own tier, derived locally (§1.3). Sending a write
 key this way requires the operating system's own user authentication on the sending device, asked
 at that moment and failing closed, as showing one does (§6). The link channel runs only over QUIC or TCP with TLS 1.3, whose key exchange
-offers the hybrid X25519MLKEM768 group, never over WebSocket, whose transport is classical end to
-end (`suites.md` §2.6), because folder keys cross it. Which folders the person's devices
-hold (the catalogue) is exchanged between linked devices over the same channel and kept in each
-device's key store (§8.2); keeping it consistent is phase 5's design. Message types for linking are
+offers the hybrid X25519MLKEM768 group, and only as channel kind `tls-exporter` (`protocol.md`
+§3.3), never over WebSocket, whose transport is classical end to end (`suites.md` §2.6), because
+folder keys cross it. Which folders the person's devices hold (the catalogue) is exchanged between
+linked devices over the same channel and kept in each device's key store (§8.2); keeping it
+consistent is phase 5's design.
+
+So that neither rests on the transport alone (`threat-model.md` TM-33), each key string and each
+catalogue message sent while linking is also sealed with XChaCha20-Poly1305 under
+`BLAKE3_keyed(derive_key("licketysync/v1/link/seal", link_secret), th || u8(role))`, `role` being
+the sender's, which only the two devices can derive and which serves one connection; the nonces and
+associated data are fixed with the message types. How the catalogue is sealed on later connections,
+which have no link code, is part of phase 5's design. Message types for linking are
 reserved in `protocol.md` §4.1.
 
 ### 8.4 Where secrets rest
@@ -934,8 +989,11 @@ All of these live in `zeroize`d types in memory and never reach logs (`suites.md
 
 The crate author generates these with the reference implementation and checks them in as data files
 under `crates/keys/tests/vectors/`; reviewers re-derive them independently where a second
-implementation exists (BLAKE3, Ed25519, XChaCha20-Poly1305 and BIP39 have official vectors, which
-the crate also checks, `suites.md` §4.4).
+implementation exists (BLAKE3, ML-DSA-65, Ed25519, XChaCha20-Poly1305 and BIP39 have official
+vectors, which the crate also checks, `suites.md` §4.4).
+
+Signatures in vectors are made with the deterministic variant and must verify under both ML-DSA
+crates; the production signer's are hedged, so a test checks that they verify, not their bytes.
 
 1. **Folder derivations**: for a fixed 32-byte `ws`: the folder signing seed, `folder_vk`,
    `folder_id`, `dk`, `ak`, the hint key, the payload key, `ck`, `nk`, `hk`, `ctk`, `cck`, `rk` and
@@ -945,16 +1003,16 @@ the crate also checks, `suites.md` §4.4).
    three, a Bech32 (non-m) checksum, a write payload under `lsr` and a read payload under `lsw`
    (wrong length), payloads one byte short and one byte long, a payload of 1 byte (malformed), a
    non-zero padding bit, suite 0, a suite this release does not implement with suite 1's length and
-   with another length (both refused with the newer-release message, the suite judged first), and
-   read keys
-   whose `folder_vk` is not a point, is a non-canonical encoding of a valid point, or is of small
-   order.
+   with another length (both refused with the newer-release message, the suite judged first); and
+   the verification key (§1.4): the folder's own accepted, and refused with one bit flipped, one
+   byte short, one byte long, under another suite number, and as a device key's hash would have it
+   (the `hash/id/device` label).
 3. **Words**: the 24 words for the fixed `ws`; accepted entries of them in upper and in mixed case,
    with tabs, line breaks and repeated spaces between them, and as four-letter prefixes; and
    refusals: 23 and 25 tokens (each naming its count), a token in the list's alphabet that is no
    word (naming its position), a three-letter prefix of a longer word (naming its position), and the
    right count of valid words with a bad checksum (naming no position).
-4. **Device**: a fixed device seed, its device public key, the 34-byte Hello form
+4. **Device**: a fixed device seed, its device public key, the 1 954-byte Hello form
    `be16(suite) || device_pk`, its device ID, its libp2p identity public key and the libp2p peer ID
    of that key, its DHT key, and the DeviceProof signature for a fixed transcript hash `th` (32
    bytes) in both roles.
@@ -995,7 +1053,8 @@ the crate also checks, `suites.md` §4.4).
    over sixteen fixed child digests.
 9. **Handshake inputs** (shared with the protocol crate's vectors, `protocol.md` §8): for a fixed
    transcript hash `th` (32 bytes) and the fixed folder: the hint for both roles, the proof key, and
-   the sealed payload for each reported tier in both roles under a fixed nonce, opened again; the
+   the sealed payload in both roles under a fixed nonce, opened again, for each reported tier with
+   each `folder_key` value an honest holder sends (write: 1; read and sealed: 1 and 2); the
    same payload failing to open under another `th` and under the other role's hint; and a sealed
    key made from the halves of two folders, whose hint matches neither folder's.
 10. **Labels**: for every `derive_key` label in section 10, a fixed 32-byte input and its output,
@@ -1003,8 +1062,8 @@ the crate also checks, `suites.md` §4.4).
     use them.
 11. **Links and files** (phase 1): a link with `k`, two `a` and a `c`, its `.lskey` file, and a
     link with the key string in the query (refused).
-12. **Linking** (phase 5): a fixed link code, its beacon ID and the link proof for both roles over
-    a fixed `th`.
+12. **Linking** (phase 5): a fixed link code, its beacon ID, and the link proof and sealing
+    key for both roles over a fixed `th`.
 13. **Path tags** (§3.5; shared with `protocol.md` §8 items 7 and 12): for the fixed `ws`, the file
     IDs of `docs`, `docs/notes` and `docs/notes/a.txt`, of `Docs`, and of `docs/notés` spelled with
     a composed `é` (NFC, U+00E9) and with a decomposed one (NFD, `e` and U+0301) (all different);
@@ -1017,9 +1076,10 @@ Every label in use, in one place. Adding a label is a change to this table.
 The modes are the ones `suites.md` §2.4 fixes: `derive_key` only from uniformly random key
 material; the labelled hash `H` for identifiers over public data, the identity hashes of §0.3
 included; keyed BLAKE3 where the output must mean nothing without the key, always under a key that
-a `derive_key` label below made for that one use, so keyed uses have no labels of their own
-(the local API's session proof alone has a random key, made for that one use, `local-api.md` §3.4);
-the signature prefix `M`. Removed with the issued-keys model:
+a `derive_key` label below made for that one use, so keyed uses have no labels of their own (the
+local API's session proof alone has a random key, made for that one use, `local-api.md` §3.4); the
+signature prefix `M`; and the one label given to the TLS exporter, not to BLAKE3. Removed with the
+issued-keys model:
 every `identity/`, `epoch/` and `wrap/` label, `folder/root-seed`, `folder/chunk-hash-key` (now
 `data/chunk-hash-key`), `key/ml-dsa-65`, `key/x-wing`, `hash/id/identity`, `hash/id/key`, the keyed
 `handshake/folder-hint` and `handshake/proof-key` (now the derived hint key and payload key), and
@@ -1027,11 +1087,13 @@ the `sig/` labels `folder`, `folder-proof`, `grant`, `grant-pop`, `rotation`, `w
 `suspension`, `lift` and `root-rotation`. Removed with the drafts' per-writer cursors:
 `hash/writer-digest`; and with an earlier draft's chains of path tags (§3.5): `hash/path-tag`.
 Removed with the gear table, before any release: `data/chunk-gear-key`; added with the chunker that
-replaced it: `data/chunk-table-key` and `data/chunk-cut-key`.
+replaced it: `data/chunk-table-key` and `data/chunk-cut-key`. Replaced when signatures moved from
+Ed25519 to ML-DSA-65, so that no seed serves two algorithms: `folder/signing-key` by
+`folder/ml-dsa-65`, and `key/ed25519` by `key/device-ml-dsa-65`.
 
 | Label | Mode | Material / input | Output |
 | --- | --- | --- | --- |
-| `licketysync/v1/folder/signing-key` | derive_key | write secret | Ed25519 seed of the folder signing key (§1.2) |
+| `licketysync/v1/folder/ml-dsa-65` | derive_key | write secret | ML-DSA-65 seed of the folder signing key (§1.2) |
 | `licketysync/v1/folder/data-key` | derive_key | write secret | data key `dk` (§1.2) |
 | `licketysync/v1/data/access-key` | derive_key | data key | access key `ak` (§3.1) |
 | `licketysync/v1/data/chunk-key` | derive_key | data key | `ck` (§3.1) |
@@ -1043,11 +1105,13 @@ replaced it: `data/chunk-table-key` and `data/chunk-cut-key`.
 | `licketysync/v1/data/path-tag-key` | derive_key | data key | `tk` (§3.1), the keyed-BLAKE3 key of path tags, the file IDs (§3.5) |
 | `licketysync/v1/handshake/hint-key` | derive_key | access key | keyed-BLAKE3 key of the folder hint (§4) |
 | `licketysync/v1/handshake/payload-key` | derive_key | access key | keyed-BLAKE3 key that gives each connection's proof key (§4) |
-| `licketysync/v1/key/ed25519` | derive_key | device seed | Ed25519 seed of the device key (§8.1) |
+| `licketysync/v1/handshake/channel-binding` | TLS exporter | empty context, 32 bytes | channel binding (`protocol.md` §3.3) |
+| `licketysync/v1/key/device-ml-dsa-65` | derive_key | device seed | ML-DSA-65 seed of the device key (§8.1) |
 | `licketysync/v1/key/libp2p-identity` | derive_key | device seed | Ed25519 seed of the libp2p identity (§8.1) |
 | `licketysync/v1/key/dht-bep44` | derive_key | device seed | Ed25519 seed of the BEP 44 DHT signing key (§8.1, phase 2) |
 | `licketysync/v1/link/discovery` | derive_key | link secret | link beacon ID (16) (§8.3, phase 5) |
 | `licketysync/v1/link/confirm` | derive_key | link secret | keyed-BLAKE3 key for the link proof (§8.3, phase 5) |
+| `licketysync/v1/link/seal` | derive_key | link secret | keyed-BLAKE3 key that gives each linking connection's sealing keys (§8.3, phase 5) |
 | `licketysync/v1/hash/id/folder` | `H` | be16(suite) \|\| folder verification key | folder ID (§0.3) |
 | `licketysync/v1/hash/id/device` | `H` | be16(suite) \|\| device public key | device ID (§0.3) |
 | `licketysync/v1/hash/record` | `H` | record body | record hash |
@@ -1057,7 +1121,7 @@ replaced it: `data/chunk-table-key` and `data/chunk-cut-key`.
 | `licketysync/v1/hash/discovery-peer` | `H` | salt (16) \|\| announcer libp2p identity key (32) | peer tag (16) in the LAN beacon (§2.2) |
 | `licketysync/v1/hash/discovery-lan` | `H` | salt \|\| folder ID \|\| peer tag \|\| be64(minute) | LAN beacon ID (16) |
 | `licketysync/v1/hash/discovery-dht` | `H` | folder ID \|\| be64(day) | DHT ID (20) |
-| `licketysync/v1/hash/transcript` | `H` | protocol ID, both libp2p identity keys, both Hellos | transcript hash (`protocol.md` §3.3) |
+| `licketysync/v1/hash/transcript` | `H` | protocol ID, channel kind, channel binding, both libp2p identity keys, both Hellos | transcript hash (`protocol.md` §3.3) |
 | `licketysync/v1/sig/index` | prefix of `M` | index record body | signed message (§5) |
 | `licketysync/v1/sig/cleanup` | prefix of `M` | cleanup record body | signed message (§5) |
 | `licketysync/v1/sig/device-proof` | prefix of `M` | transcript hash \|\| role | signed message (`protocol.md` §3.4) |

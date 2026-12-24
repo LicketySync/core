@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 
 use licketysync_engine::runtime::PeerId;
 use licketysync_keys::secret::{DeviceSeed, WriteSecret};
-use licketysync_keys::{FolderId, FolderKey, Suite, Tier, WriteKey};
+use licketysync_keys::{FolderId, FolderKey, Signing, Suite, Tier, WriteKey};
 
 /// The folder every workload writes to.
 pub const MAIN: usize = 0;
@@ -90,7 +90,9 @@ impl World {
 
     fn write_key(&self, folder: usize) -> Option<WriteKey> {
         let secret = WriteSecret::from_bytes(*self.folders.get(folder)?);
-        WriteKey::from_secret(Suite::ONE, secret).ok()
+        WriteKey::from_secret(Suite::ONE, secret)
+            .and_then(|k| k.with_signing(Signing::Deterministic))
+            .ok()
     }
 
     /// `folder`'s key at `tier`, built afresh.

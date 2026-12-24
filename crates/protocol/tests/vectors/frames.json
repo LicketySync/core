@@ -21,7 +21,7 @@
     {
       "body": "",
       "name": "fixed-size-field-absent",
-      "outcome": "malformed: signature: 0 bytes, must be 64",
+      "outcome": "malformed: signature: 0 bytes, must be 3309",
       "type": "DeviceProof"
     },
     {

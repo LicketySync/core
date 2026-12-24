@@ -31,6 +31,8 @@
 use core::fmt;
 use core::time::Duration;
 
+pub use licketysync_protocol::channel::{Channel, PeerChannel};
+
 /// A point on the runtime's monotonic clock, in nanoseconds since the clock
 /// started. It is not wall time: it says how much time has passed, never the
 /// date (that is [`Clock::wall_time`], with its own rules), and two runtimes'
@@ -340,6 +342,14 @@ pub trait Transport {
     /// `MAX_SEND_QUEUE`, which is only where the runtime cuts. 0 when no
     /// connection to `to` is open as this side knows it.
     fn unsent(&self, to: PeerId) -> usize;
+
+    /// The path the connection to `peer` runs on, its binding (`protocol.md`
+    /// 3.3, TM-33) and the peer's identity key, as this side's own transport
+    /// reports and authenticated them; the same for as long as the connection
+    /// lasts. The engine drops a connection that names no identity, but for
+    /// the simulator's. `None` when no connection to
+    /// `peer` is open as this side knows it.
+    fn channel(&self, peer: PeerId) -> Option<PeerChannel>;
 
     /// Hangs up on `to`, abruptly: the connection ends once this handler
     /// returns, and this side hears [`Peer::on_disconnected`] after every
@@ -713,6 +723,11 @@ mod tests {
                 .filter(|(p, _)| *p == to)
                 .map(|(_, b)| b.len())
                 .sum()
+        }
+        fn channel(&self, peer: PeerId) -> Option<PeerChannel> {
+            self.connected
+                .contains(&peer)
+                .then_some(PeerChannel::SIMULATOR)
         }
         fn close(&mut self, to: PeerId) {
             self.connected.retain(|p| *p != to);

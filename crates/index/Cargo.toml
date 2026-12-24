@@ -20,6 +20,8 @@ licketysync-keys = { path = "../keys" }
 licketysync-protocol = { path = "../protocol" }
 
 [dev-dependencies]
+# Signatures that reproduce to the byte (suites.md 2.2).
+licketysync-keys = { path = "../keys", features = ["deterministic-signing"] }
 # The property tests (a) to (k) of protocol.md 8 item 7 (plan: Tests).
 proptest = { version = "1", default-features = false, features = ["std"] }
 # The test vectors of protocol.md 8 items 6, 7, 8 and 12 are JSON data files,

@@ -98,7 +98,7 @@ use std::rc::Rc;
 use licketysync_engine::inspect::{HeadView, Place};
 use licketysync_engine::runtime::{Instant, PeerId};
 use licketysync_engine::{EngineConfig, IssueKind};
-use licketysync_keys::{FolderId, RecordHash, Tier};
+use licketysync_keys::{FolderId, RecordHash, Signing, Tier};
 
 use crate::member::{Action, Ledger, Member, Step, content, default_workload};
 use crate::network::{NetworkConfig, Partition};
@@ -438,6 +438,7 @@ impl Plan {
         let peers = u32::try_from(world.ids().len()).unwrap_or(0);
         let factory = move |id: PeerId| {
             let mut config = EngineConfig::new(w.device_seed(id), w.keys_of(id));
+            config.signing = Signing::Deterministic;
             config.device_name = format!("peer-{}", id.as_u64());
             tweak(id, &mut config);
             let steps = workloads.get(&id).cloned().unwrap_or_default();
@@ -1507,7 +1508,8 @@ mod tests {
     /// `engine-clean`'s plan with every `STATUS_INTERVAL` (and the idle
     /// timeout) twelve times as long: a crawling engine, which converges and
     /// goes quiet well within [`LIMIT`], but whose files first match some
-    /// 360 s in.
+    /// 360 s in, in the seeds where one waits on a Status (about half; in the
+    /// others they match within seconds).
     fn crawling(seed: u64) -> Run {
         let mut plan = Plan::new(5, SMALL_FILE);
         plan.tweak = |_, c| {
@@ -1519,21 +1521,25 @@ mod tests {
 
     #[test]
     fn a_run_whose_files_first_match_past_its_bound_fails() {
-        for seed in 0..3 {
+        let mut late = 0;
+        for seed in 0..8 {
             let report = crawling(seed).check();
             let o = &report.outcome;
             assert!(
                 o.quiescent && !o.exhausted && o.now < LIMIT,
                 "seed {seed}: {o}"
             );
-            let why = o.failure.as_deref().unwrap_or("");
-            assert!(
-                why.starts_with("the files first matched at ")
-                    && why.ends_with(", past the 240 s bound"),
-                "seed {seed}: {why:?}"
-            );
-            assert!(clean(seed).check().ok(), "seed {seed}");
+            if let Some(why) = o.failure.as_deref() {
+                assert!(
+                    why.starts_with("the files first matched at ")
+                        && why.ends_with(", past the 240 s bound"),
+                    "seed {seed}: {why:?}"
+                );
+                assert!(clean(seed).check().ok(), "seed {seed}");
+                late += 1;
+            }
         }
+        assert!(late > 0, "no seed's files matched late");
     }
 
     /// `engine-clean`'s plan with small files, but peer 4 writes nothing,

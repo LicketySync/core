@@ -1331,7 +1331,8 @@ fn store_matches(d: &Dev) -> Result<(), String> {
         stored,
         d.clock,
         &mut |b| rng.fill(b),
-    );
+    )
+    .unwrap();
     if !report.dropped.is_empty() || report.hw_corrupt || report.epoch_redrawn {
         return Err(format!("the store differs: {report:?}"));
     }
@@ -1375,7 +1376,7 @@ impl World {
                 let h = self.order[usize::from(p) % self.order.len()];
                 let s = self.archive[&h].clone();
                 let d = &mut self.devs[pick(to, n)];
-                let record = Record::parse(s, d.ix.key().verifier()).unwrap();
+                let record = Record::parse(s, d.ix.verifier()).unwrap();
                 // A budget of the dry run's own: the device's stays unspent.
                 let mut notes = licketysync_protocol::connection::NoteBudget::for_tests();
                 dry(d, "an accept", |txn, rng, clock| {

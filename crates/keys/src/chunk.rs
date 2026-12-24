@@ -189,7 +189,7 @@ impl ReadKey {
     /// This folder's chunk keys.
     #[must_use]
     pub fn chunk_keys(&self) -> ChunkKeys {
-        ChunkKeys::new(self.data_key(), self.verifier().folder_id())
+        ChunkKeys::new(self.data_key(), self.folder_id())
     }
 }
 

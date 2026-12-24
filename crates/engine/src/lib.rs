@@ -96,6 +96,8 @@ mod regressions;
 #[cfg(test)]
 mod rules;
 #[cfg(test)]
+mod signing;
+#[cfg(test)]
 mod testkit;
 #[cfg(test)]
 mod tests;

@@ -15,7 +15,7 @@ use core::time::Duration;
 use std::collections::BTreeSet;
 
 use licketysync_keys::secret::DeviceSeed;
-use licketysync_keys::{FolderId, FolderKey};
+use licketysync_keys::{FolderId, FolderKey, Signing};
 use licketysync_protocol::connection::Timing;
 use licketysync_protocol::limits::{
     DEFAULT_MESSAGE_SIZE, DEFAULT_REQUESTS_IN_FLIGHT, MAX_MESSAGE_SIZE, MAX_PROOFS_PER_CONNECTION,
@@ -53,6 +53,10 @@ pub struct EngineConfig {
     /// The device seed (`keys.md` 8.1): the device key and the libp2p
     /// identity derive from it.
     pub device_seed: DeviceSeed,
+    /// How the device key and the write keys sign: hedged, but in a
+    /// simulator, whose runs must reproduce to the byte (`suites.md` 2.2).
+    /// [`crate::Engine::new`] applies it to every key.
+    pub signing: Signing,
     /// The name this device reports in Status, at most 64 bytes, no control
     /// characters (`protocol.md` 4.5).
     pub device_name: String,
@@ -91,6 +95,7 @@ impl EngineConfig {
     pub fn new(device_seed: DeviceSeed, folders: Vec<FolderKey>) -> Self {
         Self {
             device_seed,
+            signing: Signing::default(),
             device_name: String::new(),
             folders,
             timing: Timing::SPEC,
@@ -128,6 +133,11 @@ pub enum ConfigError {
     /// Two keys for one folder: a device holds one key per folder
     /// (`keys.md` 8.2).
     DuplicateFolder(FolderId),
+    /// A read or sealed key that does not know its folder's verification key
+    /// (`keys.md` 1.4): the engine cannot yet ask a peer for it.
+    NoVerifyingKey(FolderId),
+    /// The cryptography library could not derive a key.
+    Keys,
     /// More than [`MAX_FOLDERS`] folders.
     TooManyFolders(usize),
     /// `send_budget` is 0, or `send_poll`, `resume_probe` or the timing's
@@ -144,6 +154,10 @@ impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::DuplicateFolder(id) => write!(f, "two keys for folder {id}"),
+            Self::NoVerifyingKey(id) => {
+                write!(f, "the verification key of folder {id} is not known")
+            }
+            Self::Keys => f.write_str("the cryptography library could not derive a key"),
             Self::TooManyFolders(n) => write!(f, "{n} folders, more than {MAX_FOLDERS}"),
             Self::Pacing => f.write_str("the send budget and every interval must be above zero"),
             Self::Limits => f.write_str("a Hello limit is out of range"),
@@ -183,6 +197,9 @@ pub(crate) fn check(config: &EngineConfig) -> Result<Settings, ConfigError> {
     for key in &config.folders {
         if !seen.insert(key.folder_id()) {
             return Err(ConfigError::DuplicateFolder(key.folder_id()));
+        }
+        if key.verifier().is_none() {
+            return Err(ConfigError::NoVerifyingKey(key.folder_id()));
         }
     }
     if config.send_budget == 0
@@ -312,6 +329,29 @@ mod tests {
         assert_eq!(check(&c), Err(ConfigError::TooManyFolders(MAX_FOLDERS + 1)));
         c.folders.pop();
         assert!(check(&c).is_ok());
+    }
+
+    /// `keys.md` 1.4: a key from a key string, which does not know its folder's
+    /// verification key, is refused until it learned it.
+    #[test]
+    fn a_key_without_its_verification_key_is_refused() {
+        let known = key(9).lowered(licketysync_keys::Tier::Read).unwrap();
+        let bare = || FolderKey::from_key_string(&known.to_key_string()).unwrap();
+        let mut c = config();
+        c.folders = vec![bare()];
+        let refused = ConfigError::NoVerifyingKey(known.folder_id());
+        assert_eq!(check(&c), Err(refused));
+        assert_eq!(crate::Engine::new(c).err(), Some(refused));
+        let mut learned = bare();
+        learned
+            .learn_verifying_key(known.verifier().unwrap().verifying_key())
+            .unwrap();
+        let mut c = config();
+        c.folders = vec![learned];
+        assert!(check(&c).is_ok());
+        for e in [refused, ConfigError::Keys] {
+            assert_ne!(e.to_string(), "");
+        }
     }
 
     #[test]

@@ -66,7 +66,7 @@ impl Engine {
             .folders
             .values()
             .filter(|f| f.credentialed())
-            .map(|f| FolderCredential::new(f.index.key()))
+            .filter_map(|f| FolderCredential::new(f.index.key()))
             .collect();
     }
 
@@ -91,7 +91,12 @@ impl Engine {
         let pending_free = loaded.pending_free;
         let fill = &mut |b: &mut [u8]| cx.fill_random(b);
         let (index, changes) = if loaded.existed {
-            let (index, report) = Index::open(key, self.own, loaded.stored, clock_us, fill);
+            let opened = Index::open(key, self.own, loaded.stored, clock_us, fill);
+            let Ok((index, report)) = opened else {
+                // The config was checked in `Engine::new`.
+                self.counters.bug();
+                return;
+            };
             open = OpenCounts {
                 dropped: report.dropped.len() as u64,
                 undecodable: report.undecodable as u64,
@@ -108,7 +113,11 @@ impl Engine {
             }
             (index, report.changes)
         } else {
-            Index::create(key, self.own, fill)
+            let Ok(created) = Index::create(key, self.own, fill) else {
+                self.counters.bug();
+                return;
+            };
+            created
         };
         if health == Health::Usable && returned > 0 && index.is_empty() {
             health = Health::Misconfigured {

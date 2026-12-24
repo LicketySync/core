@@ -48,15 +48,15 @@
 #   generated <package> <file>
 cargo-geiger 0.14.0
 cli 0 0 0 0 0
-daemon 193 9460 77 5 240
+daemon 198 11283 126 5 279
 decrypt 0 0 0 0 0
-engine 94 4428 23 2 66
-fs 162 5892 32 3 114
-index 94 4428 23 2 66
-keys 94 4428 23 2 66
+engine 99 6251 72 2 105
+fs 167 7715 81 3 153
+index 99 6251 72 2 105
+keys 99 6251 72 2 105
 net 265 20906 337 23 582
-protocol 94 4428 23 2 66
-sim 94 4428 23 2 66
+protocol 99 6251 72 2 105
+sim 104 6357 72 2 105
 generated cpufeatures feature_cfg.rs
 generated libsqlite3-sys bindgen.rs
 generated oid-registry oid_db.rs

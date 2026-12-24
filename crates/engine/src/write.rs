@@ -60,7 +60,7 @@ use licketysync_keys::chunk::{SealedChunk, seal_chunk};
 use licketysync_keys::chunker::Chunker;
 use licketysync_keys::{CipherHash, FolderId, RecordHash};
 use licketysync_protocol::limits::MAX_CHUNKS;
-use licketysync_protocol::record::{Chunk, Kind, PathError, check_path};
+use licketysync_protocol::record::{Chunk, DraftError, Kind, PathError, check_path};
 
 use crate::engine::Engine;
 use crate::issues::{Issue, IssueKind, StoreFailureCause, Subject, bump};
@@ -126,6 +126,9 @@ pub enum WriteFailure {
     CounterExhausted,
     /// A put or the commit failed: the folder is paused.
     Store(StoreFailureCause),
+    /// The cryptography library could not sign (it is out of memory):
+    /// nothing was kept, and the same write may succeed later.
+    Signing,
     /// The index or the keys crate refused what the engine built: an engine
     /// bug, counted.
     Internal,
@@ -149,6 +152,7 @@ impl fmt::Display for WriteFailure {
                 f.write_str("the folder's counter is exhausted: share it again")
             }
             Self::Store(c) => write!(f, "the store failed ({c:?})"),
+            Self::Signing => f.write_str("the change could not be signed"),
             Self::Internal => f.write_str("internal error"),
         }
     }
@@ -164,6 +168,7 @@ pub(crate) fn write_error(e: &WriteError) -> WriteFailure {
     match e {
         WriteError::NotWriteKey => WriteFailure::NotWriteKey,
         WriteError::CounterExhausted => WriteFailure::CounterExhausted,
+        WriteError::Draft(DraftError::Signing(_)) => WriteFailure::Signing,
         _ => WriteFailure::Internal,
     }
 }

@@ -11,13 +11,14 @@ use prost::Message as _;
 use serde_json::{Value, json};
 
 use super::{check, ending, feed, h, key, scenario, seed};
+use crate::channel::{Channel, ChannelError};
 use crate::connection::{Config, Connection, Event, State, Tick};
 use crate::frame::Frame;
-use crate::hello::TranscriptHash;
-use crate::limits::{MAX_PROOFS_PER_CONNECTION, PRE_HELLO_LIMIT};
+use crate::hello::{TranscriptHash, transcript_hash};
+use crate::limits::{DEVICE_SIGNATURE_LEN, MAX_PROOFS_PER_CONNECTION, PRE_HELLO_LIMIT};
 use crate::messages::{DeviceProof, FolderProof, Hello, Message, ProofResult};
 use crate::parse::Parse;
-use crate::proof::{FolderCredential, seal_proof};
+use crate::proof::{FolderCredential, HOLDS_KEY, NEEDS_KEY, seal_proof};
 use crate::testkit::{Pair, Rng, device, fixed32, folder, s};
 
 fn frame(m: &Message) -> Vec<u8> {
@@ -32,7 +33,7 @@ fn hello_of(p: &Pair, a: bool) -> Vec<u8> {
 /// The largest Hello major 1 sends: every list at its bound, every entry at
 /// its longest, the widest varints.
 fn largest_config(libp2p: [u8; 32]) -> Config {
-    let mut c = Config::new(libp2p);
+    let mut c = Config::new(libp2p, Channel::Simulator);
     c.suites = vec![Suite::ONE];
     c.compressions = std::iter::once("none".to_string())
         .chain((1..32).map(|i| format!("c{i:0>19}")))
@@ -44,6 +45,138 @@ fn largest_config(libp2p: [u8; 32]) -> Config {
     c.max_message_size = crate::limits::MAX_MESSAGE_SIZE;
     c.max_requests_in_flight = crate::limits::MAX_REQUESTS_IN_FLIGHT;
     c
+}
+
+/// The channels of 3.3 whose binding is the dialer's libp2p identity.
+const NOISE: [&str; 4] = [
+    "noise-websocket",
+    "noise-webtransport",
+    "noise-webrtc",
+    "noise-circuit",
+];
+
+/// Item 3: `th` over `p`'s two Hellos under every kind, with a fixed exporter
+/// value and, for the Noise kinds, A and then B as the dialer.
+fn transcripts(p: &Pair) -> Vec<Value> {
+    let a = p.a.conn.role() == Some(Role::A);
+    let (first, second) = if a { (&p.a, &p.b) } else { (&p.b, &p.a) };
+    let identity = |side: &crate::testkit::Side| -> [u8; 32] {
+        let hello = side.conn.local_hello();
+        hello.libp2p_identity.clone().try_into().unwrap()
+    };
+    let (ia, ib) = (identity(first), identity(second));
+    let mut channels = vec![
+        ("tls-exporter", fixed32(0xe0).to_vec()),
+        ("tls-unbound", vec![]),
+        ("quic-unbound", vec![]),
+        ("simulator", vec![1; 32]),
+    ];
+    for kind in NOISE {
+        channels.extend([(kind, ia.to_vec()), (kind, ib.to_vec())]);
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    channels
+        .iter()
+        .map(|(kind, binding)| {
+            let channel = Channel::new(kind, binding).unwrap();
+            let (ha, hb) = (&first.sent[0].1[4..], &second.sent[0].1[4..]);
+            let th = transcript_hash(crate::PROTOCOL_ID, &channel, &ia, &ib, ha, hb);
+            assert!(seen.insert(th.0), "{kind}: every channel has its own th");
+            if channel == Channel::Simulator {
+                assert_eq!(Some(&th), p.a.conn.transcript_hash());
+            }
+            json!({ "channel_kind": kind, "binding": h(binding), "transcript_hash": h(&th.0) })
+        })
+        .collect()
+}
+
+/// Item 3: each kind refuses a binding of any length but its own.
+fn refused_bindings() -> Vec<Value> {
+    let mut all = Vec::new();
+    for kind in ["tls-exporter", "simulator"].iter().chain(&NOISE) {
+        all.extend([0, 31, 33].map(|len| (*kind, len)));
+    }
+    all.extend([("tls-unbound", 32), ("quic-unbound", 32)]);
+    all.iter()
+        .map(|&(kind, len)| {
+            let e = Channel::new(kind, &vec![1; len]).unwrap_err();
+            assert_eq!(e, ChannelError::BindingLength(len), "{kind}");
+            json!({ "channel_kind": kind, "binding_length": len, "error": format!("{e:?}") })
+        })
+        .collect()
+}
+
+/// Item 4: two sides whose transports report different channels, as when
+/// someone in the middle joins two sessions, refuse each other's proofs.
+fn channels_that_differ(p: &Pair) -> Vec<Value> {
+    let identity = |side: &crate::testkit::Side| -> [u8; 32] {
+        let hello = side.conn.local_hello();
+        hello.libp2p_identity.clone().try_into().unwrap()
+    };
+    let (own_a, own_b) = (identity(&p.a), identity(&p.b));
+    [
+        (
+            "bindings differ",
+            Channel::TlsExporter([1; 32]),
+            Channel::TlsExporter([2; 32]),
+        ),
+        ("kinds differ", Channel::TlsUnbound, Channel::QuicUnbound),
+        (
+            "kinds differ, one binding",
+            Channel::NoiseWebSocket(own_a),
+            Channel::NoiseWebTransport(own_a),
+        ),
+        (
+            // The forger, whose identity is each side's peer's, dialled both:
+            // each names the dialer its transport authenticated.
+            "relayed between two listeners",
+            Channel::NoiseWebTransport(own_b),
+            Channel::NoiseWebTransport(own_a),
+        ),
+        (
+            "relayed between two dialers",
+            Channel::NoiseWebTransport(own_a),
+            Channel::NoiseWebTransport(own_b),
+        ),
+    ]
+    .into_iter()
+    .map(|(name, on_a, on_b)| {
+        let run = |a: Channel, b: Channel| {
+            let mut q = Pair::with(
+                0xa0,
+                0xb0,
+                &[key()],
+                &[key()],
+                |c| (c.channel, c.transport_identity) = (a, Some(own_b)),
+                |c| (c.channel, c.transport_identity) = (b, Some(own_a)),
+            );
+            q.settle();
+            q
+        };
+        for same in [on_a, on_b] {
+            assert_eq!(run(same, same).a.conn.state(), State::Established, "{name}");
+        }
+        let q = run(on_a, on_b);
+        assert!(
+            q.a.conn.transcript_hash() != q.b.conn.transcript_hash(),
+            "{name}"
+        );
+        let ends = [ending(&q.a), ending(&q.b)];
+        assert!(
+            ends.iter().any(|e| e["row"] == "DeviceProofRejected"),
+            "{name}: {ends:?}"
+        );
+        assert!(
+            ends.iter().all(|e| e["closed"] == "PROOF_REJECTED"),
+            "{name}: {ends:?}"
+        );
+        json!({
+            "name": name,
+            "a": { "channel_kind": on_a.kind(), "binding": h(on_a.binding()), "end": ends[0] },
+            "b": { "channel_kind": on_b.kind(), "binding": h(on_b.binding()), "end": ends[1] },
+        })
+    })
+    .collect()
 }
 
 #[test]
@@ -86,8 +219,8 @@ fn vector_hello_transcript_and_device_proof() {
     .unwrap();
     let largest = out.frames[0].clone();
     assert!(largest.len() - 4 <= PRE_HELLO_LIMIT as usize);
-    // Section 2: a frame of 2 583 bytes, 2 587 with the length field.
-    assert_eq!((largest.len() - 4, largest.len()), (2_583, 2_587));
+    // Section 2: a frame of 4 504 bytes, 4 508 with the length field.
+    assert_eq!((largest.len() - 4, largest.len()), (4_504, 4_508));
     assert_eq!(big.state(), State::AwaitingHello);
     seed("hello_check", "largest", &largest[6..]);
 
@@ -113,31 +246,13 @@ fn vector_hello_transcript_and_device_proof() {
         refused.push(json!({ "name": name, "input": super::input(&bytes), "outcome": got }));
     };
     let pe = "close PROTOCOL_ERROR (Malformed)";
-    variant(
-        "device-key-1986-bytes-the-drafts-hybrid-form",
-        &|v| v.device_public_key = [&[0, 1][..], &[7; 1984][..]].concat(),
-        pe,
-    );
-    variant(
-        "device-key-33-bytes",
-        &|v| v.device_public_key.truncate(33),
-        pe,
-    );
-    let mut non_canonical = [0xffu8; 32];
-    non_canonical[0] = 0xee;
-    non_canonical[31] = 0x7f;
-    variant(
-        "device-key-non-canonical",
-        &|v| v.device_public_key = [&[0, 1][..], &non_canonical[..]].concat(),
-        pe,
-    );
-    let mut small = [0u8; 32];
-    small[0] = 1;
-    variant(
-        "device-key-small-order",
-        &|v| v.device_public_key = [&[0, 1][..], &small[..]].concat(),
-        pe,
-    );
+    for len in [1_953usize, 1_955, 34] {
+        variant(
+            &format!("device-key-{len}-bytes"),
+            &|v| v.device_public_key.resize(len, 0),
+            pe,
+        );
+    }
     variant(
         "missing-none",
         &|v| v.compressions = vec!["zstd".into()],
@@ -191,18 +306,20 @@ fn vector_hello_transcript_and_device_proof() {
         "does-not-verify",
         "before-device-proof",
         frame(&Message::DeviceProof(DeviceProof {
-            signature: vec![7; 64],
+            signature: vec![7; DEVICE_SIGNATURE_LEN],
         })),
         "close PROOF_REJECTED (DeviceProofRejected)",
     );
-    let mut short = Vec::new();
-    prost::encoding::bytes::encode(1, &vec![7u8; 63], &mut short);
-    proof(
-        "63-bytes",
-        "before-device-proof",
-        Frame::new(0x8003, short).unwrap().encode(),
-        pe,
-    );
+    for len in [3_308usize, 3_310, 64] {
+        let mut body = Vec::new();
+        prost::encoding::bytes::encode(1, &vec![7u8; len], &mut body);
+        proof(
+            &format!("{len}-bytes"),
+            "before-device-proof",
+            Frame::new(0x8003, body).unwrap().encode(),
+            pe,
+        );
+    }
     proof("second-device-proof", "established", pb.clone(), pe);
     proof("second-hello", "established", hb.clone(), pe);
     let mut t = Pair::new(0xa0, 0xb0, &[key()], &[key()]);
@@ -214,8 +331,24 @@ fn vector_hello_transcript_and_device_proof() {
     t.advance(s(10));
     assert_eq!(ending(&t.a)["row"], "HelloTimeout");
 
+    // By the right key for the other role: B's own proof, but over A's role.
+    let mut wrong_role = Pair::new(0xa0, 0xb0, &[key()], &[key()]);
+    wrong_role.b.auto = false;
+    let hello = core::mem::take(&mut wrong_role.b.outbox);
+    wrong_role.a.receive(wrong_role.now, &hello);
+    let signature = wrong_role
+        .b
+        .key
+        .sign_device_proof(wrong_role.a.conn.transcript_hash().unwrap().as_bytes(), ra)
+        .unwrap();
+    let other_role = frame(&Message::DeviceProof(DeviceProof {
+        signature: signature.as_bytes().to_vec(),
+    }));
+    wrong_role.a.receive(wrong_role.now, &other_role);
+    assert_eq!(ending(&wrong_role.a)["row"], "DeviceProofRejected");
+
     let value: Value = json!({
-        "description": "protocol.md 8 items 2 to 4: the Hellos of devices a0 and b0 (device seeds a0.. and b0..; the role depends only on the keys), the largest Hello, a Hello that carries field 11 (the removed clock_days: accepted, the field skipped), refused variants fed as a first frame, the transcript hash, the device proofs and the device-proof failures.",
+        "description": "protocol.md 8 items 2 to 4: the Hellos of devices a0 and b0 (device seeds a0.. and b0..; the role depends only on the keys), the largest Hello, a Hello that carries field 11 (the removed clock_days: accepted, the field skipped), refused variants fed as a first frame, the transcript hash (on the simulator's channel) and the one under every channel kind, the bindings refused for their length, the device proofs, the device-proof failures and the pairs whose channels differ.",
         "hello_a": h(&ha),
         "hello_b": h(&hb),
         "role_of_a": ra.as_u8(),
@@ -227,6 +360,10 @@ fn vector_hello_transcript_and_device_proof() {
         "hello_with_field_11": { "input": super::input(&with_clock), "outcome": accepted },
         "refused_hellos": refused,
         "device_proofs": proofs,
+        "device_proof_of_b_for_the_other_role": { "input": super::input(&other_role), "outcome": ending(&wrong_role.a) },
+        "transcripts": transcripts(&p),
+        "refused_bindings": refused_bindings(),
+        "channels_that_differ": channels_that_differ(&p),
         "hello_timeout": scenario(&t, &["HelloTimeout"], json!("B's Hello arrives, its DeviceProof never")),
     });
     check("hello", &value);
@@ -264,14 +401,24 @@ fn vector_folder_proof() {
         .unwrap(),
     )
     .unwrap();
-    let cred = FolderCredential::new(&key());
+    let cred = FolderCredential::new(&key()).unwrap();
     let hk = key().handshake_keys();
     let mut sealed = Vec::new();
     for (r, role) in [Role::A, Role::B].into_iter().enumerate() {
-        for (t, tier) in Tier::ALL.into_iter().enumerate() {
-            let n = 0x71 + u8::try_from(r * 3 + t).unwrap();
-            let proof = seal_proof(&hk, &th, role, tier, &mut |b: &mut [u8]| b.fill(n)).unwrap();
-            let theirs = &keys_file["payloads"][r * 3 + t];
+        let said = [
+            (Tier::Write, HOLDS_KEY),
+            (Tier::Read, HOLDS_KEY),
+            (Tier::Read, NEEDS_KEY),
+            (Tier::Sealed, HOLDS_KEY),
+            (Tier::Sealed, NEEDS_KEY),
+        ];
+        for (t, (tier, needs)) in said.into_iter().enumerate() {
+            let at = r * said.len() + t;
+            let n = 0x71 + u8::try_from(at).unwrap();
+            let fill = &mut |b: &mut [u8]| b.fill(n);
+            let proof = seal_proof(&hk, &th, role, tier, needs, fill).unwrap();
+            let theirs = &keys_file["payloads"][at];
+            assert_eq!(theirs["folder_key"], needs);
             assert_eq!(
                 theirs["sealed"],
                 h(&proof.sealed),
@@ -281,10 +428,15 @@ fn vector_folder_proof() {
             assert_eq!(cred.open(&th, role, &proof), Ok(tier));
             seed(
                 "folder_proof",
-                &format!("role{}-tier{}", role.as_u8(), tier.as_u8()),
+                &format!(
+                    "role{}-tier{}{}",
+                    role.as_u8(),
+                    tier.as_u8(),
+                    if needs == NEEDS_KEY { "-needs-key" } else { "" }
+                ),
                 &proof.encode_to_vec(),
             );
-            sealed.push(json!({ "role": role.as_u8(), "tier": tier.as_u8(), "folder_proof": h(&proof.encode_to_vec()) }));
+            sealed.push(json!({ "role": role.as_u8(), "tier": tier.as_u8(), "folder_key": needs, "folder_proof": h(&proof.encode_to_vec()) }));
         }
     }
     assert_eq!(keys_file["hint_role_a"], h(&cred.hint(&th, Role::A)));
@@ -329,7 +481,7 @@ fn vector_folder_proof() {
     let th = *p.a.conn.transcript_hash().unwrap();
     let role_b = p.b.conn.role().unwrap();
     let mut rng = Rng(3);
-    let other = FolderCredential::new(&FolderKey::from(folder(0x20)));
+    let other = FolderCredential::new(&FolderKey::from(folder(0x20))).unwrap();
     reject(
         "hint-matches-no-folder",
         &mut p,
@@ -347,14 +499,19 @@ fn vector_folder_proof() {
     let mut bad_seal = cred.prove(&th, role_b, &mut |b| rng.fill(b)).unwrap();
     bad_seal.sealed[0] ^= 1;
     reject("seal-does-not-open", &mut p, bad_seal);
-    for t in [0u8, 4] {
+    for (name, payload) in [
+        ("tier-0", &[0x20u8, 0, 0x28, 1][..]),
+        ("tier-4", &[0x20, 4, 0x28, 1]),
+        ("folder-key-absent", &[0x20, 3]),
+        ("folder-key-3", &[0x20, 3, 0x28, 3]),
+    ] {
         let mut p = established();
         let hint = hk.hint(&th.0, role_b);
         let (nonce, sealed) = hk
-            .seal_proof(&th.0, role_b, &[0x20, t], &mut |b: &mut [u8]| b.fill(9))
+            .seal_proof(&th.0, role_b, payload, &mut |b: &mut [u8]| b.fill(9))
             .unwrap();
         reject(
-            &format!("tier-{t}"),
+            name,
             &mut p,
             FolderProof {
                 hint: hint.to_vec(),
@@ -377,18 +534,22 @@ fn vector_folder_proof() {
         cred.prove(&TranscriptHash([1; 32]), role_b, &mut |b| rng.fill(b))
             .unwrap(),
     );
-    // A sealed key made of this folder's verification key and the other
+    // A sealed key made of this folder's ID and the other
     // folder's access key.
     let w = folder(0x10);
     let o_payload = FolderKey::from(folder(0x20).sealed_key()).payload();
     let mut mixed = o_payload.to_vec();
-    mixed[2..34].copy_from_slice(w.verifier().verifying_key().as_bytes());
-    let halves = FolderKey::from_payload(Tier::Sealed, &mixed).unwrap();
+    mixed[2..34].copy_from_slice(w.verifier().folder_id().as_bytes());
+    let mut halves = FolderKey::from_payload(Tier::Sealed, &mixed).unwrap();
+    halves
+        .learn_verifying_key(w.verifier().verifying_key())
+        .unwrap();
     let mut p = established();
     reject(
         "key-of-two-folders-halves",
         &mut p,
         FolderCredential::new(&halves)
+            .unwrap()
             .prove(&th, role_b, &mut |b| rng.fill(b))
             .unwrap(),
     );

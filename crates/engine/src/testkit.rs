@@ -26,7 +26,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use licketysync_index::{Change, Index, Put};
 use licketysync_keys::records::SignedRecord;
 use licketysync_keys::secret::{DeviceSeed, WriteSecret};
-use licketysync_keys::{CipherHash, DeviceId, FolderKey, Suite, WriteKey};
+use licketysync_keys::suite::sizes::ML_DSA_65_SIG;
+use licketysync_keys::{CipherHash, DeviceId, FolderKey, Signing, Suite, WriteKey};
 use licketysync_protocol::Parse;
 use licketysync_protocol::frame::{Frame, FrameDecoder, FrameKind, MessageType};
 use licketysync_protocol::limits::MAX_MESSAGE_SIZE;
@@ -35,8 +36,8 @@ use licketysync_protocol::messages::{ChunkReply, ChunkRequest};
 use crate::config::EngineConfig;
 use crate::engine::Engine;
 use crate::runtime::{
-    Clock, Context, Entry, Instant, Peer, PeerId, Randomness, SendError, Storage, StorageError,
-    TimerId, Timers, Transport,
+    Clock, Context, Entry, Instant, Peer, PeerChannel, PeerId, Randomness, SendError, Storage,
+    StorageError, TimerId, Timers, Transport,
 };
 
 /// The fixed seed every property test of this crate runs from in the gate,
@@ -71,7 +72,10 @@ pub(crate) fn proptest_config(cases: u32) -> proptest::test_runner::Config {
 
 /// The write key of `seed`.
 pub(crate) fn write_key(seed: u8) -> WriteKey {
-    WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes([seed; 32])).unwrap()
+    WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes([seed; 32]))
+        .unwrap()
+        .with_signing(Signing::Deterministic)
+        .unwrap()
 }
 
 /// `seed`'s folder at `tier` (1 write, 2 read, 3 sealed).
@@ -103,6 +107,7 @@ pub(crate) fn noise(seed: u64, len: usize) -> Vec<u8> {
 pub(crate) fn config(n: u8, folders: Vec<FolderKey>) -> EngineConfig {
     let mut c = EngineConfig::new(DeviceSeed::from_bytes([0x40 + n; 32]), folders);
     c.fixed_chunks = Some(1024);
+    c.signing = Signing::Deterministic;
     c
 }
 
@@ -111,7 +116,8 @@ pub(crate) fn config(n: u8, folders: Vec<FolderKey>) -> EngineConfig {
 /// store of that folder holds.
 pub(crate) fn records_of(seed: u8, writer: u8, n: usize) -> Vec<SignedRecord> {
     let mut rng = |b: &mut [u8]| b.fill(7);
-    let (mut index, _) = Index::create(folder_key(seed, 1), DeviceId([writer; 32]), &mut rng);
+    let (mut index, _) =
+        Index::create(folder_key(seed, 1), DeviceId([writer; 32]), &mut rng).unwrap();
     let mut txn = index.begin();
     let changes: Vec<Change> = (0..n)
         .map(|i| Change::Put(Put::directory(format!("w{writer}/{i}"), 0)))
@@ -134,22 +140,18 @@ pub(crate) fn signed_record(n: u8) -> SignedRecord {
 }
 
 /// `r` with another signature: what a store changed at rest holds.
-pub(crate) fn with_signature(r: &SignedRecord, signature: [u8; 64]) -> SignedRecord {
-    let body = r.body();
-    let mut out = vec![0x0a];
-    let mut n = body.len();
-    loop {
-        let byte = (n & 0x7f) as u8;
-        n >>= 7;
-        if n == 0 {
-            out.push(byte);
-            break;
+pub(crate) fn with_signature(r: &SignedRecord, signature: &[u8; ML_DSA_65_SIG]) -> SignedRecord {
+    let mut out = Vec::new();
+    for (tag, field) in [(0x0a, r.body()), (0x12, &signature[..])] {
+        out.push(tag);
+        let mut n = field.len();
+        while n > 0x7f {
+            out.push((n & 0x7f) as u8 | 0x80);
+            n >>= 7;
         }
-        out.push(byte | 0x80);
+        out.push(n as u8);
+        out.extend_from_slice(field);
     }
-    out.extend_from_slice(body);
-    out.extend_from_slice(&[0x12, 64]);
-    out.extend_from_slice(&signature);
     SignedRecord::from_bytes(&out).unwrap()
 }
 
@@ -282,6 +284,10 @@ pub(crate) struct FakeCx {
     pub(crate) fill_on_send: BTreeMap<PeerId, usize>,
     pub(crate) timers: BTreeMap<TimerId, Instant>,
     pub(crate) closed: Vec<PeerId>,
+    /// The transport reports no channel for any connection.
+    pub(crate) no_channel: bool,
+    /// What the transport reports instead of the simulator's channel.
+    pub(crate) channel: Option<PeerChannel>,
     pub(crate) refused: u64,
     pub(crate) rng: u64,
     /// The instant of the last clock read, and the reads made at it
@@ -339,6 +345,10 @@ impl Transport for FakeCx {
             return 0;
         }
         self.outbox.get(&to).map_or(0, Vec::len) + self.extra_unsent.get(&to).copied().unwrap_or(0)
+    }
+    fn channel(&self, peer: PeerId) -> Option<PeerChannel> {
+        (self.connected.contains(&peer) && !self.no_channel)
+            .then(|| self.channel.unwrap_or(PeerChannel::SIMULATOR))
     }
     fn close(&mut self, to: PeerId) {
         self.connected.remove(&to);

@@ -23,7 +23,7 @@
 use crate::messages::CloseReason;
 
 /// Why something failed or was set aside: one variant per row of the
-/// section 5 table, but the two rows about this device's own index store.
+/// section 5 table, but the three rows about this device's own stores.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum Cause {
@@ -102,6 +102,9 @@ pub enum Cause {
     OwnCounterAhead,
     /// This device's next counter would pass `MAX_COUNTER` (4.4).
     CounterExhausted,
+    /// This device's own cryptography library failed in the handshake: it
+    /// could not hold the peer's key or sign the `DeviceProof`.
+    LibraryFailed,
 }
 
 /// What happens to the item, the connection kept.
@@ -173,8 +176,8 @@ pub enum Report {
 
 impl Cause {
     /// Every row it names, in the order of section 5's table: all but the
-    /// two rows about this device's own index store.
-    pub const ALL: [Self; 27] = [
+    /// three rows about this device's own stores.
+    pub const ALL: [Self; 28] = [
         Self::Malformed,
         Self::FrameOverLimit,
         Self::UnknownCriticalType,
@@ -202,6 +205,7 @@ impl Cause {
         Self::ChunkNotFound,
         Self::OwnCounterAhead,
         Self::CounterExhausted,
+        Self::LibraryFailed,
     ];
 
     /// The row of the section 5 table for this cause.
@@ -219,6 +223,7 @@ impl Cause {
             }
             Self::ProofTimeout => Outcome::Close(CloseReason::NoCommonFolder),
             Self::Forged => Outcome::Close(CloseReason::VerificationFailed),
+            Self::LibraryFailed => Outcome::Close(CloseReason::Unspecified),
             Self::UnknownNonCriticalType => Outcome::Keep(Keep::ReplyUnsupported),
             Self::FolderProofRejected => Outcome::Keep(Keep::ProofRejected),
             Self::Duplicate | Self::Expired | Self::Obsolete => Outcome::Keep(Keep::Ignore),
@@ -237,7 +242,8 @@ impl Cause {
 
     /// What the outcome leaves behind. A close for the sender's fault raises
     /// an issue naming the peer (TM-10); a timeout, which an honest peer on a
-    /// bad network can cause, and every difference in knowledge, a log line;
+    /// bad network can cause, a failure of this device's own library, and
+    /// every difference in knowledge, a log line;
     /// a writer fault, an issue naming the record; a record under this
     /// device's own ID ahead of its mark, an informational issue naming no
     /// one; an exhausted counter, an issue about the folder.
@@ -270,7 +276,8 @@ impl Cause {
             | Self::DigestDiffers
             | Self::EmptyPush
             | Self::ChunkBusy
-            | Self::ChunkNotFound => Report::Log,
+            | Self::ChunkNotFound
+            | Self::LibraryFailed => Report::Log,
         }
     }
 
@@ -301,6 +308,7 @@ mod tests {
             (Cause::ReplyPageTimeout, R::Timeout),
             (Cause::ProofTimeout, R::NoCommonFolder),
             (Cause::Forged, R::VerificationFailed),
+            (Cause::LibraryFailed, R::Unspecified),
         ];
         for (cause, reason) in closes {
             assert_eq!(cause.outcome(), Outcome::Close(reason), "{cause:?}");
@@ -335,7 +343,9 @@ mod tests {
         for cause in Cause::ALL {
             let report = cause.report();
             match cause.outcome() {
-                Outcome::Close(CloseReason::Timeout | CloseReason::NoCommonFolder) => {
+                Outcome::Close(
+                    CloseReason::Timeout | CloseReason::NoCommonFolder | CloseReason::Unspecified,
+                ) => {
                     assert_eq!(report, Report::Log, "{cause:?}");
                 }
                 Outcome::Close(_) => assert_eq!(report, Report::IssueNamingPeer, "{cause:?}"),

@@ -11,9 +11,9 @@
 //! `digests`); the structures that judge a tree delete without a walk and keep
 //! the digests (`structures`); the regressions, each named after the bug it
 //! pins; and the tests of concurrent heads with identical content, twins,
-//! under a write (`identical`; item 7's vector of twins is theirs); and expiry
+//! under a write (`identical`; item 7's vector of twins is theirs); expiry
 //! by the watermark, the candidate, the arrivals and property (p)
-//! (`watermark`).
+//! (`watermark`); and a failure to sign at each signature (`signing`).
 
 #![allow(
     clippy::unwrap_used,
@@ -41,6 +41,7 @@ mod open;
 mod outcomes;
 mod properties;
 mod rules;
+mod signing;
 mod structures;
 mod vectors;
 mod views;

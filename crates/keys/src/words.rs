@@ -25,7 +25,7 @@ use core::fmt;
 use bip39::{Language, Mnemonic};
 use zeroize::{Zeroize as _, Zeroizing};
 
-use crate::folder::WriteKey;
+use crate::folder::{KeyError, WriteKey};
 use crate::secret::WriteSecret;
 use crate::suite::Suite;
 
@@ -58,6 +58,8 @@ pub enum WordsError {
     /// kept apart from [`WordsError::Checksum`] so that nothing reads as a
     /// typing mistake.
     Entropy,
+    /// The words are good and the key could not be derived from them.
+    Key(KeyError),
 }
 
 impl fmt::Display for WordsError {
@@ -72,6 +74,7 @@ impl fmt::Display for WordsError {
             Self::Checksum => {
                 f.write_str("the words' checksum does not match; one of them is wrong")
             }
+            Self::Key(e) => write!(f, "{e}"),
             Self::Entropy => f.write_str("the BIP39 library refused the write secret"),
         }
     }
@@ -118,7 +121,8 @@ impl WriteKey {
     /// # Errors
     ///
     /// [`WordsError`]: the text's length, the token count, the position of the
-    /// first token that is no word, or the checksum.
+    /// first token that is no word, or the checksum; or
+    /// [`WordsError::Key`], which is no fault of the words.
     pub fn from_words(text: &str) -> Result<WriteKey, WordsError> {
         if text.len() > MAX_WORDS_TEXT {
             return Err(WordsError::TooLong);
@@ -144,7 +148,7 @@ impl WriteKey {
         let (mut entropy, _) = mnemonic.to_entropy_array();
         let secret = WriteSecret::fill_with(|out| crate::bytes::first_into(out, &entropy));
         entropy.zeroize();
-        Ok(WriteKey::derive(Suite::ONE, secret))
+        WriteKey::from_secret(Suite::ONE, secret).map_err(WordsError::Key)
     }
 }
 
@@ -190,6 +194,10 @@ mod tests {
         let back = WriteKey::from_words(ZERO_WORDS).unwrap();
         assert!(bool::from(back.secret().ct_eq(key.secret())));
         assert_eq!(back.verifier(), key.verifier());
+        assert_eq!(
+            WordsError::Key(KeyError::Library).to_string(),
+            KeyError::Library.to_string()
+        );
         assert_eq!(
             WordsError::Entropy.to_string(),
             "the BIP39 library refused the write secret"

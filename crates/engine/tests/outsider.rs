@@ -28,7 +28,7 @@ use std::rc::Rc;
 
 use licketysync_engine::runtime::{Instant, PeerId};
 use licketysync_engine::{Engine, EngineConfig};
-use licketysync_keys::Tier;
+use licketysync_keys::{Signing, Tier};
 use licketysync_protocol::CloseReason;
 use licketysync_sim::member::{Action, Ledger, Member, Step, default_workload};
 use licketysync_sim::scenario::{Scenario, Sim};
@@ -66,7 +66,8 @@ fn outsiders_are_refused_and_see_nothing_of_a_folder_they_do_not_hold() {
         .collect();
     let (l, w, s) = (Rc::clone(&ledger), world.clone(), seen.clone());
     let factory = move |id: PeerId| {
-        let config = EngineConfig::new(w.device_seed(id), w.keys_of(id));
+        let mut config = EngineConfig::new(w.device_seed(id), w.keys_of(id));
+        config.signing = Signing::Deterministic;
         let first = Duration::from_secs(1);
         match id {
             NO_KEY => TestPeer::Outsider(Sniffer::new(

@@ -1,6 +1,6 @@
 # LicketySync cryptographic suites
 
-Version 2. This file names
+Version 3. This file names
 every algorithm, parameter and crate that may perform cryptography in this workspace, the apps and
 the browser client. It is normative: first-party code uses nothing that is not listed here, and a
 change that needs something else adds it here first, with the reason, and is reviewed as a change to
@@ -45,29 +45,23 @@ suites.
   one.
 - **Where a suite pairs two algorithms, both are required.** A later suite that pairs a classical
   and a post-quantum algorithm uses both, and both must succeed; there is no mode that accepts one
-  of the two (TM-33). Suite 1 pairs none: its signature is Ed25519 alone (section 2's note).
+  of the two (TM-33). Suite 1 pairs none: its signature is ML-DSA-65 alone (section 2.2 says why).
 
 ## 2. Suite 1
 
-**Superseded for 1.0; the rewrite is pending.** In 1.0, index records, cleanup records and the
-handshake's DeviceProof are signed with ML-DSA-65 (FIPS 204) alone, with no Ed25519 half; the libp2p
-identity and DHT keys stay Ed25519, since libp2p has no post-quantum identity key and BEP 44 fixes
-Ed25519. The plan's Decisions say why and what follows. Until this section, the label registry and
-vectors, `keys.md`, `protocol.md`'s sizes and checks, and the threat model's costs and TM-33 are
-rewritten, they describe Ed25519, as the code stands; whether that redefines suite 1 or starts
-another is part of the rewrite.
-
-Suite 1 is Ed25519 for signatures, XChaCha20-Poly1305 for data, BLAKE3 for hashing and key
+Suite 1 is ML-DSA-65 for signatures, XChaCha20-Poly1305 for data, BLAKE3 for hashing and key
 derivation, AES-128 for where chunks end, Argon2id for passphrases (phase 1, the local key store),
 and TLS 1.3 or Noise on the transport. The 256-bit symmetric parts survive a quantum computer
 (Grover halves them to 128 bits); AES-128's key, which Grover would bring to about 64 bits of work,
-guards only where chunks end (section 2.7). Ed25519 does not, and suite 1
-uses it alone; `threat-model.md` TM-33 states what a future forger could do. The
+guards only where chunks end (section 2.7). ML-DSA-65 is designed to resist one (NIST security
+category 3). Ed25519 remains only where libp2p and BEP 44 fix it, for the transport identity and the
+DHT key (section 2.6); `threat-model.md` TM-33 states what a quantum forger could do there. The
 record layer has no public-key encryption at all: no key is ever wrapped to anyone.
 
 | Role | Algorithm | Crate (pinned range) | Sizes |
 | --- | --- | --- | --- |
-| Signature | Ed25519 (RFC 8032), pure, verified strictly | `ed25519-dalek` 3 | public key 32, signature 64, secret a 32-byte seed |
+| Signature | ML-DSA-65 (FIPS 204), pure, hedged, empty context | `aws-lc-rs` 1; `ml-dsa` 0.1 in the browser client and the simulator | public key 1 952, signature 3 309, secret a 32-byte seed |
+| Transport identity and DHT key | Ed25519 (RFC 8032) | `ed25519-dalek` 3 | public key 32, signature 64, secret a 32-byte seed |
 | Data encryption | XChaCha20-Poly1305 | `chacha20poly1305` 0.11 | key 32, nonce 24, tag 16 |
 | Hash and key derivation | BLAKE3: hash, keyed hash, derive_key | `blake3` 1 | output 32, key 32 |
 | Chunk boundaries | A pair of tabulated Toeplitz hashes, then AES-128 (section 2.7) | `aes` 0.9 | window 64, digest 16, key 16, 20 bits read |
@@ -85,48 +79,73 @@ hybrid X25519MLKEM768 key exchange, never over the classical WebSocket path (`ke
 devices). The `hpke`, `x-wing` and `ml-kem` crates leave the approved list
 (section 3.1), and `deny.toml` carries no entries for them.
 
-### 2.2 Signatures: Ed25519
+### 2.2 Signatures: ML-DSA-65
 
 Index records and cleanup records are signed with the folder's signing key, and the handshake's
 DeviceProof with the device key; a forged signature is a forged change or a forged identity. Nothing
 else is signed in suite 1: the folder proof is a sealed payload, not a signature (`keys.md`,
-handshake proofs). Every signature in suite 1 is Ed25519 alone.
+handshake proofs).
 
-- **The algorithm.** Ed25519 as RFC 8032 pure Ed25519: no prehashing (not Ed25519ph), no context
-  string (not Ed25519ctx). Public key 32 bytes, signature 64 bytes, secret a 32-byte seed. Crate
-  `ed25519-dalek` 3 with the default features (`zeroize`, `fast`) and never `legacy_compatibility`
-  or `hazmat`. Verification uses `verify_strict`, which rejects small-order and non-canonical
-  components, so signatures are strongly unforgeable and not malleable; there is no other
-  verification path in first-party code.
+- **The algorithm.** ML-DSA-65 as FIPS 204 defines it, `ML-DSA.Sign` and `ML-DSA.Verify` (pure, not
+  HashML-DSA). Public key 1 952 bytes, signature 3 309 bytes, secret a 32-byte seed. There is no
+  Ed25519 half: a hybrid would guard against a break of ML-DSA by classical means, at the price of
+  two algorithms in every check, and was rejected, as was SLH-DSA-128s, whose signing takes seconds
+  on a Raspberry Pi 4.
 - **Domain separation.** Every signed layout has a label. The bytes signed are `M = label || 0x00 ||
   body`, where `label` is the ASCII string `licketysync/v1/sig/<type>` and `<type>` one of the names
   `keys.md` registers (`index`, `cleanup`, `device-proof`, and any the browser bundle manifest
-  adds). For a record, `body` is its canonical encoding, which already contains the suite number. A
-  label is never reused for two layouts; a layout change is a new label. The cleanup record's layout
-  changed (`protocol.md`'s signed watermark: a `forget_before` field in its sealed
-  part, and cleanups with no group) and keeps `sig/cleanup`: nothing had been released, and the
-  rule applies from the first release on (the label registry, below); a cleanup encoded before the
-  change decodes under the new layout as one with no watermark, `forget_before` being absent and so
-  0; and one with no group was malformed before, so no signed body means two things under the one
-  label.
-- **Encodings.** A signature is exactly 64 bytes and a public key exactly 32, the canonical encoding
-  of a point that is not of small order (decoding and re-encoding gives the same bytes), so one key
-  has one ID; anything else is malformed and the record or message is rejected before any
-  verification runs. Where a
-  folder or device is identified, the ID is the 32-byte labelled hash
+  adds). No label holds a zero byte, so `M` parses one way only and no message of one type is a
+  message of another. For a record, `body` is its canonical encoding, which already contains the
+  suite number. A label is never reused for two layouts from the first release on; a layout change
+  is a new label.
+- **The context string is empty.** FIPS 204's `ctx` would do the label's work, but `aws-lc-rs`
+  offers it only behind its `unstable` feature. The label in `M` separates as well, since ML-DSA
+  signs all of `M`, and it is the same construction whatever a later suite signs with.
+- **Signing is hedged.** FIPS 204's default: each signature mixes 32 fresh random bytes with the key
+  and the message, which protects the key against faults and some side channels that repeat a
+  computation. The security does not rest on that randomness: with a constant in its place it is the
+  deterministic variant, which is as unforgeable, so a weak generator cannot leak the key as it does
+  with ECDSA. `aws-lc-rs` signs only this way and draws the bytes itself (section 4.3). One body
+  signed twice therefore has two valid signatures; a record is identified by the hash of its body,
+  never of its signature. Signing can return an error; the write or handshake then stops and the
+  cause is raised, with nothing sent unsigned.
+- **The deterministic variant** (32 zero bytes for the random ones) is for test vectors and the
+  simulator, whose runs must replay to the byte. It is `ml-dsa`'s, behind the keys crate's feature
+  `deterministic-signing`. The runtime chooses the signer, as it supplies randomness, so building
+  the feature in never changes what a production runtime signs with, and `daemon`, `cli`, `decrypt`
+  and `net` never turn it on: `ci/no-test-signer.sh`, which `gate.sh` and CI run, fails if `cargo
+  tree -e no-dev` finds `ml-dsa` beneath any of them.
+- **Strict decoding.** A public key is exactly 1 952 bytes and a signature exactly 3 309; anything
+  else is malformed and refused before any crate parses it. The length check on the key is
+  first-party code, because `aws-lc-rs` also accepts a key as DER; and it tries DER first, so a raw
+  key whose first bytes read as DER would be refused. The keys crate therefore hands it every key
+  inside the fixed 22-byte SPKI header of an ML-DSA-65 key. Every 1 952-byte string is one
+  valid key (`keys.md` §0.3). In a signature, FIPS 204's decoding fixes one encoding: hint positions
+  strictly ascending in each polynomial, unused hint bytes zero, and `z` within its bound; the
+  verifier refuses the rest, and vectors pin each case.
+- **No strict mode is needed.** Ed25519's strict verification answers three weaknesses that ML-DSA
+  does not have. *Malleability*: ML-DSA is designed to be strongly unforgeable, so nobody without
+  the key can turn one valid signature into another. *Small-order keys*, under which one signature
+  verifies for many messages: there are none, and the message hash covers the hash of the public
+  key, so a signature belongs to one key. *Two encodings of one key*: there is one. Verification has
+  no lenient mode to avoid.
+- **IDs.** Where a folder or device is identified, the ID is the 32-byte labelled hash
   `H("licketysync/v1/hash/id/<kind>", be16(suite) || public_key)` of section 2.4, with `<kind>`
-  `folder` over the folder's verification key or `device` over a device key.
+  `folder` over the folder's verification key or `device` over a device key. Key strings carry the
+  folder ID and not the key, which a peer supplies and the ID checks (`keys.md` §1.4).
 - **Keys from seeds.** The folder's signing key comes from
-  `derive_key("licketysync/v1/folder/signing-key", write secret)` and a device's from
-  `derive_key("licketysync/v1/key/ed25519", device seed)`, loaded with `SigningKey::from_bytes`; the
-  libp2p identity and the DHT key derive from the device seed under their own labels (section 2.6).
-  Only the write secret and the device seed are stored.
-- **Signing is deterministic.** Ed25519 needs no randomness and the same key and body always give
-  the same signature, so test vectors reproduce through the production signing path; a record is
-  identified by the hash of its body, never of its signature.
-- **Removed.** The hybrid signature that required both halves, the grant's
-  proof-of-possession signature and key IDs; the write tier's folder-proof
-  signature and the Folder record's signature. What a future quantum computer could forge is TM-33.
+  `derive_key("licketysync/v1/folder/ml-dsa-65", write secret)` and a device's from
+  `derive_key("licketysync/v1/key/device-ml-dsa-65", device seed)`: each is the seed `ξ` of FIPS
+  204's `ML-DSA.KeyGen_internal`, loaded with `PqdsaKeyPair::from_seed`. Only the write secret and
+  the device seed are stored.
+- **Cost.** On one core of a laptop (Intel i5-1145G7, `aws-lc-rs` 1.20.0 with AVX2, a 530-byte
+  message, on a machine shared with other work): key generation 42 µs, signing 135 µs on average
+  (signing retries at random, so single signatures vary), verifying 43 µs, against 41 µs for
+  Ed25519's strict verification there. `ml-dsa` 0.1.3 signs in 0.56 ms and verifies in 59 µs. A
+  Raspberry Pi 4, a phone and WebAssembly are still to be measured, before 1.0. What signatures cost
+  is bytes, about 3.2 KB a record, not time (`protocol.md` §2).
+- **Not now.** One signature over the root of a batch of records would cut both the bytes and the
+  signing; it is a later optimisation.
 
 ### 2.3 Data encryption: XChaCha20-Poly1305
 
@@ -196,8 +215,8 @@ tabulates it). Sealed metadata is padded to a power of two of
 at least 256 bytes, exactly the least one that holds it (`keys.md` §3.4), so that
 its length shows a sealed peer only a size class, not
 how long the path is nor how many devices wrote the file; it costs up to half of the sealed part,
-about a quarter on average, which takes a typical index record from about 470 to about 520 bytes
-(`protocol.md` §2). Both are written in this workspace, in the `keys` crate, because no approved
+about a quarter on average, some 50 bytes of a typical index record's 3.8 KB (`protocol.md` §2).
+Both are written in this workspace, in the `keys` crate, because no approved
 crate provides them; `threat-model.md` TM-5 permits them by name. Neither is a cryptographic
 primitive: a mistake in either leaks sizes, never contents.
 
@@ -250,6 +269,8 @@ portable Rust code. Its unsafe and foreign code is accepted and shows in cargo-g
   data, which is `H`'s job, and never a passphrase (section 2.5).
 - **The signature prefix** `M = label || 0x00 || body` under `licketysync/v1/sig/` (section 2.2) is
   the fourth labelled use; it is signed, not hashed.
+- **The TLS exporter label**, `licketysync/v1/handshake/channel-binding`, is given to TLS 1.3's
+  exporter (HKDF, inside rustls), not to BLAKE3; it is registered so that no other use takes it.
 
 **Who may call BLAKE3.** Only the `keys` crate, which owns all of the workspace's cryptography,
 identifiers and hashes, and inside it only its labels module (`crates/keys/src/labels.rs`), so that
@@ -285,12 +306,14 @@ this file carries a section number of either. Removed from the drafts: `hash/wri
 `hash/id/identity`, `hash/id/key`, the keyed `handshake/folder-hint` and `handshake/proof-key`, and
 the `sig/` labels of the drafts' key records, the Folder record, the folder proof and the grant
 proof of possession. Removed with the gear table, before any release: `data/chunk-gear-key`;
-added with the chunker that replaced it: `data/chunk-table-key` and `data/chunk-cut-key`. Since the drafts never
+added with the chunker that replaced it: `data/chunk-table-key` and `data/chunk-cut-key`. Replaced
+with the signature: `folder/signing-key` by `folder/ml-dsa-65`, and `key/ed25519` by
+`key/device-ml-dsa-65`. Since the drafts never
 shipped, the rule that a label is never reused applies from the first release on.
 
 | Label | Mode | Material / input | Output |
 | --- | --- | --- | --- |
-| `licketysync/v1/folder/signing-key` | derive_key | write secret | Ed25519 seed of the folder signing key (§1.2) |
+| `licketysync/v1/folder/ml-dsa-65` | derive_key | write secret | ML-DSA-65 seed of the folder signing key (§1.2) |
 | `licketysync/v1/folder/data-key` | derive_key | write secret | data key `dk` (§1.2) |
 | `licketysync/v1/data/access-key` | derive_key | data key | access key `ak` (§3.1) |
 | `licketysync/v1/data/chunk-key` | derive_key | data key | `ck` (§3.1) |
@@ -302,11 +325,13 @@ shipped, the rule that a label is never reused applies from the first release on
 | `licketysync/v1/data/path-tag-key` | derive_key | data key | `tk` (§3.1), the keyed-BLAKE3 key of path tags, the file IDs (§3.5) |
 | `licketysync/v1/handshake/hint-key` | derive_key | access key | keyed-BLAKE3 key of the folder hint (§4) |
 | `licketysync/v1/handshake/payload-key` | derive_key | access key | keyed-BLAKE3 key that gives each connection's proof key (§4) |
-| `licketysync/v1/key/ed25519` | derive_key | device seed | Ed25519 seed of the device key (§8.1) |
+| `licketysync/v1/handshake/channel-binding` | TLS exporter | empty context, 32 bytes | channel binding (`protocol.md` §3.3) |
+| `licketysync/v1/key/device-ml-dsa-65` | derive_key | device seed | ML-DSA-65 seed of the device key (§8.1) |
 | `licketysync/v1/key/libp2p-identity` | derive_key | device seed | Ed25519 seed of the libp2p identity (§8.1) |
 | `licketysync/v1/key/dht-bep44` | derive_key | device seed | Ed25519 seed of the BEP 44 DHT signing key (§8.1, phase 2) |
 | `licketysync/v1/link/discovery` | derive_key | link secret | link beacon ID (16) (§8.3, phase 5) |
 | `licketysync/v1/link/confirm` | derive_key | link secret | keyed-BLAKE3 key for the link proof (§8.3, phase 5) |
+| `licketysync/v1/link/seal` | derive_key | link secret | keyed-BLAKE3 key that gives each linking connection's sealing keys (§8.3, phase 5) |
 | `licketysync/v1/hash/id/folder` | `H` | be16(suite) \|\| folder verification key | folder ID (§0.3) |
 | `licketysync/v1/hash/id/device` | `H` | be16(suite) \|\| device public key | device ID (§0.3) |
 | `licketysync/v1/hash/record` | `H` | record body | record hash |
@@ -316,7 +341,7 @@ shipped, the rule that a label is never reused applies from the first release on
 | `licketysync/v1/hash/discovery-peer` | `H` | salt (16) \|\| announcer libp2p identity key (32) | peer tag (16) in the LAN beacon (§2.2) |
 | `licketysync/v1/hash/discovery-lan` | `H` | salt \|\| folder ID \|\| peer tag \|\| be64(minute) | LAN beacon ID (16) |
 | `licketysync/v1/hash/discovery-dht` | `H` | folder ID \|\| be64(day) | DHT ID (20) |
-| `licketysync/v1/hash/transcript` | `H` | protocol ID, both libp2p identity keys, both Hellos | transcript hash (`protocol.md` §3.3) |
+| `licketysync/v1/hash/transcript` | `H` | protocol ID, channel kind, channel binding, both libp2p identity keys, both Hellos | transcript hash (`protocol.md` §3.3) |
 | `licketysync/v1/sig/index` | prefix of `M` | index record body | signed message (§5) |
 | `licketysync/v1/sig/cleanup` | prefix of `M` | cleanup record body | signed message (§5) |
 | `licketysync/v1/sig/device-proof` | prefix of `M` | transcript hash \|\| role | signed message (`protocol.md` §3.4) |
@@ -498,10 +523,10 @@ certificate, and refused when it is not.
   `libp2p-tls`, `ring` verifies the certificate's own self-signature (P-256 for the certificates we
   generate) and the TLS 1.3 CertificateVerify signature, and the extension's Ed25519 signature is
   verified by `libp2p-identity` on `ed25519-dalek`, with its non-strict `verify` and no check
-  against small-order keys **(deviation from section 2.2)**: under the identity point, say, a forged
+  against small-order keys **(deviation)**: under the identity point, say, a forged
   extension verifies, so `net` refuses a peer whose identity key is not canonical or is of small
-  order before any stream is opened or accepted (the keys crate's check of every received key; the
-  Hello's own check of the libp2p identity key is phase 1). `ring`'s other roles are listed under
+  order before any stream is opened or accepted (the keys crate's check of a received Ed25519 key;
+  the Hello's own check of the libp2p identity key is phase 1). `ring`'s other roles are listed under
   section 3.1. **Providers are passed explicitly.** `libp2p-tls` and `libp2p-quic` build on
   `aws_lc_rs::default_provider()` and `libp2p-websocket` on `ring`, each passing its provider rather
   than using a process default. First-party code builds every rustls configuration with
@@ -512,6 +537,16 @@ certificate, and refused when it is not.
   default builders gets it; an `Err` from `install_default` (a default already installed) is a
   startup error unless the installed default lists X25519MLKEM768 first, and a test checks the
   installed default.
+- **Channel binding** (`protocol.md`, the transcript hash; TM-33). The handshake transcript covers
+  32 bytes from the session's TLS 1.3 exporter (RFC 8446 §7.5), so a DeviceProof made over one
+  session does not verify over another, whatever Ed25519 identities were forged. **Required before
+  1.0 on QUIC, TCP and native circuits.** On TCP and circuits, `libp2p-tls`'s upgrade returns its
+  `TlsStream`, so a small wrapper in `net` reads rustls's `export_keying_material` as the upgrade
+  completes. `libp2p-quic` keeps its quinn connection private, so QUIC gets it with `net`'s own QUIC
+  transport (TM-22), through quinn's `export_keying_material`. The certificates are not used: a
+  forger makes its own. On the Noise paths (WebSocket, WebTransport, WebRTC, browser-end
+  circuits), native devices on WebSocket included, no session value is reachable or used: each has a
+  kind of its own and binds only the dialer's libp2p identity, a stated residual (TM-33).
 - **QUIC** through `libp2p-quic` (quinn) with the same rustls configuration; QUIC's three-to-one
   anti-amplification limit stays at its default (TM-22).
 - **TCP** through `libp2p-tls` with the same configuration.
@@ -587,22 +622,25 @@ certificate, and refused when it is not.
 
 **The libp2p identity key.** The transport authenticates each side's libp2p identity, an
 Ed25519 key. It is not the device key, which signs only the DeviceProof, because no key serves two
-protocols (TM-11). It is a separate Ed25519 key derived under `licketysync/v1/key/libp2p-identity`
-from the device seed, used for nothing but what the libp2p TLS and Noise specifications require
+protocols (TM-11), and is ML-DSA-65. libp2p has no post-quantum identity key, so the identity stays
+Ed25519. It is derived under `licketysync/v1/key/libp2p-identity` from the device seed, used for
+nothing but what the libp2p TLS and Noise specifications require
 (signing the libp2p extension in the certificate; signing the Noise static key) and one derivation
 inside `libp2p-quic` **(deviation)**: `libp2p-quic` 0.14 derives QUIC's
 stateless-reset key from the identity's secret key with HKDF-SHA256 (`libp2p-identity`'s
 `derive_secret`, info `libp2p quic stateless reset key`) and keys an HMAC on `ring` with it, so that
 a device's reset tokens survive restarts. The key gains a second purpose, separated by HKDF's label,
-which first-party code never calls; ending it means QUIC configured by `net` itself (a phase 1
-option, with the Retry and incoming-limit items of the threat model's TM-22). The identity is bound to
-the device key by the DeviceProof: the device key's Ed25519 signature over the handshake transcript,
-which includes both libp2p identity public keys (32 bytes each, as the Hellos carry them). A verifier
-therefore knows that the device whose identity the transport authenticated is the device whose key
-signed the proof. `keys.md` defines the derivation and `protocol.md` the proof. The same pattern
-gives the Mainline DHT its signing key: `licketysync/v1/key/dht-bep44` derives a third single-purpose
-Ed25519 key from the device seed, which signs only the BEP 44 mutable items the device publishes
-(phase 2) and, like the identity, is a stable per-device identifier (threat model, section 5).
+which first-party code never calls; ending it comes with `net`'s own QUIC transport (required before
+1.0, with the Retry and incoming-limit items of the threat model's TM-22). The identity is bound to
+the device key by the DeviceProof: the device key's ML-DSA-65 signature over the handshake
+transcript, which includes both libp2p identity public keys (32 bytes each, as the Hellos carry
+them) and the channel binding (above). A verifier therefore knows that the device whose identity the
+transport authenticated is the device whose key signed the proof. `keys.md` defines the derivation
+and `protocol.md` the proof. The same pattern
+gives the Mainline DHT its signing key: `licketysync/v1/key/dht-bep44` derives another
+single-purpose Ed25519 key (BEP 44 fixes the algorithm) from the device seed, which signs only the
+BEP 44 mutable items the device publishes (phase 2) and, like the identity, is a stable per-device
+identifier (threat model, section 5).
 
 The identity is one per device, so its peer ID is a stable handle across folders, days and addresses
 for anyone the device connects to and anyone who reads its DHT records (threat model, section 5).
@@ -682,20 +720,31 @@ this file. "May be used for" is exhaustive; "may not" names the tempting misuse.
 
 Versions are the range `Cargo.toml` pins (caret ranges within the stated minor); the exact version
 checked on 2026-10-14 is in parentheses. A crate the plan names that this table omits (`x25519-dalek`,
-`ml-kem`, `ml-dsa`) is never a direct dependency: it is reached, if at all, only through a listed crate
+`ml-kem`) is never a direct dependency: it is reached, if at all, only through a listed crate
 that wraps it.
 
 ### 3.1 Cryptography
 
 The audit-status column is what the crate's own documentation says as of 2026-10-14; "none named"
 means the crate names no independent audit. Removed: `hpke`,
-`x-wing`, `ml-kem`, `ml-dsa` and `age`, whose roles (key wrapping, the post-quantum signature half,
-the exported root file) no longer exist; the deviation from the plan's "audited crates" that the
-unaudited post-quantum crates required goes with them.
+`x-wing`, `ml-kem` and `age`, whose roles (key wrapping, the exported root file) no longer exist.
+
+**Two ML-DSA-65 crates.** `aws-lc-rs` signs and verifies on every native platform: its ML-DSA API is
+stable since 1.18.0, takes a 32-byte seed, hedges, and has had no ML-DSA advisory, and the crate is
+in the build already, beneath rustls. It does not build for the browser, so there `ml-dsa` does
+both. `ml-dsa` states that it has never been audited **(deviation from the plan's "audited
+crates")**, and its record says the same: before 0.1.0 it accepted signatures with repeated hint
+indices (CVE-2026-24850), could refuse valid ones through an error in `UseHint`
+(GHSA-h37v-hp6w-2pp8) and leaked timing in signing (RUSTSEC-2025-0144), and 0.1.2 and 0.1.3 fixed
+further constant-time issues. So no native production build signs or verifies with it. The browser
+client (phase 6) will hold write keys and sign with it; before that ships, it is audited, or a
+better crate is chosen, or the threat model accepts it anew. Both crates must pass the same vectors
+(section 4.4): two verifiers that disagree on one signature would split a folder's peers.
 
 | Crate | Pin | Checked | Audit status | May be used for | May not be used for |
 | --- | --- | --- | --- | --- | --- |
-| `ed25519-dalek` | `3` | 3.0.0, 2026-07-06 | none named | Every signature in suite 1: the folder signing key, the device key, the libp2p identity key and the BEP 44 DHT signing key (section 2.6; the last signs only BEP 44 mutable items, phase 2): `SigningKey::from_bytes` on a derived seed; `verify_strict`; the canonical-encoding and small-order checks on a decoded public key; inside `libp2p-identity` only, the non-strict `verify` of the libp2p TLS extension's signature, which `libp2p-identity` 0.3.1 calls (deviation; section 2.6: `net` refuses a peer whose identity key is not canonical or of small order) | `verify` (non-strict) in first-party code; `hazmat`, `legacy_compatibility`, `pkcs8`; signing anything a label does not name |
+| `ed25519-dalek` | `3` | 3.0.0, 2026-07-06 | none named | The device's libp2p identity key and, from phase 2, its BEP 44 DHT signing key, which signs only BEP 44 mutable items (section 2.6): `SigningKey::from_bytes` on a derived seed; the canonical-encoding and small-order checks on a received libp2p identity key; `verify_strict` for BEP 44 items; inside `libp2p-identity` only, the non-strict `verify` of the libp2p TLS extension's signature, which `libp2p-identity` 0.3.1 calls (deviation; section 2.6: `net` refuses a peer whose identity key is not canonical or of small order) | Any signature on a record or a DeviceProof; `verify` (non-strict) in first-party code; `hazmat`, `legacy_compatibility`, `pkcs8` |
+| `ml-dsa` | `0.1` (0.1.3 or later; default features off, `alloc` and `zeroize` on, and `rand_core` in the browser build) | 0.1.3, 2026-12-09 | never audited, says its README | ML-DSA-65 in the browser build, hedged (`sign_randomized`, on the runtime's randomness) and verified (`verify_with_context`, empty context); the deterministic variant (`sign_deterministic`) in tests and the simulator, behind the keys crate's `deterministic-signing` feature | Signing or verifying in a native production build; `sign_internal`, the `mu` functions, `MultipartSigner`; `pkcs8`; ML-DSA-44 and ML-DSA-87 |
 | `libp2p-identity` | `0.3` (`net` depends on it directly, beside `libp2p-core` `0.44`) | 0.3.1, 2026-10-27 (0.3.0 is dated 2026-07-28 on crates.io, not 2026-09-11) | none named; its Ed25519 is `ed25519-dalek` | The libp2p identity key of section 2.6 with the `ed25519` and `peerid` features only (`peerid` is the `PeerId` type): an `ed25519::SecretKey` from the derived 32-byte seed, its `Keypair` and `PeerId`; inside `libp2p-quic`, `Keypair::derive_secret`, HKDF-SHA256 (`hkdf`, `hmac`, `sha2`) over the identity's secret key under the label `libp2p quic stateless reset key`, once per transport, for QUIC's stateless-reset HMAC key (read 2026-11-03; a use the libp2p QUIC transport adds beyond the TLS and Noise specifications, section 2.6); its non-strict verification of the TLS extension's Ed25519 signature, which accepts small-order keys (deviation: `net` refuses such a peer, section 2.6; the Hello's check of the libp2p identity key is phase 1) | Its `secp256k1`, `ecdsa`, `rsa` and `rand` features; generating an identity from randomness instead of the derived seed; signing anything the libp2p TLS and Noise specifications do not; `derive_secret` in first-party code |
 | `chacha20poly1305` | `0.11` | 0.11.0, 2026-06-28 | NCC Group 2020, no significant findings | `XChaCha20Poly1305` as section 2.3 | `ChaCha20Poly1305` (96-bit nonce) directly; the stream cipher without the MAC |
 | `aes` | `0.9` (0.9.4 or later, `zeroize` feature) | 0.9.4, 2026-11-02 | NCC Group 2020 (an earlier version), no significant findings | `Aes128Enc` block encryption, batched, as the chunker's PRF (section 2.7), under the first 16 bytes of the chunk cut key and no other key; its runtime choice of AES-NI, VAES, the ARMv8 AES instructions or the constant-time bitsliced software backend. `cpufeatures` finds the ARMv8 instructions on Linux, Android and Apple platforms but not on Windows, so a Windows-on-ARM build passes `-C target-feature=+aes` (every such processor has them) or runs the bitsliced code | Decryption; any mode of operation; any other key; the `hazmat` feature; the `aes_backend` and `aes_backend_soft` cfg flags in a shipped build |
@@ -703,8 +752,8 @@ unaudited post-quantum crates required goes with them.
 | `argon2` | `0.6` | 0.6.0, 2026-08-27 | none named | Argon2id with the parameters of section 2.5, `zeroize` feature; from phase 1, with the key store | Argon2i or Argon2d; the crate's defaults; the `password-hash` PHC API as a verifier |
 | `zeroize` | `1` | 1.9.2, 2026-11-17 (clears with a fill and an inline-asm barrier on x86, x86_64, arm, aarch64, arm64ec, riscv, loongarch64 and s390x; with volatile writes elsewhere, wasm32 included) | none named; small, widely reviewed | Every secret type: `Zeroize`, `ZeroizeOnDrop`, `Zeroizing<T>`, the `derive` feature | — |
 | `subtle` | `2` | 2.6.1, 2024-06-24 | none named; small, widely reviewed | Constant-time comparison of secrets and tags: `ConstantTimeEq`, `Choice`, `CtOption` | — |
-| `rustls` | `0.23` | 0.23.49, 2026-12-11 (its server takes a post-quantum group whenever the dialer lists one; a QUIC server's provider must include `TLS13_AES_128_GCM_SHA256`, which the suite list keeps) | Cure53 2020 | TLS 1.3 for QUIC and TCP, and from phase 2 inside circuits between native ends, as section 2.6, through `libp2p-tls` and `libp2p-quic`: `aws-lc-rs` provider, X25519MLKEM768 first, and before 1.0 the post-quantum-only option (section 2.6); first-party configurations only through `builder_with_provider` with `aws_lc_rs::default_provider()`; `net` installs that provider as the process default at startup; the `ring` provider only as `libp2p-websocket` ships it | TLS 1.2; the default builders in first-party code; the `ring` provider in first-party code or as the installed default; its HPKE module |
-| `aws-lc-rs` | `1` (1.20.0 in `Cargo.lock`) | 1.20.0, 2026-12-12 (AWS-LC 5.16.0) | AWS-LC's FIPS build is FIPS 140-3 validated | rustls's crypto provider, so the TLS 1.3 handshake on both transports and QUIC's packet protection, Initial keys included, which `quinn-proto` takes from rustls's QUIC API on the configuration's provider; beneath it, `rustls-webpki`'s signature verification. `quinn-proto` links it too, through the `rustls-aws-lc-rs` feature `libp2p-quic` turns on, but calls none of it: `libp2p-quic` also turns on `quinn-proto`'s `ring` feature, which takes precedence, so `quinn-proto`'s own primitives run on `ring` (read 2026-11-03 in `quinn-proto` 0.11.19; the link is why `deny.toml` lists `quinn-proto` as a wrapper). On Windows, AWS-LC's assembly comes as the prebuilt NASM objects that `aws-lc-sys` ships (rustls's `aws_lc_rs` feature turns on `prebuilt-nasm`), assembled by AWS, not here (recorded 2026-11-03; an item before any Windows release: build them with a pinned NASM instead) | Direct calls to any primitive in first-party code |
+| `rustls` | `0.23` | 0.23.49, 2026-12-11 (its server takes a post-quantum group whenever the dialer lists one; a QUIC server's provider must include `TLS13_AES_128_GCM_SHA256`, which the suite list keeps) | Cure53 2020 | TLS 1.3 for QUIC and TCP, and from phase 2 inside circuits between native ends, as section 2.6, through `libp2p-tls` and `libp2p-quic`: `aws-lc-rs` provider, X25519MLKEM768 first, and before 1.0 the post-quantum-only option (section 2.6); first-party configurations only through `builder_with_provider` with `aws_lc_rs::default_provider()`; `net` installs that provider as the process default at startup; `export_keying_material` for the channel binding (section 2.6; on QUIC through quinn, whose row comes with `net`'s own QUIC transport); the `ring` provider only as `libp2p-websocket` ships it | TLS 1.2; the default builders in first-party code; the `ring` provider in first-party code or as the installed default; its HPKE module |
+| `aws-lc-rs` | `1` (1.20.0 in `Cargo.lock`) | 1.20.0, 2026-12-12 (AWS-LC 5.16.0) | AWS-LC's FIPS build is FIPS 140-3 validated (not the build used here); none named for its ML-DSA | In the `keys` crate, ML-DSA-65 on native targets (section 2.2): `PqdsaKeyPair::from_seed`, `sign` and `public_key`, and verification with `ML_DSA_65`, all in its `signature` module (stable; 1.18.0 or later; AWS-LC takes its ML-DSA from mldsa-native). Beneath rustls, its crypto provider, so the TLS 1.3 handshake on both transports and QUIC's packet protection, Initial keys included, which `quinn-proto` takes from rustls's QUIC API on the configuration's provider; beneath it, `rustls-webpki`'s signature verification. `quinn-proto` links it too, through the `rustls-aws-lc-rs` feature `libp2p-quic` turns on, but calls none of it: `libp2p-quic` also turns on `quinn-proto`'s `ring` feature, which takes precedence, so `quinn-proto`'s own primitives run on `ring` (read 2026-11-03 in `quinn-proto` 0.11.19; the link is why `deny.toml` lists `quinn-proto` as a wrapper). On Windows, AWS-LC's assembly comes as the prebuilt NASM objects that `aws-lc-sys` ships (rustls's `aws_lc_rs` feature turns on `prebuilt-nasm`), assembled by AWS, not here (recorded 2026-11-03; an item before any Windows release: build them with a pinned NASM instead) | Direct calls to any other primitive in first-party code; its `unstable` feature outside tests; `PqdsaKeyPair::generate`, `from_pkcs8`, `from_raw_private_key` and every export of a private key |
 | `libp2p-tls`, `libp2p-quic`, `libp2p-noise` | `0.7`, `0.14`, `0.47` (`net` depends on `libp2p-tls` and `libp2p-quic` directly, not through the `libp2p` facade, whose weak `tokio` feature would put DNS, mDNS and UPnP crates in `Cargo.lock`; `libp2p-noise` directly only under the `webtransport` feature, proposed; for review, from phase 6 for circuits with a browser end, and with the WebSocket transport for its certificate binding) | 0.7.0, 0.14.0, 0.47.0, 2026-09-11 | none named | The transports of section 2.6: `make_client_config` and `make_server_config` as `libp2p-tls` builds them (its `Config` on TCP and, from phase 2, inside circuits between native ends; `libp2p-quic`'s `Config::new` on QUIC), and before 1.0 with the post-quantum-only option (section 2.6); `libp2p-quic` on quinn, with its stateless-reset HMAC key on `ring` from the identity's derived secret; from phase 6, `libp2p-noise` XX inside a circuit with a browser client at one end, a native listener accepting it there beside TLS ("Circuits"); `libp2p-noise` XX inside a WebSocket, configured per connection with the outer certificate's hashes (section 2.6) | Noise patterns other than XX; Noise on QUIC or TCP; Noise inside a circuit between two native ends, or offered by a native dialer to a native peer anywhere but inside a WebSocket, and inside any circuit before phase 6; TLS inside WebSocket, WebTransport or WebRTC; building a node while `SSLKEYLOGFILE` is set (both configurations carry rustls's `KeyLogFile`, which writes session secrets to that file; `net` refuses, TM-6); a 1.0 release whose QUIC, TCP or native-circuit TLS accepts a classical group (without `require_post_quantum(true)`) |
 | `libp2p-websocket` | with `libp2p` `0.57` | 0.46.0, read 2026-10-17 | none named | The WebSocket transport of section 2.6, its outer TLS classical as shipped (rustls on `ring`); after the change section 2.6 requires before 1.0, its outer TLS on `aws-lc-rs`, a dialer verifier that skips the chain and name checks and verifies the TLS 1.3 CertificateVerify signature, a listener's self-signed certificate through `rcgen` on `aws-lc-rs`, and the outer certificate's hash bound into the Noise handshake through `libp2p-noise`'s certhash extension (section 2.6) | Any claim that its outer TLS is post-quantum until the change section 2.6 requires before 1.0 lands; the linked-device channel; a 1.0 release with this transport while its outer TLS is classical; a plain WebSocket (`/ws` or `/x-parity-ws`) dialed, listened on, accepted or advertised (section 2.6); that verifier anywhere but a WebSocket's outer TLS, or without the Noise binding |
 | `wtransport` (proposed; for review) | `0.7` (`default-features = false`, features `aws-lc-rs`, `self-signed` and `quinn`, the last only exposing quinn's transport configuration; optional, `net`'s feature `webtransport`, off by default) | 0.7.2, 2026-08-11 | none named; a small project, so TM-8's active-upstream check applies | The device-side WebTransport listener of section 2.6 (spike B): its server endpoint on quinn with `net`'s QUIC windows and stream limit and a rustls `ServerConfig` that `net` builds itself through `builder_with_provider` on `aws_lc_rs::default_provider()` with its groups and suites replaced (TLS 1.3 only, X25519MLKEM768 and X25519 permitted, X25519MLKEM768 chosen whenever the dialer offers it, `libp2p-tls`'s suite order winning, 0-RTT off). In that configuration two pieces of first-party code: a key-exchange group that delegates every call to `aws-lc-rs`'s X25519MLKEM768 or X25519 and records which one rustls chose, computing nothing itself, and a resolver that serves the one certificate and records the groups the `ClientHello` offered. Its `self-signed` builder, `rcgen` 0.14 on `aws-lc-rs`, for the ECDSA P-256 certificate valid at most 14 days; `Certificate::hash`, SHA-256 of the DER through `sha2`, for the certhash; its client and `ServerHashVerification` in tests only. Beneath it `quinn-proto` runs its stateless-reset, token and Retry cryptography on `ring`, `ring`'s role (3) below, since `libp2p-quic`'s `ring` feature unifies with it | Its `ring` and `dangerous-configuration` features; its default TLS configurations (`with_identity` and the client's defaults, which use its own provider choice); `with_no_cert_validation`; `with_native_certs` and its DNS resolver; a certificate valid more than 14 days; first-party key-exchange code that computes anything |
@@ -745,7 +794,8 @@ are what `cargo tree -e no-dev -i ring` showed when `net` was added (2026-11-03)
 `net` use, and the primitives beneath them, to listed wrappers, and confines `rand` beneath the
 libp2p crates and `quinn-proto` and, with `rand_xorshift`, beneath `proptest`; `deny-production.toml`
 gives `rand` the same wrappers without `proptest` and bans `rand_xorshift` outright; it has no
-entries for `hpke`, `ml-dsa`, `x-wing` or `ml-kem`, which no crate depends on; under `net`'s
+entries for `hpke`, `x-wing` or `ml-kem`, which no crate depends on; `aws-lc-rs` and `ml-dsa` list
+`licketysync-keys` as a wrapper from the change that adds the ML-DSA-65 code; under `net`'s
 `webtransport` feature, proposed, it confines `x25519-dalek` beneath `libp2p-noise`, and each crate
 it admits as a wrapper there, from `wtransport` and `libp2p-noise` down to `aes-gcm`, `polyval` and
 `blake2`, beneath the one crate that needs it)**. Expect `multiple-versions` warnings, which `deny.toml` sets to `warn`, wherever
@@ -803,6 +853,11 @@ newtype over `Zeroizing<[u8; 32]>` or a struct deriving `Zeroize, ZeroizeOnDrop`
   default (`threat-model.md` TM-6).
 - Memory locking (`mlock`) and swap are the operating system's concern and are not promised.
 
+**ML-DSA-65 keys in AWS-LC.** The seed reaches `PqdsaKeyPair::from_seed` from a zeroizing buffer.
+The expanded key then lives in AWS-LC's own heap, outside the types above, and is wiped when freed,
+since `OPENSSL_free` clears every block. The keys crate keeps the key pair private behind a type
+with a redacted `Debug`, and never clones or exports it.
+
 **Deviation: the libp2p identity's seed beneath `libp2p-identity` (to raise upstream).**
 `net` hands the identity's 32-byte seed to `libp2p-identity` 0.3.1 from the keys crate's
 zeroizing buffer, which `ed25519::SecretKey::try_from_bytes` wipes, but beyond that point the rules
@@ -844,7 +899,11 @@ secrets, nonces, salts, tokens) comes from the operating system's generator thro
 `getrandom::fill`, or through a `rand_core::CryptoRng` that is itself backed by `getrandom` where a
 listed crate's API requires one. First-party code writes no user-space PRNG for production, seeds
 nothing from time, PIDs or addresses, and caches no random bytes for later; what listed crates do
-internally is theirs. Every generator first-party code hands to the engine or to a listed crate is
+internally is theirs. That covers the 32 bytes `aws-lc-rs` draws from AWS-LC's generator for each
+hedged signature, which no API lets first-party code supply and on which the signature's security
+does not rest (section 2.2). AWS-LC calls `abort()` when its generator fails, against the rule
+below, as it already does beneath TLS; the daemon's switched-off core dumps cover it. Every
+generator first-party code hands to the engine or to a listed crate is
 infallible, the runtime's `Randomness::fill_random` included; the daemon's `getrandom`-backed
 implementation is the one place a failure is handled, and it stops the process with
 `std::process::exit` and a distinct exit code, never a panic and never `std::process::abort()`, whose
@@ -864,7 +923,7 @@ build contains it.
 Every primitive and every derivation has a test vector in the crate that implements it, committed
 under `crates/<crate>/tests/vectors/`, and the test fails if the output changes by one bit:
 
-- Primitives: Ed25519 (RFC 8032 section 7.1 vectors); XChaCha20-Poly1305
+- Primitives: ML-DSA-65 (below); Ed25519 (RFC 8032 section 7.1 vectors); XChaCha20-Poly1305
   (draft-irtf-cfrg-xchacha-03 Appendix A vectors); BLAKE3 (the official test vector file, all three
   modes); AES-128 (FIPS 197 Appendix C.1 and NIST SP 800-38A F.1.1, one block and batched); BIP39
   (the Trezor reference vectors, English, the 256-bit entries); and Argon2id (RFC 9106
@@ -873,11 +932,25 @@ under `crates/<crate>/tests/vectors/`, and the test fails if the output changes 
   32-byte input and the expected 32-byte output, generated once and committed, so that a changed
   label, a changed order of derivation or a changed parent fails a test with the label's name in the
   test name. Labels of the other modes are covered by the vectors of what they compute (identifiers,
-  digests, the transcript, signatures), which `keys.md` and `protocol.md` list.
+  digests, the transcript, signatures), which `keys.md` and `protocol.md` list; the exporter label
+  is covered by `net`'s tests of the channel binding.
 - Encodings: a public key and a signature over a fixed message under a fixed seed, each as bytes;
   the three key strings and the 24 words for a fixed write secret (`keys.md`, test vectors).
-- Determinism: one body signed twice through the production signing path gives the same signature,
-  so a vector that changes signs a different body or uses a different key.
+- **ML-DSA-65, both crates, the same files.** NIST's ACVP vectors for FIPS 204, ML-DSA-65 only, as
+  the `usnistgov/ACVP-Server` repository publishes them, pinned by commit: key generation (seed to
+  public key), signature verification (the external interface, pure, passing and failing cases) and,
+  for `ml-dsa`, deterministic signature generation. All but one of ACVP's pure cases in each group
+  use a context, so the tests, and only they, turn on `aws-lc-rs`'s `unstable` feature, in
+  `[dev-dependencies]`. HashML-DSA, the internal interface and hedged signature generation (its
+  pure cases are group `tgId` 15), whose randomness `aws-lc-rs` takes from no caller, are skipped by
+  name, not silently.
+  Wycheproof's ML-DSA-65 verification cases add the malformed encodings: hint positions repeated or
+  descending, non-zero unused hint bytes, `z` at its bound. Both crates must give the same verdict
+  on every case.
+- **Across the crates**: each verifies what the other signs, over random seeds and bodies, and both
+  derive the same public key from a seed.
+- **Hedging**: one body signed twice through the production path gives two different signatures,
+  both valid, and one record hash. Committed signatures are made with the deterministic variant.
 
 Vectors are data files, not constants in code, so a reviewer can diff them, and the test that reads
 them is named after the primitive or label (`fn vector_derive_key_folder_data_key()`).
@@ -885,7 +958,7 @@ them is named after the primitive or label (`fn vector_derive_key_folder_data_ke
 ## 5. Suite 2 (placeholder)
 
 Suite 2 does not exist. It will when a flaw is found in
-Ed25519, XChaCha20-Poly1305 or BLAKE3, or when a preference for AES-256-GCM on hardware with AES
+ML-DSA-65, XChaCha20-Poly1305 or BLAKE3, or when a preference for AES-256-GCM on hardware with AES
 instructions is judged worth a second cipher. A folder never moves between suites: a folder under
 suite 2 is a new folder, made by unlinking and sharing again (`keys.md`, making, unlinking and
 sharing again). Suite 2 would use the label prefix `licketysync/v2/` and, if its write secret is not
@@ -908,5 +981,7 @@ verifies the CertificateVerify signature in `libp2p-tls`, as of 2026-10-17; `bec
 0.12.0 (its changelog: the release adds the error-correction API this file bars) and `base64` 0.23.1
 (its release notes: SIMD engines behind the default `simd-unsafe` feature, which stays off) from the
 crates as published, read on 2026-10-22.
+The ML-DSA facts were read on 2026-12-23: `aws-lc-rs` 1.20.0's and `ml-dsa` 0.1.3's source,
+changelog and README, and the OSV database for the advisories.
 The crate pins are to be confirmed against `cargo search` when the first of these dependencies is
 added to `Cargo.toml`, in the change that adds it.

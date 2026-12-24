@@ -35,7 +35,7 @@ impl fmt::Display for SuiteError {
 impl std::error::Error for SuiteError {}
 
 impl Suite {
-    /// Suite 1: Ed25519 signatures, XChaCha20-Poly1305, BLAKE3 and Argon2id
+    /// Suite 1: ML-DSA-65 signatures, XChaCha20-Poly1305, BLAKE3 and Argon2id
     /// (`suites.md` section 2). The suite this release creates folders under.
     pub const ONE: Suite = Suite(1);
 
@@ -95,9 +95,9 @@ impl Suite {
 pub enum Tier {
     /// The write secret: derives every key, signs records, decrypts.
     Write = 1,
-    /// The verification key and the data key: verifies and decrypts.
+    /// The folder ID and the data key: verifies and decrypts.
     Read = 2,
-    /// The verification key and the access key: verifies, stores and relays
+    /// The folder ID and the access key: verifies, stores and relays
     /// ciphertext it cannot open.
     Sealed = 3,
 }
@@ -142,23 +142,27 @@ pub mod sizes {
     /// `be16(suite)`, the two bytes that lead key-string payloads and the
     /// device public key in Hello.
     pub const SUITE: usize = 2;
-    /// Ed25519 public key.
+    /// ML-DSA-65 public key.
+    pub const ML_DSA_65_PK: usize = 1952;
+    /// ML-DSA-65 signature.
+    pub const ML_DSA_65_SIG: usize = 3309;
+    /// Ed25519 public key: the libp2p identity and the DHT key.
     pub const ED25519_PK: usize = 32;
-    /// Ed25519 signature.
+    /// Ed25519 signature, on a BEP 44 item.
     pub const ED25519_SIG: usize = 64;
     /// A write secret, data key, access key and every key derived from them.
     pub const KEY: usize = 32;
     /// Folder ID, device ID, record hash, ciphertext hash, path tag (and the
     /// set digests of `protocol.md` 4.5).
     pub const ID: usize = 32;
-    /// The device public key as Hello carries it, `be16(suite) || ed25519_pk`.
-    pub const DEVICE_PUBLIC_KEY: usize = SUITE + ED25519_PK;
+    /// The device public key as Hello carries it, `be16(suite) || device_pk`.
+    pub const DEVICE_PUBLIC_KEY: usize = SUITE + ML_DSA_65_PK;
     /// The write key string's payload, `be16(suite) || ws`.
     pub const WRITE_PAYLOAD: usize = SUITE + KEY;
-    /// The read key string's payload, `be16(suite) || folder_vk || dk`.
-    pub const READ_PAYLOAD: usize = SUITE + ED25519_PK + KEY;
-    /// The sealed key string's payload, `be16(suite) || folder_vk || ak`.
-    pub const SEALED_PAYLOAD: usize = SUITE + ED25519_PK + KEY;
+    /// The read key string's payload, `be16(suite) || folder_id || dk`.
+    pub const READ_PAYLOAD: usize = SUITE + ID + KEY;
+    /// The sealed key string's payload, `be16(suite) || folder_id || ak`.
+    pub const SEALED_PAYLOAD: usize = SUITE + ID + KEY;
     /// The write key string, in characters.
     pub const WRITE_KEY_STRING: usize = 65;
     /// The read key string, in characters.
@@ -231,7 +235,7 @@ mod tests {
     #[test]
     fn sizes_add_up() {
         assert_eq!(sizes::SUITE, Suite::ONE.be16().len());
-        assert_eq!(sizes::DEVICE_PUBLIC_KEY, 34);
+        assert_eq!(sizes::DEVICE_PUBLIC_KEY, 1954);
         assert_eq!(sizes::WRITE_PAYLOAD, 34);
         assert_eq!(sizes::READ_PAYLOAD, 66);
         assert_eq!(sizes::SEALED_PAYLOAD, 66);

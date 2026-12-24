@@ -152,7 +152,7 @@ fn open_with(setup: impl FnOnce(&mut Pair), config_b: impl FnOnce(&mut Config)) 
 
 /// A pair whose sides start with these records, then open.
 fn pair_with(a: &[SignedRecord], b: &[SignedRecord]) -> Pair {
-    let v = *folder(0x10).verifier();
+    let v = folder(0x10).verifier().clone();
     open_with(
         |p| {
             for r in a {
@@ -264,7 +264,7 @@ fn the_first_round_reconciles_both_ways() {
 #[test]
 fn a_round_with_state_asks_since_then_checks() {
     let all = records(1, 5, 1);
-    let v = *folder(0x10).verifier();
+    let v = folder(0x10).verifier().clone();
     let p = open_with(
         |p| {
             for r in &all {
@@ -304,7 +304,7 @@ fn a_round_with_state_asks_since_then_checks() {
 #[test]
 fn a_reconnection_from_the_counted_cursor_is_sent_nothing_it_held() {
     let all = records(1, 4, 1);
-    let v = *folder(0x10).verifier();
+    let v = folder(0x10).verifier().clone();
     let p = open_with(
         |p| {
             for r in &all {
@@ -329,7 +329,7 @@ fn a_reconnection_from_the_counted_cursor_is_sent_nothing_it_held() {
 #[test]
 fn a_reset_for_another_epoch_and_a_since_above_the_local_sequence() {
     let all = records(1, 3, 1);
-    let v = *folder(0x10).verifier();
+    let v = folder(0x10).verifier().clone();
     // Another epoch: one reset page, no new epoch; the round reconciles.
     let p = open_with(
         |p| {
@@ -467,7 +467,7 @@ fn a_cleanup_takes_a_local_sequence_number_and_is_keyed_by_its_hash() {
     let p = pair_with(&[named[0].clone(), c.clone()], &named[..1]);
     assert!(p.b.store.holds(&c.hash()));
     // And a Since reply serves it.
-    let v = *key.verifier();
+    let v = key.verifier().clone();
     let p = open_with(
         |p| {
             for r in [&named[0], &c] {
@@ -622,7 +622,7 @@ fn records_past_the_leaf_and_outside_the_prefix_are_sender_violations() {
             !child.prefix.contains(&key)
         })
         .unwrap();
-    let garbage = crate::testkit::resigned(&outside, [0; 64]);
+    let garbage = crate::testkit::resigned(&outside, &[0; crate::limits::DEVICE_SIGNATURE_LEN]);
     a_sends(&mut p, records_page(&f, child.request_id, e, &[garbage]));
     assert_eq!(
         closed(&p.b),
@@ -862,7 +862,7 @@ fn replies_of_the_wrong_kind_or_shape_are_malformed() {
     p.b.receive(p.now, &frame(&Message::ReconcileReply(again)));
     assert_eq!(closed(&p.b), malformed, "a second reply");
     // A ReconcileReply answering an IndexRequest.
-    let v = *folder(0x10).verifier();
+    let v = folder(0x10).verifier().clone();
     let mut p = open_with(
         |p| {
             let epoch = p.a.store.epoch;
@@ -1009,7 +1009,7 @@ fn a_skipped_page_makes_its_pass_not_quiet() {
     // B's store refuses every record of A's RECORDS
     // replies. No pass is quiet, no cursor moves, the round owes another,
     // and the next round, once the store takes changes, brings them.
-    let v = *folder(0x10).verifier();
+    let v = folder(0x10).verifier().clone();
     let mut p = open_with(
         |p| {
             for r in records(1, 3, 1) {
@@ -1273,7 +1273,7 @@ fn an_empty_push_uncounts_the_pushes_awaiting_judgement() {
 /// first root reply's, not a later pass's.
 #[test]
 fn a_round_keeps_the_since_cursor_or_the_first_root_reply() {
-    let v = *folder(0x10).verifier();
+    let v = folder(0x10).verifier().clone();
     let all = records(1, 6, 1);
     // With Since: A holds 3 and B's cursor is at 3; A comes to hold a 4th
     // between its Since reply and B's Check.
@@ -1330,10 +1330,7 @@ fn a_request_id_reused_and_a_folder_not_open_close() {
     p.a.prove_all(p.now);
     p.settle();
     p.advance(s(10));
-    let (f, g) = (
-        keys[0].verifier().folder_id(),
-        keys[1].verifier().folder_id(),
-    );
+    let (f, g) = (keys[0].folder_id(), keys[1].folder_id());
     let request = |folder: &FolderId| {
         frame(&Message::IndexRequest(IndexRequest {
             folder_id: folder.0.to_vec(),
@@ -1793,7 +1790,7 @@ fn owe_round_leaves_a_folder_not_open_and_a_closed_connection_as_they_are() {
 #[test]
 fn one_request_at_a_time_across_both_kinds() {
     for since_first in [true, false] {
-        let v = *folder(0x10).verifier();
+        let v = folder(0x10).verifier().clone();
         let mut p = open_with(
             |p| {
                 if since_first {
@@ -1850,7 +1847,7 @@ fn the_serving_interval_holds_index_and_root_requests_only() {
     // Since request at once and holds the root request until
     // INDEX_REQUEST_MIN_INTERVAL after serving the Since began; a non-root
     // request is served at once.
-    let v = *folder(0x10).verifier();
+    let v = folder(0x10).verifier().clone();
     let mut p = open_with(
         |p| {
             let epoch = p.a.store.epoch;
@@ -1927,7 +1924,7 @@ fn a_push_between_two_pages_of_a_reply_is_told_apart() {
     // request page by page; a record A comes to hold meanwhile is pushed at
     // once, between the pages, and told apart by request_id 0. B asks with
     // max_records 1, served as 64.
-    let v = *folder(0x10).verifier();
+    let v = folder(0x10).verifier().clone();
     let mut p = open_with(
         |p| {
             let epoch = p.a.store.epoch;
@@ -2659,10 +2656,7 @@ fn one_note_budget_per_connection() {
     p.settle();
     p.a.prove_all(p.now);
     p.settle();
-    let (f, g) = (
-        keys[0].verifier().folder_id(),
-        keys[1].verifier().folder_id(),
-    );
+    let (f, g) = (keys[0].folder_id(), keys[1].folder_id());
     assert!(p.b.conn.is_open(&f) && p.b.conn.is_open(&g));
     let start = p.now;
     let half = crate::limits::MAX_NOTE_VERIFICATIONS / 2;

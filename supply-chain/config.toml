@@ -77,7 +77,7 @@ notes = "Phase 0 exemption (licketysync-keys; licketysync-net, spike A, makes it
 [[exemptions.aws-lc-rs]]
 version = "1.20.0"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): rustls's crypto provider (suites.md 3.1; deny.toml wrappers rustls, rustls-webpki, quinn-proto), never called directly; aws/aws-lc-rs. AWS-LC's FIPS build is FIPS 140-3 validated, this build is not the FIPS one; 1.20.0 read in the weekly refresh of 2026-12-24 (its diff from 1.19.0: AES key schedules and HMAC contexts live on the heap and are wiped in place, HKDF salts, secrets and derived key bytes are wiped, and the schedules of AES-128 and AES-192 keys are fully initialised; Block holds a byte array where it used transmutes; RSA verification sets the padding and MGF1 digest explicitly, so an id-RSASSA-PSS key no longer verifies PKCS#1 v1.5 algorithms, and RSA keys from components pass RSA_check_key; new unsafe is FFI calls into AWS-LC, for those, an SSH KDF, an appending seal, the ML-DSA seed and, behind its unstable feature, ML-DSA contexts, with a Vec::set_len in the appending seal and, behind the unstable feature, unsafe impl Send and Sync for PqdsaVerifier; aws-lc-sys 0.48.0). Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): ML-DSA-65 in licketysync-keys (suites.md 2.2: its pqdsa key pair from a seed, sign, and verification of an SPKI key, checked here against the ACVP and Wycheproof vectors and against ml-dsa), and rustls's crypto provider (suites.md 3.1; deny.toml wrappers); aws/aws-lc-rs. AWS-LC's FIPS build is FIPS 140-3 validated, this build is not the FIPS one; 1.20.0 read in the weekly refresh of 2026-12-24 (its diff from 1.19.0: AES key schedules and HMAC contexts live on the heap and are wiped in place, HKDF salts, secrets and derived key bytes are wiped, and the schedules of AES-128 and AES-192 keys are fully initialised; Block holds a byte array where it used transmutes; RSA verification sets the padding and MGF1 digest explicitly, so an id-RSASSA-PSS key no longer verifies PKCS#1 v1.5 algorithms, and RSA keys from components pass RSA_check_key; new unsafe is FFI calls into AWS-LC, for those, an SSH KDF, an appending seal, the ML-DSA seed and, behind its unstable feature, ML-DSA contexts, with a Vec::set_len in the appending seal and, behind the unstable feature, unsafe impl Send and Sync for PqdsaVerifier; aws-lc-sys 0.48.0). Not covered by the imported audits at this version."
 
 [[exemptions.aws-lc-sys]]
 version = "0.48.0"
@@ -103,6 +103,11 @@ notes = "Phase 0 exemption (licketysync-net, spike A): a multibase encoding bene
 version = "0.23.1"
 criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-keys): base64url of the certificate hash in join links (keys.md 6.3), built with default features off and alloc only, so the simd-unsafe feature's code is not compiled; marshallpierce; 0.22.1 was covered by the Google import (Dependabot review of 2026-10-18). Not covered by the imported audits at this version."
+
+[[exemptions.base64ct]]
+version = "1.8.3"
+criteria = "safe-to-deploy"
+notes = "Phase 1 exemption (Cargo.lock only): constant-time Base64 beneath spki; RustCrypto; never built: ml-dsa's feature pkcs8 is off (its alloc feature names pkcs8 weakly, which puts it in the lockfile). Not read. Not covered by the imported audits at this version."
 
 [[exemptions.bech32]]
 version = "0.12.0"
@@ -263,6 +268,11 @@ notes = "Phase 0 exemption (licketysync-net, spike A): compile-time data-encodin
 version = "0.1.19"
 criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-net, spike A): build-time proc macro of data-encoding-macro; ia0. Not covered by the imported audits at this version."
+
+[[exemptions.der]]
+version = "0.8.3"
+criteria = "safe-to-deploy"
+notes = "Phase 1 exemption (Cargo.lock only): DER beneath pkcs8 and spki; RustCrypto; never built: ml-dsa's feature pkcs8 is off (its alloc feature names pkcs8 weakly, which puts it in the lockfile) and deny.toml bans it. Not read. Not covered by the imported audits at this version."
 
 [[exemptions.der-parser]]
 version = "10.0.0"
@@ -464,6 +474,11 @@ version = "0.3.85"
 criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-net, spike A): wasm32 browser bindings beneath getrandom and libp2p-swarm's wasm executor (wasm32 only; never built here). Not covered by the imported audits at this version."
 
+[[exemptions.keccak]]
+version = "0.2.4"
+criteria = "safe-to-deploy"
+notes = "Phase 1 exemption (licketysync-keys, tests and the feature deterministic-signing, which the simulator turns on): the Keccak permutation beneath shake; RustCrypto; 0.2.2 read but for its portable-SIMD back end; 0.2.4 adds unread x86 back ends (BMI, AVX2, AVX-512) in unsafe code behind run-time checks. No shipped binary builds it (ci/no-test-signer.sh; deny.toml wrapper). Not covered by the imported audits at this version."
+
 [[exemptions.lazy_static]]
 version = "1.5.1"
 criteria = "safe-to-deploy"
@@ -568,6 +583,16 @@ notes = "Phase 0 exemption (licketysync-net, spike A): float parsing beneath nom
 version = "1.2.6"
 criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-net, spike A): non-blocking I/O beneath tokio; tokio-rs; 1.2.6 read in the weekly refresh of 2026-12-24 (its diff from 1.2.5: QNX cfgs; the length of an abstract Unix socket address, off by one, is fixed, and address lengths are clamped). Not covered by the imported audits at this version."
+
+[[exemptions.ml-dsa]]
+version = "0.1.3"
+criteria = "safe-to-deploy"
+notes = "Phase 1 exemption (licketysync-keys, tests and the feature deterministic-signing, which the simulator turns on): the second ML-DSA-65 implementation (suites.md 2.2 and 3.1), which signs deterministically there and checks aws-lc-rs; RustCrypto; never audited, says its README, with three past advisories; its source read only for what suites.md states about it; forbids unsafe code; passes the ACVP and Wycheproof vectors here. No shipped binary builds it (ci/no-test-signer.sh; deny.toml wrapper). Not covered by the imported audits at this version."
+
+[[exemptions.module-lattice]]
+version = "0.2.7"
+criteria = "safe-to-deploy"
+notes = "Phase 1 exemption (licketysync-keys, tests and the feature deterministic-signing, which the simulator turns on): ring and NTT arithmetic and encodings beneath ml-dsa; RustCrypto; denies unsafe code; its source not read in full, exercised by ml-dsa's vectors here. No shipped binary builds it (ci/no-test-signer.sh; deny.toml wrapper). Not covered by the imported audits at this version."
 
 [[exemptions.multiaddr]]
 version = "0.19.1"
@@ -693,6 +718,11 @@ notes = "Phase 0 exemption (licketysync-net, spike A): build-time proc macro of 
 version = "0.2.19"
 criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-net, spike A): pin projection beneath tokio, quinn and futures; taiki-e; 0.2.19 read when every release from 0.2.7 to 0.2.18 was yanked, 2026-12-03 (tokio requires ^0.2.11, so 0.2.19 is the one it can take; its diff from 0.2.17: pin_project! now rejects project_replace together with PinnedDrop, a handwritten Drop beside a PinnedDrop that cfg turns off, a PinnedDrop for another type, and any trait but Unpin in #[project(!Unpin)]; its no-Drop check covers unsized types (0.2.18's fix); for the PinnedDrop checks, a new unsafe marker trait with no methods, GeneratedDrop, implemented for () and by each generated PinnedDrop; no new dependency or build script; not code: CHANGELOG, docs, tests, the dev-dependencies and lints in the manifest). Not covered by the imported audits at this version."
+
+[[exemptions.pkcs8]]
+version = "0.11.0"
+criteria = "safe-to-deploy"
+notes = "Phase 1 exemption (Cargo.lock only): ml-dsa's optional key encoding; RustCrypto; never built: ml-dsa's feature pkcs8 is off (its alloc feature names pkcs8 weakly, which puts it in the lockfile) and deny.toml bans it. Not read. Not covered by the imported audits at this version."
 
 [[exemptions.polling]]
 version = "3.12.0"
@@ -889,6 +919,11 @@ version = "0.11.3"
 criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-keys): SHA-2 beneath ed25519-dalek and libp2p-identity and, under licketysync-net's webtransport feature (for review), beneath wtransport (the certificate hash) and snow (Noise's SHA-256 in its RustCrypto resolver, on wasm32 only) (deny.toml wrappers); RustCrypto; 0.11.3 read in the weekly refresh of 2026-12-09 (its diff from 0.11.1: the soft and RISC-V backends refactored into per-round functions with round constants still read volatile; the SHA-512 AVX2 backend detects BMI1 and BMI2 at run time and drops two unsafe pointer-cast helpers; aarch64 backends fixed for big-endian; backend-selection cfg fixes; no dependency or build-script change). Not covered by the imported audits at this version."
 
+[[exemptions.shake]]
+version = "0.1.0"
+criteria = "safe-to-deploy"
+notes = "Phase 1 exemption (licketysync-keys, tests and the feature deterministic-signing, which the simulator turns on): SHAKE128 and SHAKE256 beneath ml-dsa; RustCrypto; read, forbids unsafe code. No shipped binary builds it (ci/no-test-signer.sh; deny.toml wrapper). Not covered by the imported audits at this version."
+
 [[exemptions.signature]]
 version = "3.0.0"
 criteria = "safe-to-deploy"
@@ -918,6 +953,16 @@ notes = "Phase 0 exemption (licketysync-net, spike B, feature webtransport; for 
 version = "0.6.7"
 criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-net, spike A): socket options beneath tokio, libp2p-tcp, libp2p-quic and quinn; rust-lang; 0.6.7 read in the weekly refresh of 2026-12-24 (its diff from 0.6.5: a msg_name pointer now derived from a mutable one, Unix path length fixes, IUCV addresses, minimum-TTL options, exclusive address use on Windows, QNX cfgs). Not covered by the imported audits at this version."
+
+[[exemptions.spki]]
+version = "0.8.1"
+criteria = "safe-to-deploy"
+notes = "Phase 1 exemption (Cargo.lock only): the public-key encoding beneath pkcs8; RustCrypto; never built: ml-dsa's feature pkcs8 is off (its alloc feature names pkcs8 weakly, which puts it in the lockfile) and deny.toml bans it. Not read. Not covered by the imported audits at this version."
+
+[[exemptions.sponge-cursor]]
+version = "0.1.0"
+criteria = "safe-to-deploy"
+notes = "Phase 1 exemption (licketysync-keys, tests and the feature deterministic-signing, which the simulator turns on): the sponge's position and absorb and squeeze loops beneath shake; RustCrypto; read: its unsafe code casts the 200-byte state to the rate's bytes, a length a constant assertion checks, and marks a position at or past the rate unreachable, which every setter rules out. No shipped binary builds it (ci/no-test-signer.sh; deny.toml wrapper). Not covered by the imported audits at this version."
 
 [[exemptions.syn]]
 version = "2.0.119"

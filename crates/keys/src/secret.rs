@@ -296,6 +296,8 @@ const _: () = {
     zeroize_on_drop::<chacha20poly1305::XChaCha20Poly1305>();
     zeroize_on_drop::<aes::Aes128Enc>();
     zeroize_on_drop::<ed25519_dalek::SigningKey>();
+    #[cfg(any(test, feature = "deterministic-signing"))]
+    zeroize_on_drop::<ml_dsa::ExpandedSigningKey<ml_dsa::MlDsa65>>();
     zeroize_on_drop::<bip39::Mnemonic>();
 };
 

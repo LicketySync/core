@@ -26,7 +26,8 @@ use core::time::Duration;
 use licketysync_keys::device::{DeviceKey, Libp2pIdentity};
 use licketysync_keys::folder::FolderKey;
 use licketysync_keys::secret::{DeviceSeed, WriteSecret};
-use licketysync_keys::{DeviceId, FolderId, SetDigest, Suite, WriteKey};
+use licketysync_keys::{DeviceId, FolderId, SetDigest, Signing, Suite, WriteKey};
+use protocol::channel::Channel;
 use protocol::connection::{
     Config, Connection, Event, Judgement, Keys, Output, ReconcileServe, Tick,
 };
@@ -106,14 +107,14 @@ trait Watch {
 }
 
 /// The fixed device of `seed`: its key and its libp2p public key.
-fn device(seed: u8) -> (DeviceKey, [u8; 32]) {
+fn device(seed: u8) -> Option<(DeviceKey, [u8; 32])> {
     let s = DeviceSeed::from_bytes(core::array::from_fn(|i| {
         seed.wrapping_add(u8::try_from(i).unwrap_or(0))
     }));
-    (
-        DeviceKey::from_device_seed(&s),
+    Some((
+        DeviceKey::from_device_seed(&s, Signing::Deterministic).ok()?,
         Libp2pIdentity::from_device_seed(&s).public_key(),
-    )
+    ))
 }
 
 /// The keys crate's folder, write secret `10 11 .. 2f`.
@@ -223,12 +224,14 @@ fn react(
 
 /// Runs the odd mode `mode` over `rest`, the stream after the mode byte.
 fn odd_mode(mode: u8, mut rest: &[u8], watch: &mut dyn Watch) {
-    let (ka, ia) = device(0xa0);
-    let (kb, ib) = device(0xb0);
-    let Some(folder) = folder() else {
+    let (Some((ka, ia)), Some((kb, ib)), Some(folder)) = (device(0xa0), device(0xb0), folder())
+    else {
         return;
     };
-    let creds = [FolderCredential::new(&folder)];
+    let Some(cred) = FolderCredential::new(&folder) else {
+        return;
+    };
+    let creds = [cred];
     let mut fill = |b: &mut [u8]| b.fill(3);
     let keys_a = Keys {
         device: &ka,
@@ -240,10 +243,10 @@ fn odd_mode(mode: u8, mut rest: &[u8], watch: &mut dyn Watch) {
     };
     let t0 = Tick::default();
     let view = View::of(mode);
-    let Ok((mut a, out_a)) = Connection::new(&ka, Config::new(ia), &mut fill, t0) else {
+    let Ok((mut a, out_a)) = Connection::new(&ka, Config::new(ia, Channel::Simulator), &mut fill, t0) else {
         return;
     };
-    let Ok((mut b, out_b)) = Connection::new(&kb, Config::new(ib), &mut fill, t0) else {
+    let Ok((mut b, out_b)) = Connection::new(&kb, Config::new(ib, Channel::Simulator), &mut fill, t0) else {
         return;
     };
     let mut to_b = out_a.frames.concat();

@@ -11,8 +11,9 @@ publish = false
 [dependencies]
 licketysync-engine = { path = "../engine" }
 # The engine scenarios' fixed device seeds and folder keys, and the oracle's
-# check that each stored blob matches its ciphertext hash (keys.md 3.2).
-licketysync-keys = { path = "../keys" }
+# check that each stored blob matches its ciphertext hash (keys.md 3.2); a run
+# must reproduce to the byte, so its keys sign deterministically.
+licketysync-keys = { path = "../keys", features = ["deterministic-signing"] }
 # The section 5 rows the engine counts, which the watermark scenarios read.
 licketysync-protocol = { path = "../protocol" }
 

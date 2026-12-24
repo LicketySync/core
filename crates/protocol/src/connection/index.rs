@@ -1406,7 +1406,7 @@ impl Connection {
         let Some(x) = open_mut(&mut self.folders, &folder) else {
             return self.fail(Cause::Malformed, out);
         };
-        let verifier = x.verifier;
+        let verifier = x.verifier.clone();
         let page = if m.request_id == 0 {
             Page::Push { push: 0 }
         } else {

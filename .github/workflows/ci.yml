@@ -369,6 +369,8 @@ jobs:
       - run: cargo install cargo-vet --version 0.10.5 --locked
       - run: cargo deny check
       - run: cargo deny --config deny-production.toml check bans
+      - run: ci/test-no-test-signer.sh
+      - run: ci/no-test-signer.sh
       - run: cargo audit
       - run: cargo audit --file fuzz/Cargo.lock
       - run: cargo machete

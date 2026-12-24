@@ -45,6 +45,7 @@
 //! decoder panics, and every decoder has a fuzz target under `fuzz/` (TM-3,
 //! TM-23). All cryptography is `licketysync-keys`'.
 
+pub mod channel;
 pub mod connection;
 pub mod exchange;
 pub mod features;

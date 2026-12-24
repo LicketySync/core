@@ -1203,7 +1203,7 @@ fn a_write_that_stages_no_blob_has_its_version_judged_in_its_own_handler() {
 /// `vector` (device byte and counter, ascending), signed with its write
 /// key: a file naming chunk `[n; 32]` (nobody holds it), or, with `None`, a
 /// tree delete.
-fn crafted(
+pub(crate) fn crafted(
     path: &str,
     writer: u8,
     counter: u64,

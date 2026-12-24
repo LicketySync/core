@@ -76,7 +76,7 @@ Limits:
 
 | Name | Value | Meaning |
 | --- | --- | --- |
-| `PRE_HELLO_LIMIT` | 65 536 | Applies to every frame received on a connection until the peer's DeviceProof has verified (its Hello, its DeviceProof or a Close), and to anything sent before the peer's Hello has arrived. The largest Hello a release of major 1 sends is a frame of 2 583 bytes (length field included, 2 587) and a DeviceProof one of 68 (72), so both fit |
+| `PRE_HELLO_LIMIT` | 65 536 | Applies to every frame received on a connection until the peer's DeviceProof has verified (its Hello, its DeviceProof or a Close), and to anything sent before the peer's Hello has arrived. The largest Hello a release of major 1 sends is a frame of 4 504 bytes (length field included, 4 508) and a DeviceProof one of 3 314 (3 318), so both fit |
 | `MIN_MESSAGE_SIZE` | 8 388 608 (8 MiB) | The smallest `max_message_size` a Hello may advertise; a smaller one is `Close(LIMIT_TOO_SMALL)` |
 | `DEFAULT_MESSAGE_SIZE` | 16 777 216 (16 MiB) | What a device advertises unless configured otherwise |
 | `MAX_MESSAGE_SIZE` | 67 108 864 (64 MiB) | The largest value a Hello may advertise; larger is treated as this value |
@@ -98,21 +98,25 @@ Limits:
   would let records grow past the cap needs a new major (section 6). Every message that carries a
   list is additionally bounded by the peer's `max_message_size`: a sender pages before it reaches
   it.
-- **Index record sizes.** A record is about 185 bytes in the clear (its fixed fields, file ID, one
-  name and signature) plus about 40 per chunk reference and 35 per further name, and a sealed part
+- **Index record sizes.** A record is about 3.4 KB in the clear (its 3 309-byte signature, and about
+  120 bytes of fixed fields, file ID and one name) plus about 40 per chunk reference and 35 per
+  further name, and a sealed part
   of 40 bytes plus a power of two of at least 256 (`keys.md` §3.4), which holds the path, the dot,
   the vector (46 bytes an entry), a plaintext hash per chunk (34 bytes) and the times. So, for a
   path of about 90 bytes: a one-chunk file whose record names one or two devices (its writer, and at
-  most one entry in its vector) is about 520 bytes; with three to seven devices named, or a few more
-  chunks, its sealed part doubles to 512 and the record is about 780 bytes; with eight to eighteen
-  devices about 1.3 KB; and with nineteen or more, up to a full vector, about 2.3 KB. A shorter path
+  most one entry in its vector) is about 3.8 KB; with three to seven devices named, or a few more
+  chunks, its sealed part doubles to 512 and the record is about 4.0 KB; with eight to eighteen
+  devices about 4.5 KB; and with nineteen or more, up to a full vector, about 5.6 KB. A shorter path
   moves each boundary up by about one device for every 46 bytes. Each further chunk adds about 40
   bytes in the clear and 34 inside the seal, so a file's chunk list, not its vector, dominates a
-  large file's record (a 1 MB file in 64 KiB chunks, written by one device: about 1.9 KB). The
+  large file's record (a 1 MB file in 64 KiB chunks, written by one device: about 5.1 KB). The
   power-of-two padding (so that sealed peers cannot read the number of writers or the path length
   from the sealed part) costs up
-  to half the sealed part, about a quarter on average, against Padmé's 3 %. The plan's budget
-  becomes "typically under 1 KB per file; files written by many devices up to about 2.3 KB".
+  to half the sealed part, about a quarter on average, against Padmé's 3 %. The budget is "typically
+  about 4 KB per file; files written by many devices up to about 5.6 KB": 100 000 small files take
+  about 380 MB of index at every peer, and as much on the wire at a first sync. A page of
+  `MIN_MESSAGE_SIZE` holds about 2 200 typical records, so there the message size ends a page; at
+  the default `max_message_size`, `MAX_PAGE_RECORDS` does.
 - The body of every message is proto3 (`syntax = "proto3"`), package `licketysync.v1`. The protocol
   crate mirrors the schemas in section 4 with prost derives; the `.proto` text in this file is
   normative, the crate's generated types are the implementation. A field number marked `reserved`
@@ -159,6 +163,7 @@ A (role 0x01)                                            B (role 0x02)
  4. FolderProof(X) ──────────────────────────────────▶ verify; if X is here and the proof holds:
     ◀────────────────────────── ProofResult(X, ACCEPTED), FolderProof(X)
     ProofResult(X, ACCEPTED) ────────────────────────▶ X is open on this connection
+    FolderKey(X, folder_vk) ◀───────────────────────▶ only to a side whose proof asked for it, before any record (3.5)
  5. IndexRequest(X, epoch, since) ◀─────────────────▶ IndexRequest(X, epoch, since)
     IndexRecords(X, …, more) ◀──────────────────────▶ IndexRecords(X, …)        (replies, and pushes from now on)
     ReconcileRequest(X, prefix, digest) ◀───────────▶ ReconcileReply(X, …)      (the round's check, and what differs)
@@ -186,7 +191,8 @@ requests it is answering wait meanwhile (a chunk request that the holder dispatc
 unsent bytes are at least half of `MAX_SEND_QUEUE` is answered `CHUNK_BUSY` instead, 4.6). A push
 that does not fit is
 dropped, and the sender then owes the receiver one empty push for that folder, which makes the
-receiver owe itself a round (4.5); replies and empty pushes wait in order and are never dropped.
+receiver owe itself a round (4.5); replies, `FolderKey`s and empty pushes wait in order and are
+never dropped.
 While unsent bytes remain, a connection whose delivered bytes (bytes sent minus `Transport::unsent`)
 have not grown for `IDLE_TIMEOUT` is closed with `TIMEOUT`, and the next connection's exchange
 fetches what was waiting; that bounds what waits without cutting a long transfer whose paced queue
@@ -268,8 +274,12 @@ FolderProof of its own there (3.5, step 6); the requester answers any FolderProo
 to `MAX_PROOFS_PER_CONNECTION` as on any connection, treating every folder as paused for the other
 side's proofs (3.5, step 2); any message that names a folder is `Close(PROTOCOL_ERROR)` (3.5); and
 `PROOF_TIMEOUT` does not apply there, the punch attempt's 10 s bounding the admission and the punch
-together (TM-25), so that a requester not admitted within them is refused. These are a few small
-messages and no record, within the circuit's bounds. The requester, which dialed through the device
+together (TM-25), so that a requester not admitted within them is refused. These are at most about
+16 KB of Hellos and DeviceProofs, both sides together, about 130 bytes a proof with its answer, and
+no record: within the circuit's 64 KiB unless the requester takes the circuit for a public relay's
+and proves some 200 folders or more (the channel's own set-up, identify and the transport's framing
+take their share), when the circuit may close first and the punch fails. The
+requester, which dialed through the device
 in the middle, opens no stream of this protocol on the circuit (above), so it runs Hello there,
 before the punch, only when the device to be reached opens that stream, and it proves only folders
 whose own settings allow the punch through that coordinator; a requester the device to be reached
@@ -301,13 +311,15 @@ which addresses a punch accepts, and the bounds).
 
 **Identity.** The transport authenticates each side's **libp2p identity**, the separate Ed25519 key
 of `keys.md` §8.1. Each Hello carries that key (`libp2p_identity`), and the transcript (3.3) covers
-both, so the DeviceProof binds the device key to the channel. From phase 1 the runtime exposes the
-transport-authenticated key and a side checks that it equals the peer's `libp2p_identity`, closing
-with `PROTOCOL_ERROR` otherwise; in phase 0 the simulator has no authenticated transport identity,
-the check is a no-op, and the Hello field alone is what the transcript binds. The protocol
-identifier chosen in step 2 is bound into the transcript as well. On a connection that a LAN
-discovery dial made, the dialer first checks the authenticated identity against the peer tags of
-the beacons it dialed for, before any stream opens (3.7).
+both, with a value taken from the channel's own session, so the DeviceProof binds the device key to
+the channel. The runtime reports the transport-authenticated key with the channel, and a side checks
+that it equals the peer's `libp2p_identity`, closing with `PROTOCOL_ERROR` otherwise; a connection
+for which the runtime reports no channel or no such key is ended before any Hello. The simulator
+alone has no authenticated transport identity: on its channel the check is a no-op, and the Hello
+field alone is what the transcript binds. The protocol identifier chosen in step 2 is bound into the
+transcript as well. On a connection that a LAN discovery dial made, the dialer first checks the
+authenticated identity against the peer tags of the beacons it dialed for, before any stream opens
+(3.7).
 
 ### 3.2 Step 3: Hello, roles and DeviceProof
 
@@ -318,15 +330,17 @@ before the DeviceProof has verified, any frame other than that DeviceProof or a 
 unknown, critical or not, is `Close(PROTOCOL_ERROR)`; a second Hello or a second DeviceProof, at any
 time, is too. A Close may arrive at any time.
 
-**Roles.** The side whose device public key is byte-wise smaller, comparing the Ed25519 keys
-(`device_public_key[2..34]`), is **A** with role byte `0x01`; the other is **B**, `0x02`. The rule
-depends only on the two Hellos, so it is the same on both sides, needs no notion of who dialled, and
-settles simultaneous dials. Equal keys mean a device connected to itself: `Close(PROTOCOL_ERROR)`.
+**Roles.** The side whose device public key is byte-wise smaller, comparing the ML-DSA-65 keys
+(`device_public_key[2..1954]`), is **A** with role byte `0x01`; the other is **B**, `0x02`. The rule
+depends only on the two Hellos, so it is the same on both sides whoever dialled, simultaneous dials
+included; who dialled enters only the binding of the Noise paths (3.3). Equal keys mean a device
+connected to itself: `Close(PROTOCOL_ERROR)`.
 
 Hello checks, each a `Close(PROTOCOL_ERROR)` unless noted: `device_public_key` is exactly
-`be16(suite) || ed25519_pk` (34 bytes under suite 1) for an implemented suite, and its Ed25519 key
-is canonical and not of small order (`keys.md` §0.3), so that one device has one device ID;
-`libp2p_identity` is 32 bytes (and, from phase 1, equals the transport-authenticated key, 3.1);
+`be16(suite) || device_pk` (1 954 bytes under suite 1) for an implemented suite, which is all there
+is to check, since every ML-DSA-65 key has one encoding and so one device ID (`keys.md` §0.3; a key
+of another length, the 34 bytes of an Ed25519 key included, is malformed);
+`libp2p_identity` is 32 bytes (and equals the transport-authenticated key, 3.1);
 `suites` is non-empty, has no duplicates, each entry is 1 to 65 535, and it shares at least one
 implemented suite with ours (else `Close(NO_COMMON_SUITE)`); `compressions` contains `"none"`;
 `hashes` contains `"blake3"`; `max_message_size ≥ MIN_MESSAGE_SIZE` (else `Close(LIMIT_TOO_SMALL)`);
@@ -341,6 +355,8 @@ clock rule's reading, is reserved, and no side compares its clock with a peer's 
 ```
 th = H("licketysync/v1/hash/transcript",                      # H(label, x) = BLAKE3(label || 0x00 || x), keys.md §0
         be32(len(protocol_id)) || protocol_id                  # "/licketysync/sync/1"
+     || be32(len(channel_kind)) || channel_kind                # ASCII, the table below
+     || be32(len(binding))     || binding                      # 32 bytes, or empty (the table)
      || be32(32) || libp2p_identity_A                          # A's libp2p identity key, as A's Hello carries it
      || be32(32) || libp2p_identity_B                          # B's
      || be32(len(hello_A))     || hello_A                      # A's Hello frame: type || body, exactly as sent
@@ -350,19 +366,58 @@ th = H("licketysync/v1/hash/transcript",                      # H(label, x) = BL
 Both Hellos are in it byte for byte, so the suite lists, limits, features, device keys, identities
 and nonces each side saw are the ones each side signs over. A peer that was shown a different list
 from the one the other side sent, by anything able to alter frames, gets a proof that does not
-verify: a downgrade is detected, not negotiated. The protocol identifier and the two libp2p
-identities bind the proof to this channel and to this major; from phase 1 the transport has
-authenticated those identities, so the binding reaches the channel's own keys.
+verify: a downgrade is detected, not negotiated. The protocol identifier binds the proof to this
+major, the two libp2p identities to the identities the transport authenticated (3.1), and
+the **channel binding** to the transport's session itself, so that someone who forges both
+identities and sits between the two devices, with a session to each, cannot pass their proofs
+through: the two sessions give two bindings. The Noise paths have no session value to bind, only
+who dialled, which stops less.
+
+| `channel_kind` | Paths | `binding` |
+| --- | --- | --- |
+| `tls-exporter` | TCP, circuits between two native ends, and QUIC through `net`'s own transport | 32 bytes from the connection's TLS 1.3 exporter |
+| `tls-unbound` | TCP and those circuits until `net` reads the exporter; not in 1.0 | empty |
+| `quic-unbound` | QUIC through `libp2p-quic`, which hides the exporter; not in 1.0 | empty |
+| `noise-websocket` | WebSocket | the dialer's 32-byte libp2p identity |
+| `noise-webtransport` | WebTransport | the same |
+| `noise-webrtc` | WebRTC | the same |
+| `noise-circuit` | circuits with a browser client at one end | the same |
+| `simulator` | the simulator's channel | 32 bytes of 0x01 |
+
+- The exporter value is RFC 8446 §7.5's, with the label `licketysync/v1/handshake/channel-binding`,
+  an empty context and a length of 32 bytes, taken from the TLS session of this connection once its
+  handshake has completed, never from early data. On a circuit that is the session between the two
+  ends, not a hop's. The value is never sent or logged.
+- On the Noise paths the binding is no session secret, so a residual stays (`threat-model.md`
+  TM-33): it makes two sessions differ when a forger dialled both devices or both dialled it, and
+  the kind when their paths differ. The dialer is the side that dialled as each side's own
+  transport reports it, not whichever starts the Noise handshake: its own identity there, the
+  authenticated remote identity at the listener. Simultaneous dials make two connections, each with
+  its own dialer and `th`; where a hole punch makes one connection of two dials, the dialer is the
+  side that takes the dialer's role in the security upgrade.
+- Each side derives `channel_kind` and `binding` from its own transport and never from anything the
+  peer says; no message carries either. Two sides that differ compute different `th`, and the
+  DeviceProof fails (`Close(PROOF_REJECTED)`).
+- A kind goes with exactly the binding length the table gives. A `tls-exporter` path whose exporter
+  fails, or gives anything but 32 bytes, ends the connection before Hello: it never falls back to an
+  empty binding or to another kind.
+- **Required before 1.0**: every TCP, QUIC and native-circuit connection is `tls-exporter`, and
+  `tls-unbound` and `quic-unbound` are removed. `suites.md`, transport, says how `net` reaches the
+  exporter.
 
 ### 3.4 DeviceProof
 
 ```
-device_signature = Sign(device_sk, "licketysync/v1/sig/device-proof", th || u8(role))     # Ed25519, 64 bytes, keys.md §0.2
+device_signature = Sign(device_sk, "licketysync/v1/sig/device-proof", th || u8(role))     # ML-DSA-65, 3 309 bytes, keys.md §0.2
 ```
 
-The verifier uses the `device_public_key` from the peer's Hello and the peer's role, with
-`verify_strict`. This proves the device key and, through `th`, binds it to the libp2p identity the
-transport authenticated: device IDs are proven, device names only reported. Failure:
+The verifier uses the `device_public_key` from the peer's Hello and the peer's role. This proves the
+device key and, through `th`, binds it to the libp2p identity the transport authenticated: device
+IDs are proven, device names only reported. The device key travels whole in Hello, so the peer's
+device ID is the hash of the key that verified, never a claim. Someone who forges only the peer's
+Ed25519 libp2p identity, with a future quantum computer, still cannot sign `th`, so the DeviceProof
+fails; one who forges both sides' identities is stopped by the channel binding, except on the paths
+that have none (3.3, `threat-model.md` TM-33). Failure:
 `Close(PROOF_REJECTED)`. A FolderProof that arrives before a valid DeviceProof is an ordering
 violation: `Close(PROTOCOL_ERROR)`.
 
@@ -386,19 +441,21 @@ that this device holds it too, which an honest proof would have told it anyway.
 hint      = BLAKE3_keyed(hint_key, folder_id || th || u8(role))        # keys.md §4; hint_key derives from ak
 proof_key = BLAKE3_keyed(payload_key, folder_id || th)                 # keys.md §4; payload_key derives from ak
 nonce     = 24 bytes through the runtime's randomness trait            # fresh for every FolderProof
-payload   = ProofPayload { tier }                                      # section 4.3: the tier the prover reports
+payload   = ProofPayload { tier, folder_key }                          # section 4.3: the tier the prover reports, and whether it needs the folder's verification key
 sealed    = XChaCha(proof_key, nonce, aad = hint, payload)
 ```
 
 The payload that opens is the proof: it shows that the prover holds the access key, bound to this
 connection by `th` in the proof key and to the prover's role by the hint it is sealed under. A full
-payload is 2 bytes, 18 sealed, within the 1 024-byte bound on `sealed`, which leaves room for fields
+payload is 4 bytes, 20 sealed, whatever it says, within the 1 024-byte bound on `sealed`, which
+leaves room for fields
 a later release adds. The hint covers the role, so a proof reflected back to its sender matches none
 of the sender's hints; the transcript hash covers both sides' fresh nonces, so a proof replayed from
 another connection opens nowhere; and the per-proof nonce keeps every proof on a connection under a
 distinct `(key, nonce)` pair. Deviation from the plan ("Capabilities": the Hello "carries the
 device's ID", with "the key IDs it presents per folder" inside the folder proof): there are no key
-IDs any more, and the proof carries only the reported tier.
+IDs any more, and the proof carries only the reported tier and whether the prover needs the folder's
+verification key.
 
 Verification by the receiver, for each FolderProof, in order:
 
@@ -422,7 +479,8 @@ Verification by the receiver, for each FolderProof, in order:
    per-folder hints once per connection.)
 3. Derive `proof_key`, open `sealed` with the message's `nonce` and `aad = hint`; failure →
    REJECTED.
-4. Parse `ProofPayload`: `tier` is 1, 2 or 3; failure → REJECTED. Nothing checks the tier: it is the
+4. Parse `ProofPayload`: `tier` is 1, 2 or 3 and `folder_key` 1 or 2; failure → REJECTED. Nothing
+   checks the tier: it is the
    prover's report, shown, and relied on only to tell how soon a change of the greatest watermark
    owes a round on the connection (below; 4.5, "Round owed").
 5. The peer's Hello `suites` includes the folder's suite; otherwise REJECTED.
@@ -442,6 +500,39 @@ applies instead, 3.1). A ProofResult that answers no FolderProof this side sent 
 answered (a stray one), a second ProofResult for one proof, or a `status` other than 1 or 2, is
 `Close(PROTOCOL_ERROR)`.
 
+**The folder's verification key.** A read or sealed key carries the folder ID, not the 1 952-byte
+key it hashes (`keys.md` §1.4), so a new holder needs the key before it can verify a record. Its
+FolderProof says so (`folder_key` = 2), and then:
+
+- *Sending.* A side that holds the key, at any tier, sends one `FolderKey` (4.3) as soon as the
+  folder is open on a connection where the peer said it needs the key, before any `IndexRecords`
+  with a record there. A side that comes to hold the key later sends it then, before any record, on
+  every connection where the folder is open and the peer needs it. The need is as the proof stated
+  it, whatever the peer has learned since.
+- *Receiving.* In this order: the folder is open here, this side's proof on this connection said it
+  needs the key, and this is the first `FolderKey` for the folder on it, else
+  `Close(PROTOCOL_ERROR)`; `folder_vk` is 1 952 bytes, else malformed; its hash is the folder ID,
+  else **forged**, `Close(VERIFICATION_FAILED)`, and the folder still needs the key. A key already
+  held by then, from another connection, is checked the same way and changes nothing.
+- *Taking it.* The key is committed to the folder's index store, with a second copy in the key store
+  (`keys.md` §1.4); the folder then opens its stored records, if it has any (4.4, "Opening a
+  folder"), and owes a round on every connection where it is open. A key the index store cannot take
+  is a store failure (section 5): the folder pauses, the checked key stays in memory, and it is
+  committed before anything else when the folder resumes, since no peer sends it again on the same
+  connection.
+- *Before it arrives*, the side holds nothing as far as its peers can tell: it starts no round,
+  answers an `IndexRequest` or `ReconcileRequest` as a side with no records does, and asks for no
+  chunk. Nothing is buffered for later: an `IndexRecords` with a record, on a connection where its
+  proof said it needs the key and no `FolderKey` has come, is `Close(PROTOCOL_ERROR)`, since no
+  honest peer sends one. If the side had stored records (both stored copies of its key were lost or
+  failed their check), it draws a new index epoch when they open, so that no peer keeps a cursor
+  from before.
+
+A peer without the key sends none, which is not a fault: it offers no records either. One that
+withholds the key does what withholding every record does: the folder shows as waiting until any
+other peer sends it. Asking without need brings a holder of a folder key 2 KB, once per folder per
+connection.
+
 What each side learns on failure: a `REJECTED` result says only that this proof did not open this
 folder here; it is the same whether the folder is absent or paused, the hint did not match, the seal
 did not open, the payload was malformed, the peer did not list the folder's suite, or the
@@ -460,7 +551,8 @@ folder again on a new connection.
 
 ### 3.6 Steps 5 to 7
 
-Once a folder is open, each side runs a round: an `IndexRequest` for what the peer came to hold
+Once a folder is open, and a side holds its verification key (3.5), that side runs a round: an
+`IndexRequest` for what the peer came to hold
 since the last exchange, when it remembers one, then a comparison of set digests that finds and
 exchanges whatever still differs; from then on it pushes every index record it comes to hold. The
 peer answers each request with `IndexRecords` in pages, or with a `ReconcileReply`. Chunks are
@@ -705,6 +797,7 @@ carries no beacons) a folder may open only if its direct-connections switch is o
 | 0x8003 | yes | DeviceProof | both | Signature over the transcript with the device key |
 | 0x8004 | yes | FolderProof | both | Sealed proof of holding a key to one folder |
 | 0x8005 | yes | ProofResult | both | Answer to one FolderProof |
+| 0x8006 | yes | FolderKey | both | The folder's verification key, to a peer that needs it (3.5) |
 | 0x8007 | yes | IndexRequest | both | "Send what you came to hold since", by epoch and local sequence |
 | 0x8008 | yes | IndexRecords | both | Signed index records, paged or pushed |
 | 0x8009 | yes | ChunkRequest | requester → holder | One chunk by ciphertext hash |
@@ -713,7 +806,7 @@ carries no beacons) a folder may open only if its direct-connections switch is o
 | 0x800C | yes | ReconcileReply | both | Equal, the subtree's 16 child digests, or its records |
 | 0x0001 | no | Status | both | Progress per open folder; the reported device name once a folder is open |
 | 0x0002 | no | Unsupported | both | "I do not know that non-critical type" |
-| 0x0003–0x000F, 0x8006, 0x800D–0x800F | | reserved | | Major 1 additions (0x8006 carried key records in the drafts, 0x800D a `Covered` message in an earlier draft) |
+| 0x0003–0x000F, 0x800D–0x800F | | reserved | | Major 1 additions (0x800D carried a `Covered` message in an earlier draft) |
 | 0x8010–0x801F | | reserved | | Linked-device channel (phase 5) |
 | 0x0010–0x001F | | reserved | | Chunk availability for selective sync (phase 5); relay control is not here: it is the relay protocol's own (`threat-model.md` TM-25) |
 
@@ -727,7 +820,7 @@ syntax = "proto3";
 package licketysync.v1;
 
 message Hello {
-  bytes  device_public_key      = 1;  // be16(suite) || Ed25519 public key, canonical and not of small order; 34 bytes under suite 1; device_id = H("licketysync/v1/hash/id/device", this), keys.md §0.3
+  bytes  device_public_key      = 1;  // be16(suite) || ML-DSA-65 public key; 1 954 bytes under suite 1; device_id = H("licketysync/v1/hash/id/device", this), keys.md §0.3
   reserved 2;                         // was device_name, which now travels in Status once a folder is open (section 4.5); a receiver ignores the field
   repeated uint32 suites        = 3;  // implemented suites, preferred first; 1 to 16 entries, each 1 ..= 65 535, no duplicates; must share one with the peer
   repeated string compressions  = 4;  // chunk compressions this device can decode: "none" always; "deflate", "zstd", "lz4" as built; <= 32 entries, each [a-z0-9-]{1,20} so that compression:<c> fits the feature grammar
@@ -736,7 +829,7 @@ message Hello {
   uint32 max_message_size       = 7;  // frames this device accepts, bytes; MIN_MESSAGE_SIZE ..= MAX_MESSAGE_SIZE
   uint32 max_requests_in_flight = 8;  // chunk requests this device will hold open per connection; >= 1; default 64; a value above MAX_REQUESTS_IN_FLIGHT (1 024) is treated as that
   bytes  nonce                  = 9;  // 32 random bytes; makes the transcript unique to this connection
-  bytes  libp2p_identity        = 10; // 32: Ed25519 public key of the libp2p identity (keys.md §8.1); from phase 1 must equal the transport-authenticated key
+  bytes  libp2p_identity        = 10; // 32: Ed25519 public key of the libp2p identity (keys.md §8.1); must equal the transport-authenticated key (3.1)
   reserved 11;                        // was clock_days, the clock rule's reading (4.4, "Expiry by the watermark"); a receiver skips the field as unknown
 }
 
@@ -755,7 +848,7 @@ enum CloseReason {
   LIMIT_TOO_SMALL              = 6;
   PROOF_REJECTED               = 7;   // the DeviceProof did not verify
   NO_COMMON_FOLDER             = 8;   // nothing opened within PROOF_TIMEOUT, or a punch's requester refused after the admission handshake started (3.1)
-  VERIFICATION_FAILED          = 9;   // this peer forwarded a record whose signature fails or a chunk whose ciphertext hash fails: forged or corrupted in its hands
+  VERIFICATION_FAILED          = 9;   // this peer forwarded a record whose signature fails, a folder key whose hash fails or a chunk whose ciphertext hash fails: forged or corrupted in its hands
   TOO_MANY_CONNECTIONS         = 10;  // this device's connection limit is reached (libp2p limits, phase 1)
   TIMEOUT                      = 11;  // HELLO_TIMEOUT, IDLE_TIMEOUT or REPLY_PAGE_TIMEOUT (4.5) elapsed, or, while unsent bytes remained, none was delivered for IDLE_TIMEOUT (3.1); PROOF_TIMEOUT closes with NO_COMMON_FOLDER
   reserved 12;                        // was FEATURE_REQUIRED, with the Folder record
@@ -775,16 +868,16 @@ connection ends before the peer has received it (3.1). When a device stops, its 
 the stopping engine sent for up to 1 s and then closes, so a peer may receive `Close(SHUTDOWN)`, or
 may see only the connection end.
 
-### 4.3 DeviceProof, FolderProof, ProofResult
+### 4.3 DeviceProof, FolderProof, ProofResult, FolderKey
 
 ```proto
 message DeviceProof {
-  bytes signature = 1;   // Sign(device key, "licketysync/v1/sig/device-proof", th || role); Ed25519, 64 bytes
+  bytes signature = 1;   // Sign(device key, "licketysync/v1/sig/device-proof", th || role); ML-DSA-65, 3 309 bytes
 }
 
 message FolderProof {
   bytes hint   = 1;      // 32 bytes, section 3.5; never repeated on a connection
-  bytes sealed = 2;      // XChaCha(proof_key, nonce, aad = hint, ProofPayload); 16 ..= 1 024 bytes (a full payload seals to 18)
+  bytes sealed = 2;      // XChaCha(proof_key, nonce, aad = hint, ProofPayload); 16 ..= 1 024 bytes (a full payload seals to 20)
   bytes nonce  = 3;      // 24 random bytes, fresh for every FolderProof
 }
 
@@ -792,6 +885,8 @@ message ProofPayload {
   reserved 1, 2, 3;      // were key_id, the tier's proof and the grant chain
   uint32 tier  = 4;      // the tier the prover reports (3.5): 1 write, 2 read, 3 sealed;
                          // any other value: REJECTED
+  uint32 folder_key = 5; // 1 the prover holds the folder's verification key, 2 it needs it (3.5);
+                         // any other value: REJECTED; a write holder always says 1
 }
 
 message ProofResult {
@@ -801,7 +896,14 @@ message ProofResult {
 }
 
 enum ProofStatus { PROOF_UNSPECIFIED = 0; ACCEPTED = 1; REJECTED = 2; }   // any other value: Close(PROTOCOL_ERROR)
+
+message FolderKey {
+  bytes folder_id = 1;   // 32; the folder is open on this connection
+  bytes folder_vk = 2;   // 1 952: the ML-DSA-65 verification key; H("licketysync/v1/hash/id/folder", be16(suite) || folder_vk) must be folder_id, with the folder's suite
+}
 ```
+
+A `FolderKey` frame is 1 991 bytes (length field included, 1 995).
 
 ### 4.4 The index record on the wire
 
@@ -1577,16 +1679,17 @@ decides only when it signs; no rule that judges a record or a peer reads a clock
 - **How many.** A write holder signs at most once per `WATERMARK_INTERVAL`, counted by the monotonic
   clock within one opening and by its wall clock across openings: up to one watermark a day per
   write holder, since each signs when its own candidate passes `H`, and another's watermark spares
-  it only when it arrives first. A watermark-only cleanup is about 400 bytes, which every read and
+  it only when it arrives first. A watermark-only cleanup is about 3.6 KB, most of it the signature,
+  which every read and
   write holder keeps until a later watermark passes it, a year or more, and verifies at every open:
   in a folder where deletions arrive every day, 64 write holders can sign about 23 000 a year, about
-  9 MB held and about 1.4 s of one core more at each open (`threat-model.md` TM-9, TM-22). A wall
+  84 MB held and about 1 s of one core more at each open (`threat-model.md` TM-9, TM-22). A wall
   clock that steps, set back or set forward between opens, lets a write holder sign at most once
   more per open; within one opening, no wall clock changes how often it signs. A folder in which
   nothing more is deleted signs nothing more, since a check whose candidate passes only cleanups
   without a `because` signs none (above): the watermark-only cleanups of about the last year in
   which it had deletions stay held, at most one per write holder per day, and one more per open
-  where a wall clock steps between opens (up to about 23 000, 9 MB, at 64 write holders, without
+  where a wall clock steps between opens (up to about 23 000, 84 MB, at 64 write holders, without
   steps), and with them that year's case-(c) cleanups (below), until the watermark that the next
   deletion, or cleanup with a `because`, brings forgets them all. Case (c) adds the cleanups that
   name, for sealed peers, the records that read and write holders have forgotten: at most one per
@@ -1595,8 +1698,8 @@ decides only when it signs; no rule that judges a record or a peer reads a clock
   connection (4.5, "Round owed"), and other rounds come only when a folder opens on a connection or
   a round is owed for another reason. So in a folder whose watermarks rise daily, 64 write holders,
   each with a connection to a sealed peer, add at most 64 a day through the rounds a change of `H`
-  owes, about 23 000 a year, each about 400 bytes and 34 bytes a name: about 9 MB more held and
-  about 1.4 s more of one core at
+  owes, about 23 000 a year, each about 3.6 KB and 34 bytes a name: about 84 MB more held and
+  about 1 s more of one core at
   each open, as much again as the watermarks, and at most one more per other round; once nothing
   more is deleted, none after the round that follows the last watermark. A step, signing only when
   the candidate passes `H` by some margin, would cut the cost of many write holders, at the price of
@@ -2125,7 +2228,7 @@ its cause; the causes are named here in **bold**.
    `MAX_CLEANUP_GROUPS` groups (none in a cleanup that only carries a watermark, case (d)), each
    `because` empty or 32 bytes, and, when it has a group, 1 to `MAX_CLEANUP_ENTRIES` names in all,
    ascending within each group with no repeats, each 32 bytes; `sealed` 40 bytes plus 256, 512 or
-   1 024. The `SignedRecord`'s `signature` 64 bytes. Failure: **malformed**.
+   1 024. The `SignedRecord`'s `signature` 3 309 bytes. Failure: **malformed**.
 2. **Duplicate**: compute `record_hash`. A record with this hash is already held for the folder: a
    **duplicate**; ignore it without verifying its signature, since it is the record held, whatever
    its signature bytes say.
@@ -2153,8 +2256,10 @@ its cause; the causes are named here in **bold**.
 4. (None. This was the clock rule's check, which refused a record whose counter lay more than a year
    ahead of this device's clock as **from the future**; no record is judged by a clock. The steps
    after it keep their numbers, which code, tests and reviews cite.)
-5. **Signature**: `Verify(folder_vk, label, body, signature)`, with the label of its record type;
-   failure: **forged**. Nothing below may be charged to anyone unless the folder key signed it, and
+5. **Signature**: `Verify(folder_vk, label, body, signature)`, with the label of its record type and
+   the key that hashed to the folder ID (3.5, "The folder's verification key"; a side without it
+   never gets here); failure: **forged**. Nothing below may be charged to anyone unless the folder
+   key signed it, and
    every signature a peer verifies stores a record it did not hold, drops a record it held, notes a
    stale copy or forgotten record that a write holder will name (step 3), or closes the connection
    (TM-22), short of a **store failure**, when this device's own index store cannot take the change
@@ -2233,7 +2338,10 @@ to keep the records written to it, not for their authenticity (`threat-model.md`
 folder opens, every record its store returns gets the checks a record from a peer gets before it is
 held: step 1 against the folder, its `folder_id` included, and step 5, its signature under the
 folder's verification key, at every tier, a sealed holder's included; the signatures are verified
-across the processor's cores, and the result does not depend on how many.
+across the processor's cores, and the result does not depend on how many. A read or sealed holder
+first checks the stored verification key against the folder ID; when it is missing or fails, the key
+store's copy (`keys.md` §1.4), checked the same way, replaces it. When neither passes, no record is
+judged or dropped, and the folder asks its peers for the key (3.5).
 
 - A record that fails (corrupted or edited at rest, or not this folder's) is **dropped**: nothing of
   it is applied, held, counted in a digest, or served, and the open reports it by record hash (of
@@ -2393,7 +2501,8 @@ message FolderStatus {
   epoch, so that every peer reconciles with it once; no device comes near it in practice. Its
   **index epoch** is a random non-zero 64-bit number, drawn through the runtime's randomness trait
   when its store is made, and drawn again whenever its local sequence may have gone back or lost
-  records: when opening the folder dropped records (4.4), when it comes to hold a record under its
+  records: when opening the folder dropped records (4.4), when stored records open
+  only after a peer sent the verification key (3.5), when it comes to hold a record under its
   own device ID with a counter above its high-water mark ("Durability before transmission", below),
   and when a peer asks with this epoch and a `since` above its local sequence. A peer's request
   forces this at most once per connection, and an open at most once, so that no peer can make a
@@ -2413,8 +2522,9 @@ message FolderStatus {
   coordinator no longer knows the peer by its peer ID, so it is admitted only once it proves a key
   (3.1); that
   is the whole cost of dropping it.
-- **Rounds.** A side sends a round when a folder opens on the connection and when it owes one
-  (below); no round of a folder paused for a store failure starts, and resuming owes one on every
+- **Rounds.** A side that holds the folder's verification key sends a round when the folder opens on
+  the connection and when it owes one (below); one that lacks the key starts none until it arrives
+  (3.5); no round of a folder paused for a store failure starts, and resuming owes one on every
   connection where the folder is open (section 5). A round is, in order:
   1. **Since**, when this side holds state for the peer: an `IndexRequest` with the peer's epoch and
      its cursor as `since`. The responder answers with every record it holds whose local sequence is
@@ -2531,9 +2641,9 @@ message FolderStatus {
   - this connection has verified fewer than `MAX_NOTE_VERIFICATIONS` (4 096) records for notes in
     the current window of `INDEX_RESYNC_INTERVAL` (10 s, by monotonic time): one budget per
     connection, shared by every folder open on it. Past it, the rest wait for the next window, with
-    a log line. 4 096 verifications take about 0.24 s of one core (the cost TM-9 measured, about 60
-    µs each), and the budget is refilled at most every `INDEX_RESYNC_INTERVAL` (10 s), so a
-    connection costs at most about 2.4 % of one core in such checks, however many folders are open
+    a log line. 4 096 verifications take about 0.18 s of one core (about 43
+    µs each, TM-9), and the budget is refilled at most every `INDEX_RESYNC_INTERVAL` (10 s), so a
+    connection costs at most about 1.8 % of one core in such checks, however many folders are open
     on it, on average: the window is fixed, so a peer can spend up to two windows' budget in a short
     burst across a
     window's boundary. The bound is per connection opened: a peer that reconnects starts a new
@@ -2588,7 +2698,8 @@ message FolderStatus {
   this side's cursor for the peer is not counted, stops the counting until the next round, and owes
   a round; a cursor that the peer's epoch does not match is no cursor, and that round reconciles.
 - **Round owed.** Each side keeps one flag per folder per connection: it owes a
-  round. The flag is set when an empty push arrives, when a round of its own ends not caught up
+  round. The flag is set when an empty push arrives, when the folder's
+  verification key arrives (3.5), when a round of its own ends not caught up
   (Rounds, above), when it is a write holder that issued a cleanup at the end of its round, so that
   the next round finds what that cleanup's paging, `MAX_STALE_KNOWN` or `MAX_PEER_NAMES` left over
   and ends at `EQUAL` once the cleanups have done their work, and, on every connection where the
@@ -3135,7 +3246,8 @@ not the only way to build it.
   feature the receiver's Hello did not list, and may always fall back to `none` or `blake3`.
 - **Limits are per connection**, and none grows with the number of writers or of records: every
   per-peer table (open folders, the hints of proofs received (at most
-  `MAX_PROOFS_PER_CONNECTION`), the one outstanding index or reconcile request per folder and its
+  `MAX_PROOFS_PER_CONNECTION`), per folder whether each side needs the verification key and whether
+  it has been sent, the one outstanding index or reconcile request per folder and its
   reply in progress (a `RECORDS` reply keeps only the last key it sent), the reconciliation's work
   list (at most 1 921 prefixes per folder, each at most 65 bytes with two nibbles packed per byte,
   so about 125 KB per folder and 8 MB per connection at 64 open folders, which a peer that lies
@@ -3197,14 +3309,14 @@ not the only way to build it.
 
 | Cause | Outcome |
 | --- | --- |
-| **Malformed**: frame length below 2, body that does not parse, a field number above 2^29 − 1 or a group wire type, a size or bound or grammar violated, a fixed-size field absent or of another size, a `bool` other than 0 or 1, a `uint32` of 2^32 or more, a field that is not repeated occurring twice in a body, a Hello that fails a check of 3.2 (a device key that is not canonical or is of small order included) other than the two rows below, a FolderProof envelope with a wrong `hint` or `nonce` size or a `sealed` outside 16 to 1 024 bytes, a FolderProof whose `hint` repeats one already received on the connection, more than `MAX_PROOFS_PER_CONNECTION` FolderProofs, a message for a folder not open here, a message before Hello or DeviceProof, a known type where only Hello or Close may come, any frame but DeviceProof or Close before the peer's DeviceProof verified, a second Hello or DeviceProof, a list past its bound, more chunk requests than allowed, a stray or second `ProofResult` or one whose `status` is not 1 or 2, a record whose `suite` is not its folder's or whose `record_type` is neither 16 nor 17, a `path_tag` not 32 bytes, more than `MAX_REPLACES` names or names not ascending, repeated or not 32 bytes, a `sealed` part whose length less 40 is not a power of two from 256 to 2^21 (for a cleanup, 256, 512 or 1 024), a cleanup with more than `MAX_CLEANUP_GROUPS` groups, with a group but no name, or with more than `MAX_CLEANUP_ENTRIES` names, with names not ascending within a group, repeated or not 32 bytes, or a `because` neither empty nor 32 bytes, a signature that is not 64 bytes, an encoded `SignedRecord` over `MAX_INDEX_RECORD_BYTES`, an `IndexRequest` whose `epoch` is 0 or whose `since` is above `MAX_LOCAL_SEQ`, an `IndexRecords` or `ReconcileReply` whose `epoch` is 0 or whose `through` is above `MAX_LOCAL_SEQ`, an `IndexRequest` or `ReconcileRequest` whose `request_id` is 0, an `IndexRecords` page of more than `MAX_PAGE_RECORDS` records, an `IndexRecords` push with `more` or `reset` set, an `IndexRecords` page with `more` set and no records, a page with `reset` and records, `more` or `through`, a `ReconcileRequest` whose `prefix` is over 128 bytes or holds a value above 15, a `ReconcileReply` whose `outcome` is not 1 to 3, whose `children` are not exactly 16 digests of 32 bytes on `CHILDREN` or are present on another outcome, or that sets `through` for a prefix other than the root, a reply part of the wrong kind for its request (4.5, "Replies and pushes"), a second request for a folder before the reply to the first has queued its end, a page or reply whose `request_id` names no outstanding request, a `ChunkReply` for no outstanding request or with `data` over 4 325 416 bytes, a Status whose `device_name` breaks its grammar | `Close(PROTOCOL_ERROR)` |
+| **Malformed**: frame length below 2, body that does not parse, a field number above 2^29 − 1 or a group wire type, a size or bound or grammar violated, a fixed-size field absent or of another size, a `bool` other than 0 or 1, a `uint32` of 2^32 or more, a field that is not repeated occurring twice in a body, a Hello that fails a check of 3.2 (a device key of another size included) other than the two rows below, a FolderProof envelope with a wrong `hint` or `nonce` size or a `sealed` outside 16 to 1 024 bytes, a FolderProof whose `hint` repeats one already received on the connection, more than `MAX_PROOFS_PER_CONNECTION` FolderProofs, a message for a folder not open here, a message before Hello or DeviceProof, a known type where only Hello or Close may come, any frame but DeviceProof or Close before the peer's DeviceProof verified, a second Hello or DeviceProof, a list past its bound, more chunk requests than allowed, a stray or second `ProofResult` or one whose `status` is not 1 or 2, a record whose `suite` is not its folder's or whose `record_type` is neither 16 nor 17, a `path_tag` not 32 bytes, more than `MAX_REPLACES` names or names not ascending, repeated or not 32 bytes, a `sealed` part whose length less 40 is not a power of two from 256 to 2^21 (for a cleanup, 256, 512 or 1 024), a cleanup with more than `MAX_CLEANUP_GROUPS` groups, with a group but no name, or with more than `MAX_CLEANUP_ENTRIES` names, with names not ascending within a group, repeated or not 32 bytes, or a `because` neither empty nor 32 bytes, a signature that is not 3 309 bytes, a `FolderKey` that this side did not ask for, a second one for a folder on the connection, one whose `folder_vk` is not 1 952 bytes, an `IndexRecords` with a record before the `FolderKey` this side asked for there (3.5), an encoded `SignedRecord` over `MAX_INDEX_RECORD_BYTES`, an `IndexRequest` whose `epoch` is 0 or whose `since` is above `MAX_LOCAL_SEQ`, an `IndexRecords` or `ReconcileReply` whose `epoch` is 0 or whose `through` is above `MAX_LOCAL_SEQ`, an `IndexRequest` or `ReconcileRequest` whose `request_id` is 0, an `IndexRecords` page of more than `MAX_PAGE_RECORDS` records, an `IndexRecords` push with `more` or `reset` set, an `IndexRecords` page with `more` set and no records, a page with `reset` and records, `more` or `through`, a `ReconcileRequest` whose `prefix` is over 128 bytes or holds a value above 15, a `ReconcileReply` whose `outcome` is not 1 to 3, whose `children` are not exactly 16 digests of 32 bytes on `CHILDREN` or are present on another outcome, or that sets `through` for a prefix other than the root, a reply part of the wrong kind for its request (4.5, "Replies and pushes"), a second request for a folder before the reply to the first has queued its end, a page or reply whose `request_id` names no outstanding request, a `ChunkReply` for no outstanding request or with `data` over 4 325 416 bytes, a Status whose `device_name` breaks its grammar | `Close(PROTOCOL_ERROR)` |
 | Frame over the limit | `Close(MESSAGE_TOO_LARGE)`, nothing allocated |
 | Unknown critical type | `Close(UNSUPPORTED_CRITICAL_TYPE)` |
 | Unknown non-critical type | `Unsupported`, at most once per type per connection (later frames of that type ignored with a log line); continue |
 | No common suite; `max_message_size` below the floor | `Close(NO_COMMON_SUITE)`; `Close(LIMIT_TOO_SMALL)` |
 | DeviceProof does not verify | `Close(PROOF_REJECTED)` |
 | `HELLO_TIMEOUT`, `IDLE_TIMEOUT` or `REPLY_PAGE_TIMEOUT` (an outstanding reply brought nothing, 4.5) elapsed; `PROOF_TIMEOUT` elapsed with nothing opened, or, on a punch-only circuit, a requester refused after the admission handshake started (3.1) | `Close(TIMEOUT)`; `Close(NO_COMMON_FOLDER)` |
-| **Forged**: an index record or cleanup that is neither a duplicate, nor expired, nor obsolete, or that a write holder verifies before noting it as a stale copy or forgotten record, and whose signature does not verify under the folder key with its record type's label (4.4 steps 3 to 5); a chunk whose ciphertext hash fails | `Close(VERIFICATION_FAILED)`; issue naming the peer |
+| **Forged**: an index record or cleanup that is neither a duplicate, nor expired, nor obsolete, or that a write holder verifies before noting it as a stale copy or forgotten record, and whose signature does not verify under the folder key with its record type's label (4.4 steps 3 to 5); a `FolderKey` whose key does not hash to the folder ID (3.5), after which the folder still needs the key; a chunk whose ciphertext hash fails | `Close(VERIFICATION_FAILED)`; issue naming the peer |
 | **Sender violation**: a record in a `RECORDS` reply whose key in the set digests (its path tag and record hash, or a cleanup's record hash twice) does not begin with the request's prefix; a `CHILDREN` reply for a 128-nibble prefix or to a request whose digest was 32 zero bytes; a `RECORDS` reply carrying more than `RECONCILE_LEAF_MAX` records for a prefix shorter than 128 nibbles to a request whose digest was not zero (4.5, "Serving a `ReconcileRequest`") | `Close(PROTOCOL_ERROR)`, before and whatever the signature |
 | FolderProof fails for any reason (hint, seal, payload, the folder's suite missing from the peer's Hello, the open-folder bound; at a device to be reached that takes the circuit for punch-only, any proof past the fourth, unexamined, 3.1) | `ProofResult(REJECTED)`, keep; nothing of any folder is sent before it is open |
 | **Duplicate** (an index record whose `record_hash` is already held) | Ignore without verifying, keep |
@@ -3220,7 +3332,9 @@ not the only way to build it.
 | `CHUNK_NOT_FOUND` | An ordinary answer: no state is kept for the hash; the pass to that peer goes on, and the requester asks other peers for the chunk; the next pass to that peer waits for a greater `chunks_stored` in its Status or a completed round with it, and at least 1 s (4.6); keep |
 | A record under this device's own device ID with a counter above its high-water mark (`counter > hw`; 4.5, "Durability before transmission") | Hold and apply as any record; the high-water mark rises to it; a new index epoch; informational issue naming no one; keep |
 | A device's next counter would pass `MAX_COUNTER` (4.4, "The counter ceiling") | Write nothing more in the folder; issue saying the folder must be shared again; keep syncing what others write |
-| **Store failure**: this device's own index store cannot take a change whose record's signature verified (the disk is full, an I/O error) | Nothing of the change is kept (4.7 item 1: a store that cannot stage atomically may hold part of it until it is reopened, which repairs it; an atomic store's failed batch may be found whole at the next open, which checks it like any other); the folder pauses until its store takes records again (the engine's to detect), accepting none of its records meanwhile (each of them skipped: no cursor moves past it and no pass that skipped one is quiet, 4.5), so that no peer can make this device verify the same record again and again (TM-22); no round of the folder starts while it is paused; a store that cannot stage atomically is reopened before the folder resumes (4.7 item 1); on resuming, the device owes each connection where the folder is open a round, which brings back the records it refused; issue naming the cause; keep |
+| **Library failure**: this device's own cryptography library cannot hold the peer's key or sign (it is out of memory) | In the handshake, `Close(UNSPECIFIED)`. In a write, a round's end or a watermark, nothing of it is kept: everything is signed before anything is staged, the write reports the failure, and the cleanups are tried again at the next round's end. A log line, naming no peer |
+| **Store failure**: this device's own index store cannot take a change whose record's signature verified, or a `FolderKey` that passed its check (3.5) (the disk is full, an I/O error) | Nothing of the change is kept (4.7 item 1: a store that cannot stage atomically may hold part of it until it is reopened, which repairs it; an atomic store's failed batch may be found whole at the next open, which checks it like any other); the folder pauses until its store takes records again (the engine's to detect), accepting none of its records meanwhile (each of them skipped: no cursor moves past it and no pass that skipped one is quiet, 4.5), so that no peer can make this device verify the same record again and again (TM-22); no round of the folder starts while it is paused; a store that cannot stage atomically is reopened before the folder resumes (4.7 item 1); on resuming, the device commits a verification key it was holding in memory (3.5), then owes each connection where the folder is open a round, which brings back the records it refused; issue naming the cause; keep |
+| **Stored verification key missing or failing its check** when the folder opens, at a read or sealed holder (4.4, "Opening a folder") | One good copy of the two: it replaces the other, with a log line and no issue; when the index store cannot take it, the folder opens with the key store's copy from memory and the repair is tried again at the next open. Neither good: drop no record, open none, and ask the peers for the key (3.5), the folder showing as waiting for a peer; when the store holds records of the folder, also one issue naming the folder, cleared when the key arrives (a new holder with no records gets none) |
 | **Stored record fails its check** when the folder opens: a record in this device's own index store that fails step 1 against the folder or whose signature does not verify under the folder key, or a base kept only as a base that fails the same checks (4.4, "Opening a folder") | Drop it: nothing of it is applied, held, counted or served (a failing copy beside a passing copy of the same record hash is dropped without a report); the open reports it by record hash and draws a new index epoch; the engine's folder state (not the Status message) shows the count, and one issue gives the count and at most 16 of the hashes (a fixed engine constant), never a device; index sync fetches the genuine ones again from peers; no connection is involved |
 
 - **Time** comes from a clock trait (wall time, as the device believes it, for the LAN beacon
@@ -3342,16 +3456,17 @@ transport that honours the contract of 3.1 (a reliable, ordered stream per conne
 delay, disconnects and partitions; loss is only ever a disconnect), seeded randomness, and peer
 identities; over it the real `licketysync-protocol`, `licketysync-keys`, `licketysync-index` and
 `licketysync-engine` code runs unchanged. Because the simulated transport has no authenticated
-identity, the transport-identity check of 3.1 is a no-op in phase 0 and the libp2p identity keys the
-transcript binds are the ones the Hellos carry. In phase 0 the following are exercised with real
+identity, the transport-identity check of 3.1 is a no-op in phase 0, the libp2p identity keys the
+transcript binds are the ones the Hellos carry, and the channel is the `simulator` kind (3.3). In
+phase 0 the following are exercised with real
 cryptography:
 
 - Framing (section 2) with every limit and failure path.
-- Hello, roles and DeviceProof (3.2 to 3.4) with real Ed25519 signatures over the transcript, and
-  the canonical-key check.
+- Hello, roles and DeviceProof (3.2 to 3.4) with real ML-DSA-65 signatures over the transcript, made
+  with the deterministic variant so that a run replays to the byte (`suites.md` §2.2).
 - FolderProof and ProofResult (3.5) with folder keys from real write secrets (`keys.md` §1), by
   holders of each of the three keys: the sealed payload under a fresh nonce, the hint, the reported
-  tier, the uniform rejection.
+  tier, the uniform rejection; and FolderKey for the holders that lack the key.
 - Index records with file IDs, names and sealed counters, vectors and pruning, coverage, latest only
   on read and write holders and the sealed-peer rule on sealed ones, bases, tombstones, tree
   deletes, cleanups, stale copies, expiry by the signed watermark (4.4; the simulator's per-peer
@@ -3418,29 +3533,51 @@ interval in section 5's constants is a vector.
    carrying a reserved field number (read as an unknown field: skipped, and kept in a signed body);
    two frames of one unknown non-critical type (one `Unsupported`, the second ignored).
 2. **Hello** (decoder; protocol): canonical bytes of two fixed Hellos (A and B by the role rule,
-   including one pair where the dialer is B), the largest Hello (2 583-byte frame), a Hello that
+   including one pair where the dialer is B), the largest Hello (4 504-byte frame), a Hello that
    carries field 11, the removed `clock_days` (accepted, the field skipped as unknown, its bytes in
-   the transcript as sent), and each failing variant (a device key of 1 986 bytes,
-   the drafts' hybrid form, and of 33 bytes; a device key that is a non-canonical encoding of a
-   valid point, and one of small order; missing `none`, missing `blake3`, limit below the floor, no
+   the transcript as sent), and each failing variant (a device key of 1 953, of 1 955 and of 34
+   bytes, the last the Ed25519 form; missing `none`, missing `blake3`, limit below the floor, no
    common suite, a suite entry of 0 and one of 65 536, 17 suites, bad identity length, bad feature
    grammar, equal device keys); a second Hello (`Close(PROTOCOL_ERROR)`).
-3. **Transcript** (protocol): `th` for those Hellos and `/licketysync/sync/1`.
+3. **Transcript** (protocol): `th` for those Hellos and `/licketysync/sync/1` under each
+   `channel_kind` of 3.3, with a fixed 32-byte binding for `tls-exporter` and, for each Noise kind,
+   A and then B as the dialer; refused: each kind with a binding of the wrong length (0, 31 and 33
+   bytes, or 32 for the two unbound kinds).
+   `net` tests that the two ends of a TCP, a QUIC and a native-circuit connection export equal
+   bindings, and that two connections export different ones.
 4. **DeviceProof** (protocol) for both roles, one that fails (`Close(PROOF_REJECTED)`), a signature
-   of 63 bytes (malformed), and a second DeviceProof (`Close(PROTOCOL_ERROR)`); `HELLO_TIMEOUT`
+   of 3 308, of 3 310 and of 64 bytes (malformed), one by the right key for the other role (fails),
+   one between two sides whose bindings differ and one whose kinds differ (both fail), and, on a
+   Noise kind, both Hellos relayed between two listeners, then between two dialers, each side
+   naming a different dialer (both fail),
+   and a second DeviceProof (`Close(PROTOCOL_ERROR)`); `HELLO_TIMEOUT`
    elapsing after the peer's Hello with no DeviceProof (`Close(TIMEOUT)`).
 5. **FolderProof** (protocol): for a fixed transcript hash (the inputs of `keys.md` §9 item 9), the
-   hint, proof key and sealed payload under a fixed nonce for each reported tier, in both roles;
+   hint, proof key and sealed payload under a fixed nonce for each reported tier and `folder_key`
+   value of item 9, in both roles;
    `ProofResult` ACCEPTED for a proof by a holder of each of the three keys to a verifier holding
    each of the three (the reported tier recorded as sent, and a sealed holder reporting write
    accepted all the same); REJECTED for each numbered failure of 3.5 (a hint that matches no folder,
-   a folder held but paused, a seal that does not open, tier 0 and tier 4, a peer whose Hello does
+   a folder held but paused, a seal that does not open, tier 0 and tier 4, `folder_key` absent and
+   3, a peer whose Hello does
    not list the folder's suite, the open-folder bound), a proof reflected back to its sender, a
    proof replayed from another connection and a proof by a key made from two folders' halves (all
    REJECTED); an envelope with a wrong nonce size, a `sealed` of 15 and of 1 025 bytes, a second
    proof with the same hint, and a 257th proof (all `Close(PROTOCOL_ERROR)`); a stray `ProofResult`,
    a second one for the same proof and one with `status = 3` (all `Close(PROTOCOL_ERROR)`);
    `PROOF_TIMEOUT` elapsing with nothing open (`Close(NO_COMMON_FOLDER)`).
+   **FolderKey** (protocol for decoding, engine for the rest): a read and a sealed holder without
+   the key that open the folder with one write holder, with one read holder and with one sealed
+   holder that has it (`FolderKey` first, then the records, all held); two holders that both lack it
+   (no `FolderKey`, no close, no record), then a third that has it joining one of them (the key and
+   the records reach the other through it); the key from two connections (the second ignored); a key
+   with one bit flipped (`Close(VERIFICATION_FAILED)`, nothing stored, and the right one then taken
+   from another peer); a key of 1 951 bytes, one not asked for, a second one on a connection, one
+   for a folder not open, and an `IndexRecords` with a record before it (all
+   `Close(PROTOCOL_ERROR)`); a store that refuses the key (the folder pauses, and on resuming on the
+   same connection commits it, runs a round and holds the records); a folder one of whose two stored
+   copies fails its check at open (repaired from the other, no peer asked), and one with both
+   failing (asked for again, one issue, its stored records then opened and none lost, a new epoch).
 6. **IndexRecord** (protocol for bodies and decoding, index for each record's outcome, engine for
    what the connection does): canonical body, record hash, signature and sealed part (fixed nonce,
    the 64-byte aad) for a new file (empty vector, no names), an edit of it (one entry, one name), a
@@ -3454,7 +3591,8 @@ interval in section 5's constants is a vector.
    the folder's, `record_type` 1 and 18, a `path_tag` of 31 bytes, 65 names, names out of order, a
    repeated name, a name of 31 bytes, a chunk whose `stored_len` is not a Padmé length plus 40, a
    `sealed` of 295 bytes, one of 297 and one of 2^21 + 41, a cleanup with one group and no name,
-   with 1 025 groups, with 16 385 names, with a `because` of 31 bytes, a signature of 65 bytes, a
+   with 1 025 groups, with 16 385 names, with a `because` of 31 bytes, a signature of 3 310 bytes
+   and one of 64, a
    record one byte over `MAX_INDEX_RECORD_BYTES`); writer faults inside the seal, each held opaque
    and named by an issue (`counter` 0 and `MAX_COUNTER` + 1, with `MAX_COUNTER` itself accepted, the
    same at the former ceiling's 2^62 and at 2^61, now above the ceiling (writer faults), a cleanup
@@ -4128,12 +4266,13 @@ write key can read that list; devices that hold only the sealed key see far less
 each record also **names** the versions it replaces, by their fingerprints, in a part every device
 can read; in this section "names" means only that. The list never holds more than 32 entries, about
 1.5 KB at most, however often the file changes and however many devices change it. A record for a
-small file written by one or two devices is about 520 bytes. The part only key holders can read is
+small file written by one or two devices is about 3.8 KB, of which 3.3 KB is the signature, long
+because it must hold against a future quantum computer. The part only key holders can read is
 rounded up to 256, 512, 1 024 or 2 048 bytes and up, so that a NAS cannot tell from its size how
 many devices wrote the file or how long its name is; that rounding costs up to half of that part,
-about a quarter on average. So a small file takes about 780 bytes with three to seven devices on its
-list, 1.3 KB with eight to eighteen and 2.3 KB with more, and each piece (chunk) of a larger file
-adds about 75 bytes: typically under 1 KB per file, and up to about 2.3 KB for a small file that
+about a quarter on average. So a small file takes about 4.0 KB with three to seven devices on its
+list, 4.5 KB with eight to eighteen and 5.6 KB with more, and each piece (chunk) of a larger file
+adds about 75 bytes: typically about 4 KB per file, and up to about 5.6 KB for a small file that
 many devices wrote.
 
 **A shared start, a long separation, edits on both sides.** A laptop L and a desktop D both hold
@@ -4193,8 +4332,8 @@ Every device that receives the watermark
 then forgets the same deletions, whatever its own clock says, and ignores any of them that it is
 sent again. Cleanup messages are forgotten the same way. So every device that holds the same records
 forgets the same deletions. Each device with the write key can sign such a message once a day, about
-400 bytes, kept a year or more: in a folder
-with 64 such devices, about 9 MB. A device signs only when the deletion, or the cleanup with a
+3.6 KB, kept a year or more: in a folder
+with 64 such devices, about 84 MB. A device signs only when the deletion, or the cleanup with a
 `because`, that it passes is old enough, so once deletions stop, the devices stop signing: no device
 signs only to forget earlier messages of this kind, its own or another device's, nor the cleanups
 that tell a NAS to forget deletions already forgotten. So a folder in which nobody deletes any more
@@ -4317,14 +4456,14 @@ lines and leave.
 | Hour 1: E2, E3 and E4 append at the same moment from A's version, without E1's | Up to four records, a conflict: one log shown, the others conflict copies (no merging) |
 | Hour 2: E5 appends, holding all four | One record, its list covering A and E1 to E4; each copy becomes an ordinary file |
 | After 32 machines | One record; its list is full at 32 entries, and each new machine's entry pushes out the oldest |
-| After five years (175 200 machines) | Still one record for `log.txt` (up to four during an overlap), its list at most 32 entries, about 1.5 KB. But every overlap leaves conflict-copy files beside it: up to 3 an hour, about 26 000 a year, each a live file whose record is about 12 KB for a 10 MB log, so about 300 MB of index a year and 1.5 GB over five years, unless someone deletes the copies |
+| After five years (175 200 machines) | Still one record for `log.txt` (up to four during an overlap), its list at most 32 entries, about 1.5 KB. But every overlap leaves conflict-copy files beside it: up to 3 an hour, about 26 000 a year, each a live file whose record is about 18 KB for a 10 MB log, so about 460 MB of index a year and 2.3 GB over five years, unless someone deletes the copies |
 
 Besides the records, each device remembers, for each machine it exchanged with in the last 90 days,
 where it stopped: about 60 bytes each, at most 4 096 per folder, about 240 KB for the server, which
 meets about 8 600 machines in 90 days and so forgets the oldest early; forgetting one costs only a
 comparison of digests if that machine returns. Under the design this replaces, all 175 200 records
 would have been kept for ever, each carrying the log's chunk list (for a 10 MB log in 64 KB chunks,
-about 12 KB a record): about 2 GB, and a table entry per machine for ever.
+about 18 KB a record): about 3.1 GB, and a table entry per machine for ever.
 
 The cost of the cap: a device that was away while more than 32 other machines appended (eight hours
 at four an hour) comes back with a log version whose entry has been pushed out of every newer list.
@@ -4417,9 +4556,9 @@ And these lose nothing but limit the folder:
 - a deletion is kept for a year or more on every device that can read the folder, and so is a
   cleanup message: 3.4 MB for a folder of 100 000 files deleted; a late arrival, or someone holding
   forgetting back on purpose, keeps them longer, without limit (above); and each device with the
-  write key can sign a watermark a day, 9 MB a year in a folder with 64 of them;
+  write key can sign a watermark a day, 84 MB a year in a folder with 64 of them;
 - every overlap of two edits leaves a conflict-copy file, which stays until someone deletes it: in
-  the hourly-log case up to 3 an hour, about 26 000 a year and about 300 MB of index a year, close
+  the hourly-log case up to 3 an hour, about 26 000 a year and about 460 MB of index a year, close
   to the growth this design was chosen to avoid; deleting the copies, or giving each machine its own
   log file, avoids it;
 - a NAS that only devices without the write key visit keeps its old copies, and one fed old versions

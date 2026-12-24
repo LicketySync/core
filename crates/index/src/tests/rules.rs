@@ -55,7 +55,7 @@ fn held_record(d: &Dev, hash: &RecordHash) -> Record {
 
 /// `w` accepts `signed` from `peer` in a transaction it then drops.
 fn dry_accept(w: &mut Dev, peer: licketysync_keys::DeviceId, signed: &SignedRecord) {
-    let record = Record::parse(signed.clone(), w.ix.key().verifier()).unwrap();
+    let record = Record::parse(signed.clone(), w.ix.verifier()).unwrap();
     let mut rng = w.rng.clone();
     // A budget of the dry run's own: the device's stays unspent.
     let mut notes = licketysync_protocol::connection::NoteBudget::for_tests();
@@ -577,7 +577,7 @@ fn the_last_since_page_carries_the_local_sequence() {
 fn records_replies_and_pushes_take_several_pages() {
     let mut a = Dev::writer(0xa0);
     let mut all: Vec<RecordHash> = (0..12u8).map(|i| a.put(&format!("p{i}"), i)).collect();
-    let small = 2_000;
+    let small = 12_000;
     let request = ReconcileServe {
         request_id: 4,
         prefix: Prefix::ROOT,

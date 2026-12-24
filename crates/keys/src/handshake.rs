@@ -211,12 +211,12 @@ pub(crate) mod tests {
         [w.into(), r.into(), s.into()]
     }
 
-    /// A sealed key made by hand from folder `a`'s verification key and
+    /// A sealed key made by hand from folder `a`'s ID and
     /// folder `b`'s access key, as a key string could carry it.
     pub(crate) fn mixed_sealed_key(a: &crate::WriteKey, b: &crate::WriteKey) -> FolderKey {
         let payload = [
             &a.verifier().suite().be16()[..],
-            a.verifier().verifying_key().as_bytes(),
+            a.verifier().folder_id().as_bytes(),
             b.data_key().access_key().expose(),
         ]
         .concat();

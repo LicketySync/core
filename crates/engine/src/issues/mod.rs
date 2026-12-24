@@ -197,6 +197,11 @@ pub struct Counters {
     /// peer the engine believed connected, a judgement for another folder.
     /// Honest runs keep it at 0.
     pub internal_errors: u64,
+    /// Records, cleanups and watermarks the cryptography library could not
+    /// sign (it is out of memory): nothing of them was kept. No engine bug,
+    /// and no peer's fault. A `DeviceProof` it could not sign counts under
+    /// [`Cause::LibraryFailed`].
+    pub signing_failures: u64,
     /// Reply pages and `CHUNK_OK` frames held back by the send budget.
     pub deferrals: u64,
     /// Records not judged and chunks not stored because their folder was

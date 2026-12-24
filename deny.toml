@@ -92,7 +92,16 @@ deny = [
   # curve25519-dalek's formally verified field arithmetic on some targets.
   { crate = "fiat-crypto", wrappers = ["curve25519-dalek"], reason = "reached only through curve25519-dalek" },
   { crate = "ed25519", wrappers = ["ed25519-dalek"], reason = "reached only through ed25519-dalek" },
-  { crate = "signature", wrappers = ["ed25519"], reason = "reached only through ed25519-dalek" },
+  # ML-DSA-65's second implementation (suites.md 2.2 and 3.1), for the keys
+  # crate's tests and its feature `deterministic-signing`, which the simulator
+  # turns on: no shipped binary builds it, which ci/no-test-signer.sh checks.
+  # The crates beneath it that nothing else needs are closed with it.
+  { crate = "ml-dsa", wrappers = ["licketysync-keys"], reason = "ML-DSA-65 for tests and the simulator, in licketysync-keys only" },
+  { crate = "module-lattice", wrappers = ["ml-dsa"], reason = "reached only through ml-dsa" },
+  { crate = "shake", wrappers = ["ml-dsa"], reason = "SHAKE inside ml-dsa only" },
+  { crate = "keccak", wrappers = ["shake"], reason = "reached only through shake" },
+  { crate = "sponge-cursor", wrappers = ["shake"], reason = "reached only through shake" },
+  { crate = "signature", wrappers = ["ed25519", "ml-dsa"], reason = "traits reached only through ed25519-dalek and ml-dsa" },
   # libp2p-identity's SHA-256: the peer ID's multihash of a key too long to
   # inline (never ours, an Ed25519 key is inlined) and HKDF's hash below.
   # WebTransport listener (feature `webtransport`, proposed; for review): Noise's SHA-256 in
@@ -120,7 +129,7 @@ deny = [
   # subtle (suites.md 4.2).
   # WebTransport listener (feature `webtransport`, proposed; for review):
   # aes-gcm's tag comparison in snow's unselected AES-GCM, on wasm32 only.
-  { crate = "ctutils", wrappers = ["universal-hash", "digest", "aes-gcm"], reason = "constant-time tag comparison inside chacha20poly1305's and hmac's crates only; snow's unused AES-GCM (webtransport feature)" },
+  { crate = "ctutils", wrappers = ["universal-hash", "digest", "aes-gcm", "ml-dsa", "module-lattice", "hybrid-array"], reason = "constant-time tag comparison inside chacha20poly1305's and hmac's crates, and ml-dsa's constant-time code; snow's unused AES-GCM (webtransport feature)" },
   { crate = "cmov", wrappers = ["ctutils"], reason = "reached only through ctutils: chacha20poly1305's and hmac's tag comparisons, and snow's unused AES-GCM on wasm32 (webtransport feature)" },
   # WebTransport listener (feature `webtransport`, proposed; for review): aes, ctr and
   # aes-gcm beneath snow's RustCrypto resolver, compiled on wasm32 only and
@@ -172,7 +181,8 @@ deny = [
   # with ring on as well, calls ring for all of its own crypto (above).
   # WebTransport listener (feature `webtransport`, proposed; for review): rcgen 0.14's aws_lc_rs
   # feature generates the WebTransport certificate's P-256 key.
-  { crate = "aws-lc-rs", wrappers = ["rustls", "rustls-webpki", "quinn-proto", "rcgen"], reason = "rustls's crypto provider and rustls-webpki's verification; linked, not called, beneath quinn-proto; never called directly" },
+  # licketysync-keys calls it for ML-DSA-65 alone (suites.md 2.2).
+  { crate = "aws-lc-rs", wrappers = ["rustls", "rustls-webpki", "quinn-proto", "rcgen", "licketysync-keys"], reason = "ML-DSA-65 in licketysync-keys; rustls's crypto provider and rustls-webpki's verification; linked, not called, beneath quinn-proto" },
   { crate = "aws-lc-sys", wrappers = ["aws-lc-rs"], reason = "reached only through aws-lc-rs" },
   { crate = "rustls-webpki", wrappers = ["rustls", "libp2p-tls"], reason = "certificate parsing beneath rustls and libp2p-tls" },
   # WebTransport listener (feature `webtransport`, proposed; for review): rcgen 0.14 beneath

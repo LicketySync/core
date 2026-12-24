@@ -9,7 +9,7 @@
 //! 5 calls), spread across the processor's cores, for index records and
 //! cleanups alike, each under its record type's label.
 //!
-//! The signatures are the cost (one Ed25519 `verify_strict` a record), so
+//! The signatures are the cost (one ML-DSA-65 verification a record), so
 //! they are checked in parallel: the parsed records are split into one
 //! contiguous slice per thread, each thread borrows its slice (nothing is
 //! cloned), and the verdicts are joined back in input order, so the result

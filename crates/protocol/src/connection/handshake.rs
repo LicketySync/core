@@ -39,6 +39,8 @@ impl Connection {
                 let cause = match reason {
                     CloseReason::NoCommonSuite => Cause::NoCommonSuite,
                     CloseReason::LimitTooSmall => Cause::LimitTooSmall,
+                    // This side's library could not hold the peer's key.
+                    CloseReason::Unspecified => Cause::LibraryFailed,
                     _ => Cause::Malformed,
                 };
                 return self.close_with(reason, Some(cause), out);
@@ -58,6 +60,7 @@ impl Connection {
         let th = match role {
             licketysync_keys::Role::A => transcript_hash(
                 PROTOCOL_ID,
+                &self.config.channel,
                 &own_id,
                 &peer.libp2p_identity,
                 &ours,
@@ -65,13 +68,17 @@ impl Connection {
             ),
             licketysync_keys::Role::B => transcript_hash(
                 PROTOCOL_ID,
+                &self.config.channel,
                 &peer.libp2p_identity,
                 &own_id,
                 &peer.bytes,
                 &ours,
             ),
         };
-        let signature = keys.device.sign_device_proof(&th.0, role);
+        let Ok(signature) = keys.device.sign_device_proof(&th.0, role) else {
+            // This side's library could not sign: no fault of the peer's.
+            return self.fail(Cause::LibraryFailed, out);
+        };
         self.peer = Some(peer);
         self.role = Some(role);
         self.th = Some(th);
@@ -176,9 +183,9 @@ impl Connection {
             return;
         }
         state.proof_sent = true;
-        state.verifier = Some(*credential.verifier());
+        state.verifier = Some(credential.verifier().clone());
         self.proofs_sent += 1;
-        // Sealing two bytes cannot fail; were it to, no proof goes and the
+        // Sealing four bytes cannot fail; were it to, no proof goes and the
         // folder simply does not open here.
         let Ok(proof) = credential.prove(&th, role, rng) else {
             return;
@@ -273,7 +280,7 @@ impl Connection {
         if !peer_lists_suite || self.accepted >= MAX_OPEN_FOLDERS_PER_CONNECTION {
             return None;
         }
-        self.folders.entry(folder).or_default().verifier = Some(*credential.verifier());
+        self.folders.entry(folder).or_default().verifier = Some(credential.verifier().clone());
         Some((folder, tier))
     }
 
@@ -306,11 +313,12 @@ impl Connection {
             state.peer_tier,
             state.ours_accepted,
             state.open.is_none(),
-            state.verifier,
+            state.verifier.as_ref(),
         ) else {
             return;
         };
-        state.open = Some(Box::new(super::index::Exchange::new(verifier, peer_tier)));
+        let exchange = super::index::Exchange::new(verifier.clone(), peer_tier);
+        state.open = Some(Box::new(exchange));
         if !self.opened_any {
             self.opened_any = true;
             self.proof_deadline = None;

@@ -539,7 +539,8 @@ fn the_open_expires_once_every_stored_record_is_in_whatever_their_order() {
             stored,
             x.clock,
             &mut |b| rng.fill(b),
-        );
+        )
+        .unwrap();
         held.push(ix.records().map(|r| r.hash).collect::<BTreeSet<_>>());
     }
     assert_eq!(

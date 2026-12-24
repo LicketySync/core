@@ -241,7 +241,7 @@ impl Engine {
                     chunks: f
                         .index
                         .signed(&r.hash)
-                        .and_then(|s| Record::parse(s.clone(), f.index.key().verifier()).ok())
+                        .and_then(|s| Record::parse(s.clone(), f.index.verifier()).ok())
                         .map(|rec| rec.chunks().to_vec())
                         .unwrap_or_default(),
                 })

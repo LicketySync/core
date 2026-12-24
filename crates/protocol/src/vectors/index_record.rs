@@ -9,7 +9,8 @@
 //! then does to an index is the index crate's vectors.
 
 use licketysync_keys::chunk::PlainHash;
-use licketysync_keys::records::{Malformed, SignedRecord};
+use licketysync_keys::records::{Malformed, SignRecordError, SignedRecord};
+use licketysync_keys::suite::sizes::ML_DSA_65_SIG;
 use licketysync_keys::{CipherHash, DeviceId, RecordHash};
 use prost::Message as _;
 use serde_json::{Value, json};
@@ -108,7 +109,7 @@ fn verdict(v: &Result<Applied, WriterFault>) -> String {
 #[test]
 fn vector_index_record() {
     let key = folder(0x10);
-    let v = *key.verifier();
+    let v = key.verifier().clone();
     let keys = key.record_keys();
     let sign = |d: IndexDraft, nonce: u8| {
         d.sign(&key, &keys, &mut |b: &mut [u8]| nonce_of(b, nonce))
@@ -281,6 +282,7 @@ fn vector_index_record() {
         let opened = parsed.open(&keys);
         assert!(opened.is_ok(), "{name}");
         seed("index_record", name, &r.to_bytes());
+        seed("index_envelope_parse", name, &r.to_bytes());
         let (aad, plain) = match parsed.path_tag() {
             Some(tag) => {
                 let mut aad = v.folder_id().0.to_vec();
@@ -345,7 +347,9 @@ fn vector_index_record() {
         };
         match signed {
             Ok(s) => s.to_bytes(),
-            Err(Malformed::RecordType(_)) => envelope(&body, &[0; 64]),
+            Err(SignRecordError::Malformed(Malformed::RecordType(_))) => {
+                envelope(&body, &[0; ML_DSA_65_SIG])
+            }
             Err(e) => panic!("{e}"),
         }
     };
@@ -549,15 +553,17 @@ fn vector_index_record() {
         f(&mut b);
         emit(name, resign(b.encode_to_vec(), true), *accepted);
     }
-    let long_sig = envelope(edit.body(), &[0; 65]);
-    emit("signature-65-bytes", long_sig, false);
+    for len in [ML_DSA_65_SIG + 1, 64] {
+        let signed = envelope(edit.body(), &vec![0; len]);
+        emit(&format!("signature-{len}-bytes"), signed, false);
+    }
     // An envelope one byte over MAX_INDEX_RECORD_BYTES: the record's body and
     // an unknown field of padding, refused before anything else.
     let mut pad = MAX_INDEX_RECORD_BYTES - file.to_bytes().len();
     let over = loop {
         let mut body = file.body().to_vec();
         prost::encoding::bytes::encode(99, &vec![0u8; pad], &mut body);
-        let raw = envelope(&body, &[0; 64]);
+        let raw = envelope(&body, &[0; ML_DSA_65_SIG]);
         match raw.len().cmp(&(MAX_INDEX_RECORD_BYTES + 1)) {
             core::cmp::Ordering::Equal => break raw,
             core::cmp::Ordering::Greater => pad -= 1,
@@ -872,6 +878,7 @@ fn vector_index_record() {
         let parsed = Record::parse(r.clone(), &v).unwrap();
         assert_eq!(parsed.verify(&v), Err(Cause::Forged), "{name}");
         seed("index_record", name, &r.to_bytes());
+        seed("index_envelope_parse", name, &r.to_bytes());
         forged.push(json!({ "name": name, "record": record_json(r), "outcome": "forged: Close(VERIFICATION_FAILED)" }));
     }
     assert!(matches!(

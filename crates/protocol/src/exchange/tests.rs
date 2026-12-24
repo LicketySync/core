@@ -204,12 +204,12 @@ fn record(body_len: usize) -> SignedRecord {
     }
     .encode_to_vec();
     prost::encoding::bytes::encode(99, &vec![1u8; body_len], &mut body);
-    crate::testkit::record_of(&body, &[2; 64])
+    crate::testkit::record_of(&body, &[2; licketysync_keys::suite::sizes::ML_DSA_65_SIG])
 }
 
 /// A record whose page entry is exactly `target` bytes, when one is.
 fn sized(target: usize) -> Option<SignedRecord> {
-    (target.saturating_sub(200)..target)
+    (target.saturating_sub(3_500)..target)
         .map(record)
         .find(|r| encoded_record_len(r) == target)
 }

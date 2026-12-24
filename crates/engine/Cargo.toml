@@ -20,6 +20,8 @@ licketysync-protocol = { path = "../protocol" }
 licketysync-index = { path = "../index" }
 
 [dev-dependencies]
+# Signatures that reproduce to the byte (suites.md 2.2).
+licketysync-keys = { path = "../keys", features = ["deterministic-signing"] }
 # The integration tests run the engine on the deterministic simulator (phase 0's gate).
 licketysync-sim = { path = "../sim" }
 # Property tests (plan: Tests).

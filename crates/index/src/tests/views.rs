@@ -324,11 +324,9 @@ fn the_change_set_frees_the_chunks_no_record_names_any_more() {
     for tier in [Tier::Read, Tier::Sealed] {
         let mut x = Dev::new(tier, 0xa0);
         x.take(&d, &[v1]);
-        let record = licketysync_protocol::record::Record::parse(
-            d.signed(&v2).clone(),
-            d.ix.key().verifier(),
-        )
-        .unwrap();
+        let record =
+            licketysync_protocol::record::Record::parse(d.signed(&v2).clone(), d.ix.verifier())
+                .unwrap();
         let mut txn = x.ix.begin();
         let mut fill = |b: &mut [u8]| b.fill(1);
         let mut arrival = crate::Arrival {

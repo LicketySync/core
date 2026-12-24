@@ -11,10 +11,8 @@
 //! checked (and a sealed holder keeps none); per-peer state past its horizon
 //! goes; the result is the same on any number of verifying threads.
 
-use licketysync_keys::Tier;
+use licketysync_keys::{DeviceId, FolderKey, RecordHash, Tier};
 use licketysync_protocol::limits::{MARK_SLACK, MAX_COUNTER, PEER_STATE_HORIZON};
-
-use licketysync_keys::RecordHash;
 
 use super::kit::{DAY, Dev, T0, cleanup, dev, flipped_body, folder_key};
 use crate::{Change, Commit, Index, MemoryStore, Place, Store, StoreError, StoredMeta};
@@ -196,7 +194,7 @@ fn a_refused_commit_leaves_the_index_as_it_was() {
         assert!(w.is_ok());
         let record = licketysync_protocol::record::Record::parse(
             e.signed(&r).clone(),
-            folder_key(Tier::Write).verifier(),
+            folder_key(Tier::Write).verifier().unwrap(),
         )
         .unwrap();
         let mut fill = |b: &mut [u8]| b.fill(1);
@@ -271,7 +269,8 @@ fn a_lost_next_sequence_number_and_epoch_are_rebuilt() {
     let mut rng = super::kit::Rng(5);
     let (ix, report) = Index::open(folder_key(Tier::Write), d.id(), stored, d.clock, &mut |b| {
         rng.fill(b);
-    });
+    })
+    .unwrap();
     assert_ne!(ix.epoch(), 0);
     assert!(!report.epoch_redrawn, "a first epoch, not a redraw");
     assert_eq!(ix.local_seq(), 2);
@@ -310,7 +309,8 @@ fn open_is_the_same_on_any_number_of_threads() {
             d.clock,
             &mut |b| rng.fill(b),
             threads,
-        );
+        )
+        .unwrap();
         results.push((snapshot(&ix), report));
     }
     assert!(results.windows(2).all(|w| w[0] == w[1]));
@@ -380,6 +380,29 @@ fn open_changed(d: &Dev, change: impl FnOnce(&mut crate::Stored)) -> (Index, cra
         d.clock,
         &mut |b| rng.fill(b),
     )
+    .unwrap()
+}
+
+/// `keys.md` 1.4: a key that does not know the folder's verification key opens
+/// no index, new or stored, so nothing stored is dropped as forged.
+#[test]
+fn a_key_without_its_verification_key_opens_nothing() {
+    for tier in [Tier::Read, Tier::Sealed] {
+        let bare = || FolderKey::from_payload(tier, &folder_key(tier).payload()).unwrap();
+        let mut fill = |b: &mut [u8]| b.fill(1);
+        let own = DeviceId([1; 32]);
+        assert_eq!(
+            Index::create(bare(), own, &mut fill).err(),
+            Some(crate::NoVerifyingKey)
+        );
+        let opened = Index::open(bare(), own, crate::Stored::default(), 0, &mut fill);
+        assert_eq!(opened.err(), Some(crate::NoVerifyingKey));
+        let mut key = bare();
+        let vk = *folder_key(Tier::Write).verifier().unwrap().verifying_key();
+        key.learn_verifying_key(&vk).unwrap();
+        assert!(Index::create(key, own, &mut fill).is_ok());
+    }
+    assert_ne!(crate::NoVerifyingKey.to_string(), "");
 }
 
 /// Every record held is in the local-sequence order, once, numbered from 1.
@@ -825,7 +848,8 @@ fn the_open_verifies_signatures_across_the_threads_it_is_given() {
             d.clock,
             &mut |b| rng.fill(b),
             threads,
-        );
+        )
+        .unwrap();
         let spawned = crate::verify::SPAWNED.with(core::cell::Cell::get);
         (snapshot(&ix), report, spawned)
     };
