@@ -42,6 +42,14 @@ changed and why.
     that every target shares; the program runs once more out of the archive before it is attested. The
     web GUI's SBOM is with the others.
   - The page's files are kept in memory once; before, each request copied them.
+- Docs: `docs/ignore-files.md`, what the ignore files need decided before the scanner's rules are built:
+  how git, Syncthing, Resilio Sync, Dropbox and others do it, and one rule for each question.
+  - Letter case counts on every device alike. git follows the disk, so one shared list would ignore a file on
+    Windows and sync it on Linux.
+  - A list that cannot be read leaves the last good rules in force, and a file missing when its rule goes is not
+    a deletion: a changed or broken rule must neither publish nor delete anyone's files.
+  - The starter list has only names that programs make by themselves. `*.tmp` and `*.part`, on other tools'
+    lists, are off it, since people use them.
 - Daemon: folders are made, joined, raised, inspected and unlinked with their real keys
   (`local-api.md` §7.3; TM-6, TM-42), from the command line and the web GUI. Nothing syncs yet, so a
   folder waits for peers, and the files in its directory are counted but not read or changed.
