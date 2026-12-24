@@ -1,0 +1,61 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The service itself, and its key store (sections 5 and 7.1).
+
+use crate::secret::Secret;
+
+words! {
+    /// The state of the store that holds this device's folder keys.
+    pub enum KeyStoreState {
+        /// Keys can be used.
+        Open = "open",
+        /// It needs its passphrase.
+        Locked = "locked",
+        /// There is none yet: no platform keystore and no passphrase.
+        Missing = "missing",
+    }
+}
+
+answers! {
+    /// The service and this device.
+    pub struct ServiceInfo {
+        /// The program's version.
+        pub version: String,
+        /// The operating system: `linux`, `windows` or `macos`.
+        pub platform: String,
+        /// This device's name.
+        pub device_name: String,
+        /// This device's ID.
+        pub device_id: String,
+        /// The key store's state.
+        pub key_store: KeyStoreState,
+        /// Whether the system can ask the person before a write key is shown.
+        pub prompt: bool,
+        /// Whether the first-run setup is answered.
+        pub setup_answered: bool,
+        /// Set when the data is made up, for trying the program out.
+        pub stand_in: Option<bool>,
+    }
+
+    /// The request is done.
+    #[derive(Default)]
+    pub struct Done {}
+}
+
+requests! {
+    /// Unlocks the key store.
+    pub struct UnlockKeyStore {
+        /// Its passphrase.
+        pub passphrase: Secret,
+    }
+
+    /// Sets the key store's passphrase.
+    pub struct SetPassphrase {
+        /// The passphrase until now, required if there is one.
+        pub old: Option<Secret>,
+        /// The passphrase from now on.
+        pub new: Secret,
+    }
+}

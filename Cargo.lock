@@ -1246,6 +1246,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "licketysync-api"
+version = "0.0.1"
+dependencies = [
+ "base64 0.23.1",
+ "blake3",
+ "serde",
+ "serde_json",
+ "subtle",
+ "zeroize",
+]
+
+[[package]]
 name = "licketysync-cli"
 version = "0.0.1"
 

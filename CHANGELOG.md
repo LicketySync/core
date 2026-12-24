@@ -5,6 +5,23 @@ changed and why.
 
 ## Unreleased
 
+- API: the new `api` crate holds the local API of `spec/local-api.md` as types, so that the service,
+  the command line and the web GUI cannot disagree (TM-6, TM-21, TM-25, TM-39, TM-42). It does no I/O
+  and also builds for WebAssembly.
+  - One route table names each route's request and answer types, its listener, its credential and
+    whether it asks for confirmation; `openapi.json` is generated from it.
+  - A request with a field, a value or a number the program does not know is refused as it is read, so
+    a misspelled setting is never dropped; an answer with one still reads.
+  - Keys, codes, tokens and passphrases are one type that is wiped on drop, prints nothing and compares
+    in constant time (`suites.md` 4.1 says why it can be serialised). Bodies are written into a buffer
+    that never grows, and an unreadable one is `bad-request` without serde's text, which can repeat a
+    key or passphrase put in the wrong place.
+  - The words for settings, states, errors, issues and warnings live here once. Each connectivity
+    setting says what it gives and what it shows, and to whom.
+  - The service's proof to a page is computed here rather than in `keys`, whose other cryptography the
+    page has no use for: the one call into BLAKE3 outside `keys` (`suites.md` 2.4, `deny.toml` and the
+    Semgrep rule name it).
+  - `serde_json`, with `itoa` and `zmij` beneath it, becomes a production dependency.
 - CI: until 1.0, CI on `main` runs once a day instead of on every push, since many pushes a day would
   each start the whole set of jobs. `ci.yml` runs at 01:23 UTC, before the nightly, and `codeql.yml`
   at 02:41, in place of its weekly run; both also run by hand and on pull requests. The cost: a break

@@ -64,8 +64,9 @@ deny = [
   { crate = "sha1", reason = "not an approved primitive" },
   { crate = "rust-crypto", reason = "unmaintained" },
   # BLAKE3 only through the keys crate's labelled helpers, so no other crate
-  # can compute an unlabelled hash (TM-14).
-  { crate = "blake3", wrappers = ["licketysync-keys"], reason = "labelled hashing lives in licketysync-keys; the protocol crate takes its hashes from there" },
+  # can compute an unlabelled hash (TM-14); and the local API's session proof,
+  # one keyed hash in crates/api/src/proof.rs (suites.md 2.4).
+  { crate = "blake3", wrappers = ["licketysync-api", "licketysync-keys"], reason = "labelled hashing lives in licketysync-keys, and the local API's session proof in licketysync-api; every other crate takes its hashes from there" },
   # blake3's constant-time `Hash` equality. First-party code compares secrets
   # with subtle (suites.md 4.2).
   { crate = "constant_time_eq", wrappers = ["blake3"], reason = "BLAKE3's hash comparison, inside blake3 only" },

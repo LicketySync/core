@@ -1,0 +1,501 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The words people read, so that the GUI and the command line say the same.
+//! The words of an error are beside its code, in [`crate::error`].
+
+use crate::error::KeyProblem;
+use crate::folders::{ConsequenceKind, DirectoryRefusal, FolderState, Tier};
+use crate::issues::{Action, IssueCode};
+use crate::peers::{Connection, HeldBy, Reason};
+use crate::service::KeyStoreState;
+use crate::settings::{SettingId, SettingLevel, SettingState};
+
+/// The question the first-run setup asks.
+pub const SETUP_QUESTION: &str = "Turn on the recommended ways to find and reach your devices?";
+
+/// What "yes" to [`SETUP_QUESTION`] never does (TM-25).
+pub const SETUP_PROMISE: &str = "Nothing here shows anyone your files, their names or your \
+    keys, and your device never carries strangers' files. Until you answer, LicketySync \
+    contacts no one.";
+
+/// Shown with a write key's 24 words, after its [`Tier::key_warning`] (TM-39).
+pub const WORDS_WARNING: &str = "These 24 words look like the recovery phrase of a \
+    cryptocurrency wallet, but they are the write key of this one folder. Keep them just as \
+    secret, and type them nowhere but in LicketySync.";
+
+/// Shown beside the button that copies a key (section 5).
+pub const CLIPBOARD_WARNING: &str = "Other programs on this device can read what you copy. \
+    Paste the key where it belongs, then copy something else.";
+
+/// What a connectivity setting is, in words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SettingText {
+    /// Its name.
+    pub name: &'static str,
+    /// What turning it on gives.
+    pub gives: &'static str,
+    /// What turning it on shows, and to whom (`threat-model.md` section 5).
+    pub shows: &'static str,
+}
+
+impl SettingId {
+    /// The setting in words.
+    #[must_use]
+    pub const fn text(self) -> SettingText {
+        let (name, gives, shows) = match self {
+            Self::LanDiscovery => (
+                "Find devices on my network",
+                "Your devices find each other by themselves at home or at work, and sync at \
+                 full speed.",
+                "Everyone on the same network can see that this device runs LicketySync and \
+                 roughly how many folders it has, but not which, unless they were ever given a \
+                 key to one.",
+            ),
+            Self::DirectConnections => (
+                "Connect directly",
+                "Your devices send files straight to each other, the fastest way there is.",
+                "The devices you connect to see your internet address. Anyone who can reach \
+                 this device can see that LicketySync runs here and roughly how many folders it \
+                 has, and can recognise this device again later.",
+            ),
+            Self::HolePunching => (
+                "Get help connecting directly",
+                "Most home routers block connections from outside. Another device can introduce \
+                 two of yours to each other, and then steps aside.",
+                "The device that helps learns that your two devices connect, when, and their \
+                 internet addresses. A few helpers also learn when this device is online. \
+                 Helping shows no one a folder or a file. With the recommended choice, a helper \
+                 can be a stranger's.",
+            ),
+            Self::InternetDiscovery => (
+                "Find devices over the internet",
+                "Your devices find each other wherever they are, through the public directory \
+                 that BitTorrent uses too.",
+                "Strangers' computers in that directory see your internet address and codes \
+                 that change every day. Anyone who was ever given a key to a folder can work \
+                 out its codes and see which addresses have it.",
+            ),
+            Self::PublicRelays => (
+                "Use public relays",
+                "When two devices cannot reach each other, a volunteer's computer passes the \
+                 encrypted files along.",
+                "Whoever runs the relay sees the internet addresses of both devices, when they \
+                 sync and how much, but no folder, name or file.",
+            ),
+            Self::Tor => (
+                "Connect through Tor",
+                "Your devices reach each other through a network of volunteers' computers. It \
+                 is slower.",
+                "Your internet provider can see that you use Tor, but not what for. While other \
+                 ways to connect are on, they still show your internet address.",
+            ),
+            Self::PortMapping => (
+                "Let my router open a door",
+                "LicketySync asks your router to let your other devices in, so that more of \
+                 them can connect directly.",
+                "Anyone on the internet who finds the door can see that LicketySync runs here \
+                 and roughly how many folders it has, and can recognise this device again \
+                 later. Without a key they see no folder and no file. Your router, and others \
+                 on your network, see the request.",
+            ),
+            Self::Coordinating => (
+                "Help devices connect directly",
+                "This device introduces other devices to each other, so that they can connect. \
+                 It never carries their files.",
+                "With \"only for my own folders\" it helps only devices that share a folder \
+                 with this one, and learns when they connect to each other. With \"for \
+                 anyone\", strangers see your internet address and use a little of your \
+                 connection.",
+            ),
+            Self::Relaying => (
+                "Be a public relay",
+                "This device passes strangers' encrypted files along when they cannot connect \
+                 directly, within the limits you set.",
+                "Strangers see your internet address and use your connection. You cannot see \
+                 what they send. A relay also helps strangers connect to each other directly, \
+                 whatever you chose for that.",
+            ),
+            Self::InternetDirectory => (
+                "Be part of the internet directory",
+                "This device answers other people's searches in the public directory, which \
+                 helps to keep it running.",
+                "Strangers see your internet address and ask this device questions at any time.",
+            ),
+            Self::BrowserConnections => (
+                "Let browsers connect",
+                "Someone you invite can open a folder in a web browser, without installing \
+                 anything.",
+                "Anyone who can reach this device can see that LicketySync runs here and \
+                 roughly how many folders it has, and can recognise this device again later.",
+            ),
+            Self::BrowserWebSocket => (
+                "Let more browsers connect",
+                "The same for browsers and networks where the usual way does not work.",
+                "Anyone who can reach this device can see that LicketySync runs here and \
+                 roughly how many folders it has, and can recognise this device again later. \
+                 With a certificate for a name of your own, that name becomes public.",
+            ),
+            Self::Other => (
+                "A newer setting",
+                "This version does not know this setting.",
+                "Update LicketySync to see what it does.",
+            ),
+        };
+        SettingText { name, gives, shows }
+    }
+}
+
+impl SettingState {
+    /// The state in words. Show what `default` stands for beside it.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Unconfirmed => "Off until you choose",
+            Self::Default => "Default",
+            Self::At(level) => level.label(),
+        }
+    }
+}
+
+impl SettingLevel {
+    /// The level in words.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::On => "On",
+            Self::FolderPeers => "Only devices that share a folder with me",
+            Self::ConnectedDevices => "Also devices I am connected to",
+            Self::KnownDevices => "Any device I know, and public relays if I use them",
+            Self::OwnFolders => "Only for my own folders",
+            Self::Anyone => "For anyone",
+            Self::Other => "Other",
+        }
+    }
+}
+
+impl KeyStoreState {
+    /// The key store's state in words.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Open => "Your folder keys are ready",
+            Self::Locked => "Your folder keys are locked: they need your passphrase",
+            Self::Missing => "There is no safe place for folder keys yet: set a passphrase",
+            Self::Other => "Other",
+        }
+    }
+}
+
+impl Tier {
+    /// The key's name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Write => "Write key",
+            Self::Read => "Read key",
+            Self::Sealed => "Sealed key",
+            Self::Other => "Other key",
+        }
+    }
+    /// What the key allows, in words.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Write => "Can change files",
+            Self::Read => "Can read files",
+            Self::Sealed => "Stores files without being able to read them",
+            Self::Other => "Other",
+        }
+    }
+
+    /// What to say wherever such a key is shown (TM-39, TM-42).
+    #[must_use]
+    pub const fn key_warning(self) -> &'static str {
+        match self {
+            Self::Write => {
+                "This key gives full control of the folder: whoever has it can read, change and \
+                 delete everything in it. Once given, it cannot be taken back."
+            }
+            Self::Read => {
+                "Whoever has this key can read everything in the folder, now and later. Once \
+                 given, it cannot be taken back."
+            }
+            Self::Sealed => {
+                "Whoever has this key can store the folder and see how many files it has, how \
+                 big they are, when they change and the names of the devices, but cannot read \
+                 the files or their names. Once given, it cannot be taken back."
+            }
+            Self::Other => "Once given, a key cannot be taken back.",
+        }
+    }
+}
+
+impl FolderState {
+    /// The state in words.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::UpToDate => "Up to date",
+            Self::Syncing => "Syncing",
+            Self::Checking => "Looking for changes",
+            Self::Paused => "Paused",
+            Self::WaitingForPeers => "Waiting for another device",
+            Self::Locked => "Locked: needs your passphrase",
+            Self::Problem => "Needs your attention",
+            Self::Other => "Other",
+        }
+    }
+}
+
+impl DirectoryRefusal {
+    /// Why the directory cannot be chosen, in words.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Link => "This is a link to another place",
+            Self::InUse => "Already belongs to a folder",
+            Self::OwnData => "LicketySync keeps its own data here",
+            Self::NeedsCommandLine => "Can only be added from the command line",
+            Self::CannotOpen => "Cannot be opened",
+            Self::Other => "Cannot be chosen",
+        }
+    }
+}
+
+impl ConsequenceKind {
+    /// What will happen, in words.
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::FilesShared => {
+                "The files already in this place become part of the folder and go to everyone \
+                 you share it with."
+            }
+            Self::FilesMerged => {
+                "The files already in this place are combined with the folder's and go to \
+                 everyone who has it. Where a file differs, both versions are kept."
+            }
+            Self::FilesKept => {
+                "Files already in this place that match the folder's are not downloaded again. \
+                 The others are not overwritten, and nothing already here goes to anyone."
+            }
+            Self::FilesIgnored => {
+                "This device will store the folder without being able to read it. The files \
+                 already in this place do not become part of it and go to no one."
+            }
+            Self::FolderUnlinked => {
+                "The folder stops syncing on this device. Its files stay where they are, and \
+                 the replaced and deleted files LicketySync kept stay too. This device forgets \
+                 the folder's key: to add the folder again you need the key, so save it first \
+                 or have it on another device."
+            }
+            Self::SettingTurnsOn => "This turns on for the folder.",
+            Self::ChangesSent => {
+                "The changes and deletions held on this device go to every device with the folder."
+            }
+            Self::ChangesUndone => {
+                "The files go back to how they were before the held changes and deletions."
+            }
+            Self::Other => {
+                "This does something this version does not know. Update LicketySync first."
+            }
+        }
+    }
+}
+
+impl KeyProblem {
+    /// Why the key was refused, in words.
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::Malformed => "Part of the key is missing or changed.",
+            Self::NeedsNewerRelease => "This key needs a newer release of LicketySync.",
+            Self::WordCount => "A write key has 24 words.",
+            Self::UnknownWord => "One of the words is not a word such a key can have.",
+            Self::WordChecksum => {
+                "The words do not belong together: one of them is wrong, or they are out of order."
+            }
+            Self::WrongLink => "This link is not one of LicketySync's.",
+            Self::Other => "This version does not know what is wrong with it.",
+        }
+    }
+
+    /// What to do, in words.
+    #[must_use]
+    pub const fn fix(self) -> &'static str {
+        match self {
+            Self::Malformed => "Copy the whole key again from the device that has the folder.",
+            Self::NeedsNewerRelease | Self::Other => "Update LicketySync, then try again.",
+            Self::WordCount => "Check that you typed all 24 words, with a space between them.",
+            Self::UnknownWord => "Check the spelling of the words.",
+            Self::WordChecksum => "Compare the words and their order with the ones you wrote down.",
+            Self::WrongLink => "Ask for the link again, or for the key itself.",
+        }
+    }
+}
+
+impl Connection {
+    /// How the device is connected, in words.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Lan => "On the same network",
+            Self::Direct => "Directly over the internet",
+            Self::Relayed => "Through a relay",
+            Self::Tor => "Through Tor",
+            Self::Other => "Other",
+        }
+    }
+}
+
+impl Reason {
+    /// Why the file is not in sync, in words.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::NotScanned => "Not looked at yet",
+            Self::NoPeerHasIt => "No connected device has it",
+            Self::Queued => "Waiting its turn",
+            Self::Slow => "On its way",
+            Self::Held => "On hold",
+            Self::PeerCannotTake => "The other device cannot take it now",
+            Self::CannotWrite => "Cannot be saved on this device",
+            Self::CannotRead => "This device cannot read what was sent about it",
+            Self::Other => "Other",
+        }
+    }
+}
+
+impl HeldBy {
+    /// What holds the file, in words.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Brake => "Many files changed at once, so LicketySync asks you first",
+            Self::SelectiveSync => "You chose not to keep it on this device",
+            Self::IgnoreRule => "It is on the ignore list",
+            Self::Schedule => "The schedule says to wait",
+            Self::Pause => "The folder is paused",
+            Self::Other => "Other",
+        }
+    }
+}
+
+impl Action {
+    /// The action's button.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Retry => "Try again now",
+            Self::Confirm => "Yes, send these changes",
+            Self::Undo => "No, bring the files back",
+            Self::Keep => "Keep the chosen versions",
+            Self::KeepAll => "Keep all versions",
+            Self::Dismiss => "Got it",
+            Self::Other => "Other",
+        }
+    }
+}
+
+impl IssueCode {
+    /// What is wrong, in words.
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::Conflict => "This file was changed in two places at once.",
+            Self::ManyChangesHeld => {
+                "Many files were changed or deleted on this device at once, so LicketySync has \
+                 not sent these changes to your other devices yet."
+            }
+            Self::DiskFull => "The disk is full, so this folder is paused.",
+            Self::RecordsNotSaved => {
+                "LicketySync could not save its notes about this folder, so the folder is paused."
+            }
+            Self::RecordsUnreadable => "LicketySync could not read its notes about this folder.",
+            Self::RecordsWrong => "The notes LicketySync found do not belong to this folder.",
+            Self::RecordsDamaged => {
+                "Some of LicketySync's notes about this folder were damaged and were left out."
+            }
+            Self::StoredFileDamaged => {
+                "Part of a file was damaged on this device's disk. LicketySync gets it again \
+                 from another device."
+            }
+            Self::FileDamaged => "A file was already damaged when another device shared it.",
+            Self::ChangeUnreadable => "This version of LicketySync cannot use a change to a file.",
+            Self::DeviceMisbehaved => {
+                "Another device sent something that makes no sense, so LicketySync closed the \
+                 connection."
+            }
+            Self::DeviceCopied => {
+                "This device seems to have been restored from a backup, or to be running twice."
+            }
+            Self::TooManyFolders => {
+                "This folder may not sync with one of your devices, because the two share very \
+                 many folders."
+            }
+            Self::FolderWornOut => "This device can send no more changes to this folder.",
+            Self::Other => "Something is wrong that this version does not know.",
+        }
+    }
+
+    /// What to do, in words.
+    #[must_use]
+    pub const fn fix(self) -> &'static str {
+        match self {
+            Self::Conflict => "On a device that can change files, choose which versions to keep.",
+            Self::ManyChangesHeld => {
+                "If you made these changes, send them. If not, bring the files back."
+            }
+            Self::DiskFull => "Free some space. The folder then goes on by itself.",
+            Self::RecordsNotSaved => {
+                "Check that the disk works and is not write-protected. LicketySync keeps trying."
+            }
+            Self::RecordsUnreadable => {
+                "Restart LicketySync. If that does not help, unlink the folder and add it \
+                 again. Your files stay, but this device forgets the folder's key, so save the \
+                 key first or have it on another device."
+            }
+            Self::RecordsWrong => {
+                "Unlink the folder and add it again. Your files stay, but this device forgets \
+                 the folder's key, so save the key first or have it on another device."
+            }
+            Self::RecordsDamaged => {
+                "Nothing now: LicketySync gets them again from your other devices. If it \
+                 happens again, check the disk."
+            }
+            Self::StoredFileDamaged => {
+                "Nothing now. If it happens again, check the disk: it may be failing."
+            }
+            Self::FileDamaged => "Save the file again on the device where it was last changed.",
+            Self::ChangeUnreadable => {
+                "Update LicketySync on all your devices. If it stays, save the file again on a \
+                 device that can change files."
+            }
+            Self::DeviceMisbehaved => {
+                "Update LicketySync on both devices. If you do not know the device, you can \
+                 ignore this."
+            }
+            Self::DeviceCopied => {
+                "If you restored a backup, all is well. If you copied this device's disk to \
+                 another computer, stop LicketySync on one of them."
+            }
+            Self::TooManyFolders => {
+                "Unlink folders you no longer need, or put several into one folder."
+            }
+            Self::FolderWornOut => {
+                "Unlink the folder, which keeps its files, then add the same place as a new \
+                 folder and share its new key."
+            }
+            Self::Other => "Update LicketySync to learn more.",
+        }
+    }
+
+    /// Its Troubleshooting page.
+    #[must_use]
+    pub const fn page(self) -> &'static str {
+        self.as_str()
+    }
+}

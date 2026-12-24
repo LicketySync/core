@@ -134,7 +134,7 @@ The page loads nothing from any other host.
 
   `proof = BLAKE3_keyed(proof_key, challenge)`
 
-  which the page computes too, with the `keys` crate in its WebAssembly, and compares. Only the
+  which the page computes too, with the `api` crate in its WebAssembly, and compares. Only the
   service can answer, since the page never sends the proof key, not even to a program that took the
   port and received its token. The page then opens a stream with a second challenge, and shows its
   content and takes input again only once the stream's first line carries the right proof for that
@@ -167,8 +167,10 @@ The page loads nothing from any other host.
 
 ## 4. Conventions
 
-- **Bodies** are JSON (`Content-Type: application/json`, required). Times are milliseconds since
-  1970; sizes are bytes; numbers stop at 2^53 − 1.
+- **Bodies** are JSON (`Content-Type: application/json`, required). Every `POST` and `PATCH` has
+  one, `{}` if there is nothing to say; `GET` and `DELETE` have none. Success is always 200 with a
+  body. Times are milliseconds since 1970; sizes are bytes; numbers stop at 2^53 − 1. A field with
+  nothing to say is left out.
 - **What stays out of URLs.** Keys, codes, paths, names and folder IDs travel in bodies only. A
   folder is addressed by `ref`, a random number of at most 53 bits that this device gives it and
   keeps, which means nothing elsewhere, so browser history (and its sync) never holds a folder ID.
@@ -200,7 +202,8 @@ The page loads nothing from any other host.
 
 `code` is stable; `message` and `fix` are plain sentences built into the program; `page`, when there
 is one, is the name of a Troubleshooting page, which the client turns into a link to show and
-nothing fetches. No error repeats a key, code, token or passphrase.
+nothing fetches; `details` holds what a code adds, such as `confirm-needed`'s `consequences` and
+`confirm`. No error repeats a key, code, token or passphrase.
 
 | Status | Codes |
 | --- | --- |
@@ -311,8 +314,8 @@ advanced views show, …) have `value` and `default`.
   either sends nothing. `ask` lists the settings still to ask about: every shown one at first, and
   after an update only those the release added or made unconfirmed.
 - Until `answered` is true, every route that makes or joins a folder answers `setup-unanswered`.
-- **To every folder.** `POST /settings/{id}/apply-to-folders` † sets that switch to default in every
-  folder; the consequences list each folder where it turns on.
+- **To every folder.** `POST /settings/{setting}/apply-to-folders` † sets that switch to default in
+  every folder; the consequences list each folder where it turns on.
 
 The words that explain each setting live in the `api` crate, so that the GUI and the command line
 say the same.

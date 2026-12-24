@@ -1,0 +1,23 @@
+[package]
+name = "licketysync-api"
+description = "The local API's types, routes, limits, codes and words, shared by the service, the command line and the web GUI. No I/O; also builds for WebAssembly."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Secrets as they travel: wiped on drop, compared in constant time, base64url.
+zeroize = "1"
+subtle = "2"
+base64 = { version = "0.23", default-features = false, features = ["alloc"] }
+# The session proof (spec/local-api.md 3.4), called in proof.rs only. Not taken
+# from the keys crate, whose other cryptography the web page has no use for.
+blake3 = { version = "1.8", features = ["zeroize"] }
+
+[lints]
+workspace = true

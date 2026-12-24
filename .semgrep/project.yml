@@ -7,26 +7,27 @@
 # in it, so every rule needs at least one `ruleid` case there; it ignores
 # `paths`, so ci/test-semgrep-scan.sh tests those on a made-up tree.
 rules:
-  # A tripwire, not the control: deny.toml lets only licketysync-keys depend on
-  # blake3 (suites.md, hashing). Inside it, only the labels module calls it; that
-  # file is excluded by path, as are the crates' integration tests and
-  # out-of-line test modules. The protocol crate is scanned too, where no call
-  # may appear at all.
+  # A tripwire, not the control: deny.toml lets only licketysync-keys and
+  # licketysync-api depend on blake3 (suites.md, hashing). In keys only the
+  # labels module calls it, and in api only proof.rs; those files are excluded
+  # by path, as are the crates' integration tests and out-of-line test modules.
+  # The protocol crate is scanned too, where no call may appear at all.
   # `.semgrep/tests/**` is included so that the cases apply whether or not
   # `semgrep --test` honours `paths`.
   - id: blake3-only-in-hash-modules
     languages: [rust]
     severity: ERROR
     message: >-
-      BLAKE3 is called only from crates/keys/src/labels.rs (suites.md, hashing;
-      TM-14). A hash, keyed hash,
+      BLAKE3 is called only from crates/keys/src/labels.rs and, for the session
+      proof, crates/api/src/proof.rs (suites.md, hashing; TM-14). A hash, keyed hash,
       key derivation or Hasher built anywhere else is one no label or key
       registry governs, which can equal a hash of another kind and, over plaintext
       chunks, is a fingerprint anyone can test (hardening review:
       confirmation-of-a-file). Call the helpers in that module.
     paths:
-      include: ["crates/keys/**", "crates/protocol/**", ".semgrep/tests/**"]
+      include: ["crates/api/**", "crates/keys/**", "crates/protocol/**", ".semgrep/tests/**"]
       exclude:
+        - "crates/api/src/proof.rs"
         - "crates/keys/src/labels.rs"
         - "crates/keys/tests/**"
         - "crates/protocol/tests/**"
@@ -44,15 +45,17 @@ rules:
           mod tests { ... }
   # Semgrep does not resolve Rust paths, so an imported or aliased blake3 would
   # hide calls from the rule above; in these crates the crate is named in full.
+  # That holds for api's proof.rs too: a re-export there would hand BLAKE3 to
+  # every crate that depends on api, past deny.toml.
   - id: no-blake3-imports
     languages: [rust]
     severity: ERROR
     message: >-
-      Name blake3 by its full path (blake3::...) in the keys and protocol crates,
+      Name blake3 by its full path (blake3::...) in the keys, protocol and api crates,
       never through a use or extern crate item, so that blake3-only-in-hash-modules
       sees every call (suites.md, hashing).
     paths:
-      include: ["crates/keys/**", "crates/protocol/**", ".semgrep/tests/**"]
+      include: ["crates/api/**", "crates/keys/**", "crates/protocol/**", ".semgrep/tests/**"]
       exclude:
         - "crates/keys/src/labels.rs"
         - "crates/keys/tests/**"

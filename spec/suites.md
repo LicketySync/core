@@ -274,21 +274,25 @@ portable Rust code. Its unsafe and foreign code is accepted and shows in cargo-g
 
 **Who may call BLAKE3.** Only the `keys` crate, which owns all of the workspace's cryptography,
 identifiers and hashes, and inside it only its labels module (`crates/keys/src/labels.rs`), so that
-every hash in the workspace is one of the four jobs above under its label. On main `protocol` and
-`index` are stubs with no dependencies. `protocol` is to depend on `keys`, take the folder hint and
-the proof key from it, and build the transcript hash with its labelled hash
-(`labels::labelled_hash`); it computes no hash itself and never sees plaintext. `index` uses
-`keys`'s record hash, its path-tag helper and its set-digest helper. `keys` depends on neither. The
-control is cargo-deny: `deny.toml`'s `blake3` and `chacha20poly1305` entries list `licketysync-keys`
-as their only wrapper, so that no other crate may depend on either. In `keys` and `protocol`, a
-Semgrep tripwire (`.semgrep/project.yml`) flags every call into `blake3` (`hash`, `keyed_hash`,
+every hash in the workspace is one of the four jobs above under its label. The one exception is the
+local API's session proof (`local-api.md` §3.4), a keyed hash without a label under a random key
+that serves nothing else: it is `crates/api/src/proof.rs`, since the web GUI computes it too and has
+no use for the rest of `keys`. On main `protocol` and `index` are stubs with no dependencies.
+`protocol` is to depend on `keys`, take the folder hint and the proof key from it, and build the
+transcript hash with its labelled hash (`labels::labelled_hash`); it computes no hash itself and
+never sees plaintext. `index` uses `keys`'s record hash, its path-tag helper and its set-digest
+helper. `keys` depends on neither. The control is cargo-deny: `deny.toml`'s `blake3` and
+`chacha20poly1305` entries list `licketysync-keys` as their only wrapper, and `blake3`'s
+`licketysync-api` too, so that no other crate may depend on either. In `keys`, `protocol` and `api`,
+a Semgrep tripwire (`.semgrep/project.yml`) flags every call into `blake3` (`hash`, `keyed_hash`,
 `derive_key`, and a `Hasher` from `new`, `default`, `new_keyed` or `new_derive_key`) and every `use`
-or `extern crate` of it, except in `keys`'s labels module, which it excludes by path, in the crates'
-integration tests and out-of-line `tests.rs` modules, and inside a `mod tests`; so the qualified
-paths the first rule matches are the only way to reach the crate. It catches mistakes, not intent:
-Semgrep does not resolve paths, so a call it cannot parse, such as one inside a macro, passes. The
-cases it must and must not flag are in `.semgrep/tests/project.rs`, which CI runs with `semgrep
---test` before the scan; the exclusion by path is exercised by the scan itself.
+or `extern crate` of it, except in `keys`'s labels module, which it excludes by path (as it does
+`api`'s `proof.rs` for calls, never for imports), in the crates' integration tests and out-of-line
+`tests.rs` modules, and inside a `mod tests`; so the qualified paths the first rule matches are the
+only way to reach the crate. It catches mistakes, not intent: Semgrep does not resolve paths, so a
+call it cannot parse, such as one inside a macro, passes. The cases it must and must not flag are in
+`.semgrep/tests/project.rs`, which CI runs with `semgrep --test` before the scan; the exclusion by
+path is exercised by the scan itself.
 
 **Label format.** A label is ASCII, lowercase, from `a-z`, `0-9`, `-` and `/`, and reads
 `licketysync/v1/<area>/<purpose>`: `<area>` groups labels by what they derive from or serve
@@ -713,8 +717,9 @@ the ciphertext are zero. `keys.md` (chunk encryption) fixes the rule, the sizes 
 These tables are exhaustive for two things: any crate that performs cryptography (a cipher, hash,
 KDF, signature, password function, random source or TLS stack) and any crate that encodes secrets for
 people to carry (the write key's words, key strings), with `base64`, which encodes the public part of
-the same links. No such crate enters first-party code until a
-reviewed change adds it here, in `deny.toml` and in `supply-chain/`, with the reason in the changelog.
+the same links and the local API's tokens, codes and proofs. No such crate enters first-party code
+until a reviewed change adds it here, in `deny.toml` and in `supply-chain/`, with the reason in the
+changelog.
 Ordinary dependencies (`prost`, `tokio`, SQLite bindings and the like) are governed by TM-8, not by
 this file. "May be used for" is exhaustive; "may not" names the tempting misuse.
 
@@ -807,7 +812,7 @@ two listed crates require different lines of a shared dependency; each is read w
 | --- | --- | --- | --- | --- |
 | `bip39` | `3` | 3.0.0, 2026-09-17 (rust-bitcoin/rust-bip39) | Encoding the 32-byte write secret as 24 English words with its checksum, and decoding and checksum-verifying the words back to the 32 bytes (`keys.md`, the write key as words); `zeroize` feature. Its SHA-256 checksum (via `bitcoin_hashes`) is allowed inside this crate only | Its seed function (PBKDF2); languages other than English; passphrase-extended mnemonics; any secret other than a write secret |
 | `bech32` | `0.12` | 0.12.0, 2024-10-27 (rust-bitcoin/rust-bech32), read 2026-10-22 | Bech32m (BIP-350) encoding and checksum-verifying decoding of key strings and link codes with the `lsw`, `lsr`, `lss` and `lsl` prefixes (`keys.md`, key strings) | Bech32 (non-m); the error-correction API (`primitives::correction`): a damaged key string is refused, never repaired; anything that is not a key string or link code |
-| `base64` | `0.23` | 0.23.1 (marshallpierce/rust-base64), read 2026-10-22 | The certificate hash in a link's `c` parameter, as base64url without padding (`URL_SAFE_NO_PAD`; `keys.md`, link form), with default features off and `alloc` only, so none of the SIMD engines and their unsafe code | Any secret: keys travel only as key strings and words; the `simd-unsafe` engines |
+| `base64` | `0.23` | 0.23.1 (marshallpierce/rust-base64), read 2026-10-22 | As base64url without padding (`URL_SAFE_NO_PAD`): the certificate hash in a link's `c` parameter (`keys.md`, link form), and the local API's tokens, sign-in codes, proof keys, challenges and proofs (`local-api.md` §3), in `api`'s `Secret` and into wiped buffers of full size; with default features off and `alloc` only, so none of the SIMD engines and their unsafe code | Any other secret: folder keys travel only as key strings and words; the `simd-unsafe` engines |
 | `getrandom` | `0.4` | 0.4.4, 2026-12-07 | The operating system's generator: `getrandom::fill`, whose failure stops the process (`std::process::exit` with a distinct exit code in the daemon's handler, section 4.3), never `abort()`, whose SIGABRT can write a core dump holding keys, never a panic and never a weaker source; the `wasm_js` feature enabled by the browser binary crate only | Any user-space generator; `rand_core::UnwrapErr` (it panics); `std::process::abort()` on a failure |
 | `rand_core` | `0.10` | 0.10.x, the line the listed crypto crates require | The `CryptoRng` and `TryCryptoRng` traits where a listed crate's API asks for a generator, always backed by `getrandom` | Seeding anything from any other source |
 
@@ -852,6 +857,13 @@ newtype over `Zeroizing<[u8; 32]>` or a struct deriving `Zeroize, ZeroizeOnDrop`
   does let its holder confirm and track the folder, so logs, where errors end up, redact it by
   default (`threat-model.md` TM-6).
 - Memory locking (`mlock`) and swap are the operating system's concern and are not promised.
+
+**The local API's `Secret`.** The secrets a client and the service send each other (`local-api.md`)
+have to be JSON, so the `api` crate's `Secret` does implement `Serialize`. It is written only into a
+body, by that crate's `body::write`, whose buffer is `Zeroizing` and allocated at its full size at
+once. Its `==` is section 4.2's `ct_eq`. One copy can stay unwiped: `serde_json` unescapes a string
+whose JSON holds a backslash, such as a passphrase with one or the 24 words over several lines, in a
+buffer of its own. So clients send a key with its line breaks turned into spaces.
 
 **ML-DSA-65 keys in AWS-LC.** The seed reaches `PqdsaKeyPair::from_seed` from a zeroizing buffer.
 The expanded key then lives in AWS-LC's own heap, outside the types above, and is wiped when freed,

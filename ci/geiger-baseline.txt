@@ -41,12 +41,15 @@
 # five-line struct literal of the compiler's version and channel, no unsafe code.
 # cpufeatures (0.3.2 read 2026-12-24) writes feature_cfg.rs, one macro_rules that
 # sends the feature names this rustc does not know to run-time detection, no
-# unsafe code.
+# unsafe code. serde_json (1.0.157 read 2026-12-24; the api crate's) writes
+# private.rs, a hidden module that re-exports its own private module, no unsafe
+# code.
 #
 # Format: one `cargo-geiger <version>` line, then
 #   <directory under crates/> <functions> <expressions> <impls> <traits> <methods>
 #   generated <package> <file>
 cargo-geiger 0.14.0
+api 54 3448 7 0 128
 cli 0 0 0 0 0
 daemon 199 11416 126 5 285
 decrypt 0 0 0 0 0
@@ -63,4 +66,5 @@ generated oid-registry oid_db.rs
 generated rustversion version.expr
 generated serde private.rs
 generated serde_core private.rs
+generated serde_json private.rs
 generated thiserror private.rs
