@@ -181,6 +181,10 @@ impl Scratch {
     /// (elsewhere, where rustix makes no FIFO), held open until the returned
     /// value is dropped.
     #[cfg(unix)]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "android")),
+        expect(clippy::unnecessary_wraps, reason = "a FIFO needs no holder")
+    )]
     pub(crate) fn special(&self, rel: &str) -> Option<std::os::unix::net::UnixListener> {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         {

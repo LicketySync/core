@@ -68,9 +68,20 @@ fn run(program: &str, first: &[&str], paths: &[&Path]) {
 }
 
 /// Lets everyone do anything with `at`, by the group's identifier, since its
-/// name differs by language; passed on to what it holds.
+/// name differs by language; for a directory, passed on to what it holds.
 pub(crate) fn let_everyone_in(at: &Path) {
-    icacls(at, &["/grant", "*S-1-1-0:(OI)(CI)F"]);
+    // icacls ignores a grant to be passed on when `at` is a file.
+    let passed_on = if at.is_dir() { "(OI)(CI)" } else { "" };
+    icacls(at, &["/grant", &format!("*S-1-1-0:{passed_on}F")]);
+}
+
+/// Lets only its owner and the administrators use the directory `at`, and what is
+/// made in it from now on. Whom a new one lets in depends on where the temporary
+/// directory is.
+pub(crate) fn let_only_the_owner_in(at: &Path) {
+    // The owner's entry stops counting when a file is given away.
+    let who = ["*S-1-3-4:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"];
+    icacls(at, &["/inheritance:r", "/grant:r", who[0], who[1]]);
 }
 
 /// Makes the machine's users, a group, the owner of `at`, which needs an

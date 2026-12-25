@@ -67,6 +67,11 @@ changed and why.
   directory above only where that directory's own list is marked, as Windows does. Ours was always marked,
   so it differed in a directory whose list was given as it was made, such as CI's temporary one. Who may
   open the file was the same.
+- CI: `gate.sh` and CI lint every crate and its tests as macOS compiles them, on Linux
+  (`ci/macos-clippy.sh`). Only the macOS test job compiled them, and it waits for a runner, so tests
+  of the fs and daemon crates that did not compile there went unseen. They compile now.
+- Fs: three Windows tests of the hidden directory's marker set who may write the files they look at. They
+  passed only where the temporary directory lets other accounts in, which a person's own does not.
 - Daemon: a folder's name is kept only if the person typed it. The name of the directory was kept as if
   they had, and would have hidden a name that syncs with the folder.
 - Net, protocol, daemon: every QUIC and TCP connection is bound to its TLS session (`protocol.md` 3.3;

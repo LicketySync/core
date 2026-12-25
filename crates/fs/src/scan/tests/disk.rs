@@ -20,7 +20,9 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::resolver::Create;
-use crate::resolver::scratch::{self, Scratch};
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use crate::resolver::scratch;
+use crate::resolver::scratch::Scratch;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use crate::resolver::tests::unmarked_roots;
 use crate::resolver::tests::{as_root, roots};

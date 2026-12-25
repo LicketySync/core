@@ -25,7 +25,7 @@ impl List {
         Self::None
     }
 
-    #[expect(clippy::unnecessary_wraps, reason = "as on Linux")]
+    #[expect(clippy::unnecessary_wraps, clippy::unused_self, reason = "as on Linux")]
     pub(super) const fn give(
         &self,
         _: BorrowedFd<'_>,

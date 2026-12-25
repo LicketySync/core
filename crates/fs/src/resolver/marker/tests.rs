@@ -23,6 +23,10 @@ use crate::resolver::fault;
 #[cfg(windows)]
 use crate::resolver::fault::Errno;
 use crate::resolver::scratch::{DEVICE, MARK, OWN, Scratch, mark, marker, rewriting};
+#[cfg(windows)]
+use crate::resolver::windows::tests::{
+    give_away, hold, icacls, is_file_mine_alone, let_everyone_in, let_only_the_owner_in,
+};
 use crate::scan::{Scan, Skip, scan};
 
 const POLICY: NamePolicy = NamePolicy::native();
@@ -300,7 +304,6 @@ fn a_marker_that_cannot_be_read_now_is_an_error() {
     assert!(matches!(unread(ResolveError::Symlink), OpenError::Unmarked));
     #[cfg(windows)]
     {
-        use crate::resolver::windows::tests::{hold, let_everyone_in};
         let s = Scratch::new();
         make(&s).unwrap();
         s.rename(HIDDEN_DIR, "x");
@@ -347,7 +350,9 @@ fn tm_35_a_file_that_keeps_changing_closes_no_directory() {
         s.dir(dir);
         #[cfg(windows)]
         if dir == "shared" {
-            crate::resolver::windows::tests::let_everyone_in(&s.at(dir));
+            let_everyone_in(&s.at(dir));
+        } else {
+            let_only_the_owner_in(&s.at(dir));
         }
         let path = format!("{dir}/folder");
         s.file(&path, &[b'x'; 133]);
@@ -357,12 +362,15 @@ fn tm_35_a_file_that_keeps_changing_closes_no_directory() {
             let meta = std::fs::metadata(s.at(&path)).unwrap();
             fault::make_foreign(Some(std::os::unix::fs::MetadataExt::ino(&meta)));
         }
+        #[cfg(windows)]
+        if dir == "foreign" {
+            give_away(&s.at(&path));
+        }
         let entered = fault::while_read(rewriting(&s.at(&path)), || root.dir(&ip(dir)));
-        // On Windows a list that this program did not make counts as open.
-        if cfg!(windows) || dir != "mine" {
-            entered.unwrap();
-        } else {
+        if dir == "mine" {
             assert!(matches!(entered, Err(ResolveError::Io(_))), "{entered:?}");
+        } else {
+            entered.unwrap();
         }
     }
     #[cfg(unix)]
@@ -375,6 +383,8 @@ fn a_marker_gone_since_is_none() {
     let s = Scratch::new();
     let root = make(&s).unwrap();
     s.dir("d");
+    #[cfg(windows)]
+    let_only_the_owner_in(&s.at("d"));
     let dir = root.dir(&ip("d")).unwrap();
     let name = Marker::name(&dir).unwrap();
     assert!(dir.is_open_to_others(&name).unwrap());
@@ -385,9 +395,11 @@ fn a_marker_gone_since_is_none() {
     fault::while_read(hook, || root.dir(&ip("d"))).unwrap();
     s.file("d/folder", b"x");
     s.chmod("d/folder", 0o644);
-    assert_eq!(dir.is_open_to_others(&name).unwrap(), cfg!(windows));
+    assert!(!dir.is_open_to_others(&name).unwrap());
     for mode in [0o620, 0o602] {
         s.chmod("d/folder", mode);
+        #[cfg(windows)]
+        let_everyone_in(&s.at("d/folder"));
         assert!(dir.is_open_to_others(&name).unwrap());
     }
     let hidden = root.hidden_dir().unwrap();
@@ -401,7 +413,6 @@ fn a_marker_gone_since_is_none() {
 #[test]
 #[cfg(windows)]
 fn a_marker_once_open_to_others_still_marks_when_renamed() {
-    use crate::resolver::windows::tests::{hold, let_everyone_in};
     let s = Scratch::new();
     make(&s).unwrap();
     let_everyone_in(&s.at(HIDDEN_DIR));
@@ -423,23 +434,28 @@ fn a_marker_once_open_to_others_still_marks_when_renamed() {
 #[test]
 #[cfg(windows)]
 fn only_a_marker_is_closed_to_others() {
-    use crate::resolver::windows::tests::{is_file_mine_alone, let_everyone_in};
     let s = Scratch::new();
     let root = make(&s).unwrap();
     let hidden = root.hidden_dir().unwrap();
     s.file("shared", &[b'x'; 133]);
     let_everyone_in(&s.at("shared"));
+    assert!(!is_file_mine_alone(&s.at("shared")));
     std::fs::remove_file(s.at(MARK)).unwrap();
     std::fs::hard_link(s.at("shared"), s.at(MARK)).unwrap();
     marker().close(&hidden);
     assert!(!is_file_mine_alone(&s.at("shared")));
+    // Nor is another file that has this one name.
+    std::fs::remove_file(s.at(MARK)).unwrap();
+    s.file(MARK, &[b'x'; 133]);
+    let_everyone_in(&s.at(MARK));
+    marker().close(&hidden);
+    assert!(!is_file_mine_alone(&s.at(MARK)));
 }
 
 /// Others can bring both about, and neither may close the directory.
 #[test]
 #[cfg(windows)]
 fn a_file_that_does_not_tell_who_may_write_it_counts_as_open_to_others() {
-    use crate::resolver::windows::tests::icacls;
     use std::os::windows::fs::OpenOptionsExt as _;
     let s = Scratch::new();
     let root = make(&s).unwrap();

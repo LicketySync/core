@@ -325,7 +325,7 @@ pub(super) struct Browser {
 
 impl Browser {
     /// Whether the listener is open.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) async fn is_open(&self) -> bool {
         self.open.lock().await.is_some()
     }

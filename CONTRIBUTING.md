@@ -113,12 +113,13 @@ group. The groups:
    copy of a version in a workflow or in `ci/geiger-baseline.txt` (below, "Pins
    and the weekly refresh"); `ci/toolchains.sh`.
 2. **Rust**: `cargo fmt`, clippy pedantic with `-D warnings` (all targets, all
-   features), nextest on every crate but the five of group 8, the engine
-   scenarios over seeds 0 to 39 (`ci/engine-seeds.sh`, tested first by
-   `ci/test-engine-seeds.sh`), the tests that race 50 times in a row
-   (`ci/repeat-races.sh`, tested first by `ci/test-repeat-races.sh`; the
-   gate runs it, and the Windows and macOS CI step follows after a trial run
-   there), doc-tests, rustdoc with warnings denied.
+   features; again as macOS compiles them, `ci/macos-clippy.sh`), nextest on
+   every crate but the five of group 8, the engine scenarios over seeds 0 to 39
+   (`ci/engine-seeds.sh`, tested first by `ci/test-engine-seeds.sh`), the tests
+   that race 50 times in a row (`ci/repeat-races.sh`, tested first by
+   `ci/test-repeat-races.sh`; the gate runs it, and the Windows and macOS CI
+   step follows after a trial run there), doc-tests, rustdoc with warnings
+   denied.
 3. **Dependencies**: `cargo deny` (and the production bans of
    `deny-production.toml`), `cargo audit` on core's lockfile and on `fuzz/`'s,
    `cargo machete`, `cargo vet --locked`.

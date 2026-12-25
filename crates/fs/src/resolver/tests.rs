@@ -26,6 +26,7 @@ use std::io::{ErrorKind, Read};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+#[cfg(any(target_os = "linux", target_os = "android"))]
 use std::sync::atomic::Ordering;
 use std::sync::{PoisonError, RwLock};
 

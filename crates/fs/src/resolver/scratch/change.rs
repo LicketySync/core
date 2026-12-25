@@ -41,6 +41,7 @@ impl Scratch {
     }
 
     /// Renames the root itself.
+    #[cfg(any(target_os = "linux", target_os = "android", windows))]
     pub(crate) fn rename_root(&self) {
         fs::rename(self.root(), self.outside().join("moved")).unwrap();
     }
@@ -51,6 +52,7 @@ impl Scratch {
     }
 
     /// Writes the file `name` outside the folder.
+    #[cfg(any(target_os = "linux", target_os = "android", windows))]
     pub(crate) fn outside_file(&self, name: &str) {
         fs::write(self.outside().join(name), b"x").unwrap();
     }

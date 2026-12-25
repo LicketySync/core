@@ -85,8 +85,9 @@ jobs:
           toolchain: 1.100.1
           components: clippy
           # browser-tests/webtransport builds for wasm32 only, and the
-          # platform-FFI crates' calls for Windows.
-          targets: wasm32-unknown-unknown,x86_64-pc-windows-msvc
+          # platform-FFI crates' calls for Windows; ci/macos-clippy.sh lints for
+          # macOS.
+          targets: wasm32-unknown-unknown,x86_64-pc-windows-msvc,aarch64-apple-darwin
       # No workspace crate's build in the cache, so that every .d file
       # ci/check-dep-info.sh reads is this run's (also the default).
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -95,6 +96,9 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       # The platform-FFI crates' calls, which no Linux build compiles (TM-7).
       - run: cargo clippy -p licketysync-fs-windows -p licketysync-net-windows --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+      # Every crate and its tests as macOS compiles them, whether or not the
+      # macOS test job gets a runner.
+      - run: ci/macos-clippy.sh
       # The release build with default features, whose cfg clippy's does not
       # have (debug_assertions off), checked only.
       - run: cargo check --workspace --all-targets --release

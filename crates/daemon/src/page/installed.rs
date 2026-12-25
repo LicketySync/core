@@ -230,5 +230,5 @@ const fn is_digest(text: &str) -> bool {
     true
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests;
