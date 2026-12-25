@@ -580,9 +580,9 @@ impl Call {
             BrowseDirectories => |request| backend.directories(&request, &self.caller),
             ListPeers => |()| backend.peers(after),
             ListFolderPeers => |()| backend.folder_peers(self.folder()?, after),
-            ListWaiting => |()| backend.waiting(self.folder()?, after, self.query.issue),
+            ListWaiting => |()| backend.waiting(self.folder()?, &self.query),
             GetPathStatus => |request| backend.path_status(self.folder()?, &request),
-            ListIssues => |()| backend.issues(after),
+            ListIssues => |()| backend.issues(&self.query),
             RunAction => |mut request| {
                 let issue = IssueId(route::number(self.part(0)?)?);
                 let confirming = self.confirming(&mut request)?;

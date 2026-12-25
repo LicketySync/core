@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
-use licketysync_api::folders::{Folder, FolderState, Tier};
-use licketysync_api::limits::MAX_ARCHIVE_DAYS;
+use licketysync_api::folders::{Folder, FolderState, PausedBy, Tier};
+use licketysync_api::limits::{FIRST_ENTRIES, MAX_ARCHIVE_DAYS, PAGE_ENTRIES};
 use licketysync_api::peers::PeerName;
 use licketysync_api::settings::{ConnectivitySetting, SettingState};
 use licketysync_api::texts::ARCHIVE_NAME;
@@ -107,7 +107,8 @@ pub fn Pic(icon: Icon) -> impl IntoView {
     }
 }
 
-/// How Zippy, the folder of the logo, feels.
+/// How Zippy, the folder of the logo, feels. As a folder of the list it is
+/// grey asleep, red worried and yellow otherwise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mood {
     Happy,
@@ -176,6 +177,9 @@ pub fn state(folder: &Folder) -> StateShown {
         FolderState::UpToDate => (Icon::Check, "good", Mood::Happy),
         FolderState::Syncing => (Icon::Arrows, "busy", Mood::Running),
         FolderState::Checking => (Icon::Search, "busy", Mood::Happy),
+        FolderState::Paused if folder.by == Some(PausedBy::Issue) => {
+            (Icon::Alert, "bad", Mood::Worried)
+        }
         FolderState::Paused => (Icon::Pause, "quiet", Mood::Asleep),
         FolderState::WaitingForPeers => (Icon::Clock, "quiet", Mood::Waiting),
         FolderState::Connected => (Icon::Check, "quiet", Mood::Waiting),
@@ -275,16 +279,89 @@ pub fn DeviceName(name: Option<String>, device: String) -> impl IntoView {
 /// Several devices' names.
 #[component]
 pub fn DeviceNames(devices: Vec<PeerName>) -> impl IntoView {
-    let names = devices
-        .into_iter()
-        .enumerate()
-        .map(|(i, PeerName { device, name })| {
-            view! {
-                {(i > 0).then_some(", ")}
-                <DeviceName name device/>
-            }
-        });
-    names.collect_view()
+    const NAMED: usize = 3;
+    let more = devices.len().saturating_sub(NAMED);
+    let names =
+        devices
+            .into_iter()
+            .take(NAMED)
+            .enumerate()
+            .map(|(i, PeerName { device, name })| {
+                view! {
+                    {(i > 0).then_some(", ")}
+                    <DeviceName name device/>
+                }
+            });
+    view! {
+        {names.collect_view()}
+        {(more != 0).then(|| format!(" and {more} more"))}
+    }
+}
+
+/// The entries of a list to show: all, or the first few, `sooner` ones first.
+pub fn shown<T>(mut list: Vec<T>, all: bool, sooner: impl Fn(&T) -> bool) -> Vec<T> {
+    list.sort_by_key(|entry| !sooner(entry));
+    if !all {
+        list.truncate(FIRST_ENTRIES);
+    }
+    list
+}
+
+/// What a list the service cut leaves out, and the button that asks for more
+/// of it, up to a page.
+#[component]
+pub fn More(
+    /// How many are left out.
+    more: Signal<u64>,
+    /// How many are asked for.
+    shown: RwSignal<usize>,
+    /// What they are: one, and many.
+    words: (&'static str, &'static str),
+    /// Reads the list again.
+    #[prop(into)]
+    on_more: Callback<()>,
+) -> impl IntoView {
+    let text = move || {
+        let left = format::count(more.get(), words.0, words.1);
+        if shown.get() == PAGE_ENTRIES {
+            format!("{left}, shown as these go.")
+        } else {
+            format!("{left} not shown.")
+        }
+    };
+    let ask = move |_| {
+        shown.update(|n| *n = (*n + FIRST_ENTRIES).min(PAGE_ENTRIES));
+        on_more.run(());
+    };
+    view! {
+        <Show when=move || more.get() != 0>
+            <p class="fine">{text}</p>
+            <Show when=move || shown.get() != PAGE_ENTRIES>
+                <button type="button" class="button" on:click=ask>
+                    "Show more"
+                </button>
+            </Show>
+        </Show>
+    }
+}
+
+/// The button that shows every device of a list cut by [`shown`], and cuts
+/// it again.
+#[component]
+pub fn AllDevices(count: Signal<usize>, all: RwSignal<bool>) -> impl IntoView {
+    view! {
+        <Show when=move || count.get().gt(&FIRST_ENTRIES)>
+            <button type="button" class="button" on:click=move |_| all.update(|all| *all = !*all)>
+                {move || {
+                    if all.get() {
+                        "Show fewer".to_owned()
+                    } else {
+                        format!("Show all {} devices", count.get())
+                    }
+                }}
+            </button>
+        </Show>
+    }
 }
 
 /// What a failure says: what happened and what to do.
@@ -892,6 +969,41 @@ mod tests {
         assert_eq!(tiers(Tier::Read), [Tier::Read, Tier::Sealed]);
         assert_eq!(tiers(Tier::Sealed), [Tier::Sealed]);
         assert_eq!(tiers(Tier::Write).len(), 3);
+    }
+
+    /// Red is for a folder that has stopped or waits for the person, not for
+    /// one that only has an issue.
+    #[test]
+    fn only_a_folder_that_stopped_looks_worried() {
+        let folder = |state: &str, by: Option<&str>| -> Folder {
+            serde_json::from_value(serde_json::json!({
+                "ref": 1, "name": "Photos", "tier": "write", "state": state, "by": by, "size": 10,
+                "files": 2, "bytes_needed": 0, "peers_connected": 0, "waiting": 3, "issues": 1,
+            }))
+            .unwrap()
+        };
+        for (name, by, mood) in [
+            ("up-to-date", None, Mood::Happy),
+            ("syncing", None, Mood::Running),
+            ("checking", None, Mood::Happy),
+            ("waiting-for-peers", None, Mood::Waiting),
+            ("connected", None, Mood::Waiting),
+            ("paused", Some("person"), Mood::Asleep),
+            ("paused", Some("issue"), Mood::Worried),
+            ("problem", None, Mood::Worried),
+            ("locked", None, Mood::Worried),
+        ] {
+            assert_eq!(state(&folder(name, by)).mood, mood, "{name} {by:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_list_is_cut_after_those_that_come_first() {
+        let list: Vec<usize> = (0..30).collect();
+        let cut = shown(list.clone(), false, |n| *n >= 25);
+        assert_eq!(cut.len(), FIRST_ENTRIES);
+        assert!(cut.starts_with(&[25, 26, 27, 28, 29, 0]));
+        assert_eq!(shown(list, true, |n| *n >= 25).len(), 30);
     }
 
     #[test]

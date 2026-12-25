@@ -167,7 +167,7 @@ error_codes! {
         "Open your keyring app and delete the entry \"LicketySync: opens your folder keys\" if it is there.";
     /// A sealed folder has no paths to give.
     SealedFolder = "sealed-folder", 409, None,
-        "This device stores the folder without being able to read it, so it does not know the names of its files.",
+        "This device stores the folder's files encrypted and cannot open them, so it does not know the names of its files.",
         "Look on a device that can read the folder.";
     /// The issue does not offer this action.
     NotOffered = "not-offered", 409, None,

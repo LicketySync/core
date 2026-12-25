@@ -2142,6 +2142,12 @@ async fn the_stand_in_confirms_only_the_chosen_files() {
         .post(confirm, none)
         .await
         .is(400, ErrorCode::BadRequest);
+    let folder: Value = client.get("/api/v1/folders/1822").await.ok();
+    let folder = &folder["folder"];
+    assert_eq!(
+        (&folder["state"], &folder["issue"]),
+        (&json!("problem"), &json!(2))
+    );
     let one = json!({ "paths": ["Archive/2019/letters.odt"] });
     confirmed(&mut client, confirm, one).await;
     let issues: Value = client.get("/api/v1/issues").await.ok();
@@ -2152,6 +2158,45 @@ async fn the_stand_in_confirms_only_the_chosen_files() {
     confirmed(&mut client, confirm, json!({})).await;
     let issues: Value = client.get("/api/v1/issues").await.ok();
     assert_eq!(issues["items"].as_array().unwrap().len(), 2);
+    let folder: Value = client.get("/api/v1/folders/1822").await.ok();
+    assert_ne!(folder["folder"]["state"], "problem");
+}
+
+/// Section 4: `top` reaches the backend, through the whole request.
+#[tokio::test]
+async fn the_first_few_of_a_long_list_come_with_the_count_of_all() {
+    let rig = Rig::new();
+    let mut client = rig.private().await;
+    let waiting = "/api/v1/folders/7304/waiting";
+    let first: Value = client.get(&format!("{waiting}?top=4")).await.ok();
+    let paths = |answer: &Value| -> Vec<String> {
+        let items = answer["items"].as_array().unwrap().iter();
+        items
+            .map(|i| i["path"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(
+        paths(&first),
+        [
+            "2026 Lisbon/tram ride.mp4",
+            "2024 Alps/summit.mp4",
+            "2024 Alps/cable car.mp4",
+            "2026 Lisbon/harbour.mp4",
+        ]
+    );
+    assert_eq!(first.get("next"), None);
+    let page: Value = client.get(waiting).await.ok();
+    assert_eq!(paths(&page).len(), PAGE_ENTRIES);
+    assert_eq!(page["count"], first["count"]);
+    assert!(first["count"].as_u64().unwrap() > PAGE_ENTRIES as u64);
+    let issues: Value = client.get("/api/v1/issues?top=1").await.ok();
+    assert_eq!(issues["items"].as_array().unwrap().len(), 1);
+    assert_ne!(issues["items"][0]["code"], "conflict");
+    assert_eq!(issues["count"], 3);
+    for wrong in ["top=0", "top=501", "top=1&after=1"] {
+        let got = client.get(&format!("{waiting}?{wrong}")).await;
+        got.is(400, ErrorCode::BadRequest);
+    }
 }
 
 #[tokio::test]

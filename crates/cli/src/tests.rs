@@ -436,7 +436,7 @@ async fn the_token_is_read_once_more_when_the_service_started_again() {
     let fake = fake
         .fail("POST /checks", ErrorCode::SignedOut)
         .on("POST /checks", json!({}));
-    let fake = fake.on("GET /issues", json!({ "items": [] }));
+    let fake = fake.on("GET /issues?top=20", json!({ "items": [], "count": 0 }));
     assert_eq!(run(&fake, Lines::default(), &["doctor"]).await.code(), 0);
     let tokens: Vec<_> = fake
         .seen()
@@ -1294,7 +1294,10 @@ async fn doctor_checks_first_and_its_exit_code_says_what_it_found() {
     let fake = with_folder()
         .on("GET /folders/7", json!(detail(7, "/a/Photos")))
         .on("POST /checks", json!({}))
-        .on("GET /issues", json!({ "items": [issue()] }));
+        .on(
+            "GET /issues?top=20",
+            json!({ "items": [issue()], "count": 1 }),
+        );
     let ran = run(&fake, Lines::default(), &["doctor"]).await;
     assert_eq!(ran.code(), 1);
     assert_eq!(fake.seen()[0].route, "POST /checks");
@@ -1319,9 +1322,10 @@ async fn doctor_checks_first_and_its_exit_code_says_what_it_found() {
     // Where nothing is archived, a version left out is gone.
     let mut without = detail(7, "/a/Photos");
     without.archive_days.as_mut().unwrap().value = 0;
-    let gone = with_folder()
-        .on("GET /folders/7", json!(without))
-        .on("GET /issues", json!({ "items": [issue()] }));
+    let gone = with_folder().on("GET /folders/7", json!(without)).on(
+        "GET /issues?top=20",
+        json!({ "items": [issue()], "count": 1 }),
+    );
     let out = run(&gone, Lines::default(), &["issues"])
         .await
         .console
@@ -1335,7 +1339,7 @@ async fn doctor_checks_first_and_its_exit_code_says_what_it_found() {
     assert_eq!(run(&fake, Lines::default(), &["issues"]).await.code(), 0);
     let well = Fake::default()
         .on("POST /checks", json!({}))
-        .on("GET /issues", json!({ "items": [] }));
+        .on("GET /issues?top=20", json!({ "items": [], "count": 0 }));
     let ran = run(&well, Lines::default(), &["doctor"]).await;
     assert_eq!(
         (ran.code(), ran.console.out()),
@@ -1413,8 +1417,8 @@ async fn waiting_files_say_why() {
     let hidden = json!({ "reason": "cannot-read", "peers": [] });
     let fake = with_folder()
         .on(
-            "GET /folders/7/waiting?issue=3",
-            json!({ "items": [file, hidden] }),
+            "GET /folders/7/waiting?issue=3&top=20",
+            json!({ "items": [file, hidden], "count": 2 }),
         )
         .on(
             "POST /folders/7/path-status",
@@ -1437,24 +1441,98 @@ async fn waiting_files_say_why() {
         [json!({ "path": "b.txt" })]
     );
 
-    let totals = json!({ "items": [], "totals": [{ "reason": "queued", "files": 2, "bytes": 1 }] });
-    let sealed = with_folder().on("GET /folders/7/waiting", totals);
+    let totals = json!({ "items": [], "count": 2, "totals": [{ "reason": "queued", "files": 2, "bytes": 1 }] });
+    let sealed = with_folder().on("GET /folders/7/waiting?top=20", totals);
     let out = run(&sealed, Lines::default(), &["waiting", "Photos"])
         .await
         .console
         .out();
-    assert!(out.starts_with("2 files, 1 byte: "), "{out}");
-    let none = with_folder().on("GET /folders/7/waiting", json!({ "items": [] }));
+    assert_eq!(out, format!("2 files, 1 byte: {}", Reason::Queued.label()));
+    let none = with_folder().on(
+        "GET /folders/7/waiting?top=20",
+        json!({ "items": [], "count": 0 }),
+    );
     let out = run(&none, Lines::default(), &["waiting", "Photos"])
         .await
         .console
         .out();
     assert_eq!(out, "Everything is in sync.");
     // Others may wait for another reason.
-    let none = with_folder().on("GET /folders/7/waiting?issue=3", json!({ "items": [] }));
+    let none = with_folder().on(
+        "GET /folders/7/waiting?issue=3&top=20",
+        json!({ "items": [], "count": 0 }),
+    );
     let line = ["waiting", "Photos", "--issue", "3"];
     let out = run(&none, Lines::default(), &line).await.console.out();
     assert_eq!(out, "No files wait because of this issue.");
+}
+
+/// Without `--all` one short answer is asked for, never the whole list.
+#[tokio::test]
+async fn many_waiting_files_are_cut_unless_all_are_asked_for() {
+    let file = |path: &str| json!({ "path": path, "reason": "queued", "peers": [] });
+    let fake = with_folder()
+        .on(
+            "GET /folders/7/waiting?top=20",
+            json!({ "items": [file("a.txt")], "count": 4_981 }),
+        )
+        .on(
+            "GET /folders/7/waiting",
+            json!({ "items": [file("a.txt")], "next": 1, "count": 3 }),
+        )
+        .on(
+            "GET /folders/7/waiting?after=1",
+            json!({ "items": [file("b.txt")], "count": 2 }),
+        );
+    let out = async |line: &[&str]| run(&fake, Lines::default(), line).await.console.out();
+    let short = out(&["waiting", "Photos"]).await;
+    assert!(
+        short.contains("a.txt") && !short.contains("b.txt"),
+        "{short}"
+    );
+    assert!(short.contains("4980 more files wait. Add --all"), "{short}");
+    let every = out(&["waiting", "Photos", "--all"]).await;
+    assert!(
+        every.contains("b.txt") && !every.contains("more file"),
+        "{every}"
+    );
+    let json: Value = serde_json::from_str(&out(&["waiting", "Photos", "--json"]).await).unwrap();
+    assert_eq!(json["items"].as_array().unwrap().len(), 2);
+    assert_eq!(json["count"], 2, "the last page's");
+}
+
+/// A folder with many conflicts is looked up once, and only the first come.
+#[tokio::test]
+async fn many_issues_are_cut_unless_all_are_asked_for() {
+    let fake = with_folder()
+        .on("GET /folders/7", json!(detail(7, "/a/Photos")))
+        .on("POST /checks", json!({}))
+        .on(
+            "GET /issues?top=20",
+            json!({ "items": [issue(), issue()], "count": 5_000 }),
+        )
+        .on(
+            "GET /issues",
+            json!({ "items": [issue()], "next": 3, "count": 2 }),
+        )
+        .on(
+            "GET /issues?after=3",
+            json!({ "items": [issue()], "count": 2 }),
+        );
+    for line in ["issues", "doctor"] {
+        let out = run(&fake, Lines::default(), &[line]).await.console.out();
+        assert!(
+            out.contains("4998 more issues. \"licketysync issues --all\""),
+            "{out}"
+        );
+    }
+    assert_eq!(fake.bodies("GET /folders/7").len(), 2, "once each time");
+    let every = run(&fake, Lines::default(), &["issues", "--all"])
+        .await
+        .console
+        .out();
+    assert_eq!(every.matches("Issue 3: ").count(), 2, "{every}");
+    assert!(!every.contains("more issue"), "{every}");
 }
 
 #[tokio::test]
@@ -1462,9 +1540,11 @@ async fn the_status_brings_everything_together() {
     let mut info = service(false, "locked");
     info["setup_answered"] = false.into();
     info["stand_in"] = true.into();
+    let one = json!({ "items": [issue()], "count": 1 });
     let fake = with_folder()
         .on("GET /service", info)
-        .on("GET /issues", json!({ "items": [issue()] }));
+        .on("GET /issues?top=1", one.clone())
+        .on("GET /issues", one);
     let out = run(&fake, Lines::default(), &["status"])
         .await
         .console

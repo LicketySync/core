@@ -12,7 +12,7 @@ use clap::error::ErrorKind;
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use licketysync_api::folders::{KeyForm, Tier};
 use licketysync_api::issues::{Action, IssueId, RunAction};
-use licketysync_api::limits::MAX_NUMBER;
+use licketysync_api::limits::{FIRST_ENTRIES, MAX_NUMBER};
 use licketysync_api::settings::{
     ChangeSettings, SettingChange, SettingId, SettingState, check_changes,
 };
@@ -93,9 +93,14 @@ pub(crate) enum Task {
         path: Option<String>,
         /// Only what is behind this issue.
         issue: Option<IssueId>,
+        /// Every file, not only the first few.
+        all: bool,
     },
     /// List the issues.
-    Issues,
+    Issues {
+        /// Every one, not only the first few.
+        all: bool,
+    },
     /// Do something about one.
     IssuesRun {
         /// Which issue.
@@ -258,8 +263,11 @@ fn task(name: &str, found: &mut ArgMatches) -> Result<Task, clap::Error> {
             folder: text(found, "folder")?,
             path: found.remove_one("path"),
             issue: found.remove_one("issue").map(IssueId),
+            all: flag(found, "all"),
         },
-        "issues" => Task::Issues,
+        "issues" => Task::Issues {
+            all: flag(found, "all"),
+        },
         "issues run" => issues_run(found)?,
         "doctor" => Task::Doctor,
         "setup" => Task::Setup {
@@ -271,6 +279,16 @@ fn task(name: &str, found: &mut ArgMatches) -> Result<Task, clap::Error> {
         "settings apply" => Task::SettingsApply(SettingId::from_word(&text(found, "setting")?)),
         _ => return Err(misread()),
     })
+}
+
+/// `--all`, for a list that is cut short without it.
+fn every(what: &str) -> Arg {
+    Arg::new("all")
+        .long("all")
+        .action(ArgAction::SetTrue)
+        .help(format!(
+            "Every {what}, not only the first {FIRST_ENTRIES}; --json always lists every {what}"
+        ))
 }
 
 /// A flag, which a command may not have.
@@ -550,7 +568,7 @@ fn command() -> Command {
                             .value_parser(words(Tier::ALL.iter().map(|tier| tier.as_str())))
                             .help(
                                 "What the key allows: write (change the files), read (only read \
-                                 them) or sealed (store them without being able to read them)",
+                                 them) or sealed (store them encrypted, unable to open them)",
                             ),
                         Arg::new("form")
                             .long("form")
@@ -593,9 +611,11 @@ fn command() -> Command {
                         .conflicts_with("path")
                         .value_parser(value_parser!(u64).range(..=MAX_NUMBER))
                         .help("Only files behind this issue"),
+                    every("file").conflicts_with("path"),
                 ]),
             Command::new("issues")
                 .about("List issues, and do something about them")
+                .arg(every("issue"))
                 .subcommand(
                     Command::new("run")
                         .about("Do something about an issue")
@@ -733,7 +753,8 @@ mod tests {
         );
         assert_eq!(task_of(&["peers"]), Task::Peers(None));
         assert_eq!(task_of(&["peers", "Photos"]), Task::Peers(Some(name())));
-        assert_eq!(task_of(&["issues"]), Task::Issues);
+        assert_eq!(task_of(&["issues"]), Task::Issues { all: false });
+        assert_eq!(task_of(&["issues", "--all"]), Task::Issues { all: true });
         assert_eq!(task_of(&["doctor"]), Task::Doctor);
         assert_eq!(task_of(&["unlock"]), Task::Unlock);
         assert_eq!(task_of(&["key", "passphrase"]), Task::KeyPassphrase);
@@ -758,6 +779,7 @@ mod tests {
             folder: name(),
             path: None,
             issue: Some(IssueId(7)),
+            all: false,
         };
         assert_eq!(task_of(&["waiting", "Photos", "--issue", "7"]), waiting);
         let run = Task::IssuesRun {

@@ -13,7 +13,8 @@ use licketysync_api::{Empty, issues::IssueId};
 use crate::app::{App, Doing};
 use crate::format;
 use crate::parts::{
-    ActionButton, DeviceName, FailureNote, Heading, Icon, Mood, Pic, Zippy, state, theirs,
+    ActionButton, AllDevices, DeviceName, FailureNote, Heading, Icon, Mood, Pic, Zippy, shown,
+    state, theirs,
 };
 use crate::view::View;
 
@@ -224,7 +225,9 @@ pub fn PauseButton(#[prop(into)] folder: Signal<Option<Folder>>) -> impl IntoVie
 #[component]
 fn Devices() -> impl IntoView {
     let app = App::get();
-    let some = Memo::new(move |_| app.peers.with(|peers| !peers.is_empty()) == Some(true));
+    let all = RwSignal::new(false);
+    let count = Signal::derive(move || app.peers.with(Vec::len).unwrap_or(0));
+    let some = Memo::new(move |_| count.get() != 0);
     view! {
         <Show when=move || some.get()>
             <section class="devices">
@@ -241,10 +244,14 @@ fn Devices() -> impl IntoView {
                     </li>
                     {move || {
                         let clock = app.clock.get();
-                        let peers = app.peers.get().unwrap_or_default().into_iter();
-                        peers.map(|peer| view! { <Device peer clock/> }).collect_view()
+                        let peers = app.peers.get().unwrap_or_default();
+                        shown(peers, all.get(), |peer| peer.connected)
+                            .into_iter()
+                            .map(|peer| view! { <Device peer clock/> })
+                            .collect_view()
                     }}
                 </ul>
+                <AllDevices count all/>
             </section>
         </Show>
     }

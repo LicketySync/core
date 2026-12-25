@@ -170,14 +170,14 @@ test("a key is on the page only while it is asked for", async (t) => {
 });
 
 // From the next page load on, `change` gets each answer of the service whose
-// address ends with `path`, and gives what the page sees in its place.
+// address ends with `path`, and its address, and gives what the page sees in its place.
 async function answers(page, path, change) {
   await page.call("Page.addScriptToEvaluateOnNewDocument", { source: `{
     const send = window.fetch;
     window.fetch = async (...request) => {
       const answer = await send(...request);
       if (!new URL(answer.url).pathname.endsWith(${JSON.stringify(path)})) return answer;
-      const seen = (${change})(await answer.json());
+      const seen = (${change})(await answer.json(), new URL(answer.url));
       return new Response(JSON.stringify(seen), { status: answer.status });
     };
   }` });
@@ -547,6 +547,21 @@ test("the key a person brings moves the keyboard on", async (t) => {
   await page.until(`document.activeElement.id === "join-key"`, "the field");
 });
 
+test("a folder's picture is grey when paused, red when it stopped, yellow otherwise", async (t) => {
+  const { page } = await signedIn(t);
+  for (const dark of [false, true]) {
+    await page.size(1280, 900, dark);
+    const seen = await page.run(`return Object.fromEntries(
+      [...document.querySelectorAll(".folder")].map((f) => [f.querySelector("h2 a").innerText,
+        getComputedStyle(f.querySelector(".zippy-front")).fill]))`);
+    const [yellow, grey, red] = ["rgb(255, 201, 74)", "rgb(201, 196, 207)", "rgb(255, 146, 131)"];
+    assert.deepEqual(seen, {
+      Photos: yellow, "Holiday videos": yellow, "Sam's backup": yellow,
+      Documents: red, Music: red, Recipes: grey,
+    });
+  }
+});
+
 test("nothing is wider than a small phone", async (t) => {
   const { service, page } = await signedIn(t);
   await page.size(360, 740);
@@ -565,6 +580,98 @@ test("nothing is wider than a small phone", async (t) => {
       return all.filter((e) => e.getBoundingClientRect().right > 361)
         .map((e) => e.className || e.tagName).slice(0, 5)`);
     assert.deepEqual(wide, [], view);
+  }
+});
+
+test("a long list of waiting files is cut, by the service and on the page", async (t) => {
+  const { page } = await signedIn(t);
+  page.requests.length = 0;
+  await page.run(`[...document.querySelectorAll(".folder h2 a")]
+    .find((a) => a.innerText === "Holiday videos").click()`);
+  await page.until(`document.querySelector(".waiting li")`, "the waiting files");
+  const [rows, first, text] = await page.run(`
+    const rows = [...document.querySelectorAll(".waiting li")];
+    return [rows.length, rows[0].innerText, document.querySelector(".waiting").parentElement.innerText]`);
+  assert.equal(rows, 20);
+  assert.match(first, /On its way/);
+  assert.match(text, /1,4\d\d more files not shown\./);
+  assert.match(text, /summit\.mp4/, "what is stuck comes before the queue");
+  const asked = page.requests.filter((r) => r.url.includes("/waiting"));
+  assert.ok(asked.length > 0 && asked.every((r) => r.url.endsWith("/waiting?top=20")));
+  await page.click("Show more");
+  await page.until(`document.querySelectorAll(".waiting li").length === 40`, "20 more");
+});
+
+test("a waiting file names three devices, and how many more", async (t) => {
+  const { page } = await signedIn(t);
+  await answers(page, "/waiting", `(list) => {
+    list.items[0].peers = ["Ann", "Ben", "Cat", "Dan", "Eve"]
+      .map((name) => ({ device: name, name }));
+    return list;
+  }`);
+  await page.until(`document.querySelector(".folder h2 a")`, "the folders");
+  await page.run(`[...document.querySelectorAll(".folder h2 a")]
+    .find((a) => a.innerText === "Holiday videos").click()`);
+  await page.says("Ann, Ben, Cat and 2 more");
+});
+
+test("a long list of issues comes in parts, and keeps what was ticked", async (t) => {
+  const { page } = await signedIn(t);
+  // As a service with 130 conflicts would answer.
+  await answers(page, "/issues", `(list, address) => {
+    const conflict = list.items.find((i) => i.code === "conflict");
+    const top = Number(address.searchParams.get("top"));
+    const items = Array.from({ length: Math.min(top, 130) },
+      (_, i) => ({ ...conflict, id: 100 + i }));
+    return { items, count: 130 - (window.dealtWith ?? 0) };
+  }`);
+  await page.run(`location.hash = "#/issues"`);
+  await page.until(`document.querySelectorAll(".issue").length === 20`, "the first 20");
+  await page.says("110 more issues not shown.");
+  assert.equal(await page.run(`return document.querySelector(".menu .badge").innerText`), "99+");
+  await page.run(`document.querySelector(".issue input").click()`);
+  await page.click("Show more");
+  await page.until(`document.querySelectorAll(".issue").length === 40`, "20 more");
+  await page.says("90 more issues not shown.");
+  const ticked = () => page.run(`return document.querySelector(".issue input").checked`);
+  assert.equal(await ticked(), true);
+  // Another issue is dealt with meanwhile.
+  await page.run(`window.dealtWith = 1`);
+  await page.click("Check now");
+  await page.says("89 more issues not shown.");
+  assert.equal(await ticked(), true);
+  // Once it was left, it is a short list again.
+  await page.click("Folders");
+  await page.until(`document.querySelector(".folders")`, "the folders");
+  await page.run(`location.hash = "#/issues"`);
+  await page.until(`document.querySelectorAll(".issue").length === 20`, "the first 20 again");
+});
+
+test("on a phone the menu stays at the bottom and covers nothing at the end", async (t) => {
+  const { page } = await signedIn(t);
+  await page.size(390, 844);
+  const folder = await page.run(`
+    return document.querySelector(".folder h2 a").getAttribute("href")`);
+  for (const view of ["#/", "#/issues", "#/settings", folder, `${folder}/share`]) {
+    await page.run(`location.hash = ${JSON.stringify(view)}`);
+    await page.until(`document.querySelector("#heading")`, "a view");
+    await new Promise((done) => setTimeout(done, 300));
+    const seen = await page.run(`
+      const menu = document.querySelector(".menu");
+      const places = [];
+      const end = document.documentElement.scrollHeight;
+      for (const to of [0, end / 3, end / 2, end]) {
+        scrollTo(0, to);
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+        const { top, bottom } = menu.getBoundingClientRect();
+        places.push([Math.round(top), Math.round(bottom)]);
+      }
+      const last = Math.max(...[...document.querySelectorAll("main *")]
+        .filter((e) => e.checkVisibility()).map((e) => e.getBoundingClientRect().bottom));
+      return { places, last, top: menu.getBoundingClientRect().top, height: innerHeight }`);
+    for (const place of seen.places) assert.deepEqual(place, seen.places[0], view);
+    assert.equal(seen.places[0][1], seen.height, view);
+    assert.ok(seen.last <= seen.top, `${view}: ${seen.last} is under the menu at ${seen.top}`);
   }
 });
 

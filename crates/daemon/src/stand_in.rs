@@ -18,12 +18,15 @@ use licketysync_api::folders::{
     DirectoryRefusal, Folder, FolderDetail, FolderRef, FolderState, InspectedKey, KeyForm,
     KeyInput, ListDirectories, PausedBy, ShowKey, ShownKey, Tier,
 };
-use licketysync_api::issues::{Action, ConflictVersion, Issue, IssueCode, IssueId, RunAction};
+use licketysync_api::issues::{
+    Action, ConflictVersion, Issue, IssueCode, IssueId, Issues, RunAction, Urgency,
+};
 use licketysync_api::limits::MAX_NUMBER;
 use licketysync_api::peers::{
     AskPath, Connection, FolderPeer, HeldBy, PathStatus, Peer, PeerName, Reason, WaitingFiles,
     WaitingTotal,
 };
+use licketysync_api::route::Query;
 use licketysync_api::service::{
     Done, KeyStoreLock, KeyStoreState, ServiceInfo, SetPassphrase, UnlockKeyStore,
 };
@@ -32,7 +35,9 @@ use licketysync_api::{Page, Secret};
 
 use crate::api::Changes;
 use crate::clock::Clock;
-use crate::service::{Answer, Backend, Caller, Confirming, check_room, page};
+use crate::service::{
+    Answer, Backend, Caller, Confirming, check_room, issues, page, waiting_files,
+};
 use crate::settings::{Book, FolderBook, Has, turns_on, unlinks};
 use crate::sharing::files_there;
 
@@ -316,7 +321,7 @@ fn busy_scene(state: &mut State, now: u64) {
         "/home/robin/Videos/Holiday",
         Tier::Read,
         18 * GB,
-        214,
+        2_140,
         &[0, 2],
     );
     videos.needed = videos.size * 36 / 100;
@@ -336,6 +341,15 @@ fn busy_scene(state: &mut State, now: u64) {
         waits("2024 Alps/summit.mp4", Reason::NoPeerHasIt, &[]),
         waits("2024 Alps/cable car.mp4", Reason::NoPeerHasIt, &[]),
     ];
+    // More than a list shows at once.
+    videos.waiting.extend((3..=1_500).map(|place| PathStatus {
+        place: Some(place),
+        ..waits(
+            &format!("2026 Lisbon/clip {place}.mp4"),
+            Reason::Queued,
+            &[0, 2],
+        )
+    }));
 
     let mut documents = made("/home/robin/Documents", Tier::Write, 3 * GB, 4_812, &[0, 2]);
     documents.waiting = vec![
@@ -479,7 +493,7 @@ impl State {
     fn summary(&self, number: FolderRef, made: &Made) -> Folder {
         let own = || self.issues.values().filter(|i| i.r#ref == Some(number));
         let connected = made.peers.iter().filter(|at| is_connected(**at)).count();
-        let problem = own().find(|issue| issue.code == IssueCode::DiskFull);
+        let problem = own().find(|issue| issue.code.urgency() == Urgency::Stops);
         let state = if self.locked {
             FolderState::Locked
         } else if made.book.paused {
@@ -952,18 +966,14 @@ impl Backend for StandIn {
         Ok(page(peers, after))
     }
 
-    fn waiting(
-        &self,
-        folder: FolderRef,
-        after: Option<u64>,
-        issue: Option<IssueId>,
-    ) -> Answer<WaitingFiles> {
+    fn waiting(&self, folder: FolderRef, query: &Query) -> Answer<WaitingFiles> {
         let state = self.state();
         let made = state.folder(folder)?;
         if made.tier == Tier::Sealed {
             return Ok(WaitingFiles {
                 items: Vec::new(),
                 next: None,
+                count: 41,
                 totals: Some(vec![WaitingTotal {
                     reason: Reason::NoPeerHasIt,
                     files: 41,
@@ -974,14 +984,9 @@ impl Backend for StandIn {
         let files = state
             .waiting(made)
             .into_iter()
-            .filter(|(_, file)| issue.is_none() || file.issue == issue)
+            .filter(|(_, file)| query.issue.is_none() || file.issue == query.issue)
             .map(|(number, file)| (number, file.clone()));
-        let Page { items, next } = page(files, after);
-        Ok(WaitingFiles {
-            items,
-            next,
-            totals: None,
-        })
+        Ok(waiting_files(files.collect(), query))
     }
 
     fn path_status(&self, folder: FolderRef, request: &AskPath) -> Answer<PathStatus> {
@@ -1003,10 +1008,10 @@ impl Backend for StandIn {
         ))
     }
 
-    fn issues(&self, after: Option<u64>) -> Answer<Page<Issue>> {
+    fn issues(&self, query: &Query) -> Answer<Issues> {
         let state = self.state();
-        let issues = state.issues.iter().map(|(id, issue)| (*id, issue.clone()));
-        Ok(page(issues, after))
+        let all = state.issues.iter().map(|(id, issue)| (*id, issue.clone()));
+        Ok(issues(all.collect(), query))
     }
 
     fn run_action(

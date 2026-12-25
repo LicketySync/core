@@ -11,6 +11,7 @@ use licketysync_api::folders::{FolderDetail, FolderRef};
 use licketysync_api::issues::{
     Action, ConflictVersion, Issue, IssueCode, IssueId, RunAction as Run,
 };
+use licketysync_api::limits::FIRST_ENTRIES;
 use licketysync_api::peers::PeerName;
 use licketysync_api::route::{GetFolder, Query, RunAction, RunChecks};
 use licketysync_api::texts::keep_note;
@@ -19,7 +20,7 @@ use crate::app::{App, Doing, Feed};
 use crate::browser;
 use crate::format;
 use crate::parts::{
-    ActionButton, DeviceName, FailureNote, Heading, Icon, Mood, Pic, Piece, Zippy, quoted,
+    ActionButton, DeviceName, FailureNote, Heading, Icon, Mood, More, Pic, Piece, Zippy, quoted,
     sentence, theirs,
 };
 use crate::view::View;
@@ -37,7 +38,21 @@ pub fn Issues() -> impl IntoView {
             Ok(())
         });
     };
-    let count = Memo::new(move |_| app.issues.with(Vec::len));
+    // Elsewhere only the count matters.
+    on_cleanup(move || {
+        let shown = app.issues_shown.try_get_untracked();
+        if shown.is_some_and(|shown| shown != FIRST_ENTRIES) {
+            app.issues_shown.try_set(FIRST_ENTRIES);
+            app.issues.refresh();
+        }
+    });
+    let count = Memo::new(move |_| app.issues.with(|issues| issues.count));
+    // The list itself follows the issues one by one.
+    let some = Memo::new(move |_| count.get().map(|n| n != 0));
+    let more = move || {
+        let shown = app.issues.with(|issues| issues.items.len()).unwrap_or(0);
+        count.get().unwrap_or(0).saturating_sub(shown as u64)
+    };
     view! {
         <Heading text="Issues">
             <ActionButton
@@ -51,9 +66,9 @@ pub fn Issues() -> impl IntoView {
         <FailureNote failure=Signal::derive(move || {
             doing.failure().or_else(|| app.issues.failure())
         })/>
-        {move || match count.get() {
+        {move || match some.get() {
             None => view! { <p class="loading">"Looking for issues…"</p> }.into_any(),
-            Some(0) => {
+            Some(false) => {
                 view! {
                     <section class="empty">
                         <Zippy mood=Mood::Happy/>
@@ -63,17 +78,23 @@ pub fn Issues() -> impl IntoView {
                 }
                     .into_any()
             }
-            Some(_) => {
+            Some(true) => {
                 view! {
                     <ul class="issues">
                         <For
-                            each=move || app.issues.get().unwrap_or_default()
+                            each=move || app.issues.get().map(|issues| issues.items).unwrap_or_default()
                             key=|issue| issue.id
                             let:issue
                         >
                             <IssueRow id=issue.id/>
                         </For>
                     </ul>
+                    <More
+                        more=Signal::derive(more)
+                        shown=app.issues_shown
+                        words=("more issue", "more issues")
+                        on_more=move |()| app.issues.refresh()
+                    />
                 }
                     .into_any()
             }
@@ -88,7 +109,7 @@ fn IssueRow(id: IssueId) -> impl IntoView {
     let app = App::get();
     let issue = Memo::new(move |_| {
         app.issues
-            .with(|all| all.iter().find(|i| i.id == id).cloned())
+            .with(|all| all.items.iter().find(|i| i.id == id).cloned())
             .flatten()
     });
     let doing = Doing::default();

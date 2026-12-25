@@ -18,7 +18,7 @@ use crate::folders::{
     self, Consequence, ConsequenceKind, DirectoryRefusal, Folder, FolderRef, FolderState, KeyForm,
     PausedBy, ShowKey, ShownKey, Tier,
 };
-use crate::issues::{self, Action, IssueCode, IssueId};
+use crate::issues::{self, Action, IssueCode, IssueId, Urgency};
 use crate::limits::MAX_NUMBER;
 use crate::openapi::{self, describe};
 use crate::peers::{Connection, HeldBy, Reason};
@@ -682,6 +682,9 @@ fn a_query_takes_only_what_its_route_does() {
     let query = Query::parse(&waiting, "after=5&issue=9").unwrap();
     assert_eq!((query.after, query.issue), (Some(5), Some(IssueId(9))));
     assert_eq!(query.to_string(), "after=5&issue=9");
+    let first = Query::parse(&waiting, "issue=9&top=500").unwrap();
+    assert_eq!((first.top, first.issue), (Some(500), Some(IssueId(9))));
+    assert_eq!(first.to_string(), "issue=9&top=500");
     let events = Query::parse(&StreamEvents::ROUTE, "challenge=AbC").unwrap();
     assert_eq!(events.challenge.as_deref(), Some("AbC"));
     assert_eq!(events.to_string(), "challenge=AbC");
@@ -695,6 +698,12 @@ fn a_query_takes_only_what_its_route_does() {
         "after=1&after=1",
         "x=1",
         "after=9007199254740992",
+        "top=0",
+        "top=501",
+        "top=x",
+        "top=1&top=1",
+        "top=5&after=1",
+        "after=1&top=5",
     ] {
         let read = Query::parse(&waiting, text);
         assert_eq!(read, Err(ErrorCode::BadRequest), "{text}");
@@ -853,7 +862,9 @@ fn the_limits_are_the_specs() {
             "| {EVENTS_PER_SECOND} a second for each thing that changed; `alive` every {} s |",
             ALIVE_INTERVAL.as_secs()
         ),
-        format!("| {PAGE_ENTRIES} in a page of a list; 10 000 read from a directory |"),
+        format!(
+            "| {PAGE_ENTRIES} in a page of a list, {FIRST_ENTRIES} shown at once; 10 000 read from a directory |"
+        ),
         format!("| Archive days | {MAX_ARCHIVE_DAYS} |"),
         format!(
             "| {} s; {} s after a refusal |",
@@ -926,11 +937,76 @@ fn openapi_says_what_a_type_takes() {
     let parameters = &path["post"]["parameters"];
     assert_eq!(parameters[0]["schema"]["type"], "integer");
     assert_eq!(parameters[1]["schema"]["type"], "string");
+    let top = &api["paths"]["/api/v1/issues"]["get"]["parameters"][1];
+    assert_eq!(top["name"], "top");
+    assert_eq!(
+        [&top["schema"]["minimum"], &top["schema"]["maximum"]],
+        [1, 500]
+    );
+}
+
+/// Section 7.5: which issues stop a folder, and which others cause.
+#[test]
+fn the_urgency_of_every_issue_is_the_specs() {
+    use IssueCode::*;
+    let group = |urgency| -> Vec<IssueCode> {
+        let codes = IssueCode::ALL.iter().copied();
+        codes.filter(|code| code.urgency() == urgency).collect()
+    };
+    assert_eq!(
+        group(Urgency::Stops),
+        [
+            ManyChangesHeld,
+            DiskFull,
+            RecordsNotSaved,
+            RecordsUnreadable,
+            RecordsWrong,
+            FolderWornOut
+        ]
+    );
+    assert_eq!(
+        group(Urgency::FromOthers),
+        [FileDamaged, ChangeUnreadable, DeviceMisbehaved]
+    );
+    assert_eq!(group(Urgency::EachFile), [Conflict]);
+    assert!(Urgency::Stops < Urgency::Here && Urgency::Here < Urgency::FromOthers);
+    assert!(Urgency::FromOthers < Urgency::EachFile);
+    let spec = local_api_spec();
+    let list = spec
+        .split("With `top`, the issues come in this order")
+        .nth(1)
+        .unwrap();
+    let named = |from: &str, to: &str| list.split(from).nth(1).unwrap().split(to).next().unwrap();
+    for (urgency, text) in [
+        (Urgency::Stops, named("\n1. ", "\n2. ")),
+        (Urgency::FromOthers, named("\n3. ", "\n4. ")),
+    ] {
+        for code in IssueCode::ALL {
+            let is_named = text.contains(&format!("`{}`", code.as_str()));
+            assert_eq!(is_named, code.urgency() == urgency, "{code:?}");
+        }
+    }
+}
+
+/// Whoever keeps a sealed copy reads everywhere that it is encrypted.
+#[test]
+fn a_sealed_copy_is_said_to_be_encrypted() {
+    for text in [
+        Tier::Sealed.label(),
+        Tier::Sealed.key_warning(),
+        ConsequenceKind::FilesIgnored.message(),
+        ErrorCode::SealedFolder.message(),
+    ] {
+        assert!(
+            text.contains("encrypted") && text.contains("cannot open"),
+            "{text}"
+        );
+    }
 }
 
 #[test]
 fn openapi_knows_every_parameter() {
-    let numbers = ["ref", "id", "after", "issue"];
+    let numbers = ["ref", "id", "after", "issue", "top"];
     for route in ROUTES {
         let in_path = route.pattern.split('/').filter_map(|p| p.strip_prefix('{'));
         let in_path = in_path.map(|p| p.trim_end_matches('}'));

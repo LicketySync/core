@@ -130,13 +130,16 @@ answers! {
         pub issue: Option<IssueId>,
     }
 
-    /// The files not in sync, in pages. A sealed folder has no paths to give:
+    /// The files not in sync, in pages or the first few. A sealed folder has no paths to give:
     /// `items` is empty and `totals` counts them.
     pub struct WaitingFiles {
         /// The files.
         pub items: Vec<PathStatus>,
-        /// What to pass as `after` for the next page; missing on the last.
+        /// What to pass as `after` for the next page; missing on the last and
+        /// with `top`.
         pub next: Option<u64>,
+        /// How many files there are in all, listed here or not.
+        pub count: u64,
         /// A sealed folder's files by reason.
         pub totals: Option<Vec<WaitingTotal>>,
     }

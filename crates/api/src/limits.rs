@@ -68,6 +68,8 @@ pub const ALIVE_MISSED: u32 = 3;
 
 /// Entries in one page of a list.
 pub const PAGE_ENTRIES: usize = 500;
+/// Waiting files a client asks for first, and rows the page shows at once.
+pub const FIRST_ENTRIES: usize = 20;
 /// Entries read from one directory.
 pub const DIRECTORY_ENTRIES: usize = 10_000;
 

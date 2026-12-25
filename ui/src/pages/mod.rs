@@ -21,6 +21,7 @@ use licketysync_api::{ApiError, ErrorCode};
 
 use crate::app::App;
 use crate::browser;
+use crate::format;
 use crate::link::Link;
 use crate::parts::{Dialog, Icon, Mood, Pic, Zippy, theirs};
 use crate::session::{Over, Shown};
@@ -338,7 +339,7 @@ fn Logo() -> impl IntoView {
 #[component]
 fn Menu() -> impl IntoView {
     let app = App::get();
-    let issues = move || app.issues.with(Vec::len).unwrap_or(0);
+    let issues = move || app.issues.with(|issues| issues.count).unwrap_or(0);
     let tab = move |tab: View, icon: Icon, label: &'static str| {
         view! {
             <a
@@ -351,7 +352,7 @@ fn Menu() -> impl IntoView {
                     .then(|| {
                         view! {
                             <Show when=move || issues() != 0>
-                                <span class="badge">{issues}</span>
+                                <span class="badge">{move || format::badge(issues())}</span>
                             </Show>
                         }
                     })}

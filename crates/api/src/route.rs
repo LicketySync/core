@@ -17,8 +17,8 @@ use crate::folders::{
     AddFolder as AddFolderRequest, AddedFolder, ChangeFolder as ChangeFolderRequest, Confirm,
     Directories, Folder, FolderDetail, InspectedKey, KeyInput, ListDirectories, ShowKey, ShownKey,
 };
-use crate::issues::{Issue, IssueId, RunAction as RunActionRequest};
-use crate::limits::MAX_NUMBER;
+use crate::issues::{IssueId, Issues, RunAction as RunActionRequest};
+use crate::limits::{MAX_NUMBER, PAGE_ENTRIES};
 use crate::peers::{AskPath, FolderPeer, PathStatus, Peer, WaitingFiles};
 use crate::service::{Done, ServiceInfo, SetPassphrase, UnlockKeyStore};
 use crate::session::{ProofRequest, Session, SessionProof, SignIn as SignInRequest, SignInCode};
@@ -234,6 +234,8 @@ pub struct Query {
     pub after: Option<u64>,
     /// Only what is behind this issue.
     pub issue: Option<IssueId>,
+    /// Only this many, those that matter most first, in place of a page.
+    pub top: Option<usize>,
     /// 32 fresh random bytes as base64url, for the stream's `proof`.
     pub challenge: Option<String>,
 }
@@ -244,7 +246,7 @@ impl Query {
     /// # Errors
     ///
     /// `bad-request` for a name the route does not take, one that comes
-    /// twice, or a value that does not fit.
+    /// twice, a value that does not fit, or `top` together with `after`.
     pub fn parse(route: &Route, text: &str) -> Result<Self, ErrorCode> {
         let mut query = Self::default();
         for pair in text.split('&').filter(|pair| !pair.is_empty()) {
@@ -255,12 +257,16 @@ impl Query {
             let fresh = match name {
                 "after" => query.after.replace(number(value)?).is_none(),
                 "issue" => query.issue.replace(IssueId(number(value)?)).is_none(),
+                "top" => query.top.replace(top(value)?).is_none(),
                 "challenge" => query.challenge.replace(value.to_owned()).is_none(),
                 _ => false,
             };
             if !fresh {
                 return Err(ErrorCode::BadRequest);
             }
+        }
+        if query.top.is_some() && query.after.is_some() {
+            return Err(ErrorCode::BadRequest);
         }
         Ok(query)
     }
@@ -272,6 +278,7 @@ impl fmt::Display for Query {
         let pairs = [
             ("after", self.after.map(|n| n.to_string())),
             ("issue", self.issue.map(|id| id.to_string())),
+            ("top", self.top.map(|n| n.to_string())),
             ("challenge", self.challenge.clone()),
         ];
         let mut separator = "";
@@ -283,6 +290,14 @@ impl fmt::Display for Query {
         }
         Ok(())
     }
+}
+
+/// How many entries `top` asks for: from 1 to a page's.
+fn top(text: &str) -> Result<usize, ErrorCode> {
+    usize::try_from(number(text)?)
+        .ok()
+        .filter(|n| (1..=PAGE_ENTRIES).contains(n))
+        .ok_or(ErrorCode::BadRequest)
 }
 
 /// A number in an address: digits alone, at most [`MAX_NUMBER`].
@@ -397,12 +412,13 @@ routes! {
     /// Lists the devices of a folder.
     ListFolderPeers: Get "/folders/{ref}/peers", () => Page<FolderPeer>, query(&["after"]);
     /// Lists a folder's files that are not in sync.
-    ListWaiting: Get "/folders/{ref}/waiting", () => WaitingFiles, query(&["after", "issue"]);
+    ListWaiting: Get "/folders/{ref}/waiting", () => WaitingFiles,
+        query(&["after", "issue", "top"]);
     /// Says where one path stands.
     GetPathStatus: Post "/folders/{ref}/path-status", AskPath => PathStatus;
 
     /// Lists the issues.
-    ListIssues: Get "/issues", () => Page<Issue>, query(&["after"]);
+    ListIssues: Get "/issues", () => Issues, query(&["after", "top"]);
     /// Runs an issue's action.
     RunAction: Post "/issues/{id}/actions/{action}", RunActionRequest => Done, confirm();
     /// Looks for problems now, and answers when it has finished.

@@ -5,8 +5,11 @@
 //! How things stand: the status, devices, waiting files and issues
 //! (`spec/local-api.md` sections 7.1, 7.4 and 7.5).
 
+use std::collections::BTreeMap;
+
 use licketysync_api::folders::{Folder, FolderRef};
-use licketysync_api::issues::{Action, Issue, IssueId, RunAction as RunActionRequest};
+use licketysync_api::issues::{Action, Issue, IssueId, Issues, RunAction as RunActionRequest};
+use licketysync_api::limits::FIRST_ENTRIES;
 use licketysync_api::peers::{
     AskPath, Connection, FolderPeer, PathStatus, Peer, PeerName, Reason, WaitingFiles,
 };
@@ -30,7 +33,9 @@ impl<D: Dial, C: Console> App<D, C> {
     pub(crate) async fn status(&mut self) -> Result<(), Failure> {
         let service = self.client.call::<GetService>(&[], &()).await?;
         let (folders, all_folders) = self.folders().await?;
-        let (issues, all_issues) = self.all_issues().await?;
+        // To say how many there are, one is enough.
+        let top = (!self.json).then_some(1);
+        let (_, issues, all_issues) = self.list_issues(top).await?;
         if self.json {
             let service: Value = body::read(&service.raw).unwrap_or_default();
             let whole = json!({
@@ -62,12 +67,12 @@ impl<D: Dial, C: Console> App<D, C> {
         }
         self.say("")?;
         self.show_folders(&folders)?;
-        if !issues.is_empty() {
+        if issues != 0 {
             self.say("")?;
             self.say(&format!(
                 "There {} {}: run \"licketysync issues\".",
-                if issues.len() == 1 { "is" } else { "are" },
-                count(issues.len() as u64, "issue", "issues")
+                if issues == 1 { "is" } else { "are" },
+                count(issues, "issue", "issues")
             ))?;
         }
         Ok(())
@@ -157,15 +162,17 @@ impl<D: Dial, C: Console> App<D, C> {
         self.show_table(rows)
     }
 
-    /// `waiting`.
+    /// `waiting`: the first files, or all of them.
     pub(crate) async fn waiting(
         &mut self,
         named: &str,
         issue: Option<IssueId>,
+        all: bool,
     ) -> Result<(), Failure> {
         let number = self.folder(named).await?.r#ref.to_string();
         let query = Query {
             issue,
+            top: (!all && !self.json).then_some(FIRST_ENTRIES),
             ..Query::default()
         };
         let next = |page: &WaitingFiles| page.next;
@@ -177,7 +184,10 @@ impl<D: Dial, C: Console> App<D, C> {
         }
         let now = self.console.now();
         let mut empty = true;
+        let (mut shown, mut files) = (0, 0);
         for page in pages {
+            shown += page.items.len() as u64;
+            files = page.count;
             for total in page.totals.unwrap_or_default() {
                 empty = false;
                 self.say(&format!(
@@ -191,6 +201,10 @@ impl<D: Dial, C: Console> App<D, C> {
                 empty = false;
                 self.show_file(&file, now)?;
             }
+        }
+        if !all && shown != 0 && files > shown {
+            let more = count(files - shown, "more file waits", "more files wait");
+            self.say(&format!("{more}. Add --all to list every one."))?;
         }
         if empty {
             self.say(if issue.is_some() {
@@ -256,19 +270,24 @@ impl<D: Dial, C: Console> App<D, C> {
         self.say(&format!("  {why}"))
     }
 
-    async fn all_issues(&self) -> Result<(Vec<Issue>, Value), Failure> {
-        let next = |page: &Page<Issue>| page.next;
-        let list = self.client.list::<ListIssues>(&[], Query::default(), next);
-        let (pages, whole) = list.await?;
-        Ok((
-            pages.into_iter().flat_map(|page| page.items).collect(),
-            whole,
-        ))
+    /// The issues: all of them, or the first `top`; how many there are, and
+    /// the list as it came.
+    async fn list_issues(&self, top: Option<usize>) -> Result<(Vec<Issue>, u64, Value), Failure> {
+        let next = |page: &Issues| page.next;
+        let query = Query {
+            top,
+            ..Query::default()
+        };
+        let (pages, whole) = self.client.list::<ListIssues>(&[], query, next).await?;
+        let count = pages.last().map_or(0, |page| page.count);
+        let issues = pages.into_iter().flat_map(|page| page.items).collect();
+        Ok((issues, count, whole))
     }
 
-    /// `issues`; whether there are any.
-    pub(crate) async fn issues(&mut self) -> Result<bool, Failure> {
-        let (issues, whole) = self.all_issues().await?;
+    /// `issues`: the first ones, or all of them; whether there are any.
+    pub(crate) async fn issues(&mut self, all: bool) -> Result<bool, Failure> {
+        let top = (!all && !self.json).then_some(FIRST_ENTRIES);
+        let (issues, in_all, whole) = self.list_issues(top).await?;
         if self.json {
             self.print_value(&whole)?;
             return Ok(!issues.is_empty());
@@ -279,6 +298,7 @@ impl<D: Dial, C: Console> App<D, C> {
         }
         let (folders, _) = self.folders().await?;
         let now = self.console.now();
+        let mut kept = BTreeMap::new();
         for (i, issue) in issues.iter().enumerate() {
             if i > 0 {
                 self.say("")?;
@@ -288,11 +308,25 @@ impl<D: Dial, C: Console> App<D, C> {
                 .r#ref
                 .filter(|_| issue.actions.contains(&Action::Keep))
             {
-                let number = folder.to_string();
-                let detail = self.client.call::<GetFolder>(&[&number], &()).await?.value;
-                let days = detail.archive_days.map(|days| days.value);
+                let days = if let Some(days) = kept.get(&folder) {
+                    *days
+                } else {
+                    let number = folder.to_string();
+                    let detail = self.client.call::<GetFolder>(&[&number], &()).await?.value;
+                    let days = detail.archive_days.map(|days| days.value);
+                    kept.insert(folder, days);
+                    days
+                };
                 self.say(&format!("  {}", keep_note(days)))?;
             }
+        }
+        let more = in_all.saturating_sub(issues.len() as u64);
+        if !all && more != 0 {
+            self.say("")?;
+            self.say(&format!(
+                "{}. \"licketysync issues --all\" lists every one.",
+                count(more, "more issue", "more issues")
+            ))?;
         }
         Ok(true)
     }
@@ -363,7 +397,7 @@ impl<D: Dial, C: Console> App<D, C> {
     /// `doctor`.
     pub(crate) async fn doctor(&mut self) -> Result<(), Failure> {
         self.client.call::<RunChecks>(&[], &Empty {}).await?;
-        if self.issues().await? {
+        if self.issues(false).await? {
             return Err(Failure::Found);
         }
         Ok(())

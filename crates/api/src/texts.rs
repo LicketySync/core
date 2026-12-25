@@ -267,7 +267,7 @@ impl Tier {
         match self {
             Self::Write => "Can change files",
             Self::Read => "Can read files",
-            Self::Sealed => "Stores files without being able to read them",
+            Self::Sealed => "Stores encrypted files that it cannot open",
             Self::Other => "Other",
         }
     }
@@ -285,9 +285,9 @@ impl Tier {
                  given, it cannot be taken back."
             }
             Self::Sealed => {
-                "Whoever has this key can store the folder and see how many files it has, how \
-                 big they are, when they change and the names of the devices, but cannot read \
-                 the files or their names. Once given, it cannot be taken back."
+                "Whoever has this key stores the folder's files encrypted. They see how many \
+                 there are, how big they are, when they change and the names of the devices, but \
+                 cannot open the files or read their names. Once given, it cannot be taken back."
             }
             Self::Other => "Once given, a key cannot be taken back.",
         }
@@ -345,8 +345,8 @@ impl ConsequenceKind {
                  The others are not overwritten, and nothing already here goes to anyone."
             }
             Self::FilesIgnored => {
-                "This device will store the folder without being able to read it. The files \
-                 already in this place do not become part of it and go to no one."
+                "This device will store the folder's files encrypted and cannot open them. The \
+                 files already in this place do not become part of it and go to no one."
             }
             Self::FolderUnlinked => {
                 "The folder stops syncing on this device. Its files stay where they are, and \

@@ -202,7 +202,10 @@ The page loads nothing from any other host.
   not know, so a misspelled setting is never silently dropped. Any other change makes `v2`.
   `GET /api/v1/openapi.json` describes the API and is generated from the code.
 - **Lists** come in pages with `next`, a number to pass as `after`. An entry that is there
-  throughout comes exactly once, whatever changes between pages.
+  throughout comes exactly once, whatever changes between pages. Waiting files and issues can be
+  many: `?top=` with a number up to a page's gives instead that many of them, those that matter most
+  first, with no `next`; `top` and `after` together are refused. Their answers have the `count` of
+  all, and the clients show the first few and how many more there are (§9).
 - **Confirming.** A request marked † first answers 409 `confirm-needed` and changes nothing; the
   answer lists the `consequences` and gives a `confirm` value bound to the method, the address, the
   body and the consequences. Repeating the request with `confirm` added to its body acts, unless the
@@ -364,10 +367,12 @@ say the same.
 - **State** is one of `up-to-date`, `syncing`, `checking`, `paused`, `waiting-for-peers`,
   `connected`, `locked` (§5) and `problem`. `connected` says that a device with this folder is
   connected; no files sync yet, so nothing is said of them. `by` says whether the `person` or an
-  `issue` paused it, and `issue` names the issue behind a pause or a problem. A folder whose key is
-  not in the key store is a `problem` without one; `raise` takes any key of that folder then.
-  Otherwise the key must hold the one that is here: a read key's folder ID proves nothing of its
-  data key (`keys.md` §1.3), and one that does not is `bad-key`.
+  `issue` paused it, and `issue` names the issue behind a pause or a problem. `problem` is for a
+  folder that has stopped or waits for the person, by the first group of §7.5; any other issue
+  leaves the state as it is, and so does any issue while the person has paused the folder. A folder
+  whose key is not in the key store is a `problem` without one; `raise` takes any key of that folder
+  then. Otherwise the key must hold the one that is here: a read key's folder ID proves nothing of
+  its data key (`keys.md` §1.3), and one that does not is `bad-key`.
 - **Making** takes `path`, `name`, `create` (make the directory if it is missing) and any switches
   changed from default. **Joining** adds `key`: a key string, 24 words or a link. Confirming is
   needed only when the directory already holds files; the consequences say how many, and what
@@ -409,10 +414,12 @@ say the same.
   much it has and needs, rates, whether it is paused, its free disk and its protocol version.
 - `GET /folders/{ref}/waiting`: files not in sync, each with its path, one `reason`, the peers
   concerned, and where they apply the place in the queue, the rate and the next retry; `?issue=`
-  keeps those behind one issue. `POST /folders/{ref}/path-status` with `{path}` gives the same for
-  one path, in sync or not. `path` is missing where this device cannot read it. A sealed folder has
-  no paths to give: its list holds files and bytes for each `reason`, and `path-status` answers
-  `sealed-folder`.
+  keeps those behind one issue. With `top`, files the change brake holds come first, since the person
+  is asked about them (TM-35), then those on their way, those that are stuck, the queue in its order,
+  and those not scanned yet or held on purpose. `POST /folders/{ref}/path-status` with `{path}` gives
+  the same for one path, in sync or not. `path` is missing where this device cannot read it. A sealed
+  folder has no paths to give: its list holds files and bytes for each `reason`, and `path-status`
+  answers `sealed-folder`.
 
 | `reason` | Means |
 | --- | --- |
@@ -430,8 +437,18 @@ say the same.
 `GET /issues`: each has `id`, `code`, `message`, `fix`, `page`, how often and when last, the
 folder's `ref`, path or peer it concerns, and `actions`. One problem is one issue, however many
 files it touches (§7.4 lists them); only conflicts have an issue for each path. An issue goes away
-when its problem does. `licketysync doctor` reads the same list after `POST /checks`, which looks
-for problems now and answers when it has finished.
+when its problem does. `licketysync doctor` reads the same list after `POST /checks`, which looks for
+problems now and answers when it has finished.
+
+With `top`, the issues come in this order, so that what other devices cause cannot hide what the
+person must see (TM-22, TM-35):
+
+1. those that make the folder's state `problem`: `many-changes-held`, `disk-full`,
+   `records-not-saved`, `records-unreadable`, `records-wrong` and `folder-worn-out`;
+2. what else is wrong on this device;
+3. what other devices or their records cause: `file-damaged`, `change-unreadable` and
+   `device-misbehaved`;
+4. conflicts.
 
 `POST /issues/{id}/actions/{action}` runs one:
 
@@ -488,7 +505,7 @@ under §3.3's referrer policy, which §3.2 refuses.
 | Requests at work | 32 for each listener, event streams aside; 1 with a passphrase |
 | Event streams | 1 for each browser session, 16 on the private listener |
 | Events | 4 a second for each thing that changed; `alive` every 30 s |
-| Entries | 500 in a page of a list; 10 000 read from a directory |
+| Entries | 500 in a page of a list, 20 shown at once; 10 000 read from a directory |
 | Archive days | 3650 |
 | Write-key prompt | 60 s; 10 s after a refusal |
 | A key on show in the GUI | 2 minutes; words 10 minutes |

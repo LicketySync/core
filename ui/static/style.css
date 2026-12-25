@@ -33,6 +33,12 @@
   --sun: #FFC94A;
   --mint: #8EDCC8;
   --sky: #9CC9FF;
+  --folder: #FFC94A;
+  --folder-back: #FF7A5C;
+  --folder-paused: #C9C4CF;
+  --folder-paused-back: #9A94A3;
+  --folder-stopped: #FF9283;
+  --folder-stopped-back: #D9432F;
   --shadow: 0 0.6rem 2rem rgb(42 33 53 / 16%);
   --radius: 1.25rem;
   --font-body: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", Ubuntu, Cantarell, "Helvetica Neue", Arial, sans-serif;
@@ -294,14 +300,16 @@ main.wrap > * { min-width: 0; }
 
 .zippy { width: 5rem; height: auto; flex: none; overflow: visible; }
 .zippy path, .zippy rect { fill: none; stroke: #2A2135; stroke-width: 15; stroke-linecap: round; stroke-linejoin: round; }
-.zippy .zippy-back { fill: #FF7A5C; stroke: none; }
-.zippy .zippy-front { fill: #FFC94A; }
+.zippy .zippy-back { fill: var(--folder-back); stroke: none; }
+.zippy .zippy-front { fill: var(--folder); }
+/* Only a real folder's picture tells its state. */
+:is(.folder, .standing) .zippy-asleep { --folder: var(--folder-paused); --folder-back: var(--folder-paused-back); }
+:is(.folder, .standing) .zippy-worried { --folder: var(--folder-stopped); --folder-back: var(--folder-stopped-back); }
 .zippy .zippy-line, .zippy .zippy-speed { stroke: var(--ink); }
 .zippy .zippy-speed { stroke-width: 22; opacity: 0; }
 .zippy .zippy-eyes { stroke-width: 28; }
 .zippy .zippy-lids, .zippy .zippy-mouth { stroke-width: 12; }
 .zippy-running .zippy-speed { opacity: 1; }
-.zippy-asleep .zippy-back, .zippy-asleep .zippy-front { opacity: 0.75; }
 @media (prefers-reduced-motion: no-preference) {
   .zippy-running .zippy-body { animation: zippy-run 0.7s ease-in-out infinite alternate; }
   .zippy-running .zippy-speed { animation: zippy-speed 1.4s ease-in-out infinite; }

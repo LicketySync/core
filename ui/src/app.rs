@@ -17,7 +17,8 @@ use leptos::task::spawn_local;
 use licketysync_api::error::ErrorCode;
 use licketysync_api::event::Changed;
 use licketysync_api::folders::{Consequence, Folder, FolderRef};
-use licketysync_api::issues::Issue;
+use licketysync_api::issues::Issues;
+use licketysync_api::limits::FIRST_ENTRIES;
 use licketysync_api::peers::Peer;
 use licketysync_api::route::{
     Endpoint, GetService, GetSettings, ListFolders, ListIssues, ListPeers, Query,
@@ -135,6 +136,15 @@ impl<T: Clone + PartialEq + Send + Sync + 'static> Feed<T> {
     }
 }
 
+/// What asks for the first `top` entries of a list that can be long.
+#[must_use]
+pub fn first(top: usize) -> Query {
+    Query {
+        top: Some(top),
+        ..Query::default()
+    }
+}
+
 /// Reads every page of a list.
 ///
 /// # Errors
@@ -183,7 +193,9 @@ pub struct App {
     /// The devices.
     pub peers: Feed<Vec<Peer>>,
     /// What needs attention.
-    pub issues: Feed<Vec<Issue>>,
+    pub issues: Feed<Issues>,
+    /// How many issues are asked for.
+    pub issues_shown: RwSignal<usize>,
     /// Changes to the settings not applied yet, kept across views.
     pub draft: RwSignal<SettingsDraft>,
     /// Changes to folders not applied yet, kept across views.
@@ -203,6 +215,7 @@ impl App {
     #[must_use]
     pub fn new(link: Link) -> Self {
         let none = Query::default;
+        let issues_shown = RwSignal::new(FIRST_ENTRIES);
         let app = Self {
             link,
             view: RwSignal::new(View::from_fragment(&browser::fragment())),
@@ -214,7 +227,11 @@ impl App {
             }),
             folders: Feed::new(move || all::<ListFolders, _>(link, &[])),
             peers: Feed::new(move || all::<ListPeers, _>(link, &[])),
-            issues: Feed::new(move || all::<ListIssues, _>(link, &[])),
+            issues: Feed::new(move || async move {
+                let query = first(issues_shown.try_get_untracked().unwrap_or(FIRST_ENTRIES));
+                link.call::<ListIssues>(&[], &query, &()).await
+            }),
+            issues_shown,
             draft: RwSignal::default(),
             folder_drafts: RwSignal::default(),
             clock: RwSignal::new(browser::now()),

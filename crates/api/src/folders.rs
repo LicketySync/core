@@ -64,7 +64,7 @@ words! {
         Write = "write",
         /// Reading the files.
         Read = "read",
-        /// Storing the files without being able to read them.
+        /// Storing the files encrypted, without being able to open them.
         Sealed = "sealed",
     }
 

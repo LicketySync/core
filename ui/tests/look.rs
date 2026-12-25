@@ -104,6 +104,10 @@ fn every_text_can_be_read_in_light_and_dark() {
     }
     pairs.push(("button-text", "button", 4.5));
     pairs.push(("bg", "text", 4.5));
+    // The folder's face, whatever its colour.
+    for folder in ["folder", "folder-paused", "folder-stopped"] {
+        pairs.push(("button-text", folder, 4.5));
+    }
     let mut bad = Vec::new();
     for (name, theme) in [("light", light()), ("dark", dark())] {
         for (text, ground, least) in &pairs {

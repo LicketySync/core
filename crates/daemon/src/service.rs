@@ -18,10 +18,10 @@ use licketysync_api::folders::{
     AddFolder, AddedFolder, ChangeFolder, Confirm, Consequence, Directories, Folder, FolderDetail,
     FolderRef, InspectedKey, KeyInput, ListDirectories, ShowKey, ShownKey,
 };
-use licketysync_api::issues::{Action, Issue, IssueId, RunAction};
+use licketysync_api::issues::{Action, Issue, IssueId, Issues, RunAction};
 use licketysync_api::limits::PAGE_ENTRIES;
-use licketysync_api::peers::{AskPath, FolderPeer, PathStatus, Peer, WaitingFiles};
-use licketysync_api::route::Listener;
+use licketysync_api::peers::{AskPath, FolderPeer, HeldBy, PathStatus, Peer, Reason, WaitingFiles};
+use licketysync_api::route::{Listener, Query};
 use licketysync_api::service::{Done, ServiceInfo, SetPassphrase, UnlockKeyStore};
 use licketysync_api::settings::{ChangeSettings, SettingId, Settings};
 use licketysync_api::{Page, Secret};
@@ -84,18 +84,13 @@ pub trait Backend: Send + Sync + 'static {
     fn peers(&self, after: Option<u64>) -> Answer<Page<Peer>>;
     /// `GET /folders/{ref}/peers`.
     fn folder_peers(&self, folder: FolderRef, after: Option<u64>) -> Answer<Page<FolderPeer>>;
-    /// `GET /folders/{ref}/waiting`.
-    fn waiting(
-        &self,
-        folder: FolderRef,
-        after: Option<u64>,
-        issue: Option<IssueId>,
-    ) -> Answer<WaitingFiles>;
+    /// `GET /folders/{ref}/waiting`; of `query`, `after`, `issue` and `top`.
+    fn waiting(&self, folder: FolderRef, query: &Query) -> Answer<WaitingFiles>;
     /// `POST /folders/{ref}/path-status`.
     fn path_status(&self, folder: FolderRef, request: &AskPath) -> Answer<PathStatus>;
 
-    /// `GET /issues`.
-    fn issues(&self, after: Option<u64>) -> Answer<Page<Issue>>;
+    /// `GET /issues`; of `query`, `after` and `top`.
+    fn issues(&self, query: &Query) -> Answer<Issues>;
     /// `POST /issues/{id}/actions/{action}`, † for `confirm` and `undo`.
     fn run_action(
         &self,
@@ -264,6 +259,58 @@ pub fn page<T>(entries: impl IntoIterator<Item = (u64, T)>, after: Option<u64>) 
     }
 }
 
+/// A page of `entries`, or with `top` the first few by `rank`.
+fn page_or_top<T, K: Ord>(
+    mut entries: Vec<(u64, T)>,
+    query: &Query,
+    rank: impl Fn(&T) -> K,
+) -> Page<T> {
+    let Some(top) = query.top else {
+        return page(entries, query.after);
+    };
+    entries.sort_by_cached_key(|(number, entry)| (rank(entry), *number));
+    entries.truncate(top);
+    Page {
+        items: entries.into_iter().map(|(_, entry)| entry).collect(),
+        next: None,
+    }
+}
+
+/// The answer about the issues, numbered as [`page`] needs: with `top`, by
+/// their urgency, so that what other devices cause hides nothing that needs
+/// the person (TM-22, TM-35).
+#[must_use]
+pub fn issues(all: Vec<(u64, Issue)>, query: &Query) -> Issues {
+    let count = all.len() as u64;
+    let Page { items, next } = page_or_top(all, query, |issue| issue.code.urgency());
+    Issues { items, next, count }
+}
+
+/// The answer about a folder's waiting files, numbered as [`page`] needs:
+/// with `top`, those a person is asked about come first (TM-35), then those on
+/// their way, those that are stuck, the queue in its order, and those left
+/// alone on purpose or not looked at yet.
+#[must_use]
+pub fn waiting_files(files: Vec<(u64, PathStatus)>, query: &Query) -> WaitingFiles {
+    let count = files.len() as u64;
+    let Page { items, next } = page_or_top(files, query, |file| {
+        let group = match file.reason {
+            Some(Reason::Held) if file.by == Some(HeldBy::Brake) => 0,
+            Some(Reason::Slow) => 1,
+            Some(Reason::Queued) => 3,
+            Some(Reason::NotScanned | Reason::Held) => 4,
+            _ => 2,
+        };
+        (group, file.place.unwrap_or(u64::MAX))
+    });
+    WaitingFiles {
+        items,
+        next,
+        count,
+        totals: None,
+    }
+}
+
 /// Checks that a device with `folders` folders can take another.
 ///
 /// # Errors
@@ -282,4 +329,148 @@ pub(crate) fn random_secret(random: &dyn crate::clock::Random) -> Answer<Secret>
         .fill(bytes.as_mut_slice())
         .map_err(|_| ErrorCode::Internal)?;
     Ok(Secret::from_bytes(&bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use licketysync_api::issues::IssueCode;
+    use licketysync_api::peers::PeerName;
+
+    use super::*;
+
+    fn file(number: u64, reason: Reason, place: Option<u64>) -> (u64, PathStatus) {
+        let status = PathStatus {
+            path: Some(number.to_string()),
+            reason: Some(reason),
+            by: None,
+            peers: Vec::new(),
+            place,
+            rate: None,
+            retry_at: None,
+            issue: None,
+        };
+        (number, status)
+    }
+
+    fn held(number: u64, by: HeldBy) -> (u64, PathStatus) {
+        let (number, status) = file(number, Reason::Held, None);
+        (
+            number,
+            PathStatus {
+                by: Some(by),
+                ..status
+            },
+        )
+    }
+
+    fn issue(number: u64, code: IssueCode) -> (u64, Issue) {
+        let issue = Issue {
+            id: IssueId(number),
+            code,
+            message: String::new(),
+            fix: String::new(),
+            page: String::new(),
+            count: 1,
+            last_seen: 0,
+            r#ref: None,
+            path: None,
+            peer: None::<PeerName>,
+            actions: Vec::new(),
+            versions: None,
+        };
+        (number, issue)
+    }
+
+    fn top(top: usize) -> Query {
+        Query {
+            top: Some(top),
+            ..Query::default()
+        }
+    }
+
+    #[test]
+    fn the_first_waiting_files_are_those_that_matter_most() {
+        let files = vec![
+            file(1, Reason::NotScanned, None),
+            file(2, Reason::Queued, Some(9)),
+            file(3, Reason::Queued, Some(4)),
+            file(4, Reason::NoPeerHasIt, None),
+            file(5, Reason::Slow, None),
+            held(6, HeldBy::IgnoreRule),
+            held(7, HeldBy::Brake),
+        ];
+        let paths = |answer: &WaitingFiles| -> Vec<String> {
+            let paths = answer.items.iter().filter_map(|file| file.path.clone());
+            paths.collect()
+        };
+        let answer = waiting_files(files.clone(), &top(6));
+        assert_eq!(paths(&answer), ["7", "5", "4", "3", "2", "1"]);
+        assert_eq!((answer.count, answer.next), (7, None));
+        assert_eq!(waiting_files(files.clone(), &top(7)).items.len(), 7);
+        // Without it, in the order of their numbers, in pages.
+        let answer = waiting_files(files, &Query::default());
+        assert_eq!(paths(&answer), ["1", "2", "3", "4", "5", "6", "7"]);
+    }
+
+    /// Thousands of files never come in one answer, whichever is asked for.
+    #[test]
+    fn a_long_list_is_cut_and_says_how_long_it_is() {
+        let many = |n: u64| (1..=n).map(|n| file(n, Reason::Queued, Some(n)));
+        let answer = waiting_files(many(5_000).collect(), &top(20));
+        assert_eq!((answer.items.len(), answer.count), (20, 5_000));
+        let answer = waiting_files(many(5_000).collect(), &Query::default());
+        assert_eq!((answer.items.len(), answer.count), (PAGE_ENTRIES, 5_000));
+        assert_eq!(answer.next, Some(PAGE_ENTRIES as u64));
+    }
+
+    /// What others publish cannot hide the files a person decides about.
+    #[test]
+    fn held_deletions_are_not_lost_behind_files_nobody_has() {
+        let mut files: Vec<_> = (1..=20)
+            .map(|n| file(n, Reason::NoPeerHasIt, None))
+            .collect();
+        files.extend((21..=40).map(|n| file(n, Reason::Slow, None)));
+        files.push(held(41, HeldBy::Brake));
+        let answer = waiting_files(files, &top(20));
+        let first = answer.items.first().and_then(|file| file.path.clone());
+        assert_eq!(first.as_deref(), Some("41"));
+    }
+
+    #[test]
+    fn what_other_devices_cause_does_not_hide_a_folder_that_stopped() {
+        let mut all: Vec<_> = (1..=20)
+            .map(|n| issue(n, IssueCode::ChangeUnreadable))
+            .collect();
+        all.extend((21..=40).map(|n| issue(n, IssueCode::DeviceMisbehaved)));
+        all.push(issue(41, IssueCode::StoredFileDamaged));
+        all.push(issue(42, IssueCode::ManyChangesHeld));
+        let answer = issues(all, &top(20));
+        let first: Vec<_> = answer
+            .items
+            .iter()
+            .map(|issue| issue.code)
+            .take(2)
+            .collect();
+        assert_eq!(
+            first,
+            [IssueCode::ManyChangesHeld, IssueCode::StoredFileDamaged]
+        );
+    }
+
+    #[test]
+    fn a_full_disk_is_not_lost_behind_many_conflicts() {
+        let mut all: Vec<_> = (1..=600).map(|n| issue(n, IssueCode::Conflict)).collect();
+        all.push(issue(601, IssueCode::DiskFull));
+        let ids = |answer: &Issues| -> Vec<u64> { answer.items.iter().map(|i| i.id.0).collect() };
+        let answer = issues(all.clone(), &top(3));
+        assert_eq!(ids(&answer), [601, 1, 2]);
+        assert_eq!((answer.count, answer.next), (601, None));
+        let page = issues(all.clone(), &Query::default());
+        assert_eq!((page.items.len(), page.next), (PAGE_ENTRIES, Some(500)));
+        let rest = Query {
+            after: page.next,
+            ..Query::default()
+        };
+        assert_eq!(issues(all, &rest).items.len(), 101);
+    }
 }

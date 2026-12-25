@@ -201,10 +201,14 @@ async fn read(response: Response<Incoming>) -> Result<Zeroizing<Vec<u8>>, Failur
     Ok(bytes)
 }
 
-/// Adds the items of a page to the list so far.
+/// Adds the items of a page to the list so far, whose count is the last one
+/// that came.
 fn append(whole: &mut Value, mut page: Value) {
     if let Some(page) = page.as_object_mut() {
         page.remove("next");
+    }
+    if let (Some(count), Some(now)) = (whole.get_mut("count"), page.get("count")) {
+        *count = now.clone();
     }
     let items = whole.get_mut("items").and_then(Value::as_array_mut);
     match (items, page.get_mut("items").and_then(Value::as_array_mut)) {

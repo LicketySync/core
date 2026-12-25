@@ -19,9 +19,10 @@ use licketysync_api::folders::{
     FolderState, InspectedKey, KeyForm, KeyInput, ListDirectories, PausedBy, ShowKey, ShownKey,
     Tier,
 };
-use licketysync_api::issues::{Action, Issue, IssueId, RunAction};
+use licketysync_api::issues::{Action, IssueId, Issues, RunAction};
 use licketysync_api::limits::MAX_NUMBER;
 use licketysync_api::peers::{AskPath, FolderPeer, PathStatus, Peer, WaitingFiles};
+use licketysync_api::route::Query;
 use licketysync_api::service::{Done, KeyStoreState, ServiceInfo, SetPassphrase, UnlockKeyStore};
 use licketysync_api::settings::{ChangeSettings, SettingId, Settings};
 use licketysync_api::{Page, body};
@@ -38,7 +39,7 @@ use crate::directories;
 use crate::keystore::{Asking, KeyStore, KeyStoreError, drawn};
 use crate::places::{Chosen, Places};
 use crate::prompt::Guard;
-use crate::service::{Answer, Backend, Caller, Confirming, check_room, page};
+use crate::service::{Answer, Backend, Caller, Confirming, check_room, issues, page};
 use crate::settings::{Book, FolderBook, Has, MAX_NAME, turns_on, unlinks};
 use crate::sharing::{COUNTED, files_there, read_key, shown_tier, tier_from, tier_of, write_out};
 use crate::store::{OpenError, SqliteStorage};
@@ -341,13 +342,6 @@ fn undone(e: KeyStoreError) -> ApiError {
 
 fn not_yet<T>() -> Answer<T> {
     Err(ErrorCode::NotSupported.into())
-}
-
-fn none<T>() -> Page<T> {
-    Page {
-        items: Vec::new(),
-        next: None,
-    }
 }
 
 impl Registry {
@@ -949,12 +943,7 @@ impl Backend for Registry {
         Ok(page(peers, after))
     }
 
-    fn waiting(
-        &self,
-        folder: FolderRef,
-        _: Option<u64>,
-        _: Option<IssueId>,
-    ) -> Answer<WaitingFiles> {
+    fn waiting(&self, folder: FolderRef, _: &Query) -> Answer<WaitingFiles> {
         self.state().folder(folder)?;
         not_yet()
     }
@@ -964,8 +953,8 @@ impl Backend for Registry {
         not_yet()
     }
 
-    fn issues(&self, _: Option<u64>) -> Answer<Page<Issue>> {
-        Ok(none())
+    fn issues(&self, query: &Query) -> Answer<Issues> {
+        Ok(issues(Vec::new(), query))
     }
 
     fn run_action(&self, _: IssueId, _: Action, _: &RunAction, _: &Confirming) -> Answer<Done> {

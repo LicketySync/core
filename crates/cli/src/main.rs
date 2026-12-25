@@ -189,8 +189,10 @@ async fn command_with<D: Dial, C: Console, S: open::Desktop>(
             path: Some(path),
             ..
         } => app.path_status(&folder, &path).await,
-        Task::Waiting { folder, issue, .. } => app.waiting(&folder, issue).await,
-        Task::Issues => app.issues().await.map(|_| ()),
+        Task::Waiting {
+            folder, issue, all, ..
+        } => app.waiting(&folder, issue, all).await,
+        Task::Issues { all } => app.issues(all).await.map(|_| ()),
         Task::IssuesRun {
             id,
             action,

@@ -70,6 +70,16 @@ pub fn count(n: u64, one: &str, many: &str) -> String {
     format!("{} {}", number(n), if n == 1 { one } else { many })
 }
 
+/// A count in the menu, where there is room for two digits.
+#[must_use]
+pub fn badge(n: u64) -> String {
+    if n > 99 {
+        "99+".to_owned()
+    } else {
+        n.to_string()
+    }
+}
+
 /// How much of `total` is here when `needed` is still to come, in percent:
 /// 100 only when nothing is.
 #[must_use]
@@ -115,6 +125,11 @@ pub fn clock(seconds: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_badge_has_room_for_two_digits() {
+        assert_eq!([badge(1), badge(99), badge(100)], ["1", "99", "99+"]);
+    }
 
     #[test]
     fn sizes_keep_one_decimal_below_a_hundred() {

@@ -42,6 +42,24 @@ changed and why.
     vector 12 and the fuzz target `link_code_parse`. An `lsl1...` string is refused like any unknown
     prefix. Message types 0x8010 to 0x801F are reserved with no purpose. No other label, format or
     vector changes.
+- Web GUI: a folder's picture is grey while it is paused and red when it has stopped or waits for the
+  person, such as with a full disk or many deletions held; otherwise it stays yellow, also with an
+  issue about one file. Its face and the words beside it say the same. A folder that an issue paused
+  looked as if the person had paused it.
+- Daemon, command line, web GUI: lists that can be thousands long are cut short (`local-api.md` §4,
+  §7.4, §7.5).
+  - `GET /folders/{ref}/waiting` and `GET /issues` take `?top=`: the service then sends only that many,
+    with the count of all, and what needs the person first: the files of a deletion that waits for an
+    answer, and the issues that stop a folder. Neither conflicts, which come one for each file, nor
+    what other devices cause can push those off the list.
+  - The page shows 20 waiting files, issues and devices at first, with a button for more; a file
+    names three devices at most, and the menu's badge stops at “99+”. It read every issue again at
+    each change, and up to 500 waiting files.
+  - `licketysync waiting`, `issues` and `doctor` list the first 20 and how many more there are; `--all`
+    lists every one, and `--json` always does.
+  - What was ticked in one conflict no longer goes away when another issue is dealt with.
+  - A sealed key is said to store encrypted files that it cannot open. The words before did not say
+    that the files are encrypted.
 - Daemon, command line, web GUI: the settings and the first-run setup show only what works in this
   version (`local-api.md` §7.2; TM-25).
   - How long replaced and deleted files are kept, and asking before many changes are sent, are left out

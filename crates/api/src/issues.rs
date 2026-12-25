@@ -84,6 +84,44 @@ words! {
     }
 }
 
+/// How much an issue needs the person, the most first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Urgency {
+    /// The folder has stopped or waits for the person: its state is `problem`.
+    Stops,
+    /// Something else is wrong on this device.
+    Here,
+    /// Other devices or what they wrote cause it, so they decide how many
+    /// there are.
+    FromOthers,
+    /// There is one for each file.
+    EachFile,
+}
+
+impl IssueCode {
+    /// How much it needs the person.
+    #[must_use]
+    pub const fn urgency(self) -> Urgency {
+        match self {
+            Self::ManyChangesHeld
+            | Self::DiskFull
+            | Self::RecordsNotSaved
+            | Self::RecordsUnreadable
+            | Self::RecordsWrong
+            | Self::FolderWornOut => Urgency::Stops,
+            Self::RecordsDamaged
+            | Self::StoredFileDamaged
+            | Self::DeviceCopied
+            | Self::TooManyFolders
+            | Self::Other => Urgency::Here,
+            Self::FileDamaged | Self::ChangeUnreadable | Self::DeviceMisbehaved => {
+                Urgency::FromOthers
+            }
+            Self::Conflict => Urgency::EachFile,
+        }
+    }
+}
+
 answers! {
     /// One problem.
     pub struct Issue {
@@ -111,6 +149,17 @@ answers! {
         pub actions: Vec<Action>,
         /// A conflict's versions.
         pub versions: Option<Vec<ConflictVersion>>,
+    }
+
+    /// The issues, in pages or the first few.
+    pub struct Issues {
+        /// The issues.
+        pub items: Vec<Issue>,
+        /// What to pass as `after` for the next page; missing on the last and
+        /// with `top`.
+        pub next: Option<u64>,
+        /// How many issues there are in all, listed here or not.
+        pub count: u64,
     }
 
     /// One version of a path in conflict.

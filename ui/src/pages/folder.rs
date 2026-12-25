@@ -10,6 +10,7 @@ use licketysync_api::event::Changed;
 use licketysync_api::folders::{
     Brake, Confirm, ConsequenceKind, FolderDetail, FolderRef, FolderState, Tier,
 };
+use licketysync_api::limits::FIRST_ENTRIES;
 use licketysync_api::peers::{FolderPeer, HeldBy, PathStatus, Reason, WaitingFiles, WaitingTotal};
 use licketysync_api::route::{
     ChangeFolder, GetFolder, ListFolderPeers, ListWaiting, Query, UnlinkFolder,
@@ -17,13 +18,14 @@ use licketysync_api::route::{
 use licketysync_api::settings::SettingState;
 use licketysync_api::texts::{BRAKE_NAME, KEEP_OUT, KEY_GONE};
 
-use crate::app::{App, Doing, Feed, all};
+use crate::app::{App, Doing, Feed, all, first};
 use crate::draft::{Edit, FolderDraft};
 use crate::format;
 use crate::pages::folders::{Facts, PauseButton, StateLine, whereabouts};
 use crate::parts::{
-    ActionButton, ApplyBar, ArchiveField, DeviceName, DeviceNames, FailureNote, Heading, Icon,
-    NumberField, Numbers, Pic, Piece, Setting, TextField, Tick, Zippy, state, theirs,
+    ActionButton, AllDevices, ApplyBar, ArchiveField, DeviceName, DeviceNames, FailureNote,
+    Heading, Icon, More, NumberField, Numbers, Pic, Piece, Setting, TextField, Tick, Zippy, shown,
+    state, theirs,
 };
 use crate::view::View;
 
@@ -40,10 +42,11 @@ pub fn FolderView(folder: FolderRef) -> impl IntoView {
         Feed::new(
             move || async move { all::<ListFolderPeers, _>(link, &[&folder.to_string()]).await },
         );
+    let waiting_shown = RwSignal::new(FIRST_ENTRIES);
     let waiting: Feed<WaitingFiles> = Feed::new(move || async move {
         let part = folder.to_string();
-        link.call::<ListWaiting>(&[&part], &Query::default(), &())
-            .await
+        let top = waiting_shown.try_get_untracked().unwrap_or(FIRST_ENTRIES);
+        link.call::<ListWaiting>(&[&part], &first(top), &()).await
     });
     let refresh = move || {
         detail.refresh();
@@ -84,7 +87,7 @@ pub fn FolderView(folder: FolderRef) -> impl IntoView {
         <FailureNote failure=Signal::derive(move || detail.failure())/>
         <Show when=move || here.get()>
             <Standing detail/>
-            <WaitingList waiting/>
+            <WaitingList waiting shown=waiting_shown/>
             <Devices peers/>
             <FolderSettings folder detail/>
         </Show>
@@ -156,26 +159,29 @@ fn Standing(detail: Feed<FolderDetail>) -> impl IntoView {
 
 /// The files that are not in sync, each with its reason.
 #[component]
-fn WaitingList(waiting: Feed<WaitingFiles>) -> impl IntoView {
+fn WaitingList(waiting: Feed<WaitingFiles>, shown: RwSignal<usize>) -> impl IntoView {
     let app = App::get();
     let some = Memo::new(move |_| {
         waiting.with(|w| !w.items.is_empty() || w.totals.as_ref().is_some_and(|t| !t.is_empty()))
             == Some(true)
     });
+    // A sealed folder's totals already say how many.
+    let more = Signal::derive(move || {
+        let more = waiting.with(|w| match w.totals {
+            Some(_) => 0,
+            None => w.count.saturating_sub(w.items.len() as u64),
+        });
+        more.unwrap_or(0)
+    });
     let list = move || {
         let clock = app.clock.get();
-        let WaitingFiles {
-            items,
-            next,
-            totals,
-        } = waiting.get()?;
+        let WaitingFiles { items, totals, .. } = waiting.get()?;
         let files = items
             .into_iter()
             .map(|file| view! { <WaitingFile file clock/> });
         Some(view! {
             {totals.map(|totals| view! { <Totals totals/> })}
             <ul class="waiting">{files.collect_view()}</ul>
-            {next.map(|_| view! { <p class="fine">"And more after these."</p> })}
         })
     };
     view! {
@@ -183,6 +189,12 @@ fn WaitingList(waiting: Feed<WaitingFiles>) -> impl IntoView {
             <section class="card form">
                 <h2>"Files that are waiting"</h2>
                 {list}
+                <More
+                    more
+                    shown
+                    words=("more file", "more files")
+                    on_more=move |()| waiting.refresh()
+                />
             </section>
         </Show>
     }
@@ -200,7 +212,7 @@ fn Totals(totals: Vec<WaitingTotal>) -> impl IntoView {
         }
     });
     view! {
-        <p>"This device keeps the folder without being able to read it, so it knows no names."</p>
+        <p>"This device stores the folder's files encrypted and cannot open them, so it knows no names."</p>
         <ul>{totals.collect_view()}</ul>
     }
 }
@@ -244,6 +256,7 @@ fn WaitingFile(file: PathStatus, clock: u64) -> impl IntoView {
 #[component]
 fn Devices(peers: Feed<Vec<FolderPeer>>) -> impl IntoView {
     let app = App::get();
+    let every = RwSignal::new(false);
     let list = move || {
         let clock = app.clock.get();
         let advanced = app.settings.with(|s| s.advanced.value) == Some(true);
@@ -254,15 +267,17 @@ fn Devices(peers: Feed<Vec<FolderPeer>>) -> impl IntoView {
                     .into_any(),
             );
         }
-        let peers = peers
+        let peers = shown(peers, every.get(), |peer| peer.connected)
             .into_iter()
             .map(|peer| view! { <PeerRow peer clock advanced/> });
         Some(view! { <ul class="peers">{peers.collect_view()}</ul> }.into_any())
     };
+    let count = Signal::derive(move || peers.with(Vec::len).unwrap_or(0));
     view! {
         <section class="card form">
             <h2>"Devices with this folder"</h2>
             {list}
+            <AllDevices count all=every/>
         </section>
     }
 }

@@ -8,7 +8,7 @@
 use serde_json::{Map, Value, json};
 
 use crate::error::ApiError;
-use crate::limits::MAX_NUMBER;
+use crate::limits::{MAX_NUMBER, PAGE_ENTRIES};
 use crate::route::{Credential, Listener, ROUTES, Route};
 use crate::wire::{Types, Wire};
 
@@ -104,6 +104,8 @@ fn parameters(route: &Route) -> Vec<Value> {
         .map(|(name, place)| {
             let schema = if WORDS.contains(&name) {
                 json!({ "type": "string" })
+            } else if name == "top" {
+                json!({ "type": "integer", "minimum": 1, "maximum": PAGE_ENTRIES })
             } else {
                 json!({ "type": "integer", "minimum": 0, "maximum": MAX_NUMBER })
             };
