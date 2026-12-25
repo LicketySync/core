@@ -60,6 +60,18 @@ changed and why.
   - What was ticked in one conflict no longer goes away when another issue is dealt with.
   - A sealed key is said to store encrypted files that it cannot open. The words before did not say
     that the files are encrypted.
+- Net: closing a TCP connection takes at most 2 s (`close_timeout`; TM-22 (i)). A close first sends
+  what still waits, and had no limit, so a connection whose peer had stopped reading kept its slot
+  long after the device closed it. It now ends with an error at the limit, which runs from the start
+  of the close however much is sent meanwhile, and the slot is free. QUIC's close never waited.
+  - The system goes on holding what a closed TCP connection had not sent, which counts in no limit,
+    and Linux did so for minutes. A socket dropped while a write to it waits is now reset; Linux and
+    Android give up any other once its peer has taken nothing for 2 s, usually within seconds, at
+    most about 2 minutes later. Not bounded yet: a peer that takes a little now and then, and what
+    fitted in the system's buffer on macOS and Windows.
+  - The cost: a peer that is too slow to take everything within the 2 s, or whose network fails for
+    longer than that just then, loses the rest, so what has to arrive must be acknowledged before a
+    close. Nothing sent today depends on it. A longer wait would let more pile up.
 - Daemon, command line, web GUI: the settings and the first-run setup show only what works in this
   version (`local-api.md` §7.2; TM-25).
   - How long replaced and deleted files are kept, and asking before many changes are sent, are left out

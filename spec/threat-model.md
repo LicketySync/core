@@ -587,7 +587,8 @@ connections that never finish their handshake, locking that class's inbound peer
 transport out for the handshake timeout (5 s) at a time; from five sources, as cheap, hold every
 inbound established slot with connections from fresh identities that never send a Hello, so that
 other peers' dials to the device are refused while it keeps them open (the device's own dials keep
-12 slots); and, as one TCP peer that stalls its streams in negotiation, keep one-byte frames alive
+12 slots); have the system keep, for a while, data it never read on TCP connections already closed;
+and, as one TCP peer that stalls its streams in negotiation, keep one-byte frames alive
 continuously, about 64 times their bytes, 64 MiB a connection at yamux's fixed 256 KiB a stream. On
 QUIC a small frame keeps one datagram, no longer a read of 64 KiB, but no total is stated for a
 connection yet (TM-22 (h)). On iOS it
@@ -1334,7 +1335,15 @@ admission behaviour keeps at most 4 established inbound connections from one sou
 (b) (tested on QUIC: a fifth from one host is refused and another host connects), so holding every
 inbound slot (20) takes 5 sources, which (b) says how cheaply one host has;
 `max_established_incoming` (20) is below `max_established_total` (32), so the device's own dials
-keep 12 slots (tested). A source can be shared: the devices behind one NAT or carrier-grade NAT
+keep 12 slots (tested). A connection counts until it is closed, so a close ends too: on TCP, where
+it first sends what waits, at most 2 s after it began (`close_timeout`), whether or not the peer
+reads (tested: every inbound slot, held by peers that do not read, is free again once `net` closes
+them), and on QUIC at once. What the system still holds of a TCP connection after that counts in no
+limit, so a socket whose last write had to wait is reset, and Linux and Android give up any other's
+data at their first look after the peer has taken nothing for 2 s (both tested on Linux): within
+seconds, or up to about 2 minutes later for a peer that had long stopped reading. A peer that takes
+a little
+now and then keeps that data longer, and macOS and Windows decide for themselves how long they do. A source can be shared: the devices behind one NAT or carrier-grade NAT
 share its address, so together
 they get 4 slots and a stranger behind the same address can take them; and a port forward that
 masquerades (some routers, a container's userland proxy) makes every internet source one LAN source. A
@@ -1342,7 +1351,9 @@ source on another link whose address lies in a LAN interface's prefix, such as a
 on-link: a folder with direct connections off may open with it, for a peer that proves its key.
 **Required before 1.0**; phase 1 item "established lockout": what remains is a budget for
 connections whose peer has not yet proved a key to a folder, which `net` closes when they open no
-sync stream within `HELLO_TIMEOUT` (10 s). Stops resource exhaustion through unbounded streams, connections and
+sync stream within `HELLO_TIMEOUT` (10 s), and a bound on what the system keeps of a closed TCP
+connection for a peer that takes a little now and then, and on macOS and Windows. Stops resource
+exhaustion through unbounded streams, connections and
 registrations, and amplification through QUIC (go-libp2p and rust-libp2p 2022; rendezvous 2026). The
 stated costs: any Hello that passes its checks costs one ML-DSA-65 signature (the DeviceProof sent
 in answer, about 135 µs on a laptop core on average, with a random number of retries) and one

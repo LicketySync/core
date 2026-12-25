@@ -138,7 +138,9 @@ async fn raw_tcp(addr: Multiaddr) -> StreamMuxerBox {
     let mut transport = libp2p_tcp::tokio::Transport::new(libp2p_tcp::Config::new())
         .upgrade(Version::V1)
         .authenticate(libp2p_tls::Config::new(&key).unwrap())
-        .multiplex(licketysync_net::muxer::Config::new(512).unwrap());
+        .multiplex(
+            licketysync_net::muxer::Config::new(512, Limits::default().close_timeout).unwrap(),
+        );
     let dial = transport
         .dial(
             addr,

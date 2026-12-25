@@ -40,7 +40,8 @@
 //! The TCP upgrade (negotiation, TLS, yamux) ends after
 //! [`Limits::handshake_timeout`], which `libp2p`'s own `SwarmBuilder` does not
 //! set, so that a connection that never speaks cannot hold a pending slot
-//! for ever.
+//! for ever. Its close ends after [`Limits::close_timeout`] ([`muxer`]), so
+//! that a peer that stops reading cannot hold an established one.
 //!
 //! No node is built on an operating system where `net` has no process-memory
 //! limit ([`has_memory_limit`]): on iOS today (TM-22's residual (d)),
@@ -66,7 +67,7 @@ use licketysync_keys::device::Libp2pIdentity;
 
 use crate::limits::{Limits, LimitsError, has_memory_limit};
 use crate::provider::{self, ProviderError};
-use crate::{admission, identity, interfaces, lan, muxer, quic, sync};
+use crate::{admission, identity, interfaces, lan, muxer, quic, sync, tcp};
 
 pub use libp2p_swarm::dial_opts;
 
@@ -508,13 +509,19 @@ fn transport(
     limits: &Limits,
 ) -> Result<Boxed<(PeerId, StreamMuxerBox)>, BuildError> {
     let tls = libp2p_tls::Config::new(keypair).map_err(BuildError::Certificate)?;
-    let yamux = muxer::Config::new(to_usize(limits.max_streams_per_connection)).ok_or(
-        BuildError::Limits(LimitsError {
-            field: "max_streams_per_connection",
-            rule: "must be between 1 and YAMUX_MAX_STREAMS",
-        }),
-    )?;
+    let yamux = muxer::Config::new(
+        to_usize(limits.max_streams_per_connection),
+        limits.close_timeout,
+    )
+    .ok_or(BuildError::Limits(LimitsError {
+        field: "max_streams_per_connection",
+        rule: "must be between 1 and YAMUX_MAX_STREAMS",
+    }))?;
     let tcp = libp2p_tcp::tokio::Transport::new(libp2p_tcp::Config::new().nodelay(true))
+        .map({
+            let linger = limits.close_timeout;
+            move |stream, _| tcp::Socket::new(stream, linger)
+        })
         .upgrade(Version::V1)
         .authenticate(tls)
         .multiplex(yamux)

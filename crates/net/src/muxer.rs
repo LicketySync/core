@@ -38,13 +38,21 @@
 //! what the connection window has left beyond 256 KiB a stream, which is then
 //! nothing: every stream keeps 256 KiB, whatever the remote's pings say.
 //!
+//! Closing is bounded too. yamux's close first sends what is queued, then its
+//! last frame, which for a remote that stops reading never ends, and the swarm
+//! counts a connection until its close has. So a close ends with an error after
+//! [`crate::limits::Limits::close_timeout`], however much was sent meanwhile,
+//! and the swarm then drops the connection.
+//!
 //! What this does not bound: yamux keeps each data frame as an allocation of
 //! its own, so unread one-byte frames hold about 64 times their bytes, 16 MiB
 //! in a stream's 256 KiB window (TM-22's residual (c)).
 
 use core::fmt;
+use core::future::Future as _;
 use core::pin::Pin;
 use core::task::{Context, Poll, Waker};
+use core::time::Duration;
 use std::collections::VecDeque;
 use std::io::{self, IoSlice, IoSliceMut};
 use std::iter;
@@ -52,6 +60,7 @@ use std::iter;
 use futures::{AsyncRead, AsyncWrite, future};
 use libp2p_core::muxing::{StreamMuxer, StreamMuxerEvent};
 use libp2p_core::upgrade::{InboundConnectionUpgrade, OutboundConnectionUpgrade, UpgradeInfo};
+use tokio::time::Sleep;
 
 /// The protocol name multistream-select negotiates.
 pub const PROTOCOL: &str = "/yamux/1.0.0";
@@ -69,16 +78,19 @@ pub fn window_for(streams: usize) -> Option<usize> {
 }
 
 /// The adapter's configuration: yamux's, with the stream count and the fixed
-/// window set together.
+/// window set together, and how long a close may take.
 #[derive(Clone, Debug)]
-pub struct Config(yamux::Config);
+pub struct Config {
+    yamux: yamux::Config,
+    close_timeout: Duration,
+}
 
 impl Config {
     /// yamux with at most `streams` streams open at once and a connection
-    /// window of 256 KiB each; `None` when `streams` is 0 or the window
-    /// overflows.
+    /// window of 256 KiB each, whose close takes at most `close_timeout`;
+    /// `None` when `streams` is 0 or the window overflows.
     #[must_use]
-    pub fn new(streams: usize) -> Option<Self> {
+    pub fn new(streams: usize, close_timeout: Duration) -> Option<Self> {
         if streams == 0 {
             return None;
         }
@@ -94,7 +106,10 @@ impl Config {
             config.set_max_connection_receive_window(Some(window));
             config.set_max_num_streams(streams);
         }
-        Some(Self(config))
+        Some(Self {
+            yamux: config,
+            close_timeout,
+        })
     }
 }
 
@@ -116,11 +131,7 @@ where
     type Future = future::Ready<Result<Self::Output, Self::Error>>;
 
     fn upgrade_inbound(self, io: C, _: Self::Info) -> Self::Future {
-        future::ready(Ok(Muxer::new(yamux::Connection::new(
-            io,
-            self.0,
-            yamux::Mode::Server,
-        ))))
+        future::ready(Ok(Muxer::new(io, self, yamux::Mode::Server)))
     }
 }
 
@@ -133,11 +144,7 @@ where
     type Future = future::Ready<Result<Self::Output, Self::Error>>;
 
     fn upgrade_outbound(self, io: C, _: Self::Info) -> Self::Future {
-        future::ready(Ok(Muxer::new(yamux::Connection::new(
-            io,
-            self.0,
-            yamux::Mode::Client,
-        ))))
+        future::ready(Ok(Muxer::new(io, self, yamux::Mode::Client)))
     }
 }
 
@@ -157,17 +164,24 @@ pub struct Muxer<C> {
     waiting: VecDeque<Stream>,
     /// Woken when a stream is put in `waiting`.
     inbound_waker: Option<Waker>,
+    close_timeout: Duration,
+    /// Runs from the first [`StreamMuxer::poll_close`] on and never starts
+    /// again, or a remote that reads a byte now and then would hold the
+    /// connection.
+    close_limit: Option<Pin<Box<Sleep>>>,
 }
 
 impl<C> Muxer<C>
 where
     C: AsyncRead + AsyncWrite + Unpin + 'static,
 {
-    fn new(connection: yamux::Connection<C>) -> Self {
+    fn new(io: C, config: Config, mode: yamux::Mode) -> Self {
         Self {
-            connection,
+            connection: yamux::Connection::new(io, config.yamux, mode),
             waiting: VecDeque::new(),
             inbound_waker: None,
+            close_timeout: config.close_timeout,
+            close_limit: None,
         }
     }
 
@@ -214,7 +228,20 @@ where
     }
 
     fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        self.get_mut().connection.poll_close(cx).map_err(Error)
+        let this = self.get_mut();
+        if let Poll::Ready(closed) = this.connection.poll_close(cx) {
+            return Poll::Ready(closed.map_err(Error));
+        }
+        let limit = this.close_timeout;
+        let running = this
+            .close_limit
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(limit)));
+        running.as_mut().poll(cx).map(|()| {
+            Err(Error(yamux::ConnectionError::Io(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("not closed within {limit:?}"),
+            ))))
+        })
     }
 
     fn poll(
@@ -316,6 +343,8 @@ impl From<Error> for io::Error {
 mod tests {
     use super::*;
 
+    const CLOSE: Duration = Duration::from_secs(2);
+
     #[test]
     fn the_window_is_256_kib_a_stream() {
         assert_eq!(STREAM_WINDOW, 256 * 1024);
@@ -329,14 +358,14 @@ mod tests {
     #[test]
     fn every_stream_count_up_to_yamux_max_builds_without_a_panic() {
         for streams in [1, 2, 4, 511, 512, 513, 4_095, 4_096, 4_097] {
-            assert!(Config::new(streams).is_some(), "{streams}");
+            assert!(Config::new(streams, CLOSE).is_some(), "{streams}");
         }
-        assert!(Config::new(0).is_none());
+        assert!(Config::new(0, CLOSE).is_none());
     }
 
     #[test]
     fn it_negotiates_yamux_1_0_0() {
-        let config = Config::new(4).map(|c| c.protocol_info().collect::<Vec<_>>());
+        let config = Config::new(4, CLOSE).map(|c| c.protocol_info().collect::<Vec<_>>());
         assert_eq!(config, Some(vec!["/yamux/1.0.0"]));
     }
 }

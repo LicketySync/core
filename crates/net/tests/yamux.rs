@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! TM-22's residual (c): yamux's window on TCP, through `net`'s adapter
+//! TM-22's residuals (c) and (i): yamux's window and its close on TCP, through `net`'s adapter
 //! ([`licketysync_net::muxer`]), against a remote that writes yamux frames by
 //! hand over an in-memory pipe and answers yamux's ping late, so that yamux
 //! measures a long round trip and, left to auto-tune, grows the window.
@@ -14,6 +14,9 @@
 //!   measures the whole process's resident memory, so it holds only in a
 //!   process of its own, as nextest runs each test; it is not one of
 //!   `ci/repeat-races.sh`'s tests, which share one process.
+//! - `a_close_*`: closing ends at the limit it was given when the remote stops
+//!   reading, or reads slowly, and at once when it reads. On tokio's paused
+//!   clock.
 //!
 //! Each runs as a process of its own under nextest, so the resident memory
 //! the second measures is its own.
@@ -145,6 +148,7 @@ impl AsyncWrite for End {
 const DATA: u8 = 0;
 const WINDOW_UPDATE: u8 = 1;
 const PING: u8 = 2;
+const GO_AWAY: u8 = 3;
 const SYN: u16 = 1;
 const ACK: u16 = 2;
 /// The stream the remote opens (a client's ids are odd).
@@ -266,7 +270,7 @@ impl Remote {
 /// listener. Runs until the test ends, reading the first stream the remote
 /// opens up to `read_up_to` bytes and then holding it unread.
 fn node(io: End, read_up_to: u64) {
-    let config = muxer::Config::new(4).unwrap();
+    let config = muxer::Config::new(4, Duration::from_secs(2)).unwrap();
     let mut muxer: Muxer<End> =
         futures::executor::block_on(config.upgrade_inbound(io, muxer::PROTOCOL)).unwrap();
     tokio::spawn(async move {
@@ -378,4 +382,117 @@ async fn unread_one_byte_frames_hold_at_most_the_stated_bound() {
         grown < MEMORY_BOUND,
         "{sent} unread one-byte frames added {grown} bytes, over the bound of {MEMORY_BOUND}"
     );
+}
+
+// Closing ---------------------------------------------------------------------
+
+/// Pings the remote sends without reading an answer: their answers, 12 bytes
+/// each, are more than the pipe holds, and the pings the node then leaves
+/// unread fit in the pipe's other direction.
+const PINGS: u32 = 8 * 1024;
+
+/// A connection, closed within `limit`, on which the node has answers waiting
+/// that the pipe has no room for, and its remote.
+async fn backlogged(limit: Duration) -> (Muxer<End>, Remote) {
+    let (node_end, remote_end) = pipe();
+    let config = muxer::Config::new(4, limit).unwrap();
+    let mut muxer = config
+        .upgrade_inbound(node_end, muxer::PROTOCOL)
+        .await
+        .unwrap();
+    let mut remote = Remote::new(remote_end);
+    let pings: Vec<u8> = (0..PINGS).flat_map(|id| header(PING, SYN, 0, id)).collect();
+    let mut driven = core::future::poll_fn(|cx| muxer.poll_unpin(cx));
+    tokio::select! {
+        sent = within("the pings", remote.io.write_all(&pings)) => sent.unwrap(),
+        _ = &mut driven => panic!("the connection ended"),
+    }
+    // Whatever the node can still do without its remote.
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), driven)
+            .await
+            .is_err(),
+        "the connection ended"
+    );
+    assert_eq!(
+        remote.io.read.lock().unwrap().bytes.len(),
+        PIPE,
+        "the pipe to the remote is not full"
+    );
+    (muxer, remote)
+}
+
+/// Closes `muxer`: the error it ended with, if any, and how long it took.
+async fn close(muxer: &mut Muxer<End>) -> (Option<io::ErrorKind>, Duration) {
+    let started = tokio::time::Instant::now();
+    let closed = within(
+        "the close",
+        core::future::poll_fn(|cx| muxer.poll_close_unpin(cx)),
+    )
+    .await;
+    let error = closed.err().map(|e| io::Error::from(e).kind());
+    (error, started.elapsed())
+}
+
+/// Asserts that `took` is `limit`, but for the timer's millisecond.
+fn assert_took(took: Duration, limit: Duration) {
+    let slack = Duration::from_millis(2);
+    assert!(
+        took >= limit && took <= limit + slack,
+        "{took:?}, not {limit:?}"
+    );
+}
+
+/// The limit counts from the close, not from the connection's start, which is
+/// more than a second earlier.
+#[tokio::test(start_paused = true)]
+async fn a_close_ends_at_its_limit_when_the_remote_does_not_read() {
+    for limit in [Duration::from_millis(500), Duration::from_secs(2)] {
+        let (mut muxer, _remote) = backlogged(limit).await;
+        let (error, took) = close(&mut muxer).await;
+        assert_eq!(error, Some(io::ErrorKind::TimedOut));
+        assert_took(took, limit);
+    }
+}
+
+/// A remote that keeps reading a little does not put the end off. A byte
+/// every half second makes room for the node's writes, but not for the 20
+/// bytes it still has to send, before the limit.
+#[tokio::test(start_paused = true)]
+async fn a_close_ends_at_its_limit_when_the_remote_reads_slowly() {
+    let limit = Duration::from_secs(2);
+    let (mut muxer, mut remote) = backlogged(limit).await;
+    let reads = async {
+        let mut tick = tokio::time::interval(Duration::from_millis(500));
+        loop {
+            tick.tick().await;
+            remote.io.read_exact(&mut [0]).await.unwrap();
+        }
+    };
+    let (error, took) = tokio::select! {
+        closed = close(&mut muxer) => closed,
+        () = reads => unreachable!(),
+    };
+    assert_eq!(error, Some(io::ErrorKind::TimedOut));
+    assert_took(took, limit);
+}
+
+/// A remote that reads gets everything that was waiting and yamux's last
+/// frame, and the close ends well, without waiting for the limit.
+#[tokio::test(start_paused = true)]
+async fn a_close_sends_what_waits_when_the_remote_reads() {
+    let (mut muxer, mut remote) = backlogged(Duration::from_secs(2)).await;
+    let reads = async {
+        let mut answers = 0;
+        loop {
+            match remote.read_frame().await.kind {
+                PING => answers += 1,
+                GO_AWAY => return answers,
+                _ => {}
+            }
+        }
+    };
+    let ((error, took), answers) = tokio::join!(close(&mut muxer), reads);
+    assert_eq!((error, took), (None, Duration::ZERO));
+    assert!(answers > PIPE / 12, "{answers} answers, only the pipe's");
 }

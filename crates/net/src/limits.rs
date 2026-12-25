@@ -36,6 +36,9 @@
 //!   timeout, renewably (TM-22's residual (b)).
 //! - At most [`QUIC_MAX_WAITING_ATTEMPTS`] attempts a QUIC listener wait to be
 //!   put to those limits; one whose source is not validated never is.
+//! - A closing TCP connection keeps its slot for at most
+//!   [`Limits::close_timeout`], whether or not its peer reads
+//!   ([`crate::muxer`]).
 //! - No new connection while the process's resident memory is above
 //!   [`Limits::max_process_memory_bytes`] (`libp2p-memory-connection-limits`,
 //!   read at most every 100 ms). A node is built only on an operating system
@@ -147,6 +150,13 @@ pub struct Limits {
     pub handshake_timeout: Duration,
     /// A connection with no open stream is closed after this long.
     pub idle_timeout: Duration,
+    /// TCP: closing a connection ends with an error after this long, sent or
+    /// not, and its slot is free; a remote that does not read would otherwise
+    /// hold it ([`crate::muxer`]). QUIC's close waits for nobody. On
+    /// Linux and Android the system then gives up what the peer has not taken
+    /// once it has taken nothing for this long (`tcp`). Between 1 ms, below
+    /// which they would take it for no limit, and [`Limits::idle_timeout`].
+    pub close_timeout: Duration,
     /// Streams open at once on one connection, in both directions. The swarm's
     /// QUIC lets the remote open half of them, rounded down (and no
     /// unidirectional one), and holds the next back; the WebTransport listener
@@ -191,6 +201,7 @@ impl Default for Limits {
             max_process_memory_bytes: 1 << 30,
             handshake_timeout: Duration::from_secs(5),
             idle_timeout: Duration::from_secs(30),
+            close_timeout: Duration::from_secs(2),
             max_streams_per_connection: 4,
             max_negotiating_inbound_streams: 4,
             negotiation_timeout: Duration::from_secs(5),
@@ -265,6 +276,9 @@ impl Limits {
         if self.idle_timeout.is_zero() {
             return fail("idle_timeout", "must be longer than zero");
         }
+        if self.close_timeout < Duration::from_millis(1) {
+            return fail("close_timeout", "must be at least 1 ms");
+        }
         // QUIC's idle timeout is a u32 of milliseconds; a longer one would be
         // cut short.
         if u32::try_from(self.idle_timeout.as_millis()).is_err() {
@@ -272,6 +286,9 @@ impl Limits {
         }
         if self.handshake_timeout > self.idle_timeout {
             return fail("handshake_timeout", "must not be longer than idle_timeout");
+        }
+        if self.close_timeout > self.idle_timeout {
+            return fail("close_timeout", "must not be longer than idle_timeout");
         }
         if self.negotiation_timeout > self.idle_timeout {
             return fail(
@@ -348,8 +365,8 @@ mod tests {
 
     /// The defaults as TM-22 and the threat model's 3.10 quote them (32
     /// pending, 4 a source and 8 a class and transport, 20 established
-    /// inbound of 32 and 4 a source, the 5 s handshake timeout, 4
-    /// streams and 4 negotiating with the 5 s negotiation timeout, QUIC's
+    /// inbound of 32 and 4 a source, the 5 s handshake timeout, the 2 s close
+    /// timeout, 4 streams and 4 negotiating with the 5 s negotiation timeout, QUIC's
     /// 4 MiB connection window) and the rest, and yamux's stream ceiling as
     /// this module derives it: changing one changes this test and those texts
     /// together.
@@ -368,6 +385,7 @@ mod tests {
             max_process_memory_bytes: 1 << 30,
             handshake_timeout: Duration::from_secs(5),
             idle_timeout: Duration::from_secs(30),
+            close_timeout: Duration::from_secs(2),
             max_streams_per_connection: 4,
             max_negotiating_inbound_streams: 4,
             negotiation_timeout: Duration::from_secs(5),
@@ -380,12 +398,21 @@ mod tests {
         assert_eq!(YAMUX_MAX_STREAMS, (1 << 30) / (256 << 10));
     }
 
+    #[test]
+    fn a_close_may_take_from_1_ms_to_the_idle_timeout() {
+        let mut limits = Limits::default();
+        for close_timeout in [Duration::from_millis(1), limits.idle_timeout] {
+            limits.close_timeout = close_timeout;
+            assert_eq!(limits.check(), Ok(()));
+        }
+    }
+
     /// A change to the defaults and the field its check must name.
     type Case = (fn(&mut Limits), &'static str);
 
     #[test]
     fn each_rule_names_its_field() {
-        let cases: [Case; 16] = [
+        let cases: [Case; 18] = [
             (
                 |l| l.max_pending_incoming_per_source = 0,
                 "max_pending_incoming_per_source",
@@ -433,6 +460,11 @@ mod tests {
                 "handshake_timeout",
             ),
             (|l| l.idle_timeout = Duration::ZERO, "idle_timeout"),
+            (
+                |l| l.close_timeout = Duration::from_micros(999),
+                "close_timeout",
+            ),
+            (|l| l.close_timeout = Duration::MAX, "close_timeout"),
             (
                 |l| l.idle_timeout = Duration::from_secs(u64::MAX),
                 "idle_timeout",

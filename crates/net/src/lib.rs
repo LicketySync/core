@@ -18,7 +18,8 @@
 //!   X25519MLKEM768 first, installed before any connection exists.
 //! - [`limits`]: every bound on connections, streams and buffers, with the
 //!   defaults.
-//! - [`muxer`]: yamux for TCP, its window fixed at 256 KiB a stream.
+//! - [`muxer`]: yamux for TCP, its window fixed at 256 KiB a stream and its
+//!   close bounded.
 //! - [`quic`]: the QUIC transport, on quinn: a source is validated and the
 //!   swarm asked before a handshake costs anything.
 //! - [`admission`]: inbound connections counted by source address, class
@@ -65,6 +66,7 @@ pub mod pieces;
 pub mod provider;
 pub mod quic;
 pub mod sync;
+mod tcp;
 #[cfg(feature = "webtransport")]
 pub mod webtransport;
 
