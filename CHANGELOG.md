@@ -17,6 +17,17 @@ changed and why.
   - A dial that names no peer, and is not LAN discovery's, is refused.
   - A dial that meets another peer fails as a transport error (`UnexpectedPeer`), no longer as the
     swarm's `WrongPeerId`.
+- Specs: what installing, starting, updating, moving and removing LicketySync needs is written down before
+  it is built, marked "to come" (`spec/local-api.md` 11, `spec/settings-file.md` 6 and 7,
+  `spec/keys.md` 2.2 and 8.5, `spec/protocol.md` 3.7 and 4.4, `spec/threat-model.md` 3.4; TM-21, TM-25,
+  TM-29, TM-39).
+  - The service always runs as the person, also when the computer starts it. An account of its own could
+    not reach the person's folders, and root would turn one flaw into the whole computer.
+  - A computer that starts by itself keeps a start-up key outside the data directory. The threat model says
+    who can open the folders then, a program running as the person among them.
+  - A folder's own settings can never touch connections, the change brake or shorten the archive, since
+    whoever has the write key sets them.
+  - Before a portable copy opens anything, it checks that nobody made up its list of folders.
 - Engine, index: deleting or moving a directory no longer deletes a file in it that had not arrived
   yet (`protocol.md` 4.4, "A tree delete"). One record deletes a directory and all in it, and it could
   cover such a file through a later change of the device it came from: with a full disk, say, the file

@@ -353,6 +353,18 @@ The recovery is: the people who stay unlink each folder the device held and shar
 `keys.md` §7.4). The attacker keeps the old folders, and everything that any device still using an
 old key adds to them. The keystore is the operating system's and is out of scope.
 
+**A portable copy** (to come, `keys.md` §8.5), on a stick that was lost or lent. Whoever has it reads
+the names, sizes and times of its folders and files, the files kept on it, and the names of the
+computers it was used at with the places of folders there; not the keys, while the passphrase is
+good. Whoever can write to it, which on a disk without permissions is every user of the computer it
+is in, can replace the program, which then learns the passphrase, and nothing on the stick can show
+that. They cannot make up a list of folders, places or settings, because its tag is checked before
+anything opens; but they can put an older copy of the whole store back, with a place or a setting that
+the person has since removed. The index stores have no such tag: with one that was changed, files
+at a computer could look deleted, and up to the change brake's threshold those deletions would go
+out. So after the stick was out of the person's hands its folders can be opened by joining them
+again, which believes nothing of the old index. The page says all of this in plain words.
+
 ### 3.5 A hostile or leaked invite
 
 An invite is one of the folder's three key strings, carried as a link, QR code or file; whoever has
@@ -1131,7 +1143,10 @@ like the UI, which could ask for a folder key; and a browser extension allowed t
 script injected into it, holds the session, with which it can share the person's directories, take
 read keys and join directories to folders of its own, so that it reads and changes files, though the
 browser's listener refuses the home directory itself and the directories of hidden files and
-settings. Stops DNS rebinding, cross-site requests and other local users against the local API
+settings. The service has no more rights than an ordinary program of the person, whoever starts it: it
+refuses to run as root, and on Windows gives up an administrator's rights before it reads anything the
+person controls (to come, `local-api.md` §11.1). Only the private listener stops the service or erases
+the device's keys (to come, §11.2 and §11.8). Stops DNS rebinding, cross-site requests and other local users against the local API
 (Dorsey 2018; Syncthing's host check). Enforced by `daemon`, and by the UI for what it does when its
 connection breaks.
 
@@ -1709,6 +1724,12 @@ on a connection they do not allow the folder is treated as paused (`protocol.md`
   it counts as their edit. What others changed and then closed again between two looks is not seen.
   And where the way to the file goes through a directory that is a link in a place that others can
   change, a synced folder too once links sync, they can choose which of the person's files is read.
+- **Settings that sync with a folder** (to come, `settings-file.md` §6). Whoever has the write key
+  sets them, so they can never touch connectivity, the change brake, or what turns the archive off or
+  shortens it: one stolen write key could otherwise open connections on other people's devices, or
+  delete everything for good. The worst it can do with the two there are is to suggest a misleading
+  name, which never replaces one that is there, and to fill the archive up to its limit on size, with
+  files kept for up to 365 days; the second is built only once the archive has such a limit.
 - **What it never does, and what it shows.** The recommended set never makes the device a relay, a
   DHT server, or a coordinator for anyone but the devices of its own folders, and on a phone it
   turns no coordinating on. What it shows is section 5's ("What the recommended set shows"): at the
@@ -2115,7 +2136,19 @@ unpacking and no downgrade; releases are signed and carry an SBOM and provenance
 performs no update check and downloads no code; a package or store update is verified by that
 channel's signature before any byte is unpacked, and a version lower than the one installed is
 refused; every release is built in CI, signed, and published with a software bill of materials and
-build provenance, so a shipped binary can be audited later. Stops auto-update downgrade and
+build provenance, so a shipped binary can be audited later. Once an update has put a new file in the
+program's place, the running service may start that file, never another, and only if it and every
+directory above it belong to the person or root and nobody else may write there (to come,
+`local-api.md` §11.2). Signing keys are never on the host that builds and publishes (to come). What
+that gives: whoever takes over that host cannot give a bad file to someone who already has our key and
+updates with apt or dnf or checks the signature. Updates through other package managers rest on the
+accounts there.
+Residuals: a first download is not protected, since the page, the files and the keys shown there hang
+on one account; a rebuild that gives the same bytes proves the build, not that the source is good;
+files that could not be compared are listed as such in the signed text; whoever controls the
+package repository's host can hold back a new version, for as long as the signed index is valid with
+apt and without a sign with dnf; and a stolen repository key can ship a bad LicketySync, whose install
+scripts run as root, though no other package. Stops auto-update downgrade and
 malformed-archive attacks (Syncthing 0.12.23) and tampered or unreproducible releases. Enforced by
 the release workflow and each platform's package or store channel.
 
@@ -2375,7 +2408,12 @@ token that finds no prompt, or can take it away, for instance by ending the prog
 can set a passphrase and then use it to get a write key; the prompt cannot say which program asked,
 so one that asks just before the person does can get their answer; and a program running as the
 person can ask an unlocked platform keystore for the store key, or listen for it on Linux's session
-bus, and open the key store's file itself (section 3.12; `keys.md` §8.2). Enforced by `daemon`,
+bus, and open the key store's file itself (section 3.12; `keys.md` §8.2). On a computer that opens its
+folders by itself when it starts (to come, `keys.md` §8.5), a program running as the person can read
+the start-up key too, and with it every write key, at any time and without a prompt; with a passphrase
+alone it had to wait until that was typed. So can whoever takes such a computer, and, where no
+security chip holds the start-up key, whoever has a full copy of its disk. The person agrees to that
+in those words before the key is added. Enforced by `daemon`,
 `cli`, `app`.
 
 **TM-40. Versions are ordered by version vectors, never by wall clocks; deletions are forgotten only

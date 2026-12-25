@@ -295,7 +295,9 @@ beacon   = "lsb" || u8(1) || salt || peer_tag || be16(quic_port) || be16(tcp_por
 - `quic_port` and `tcp_port` are the ports the device listens on for sync over QUIC (UDP) and TCP,
   `0` for a transport it does not listen on, never both. Every device listens on one fixed default
   port, `SYNC_PORT` = 17962, for both, so that the ports say nothing about a device; only when that
-  port is taken does it listen on one the system assigns, which its beacons then carry. `lan_id`
+  port is taken does it listen on one the system assigns, which its beacons then carry. To come: it
+  first tries 17964 to 17967 in turn, so that a firewall's rules can name every port that a second
+  person or a second device on one computer listens on. `lan_id`
   does not cover the ports, so a replayer picks the port its replay's dials go to; a phase 1 item is
   that it covers both, which stops a replayer choosing the ports, though not the replay, nor a
   forger who holds a folder ID.
@@ -1013,6 +1015,45 @@ device approves it, and the protocol carries no secret key.
 | Keys derived from a folder key | — | Never stored; derived when needed |
 
 All of these live in `zeroize`d types in memory and never reach logs (`suites.md` §4.1).
+
+### 8.5 To come: format 2 of the key store
+
+Not built; the change that builds it fixes the bytes in §8.2 and the labels in §10. Format 2 adds two
+things to §8.2's file. A store that needs neither is written in format 1, which older releases read.
+
+**A start-up key**, for a service that the computer starts when nobody can type a passphrase:
+
+- It is 32 random bytes that the system keeps outside the data directory and gives to that
+  service: on Linux an encrypted credential of the system's unit, tied to the security chip where there
+  is one; in a container a file that an option names. It is never shown or printed.
+- The file then holds the store key a second time, sealed under the start-up key and bound to the
+  file's head. Only a store with a passphrase can have it, since a keyring is locked at that moment
+  anyway.
+- It is added only at an unlock where the person agreed (`local-api.md` §11.4). Finding a start-up key
+  at hand is no agreement.
+- When the store key changes (a new passphrase or a higher cost), it is sealed again if the start-up
+  key is at hand. Otherwise the second copy is dropped and the person is told.
+- When the second copy is dropped or replaced, the next unlock draws a new salt and writes the file
+  under the new store key. Otherwise an old copy of the file with the old start-up key would open
+  every later file. Old copies still open, as §8.2 says.
+- Who can open the keys then: whoever has the computer, which opens them by itself; whoever has a full
+  copy of its disk, where no chip holds the key; and any program running as the person
+  (`threat-model.md` TM-39). A copy of the data directory or the home directory does not open them.
+
+**More than one device seed**, for a portable copy: one for the folders on its own disk, and one for
+each computer where its folders have places. What an index knows of the files on one disk says
+nothing of another, and §8.1's rule holds: two places that can change apart are two devices. Each
+seed is drawn at random and has its own index stores; folder keys are shared.
+
+A portable copy never uses the computer's keyring. Its disk may have no permissions, so the list of
+folders, computers and places and the last right settings carry a tag under a key derived from the
+seed of the device for its own disk, written in the same transaction as what it covers. Before the
+passphrase is given and the tag checked, nothing opens and nothing is contacted; if the tag is wrong,
+nothing opens. An older copy of the whole store has a right tag, and the index stores are not covered
+(`threat-model.md` §3.4).
+
+**A keyring that opens late.** Without anybody asking for its state, a service whose store is locked
+by a keyring looks again by itself, without the platform asking the person, until it is open.
 
 ## 9. Test vectors the keys crate must publish
 

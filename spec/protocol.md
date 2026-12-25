@@ -783,6 +783,13 @@ there only if its LAN discovery switch or its direct-connections switch is on, a
 paused otherwise. On any other direct connection (an off-link peer, or one over an interface that
 carries no beacons) a folder may open only if its direct-connections switch is on.
 
+**A device that only dials** (to come). Where the system would let nothing in, as Windows does without
+a rule for the program, or would ask the person at the first listening socket, the device opens none
+but the local API's, on loopback. It sends no beacon, since nobody could use it, and hears none. It
+dials addresses that the person typed, that came in a link, or that internet discovery gives once it
+is built, and everything after the dial is as for any connection. Two such
+devices cannot connect to each other on a LAN, and the page says so.
+
 **What remains** (`threat-model.md` §3.1, §5):
 
 - A flood of beacons from many forged on-link sources spends the budget in all, so honest beacons
@@ -1828,6 +1835,13 @@ decides only when it signs; no rule that judges a record or a peer reads a clock
 - Sealed peers expire nothing and read no watermark: they forget a deletion or cleanup only when a
   write holder's cleanup names it (case (c), above), and hold a cleanup with no group, like any
   other, until a later cleanup names it.
+- **Back after a long time** (to come). A device that was away while a deletion was forgotten still
+  has the file, and would bring it back everywhere. So the device stores, for each folder and index
+  store, when the folder was last open by its clock; a paused folder is not open. If that is more
+  than 11 months ago, a month less than a deletion is kept at least, the folder opens paused:
+  nothing is sent, fetched or announced until the person chooses a fresh copy, with the files here
+  kept beside it, or to open the folder as it is. Only the person is asked by this; no record or
+  peer is judged by it, so a wrong clock costs a needless question or a missing one, never a file.
 - The deletion horizon is a protocol constant, 365 days for every write holder (in place of the
   plan's "configurable, zero meaning never"): one with a shorter horizon would make every device
   forget early. The constant keeps its name, `TOMBSTONE_HORIZON`, in this meaning.

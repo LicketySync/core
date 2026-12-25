@@ -2,7 +2,8 @@
 
 How the command line and the web GUI talk to the background service on the same computer. Normative
 for `api`, `daemon`, `cli` and the GUI. `threat-model.md` holds the rules (TM-21, TM-39, and TM-6,
-TM-20, TM-25 where cited); this file says how they are met. §9 has the numbers.
+TM-20, TM-25 where cited); this file says how they are met. §9 has the numbers, and §11 what is
+agreed but not built.
 
 ## 1. Two listeners
 
@@ -596,3 +597,126 @@ Named after the rule they show, with a fake clock and randomness:
   while the session lives resumes with a half-filled form intact, also when the clock jumps 8 hours
   before the next try; and one that breaks as another program takes the port sends it no token and
   nothing typed, and clears the page.
+
+## 11. To come: starting, stopping, moving and removing
+
+Nothing in this section is built. The change that builds a part moves it into the sections above,
+with its routes, codes, limits and tests.
+
+### 11.1 Who runs the service
+
+- The service is one person's, whoever starts it: that person, their sign-in, or the computer
+  itself. It never runs with more rights than an ordinary program of theirs. On Unix it refuses to
+  start as root and says how to start it.
+- On Windows a service that finds itself elevated starts itself again with a restricted token of
+  medium integrity, and refuses if it cannot. That first step reads nothing the person controls (no
+  environment, registry, data directory or COM), loads system libraries from the system's own
+  directory only, passes on no handle and gives the new process a fresh environment. The service
+  then checks its own token. Client commands never do this.
+
+### 11.2 Stopping, restarting, and an update
+
+- **`stop`**, private listener only: the service answers, finishes the requests under way, ends the
+  streams, and ends. `licketysync stop` waits until it has, and succeeds when none runs.
+- **Restart**, on both listeners: the service ends as for `stop`, and the program that then lies in
+  its place starts with the same arguments and environment, on Linux and macOS in the same process.
+  Every session ends, so the page says how to open LicketySync again. With a passphrase the key
+  store is locked afterwards, and the client says so before it asks.
+- **After an update** the running program is the old one. `GET /service` says that an update is
+  ready while another file lies where the running program was started from, and the page then offers
+  the restart.
+- **By itself**, on Linux only, the service restarts once that file has been still for 30 seconds,
+  nobody is signed in or signing in, no request is at work, and the restart would not lock keys that
+  a passphrase opened.
+- **A package manager that puts each version in a new place**, as Homebrew and Nix do, leaves the old
+  program where it was, so nothing is noticed and a restart would start the old one again. There the
+  person stops LicketySync and opens it again.
+- **What it may start.** The new file, and every directory above it, must belong to the person or
+  root and be closed to writes by group and others, sticky directories included. On Linux the
+  service opens the file once, checks what it opened and runs exactly that. If the check fails
+  nothing stops, and the answer says what is wrong.
+
+### 11.3 Starting at sign-in
+
+- A setting of this computer with three answers: on, off, and turned off in the system's own
+  settings, which LicketySync shows and never undoes by itself. It is the last question of the
+  guided setup, with yes chosen; nothing is registered before the answer.
+- Turning it on records the data directory in use, and the `--config` file if there is one, because a
+  start by the system sees neither the person's shell nor its variables. On Linux the record is the
+  file `~/.local/state/licketysync/data-dir`, below the home directory that the system names for the
+  account and never where a variable points. Only a start by the system reads it. One that is there
+  and cannot be used stops the start, with the reason. It may not lie in a synced folder.
+- Where the system has a unit for the service, `open` starts that unit and no copy beside it.
+  "Already running" has an exit status of its own, which the system does not answer with a restart.
+
+### 11.4 Starting with the computer
+
+- An administrator turns it on for a named person, outside this API. The service then has the
+  start-up key of `keys.md` §8.5 at hand. It takes one only from the place of the system's unit,
+  while it runs in that unit, or in a container from the file that its option names; never from a
+  person's own unit or a variable.
+- It adds that key to the key store only at an unlock whose request says that the person agreed.
+  The command line asks first, in words that say who could then open the folders. The key store's
+  state says whether a start-up key is there.
+- Such a service has no desktop session, so §5's passphrase stands in for the prompt.
+
+### 11.5 Nobody to ask
+
+Where polkit says that it would ask, but the real request ends because no agent is there to ask with,
+that counts as no prompt (§5), and the passphrase stands in. A request that the person refused, that
+timed out or that failed otherwise does not.
+
+### 11.6 Settings for everyone in a folder
+
+`GET /folders/{ref}` shows what the folder's `.syncsettings` says (`settings-file.md` §6), apart from
+this device's own choices, and which of the two counts here. Only a device with the write key can
+change it, as it changes any file of the folder.
+
+### 11.7 Other places for settings and data
+
+- `GET /service` names the data directory and the settings file in use.
+- A **portable copy** keeps everything beside the program. A disk without permissions cannot protect
+  a socket or a token, so the socket, the pipe's name and the token go to the person's own private
+  place on the computer: `$XDG_RUNTIME_DIR`, or on Windows their local application data. §2's checks
+  hold there, and the service removes them as it stops. Without such a place it refuses to start; it
+  never uses `/tmp`. The lock stays with the data and is taken first. A disk that cannot lock is
+  refused. Where the disk has permissions, the program's directory and the data must be the person's
+  and closed to changes by others, or it refuses to start.
+- The folders on its own disk are opened from that disk's top through the beneath-root resolver, with
+  no link at any step (TM-4): whoever had the stick could otherwise point one at another directory,
+  and its tag would still fit.
+- A portable copy may have one device for the folders on its own disk and one for each computer it
+  is used at (`keys.md` §8.5). Then `GET /service` lists the devices open now and `GET /folders/{ref}`
+  names the one that the folder uses. Computers and the places of folders on them can be listed,
+  named, chosen and forgotten; choosing a place passes §7.3's checks. What the computer is recognised
+  by is a hint, so the person is asked where it does not fit. A newly chosen place, and every place at
+  a computer that the person's answer picked and not its ID, is joined with an empty index: files that
+  are missing there would otherwise count as deleted.
+- Its passphrase, and the questions whether changed settings or a stick that was out of the person's
+  hands may be trusted, are answered at the terminal, never in the browser. Changed settings are not
+  used before the answer, also when the change is found while the service runs; without one the last
+  right ones stay.
+
+### 11.8 Leaving and coming back
+
+- **`forget-this-computer`** erases this person's keys and settings here and turns the start at
+  sign-in off. Private listener only, and the page shows the command: a browser session must not be
+  able to destroy a folder's last write key. It first names the data directory whose keys it erases,
+  which with `--config` may be the person's usual one, and says if a start with the computer is still
+  on, which an administrator has to turn off. For each write key it says when another device with
+  full control was last seen, or that none is known, and offers to show the words (§5). It needs
+  confirming. It removes only files that LicketySync made, by name and never through a link, with
+  the service stopped, the lock held and the key store recognised as ours. It touches no synced file,
+  no archive and not what a link leads to. A portable copy refuses it, since it would erase the keys
+  for every computer, and has a command of its own.
+- For that, **when a device with full control was last seen** in each folder is stored and outlives a
+  restart. It rests on the tier that the device reported, which nothing proves (`keys.md` §4), and the
+  warning says so.
+- **After a long absence** (`protocol.md` §4.4, "Back after a long time") a folder opens paused, with
+  an issue whose actions are to fetch a fresh copy beside the files, or to open it as it is.
+
+### 11.9 Problems that get a code
+
+A start with the computer that will stay locked; a start-up key that no longer opens; a folder back
+after a long absence; an unfamiliar computer or place; a public network, a firewall or a blocked
+folder on Windows. Each enters §7.5 with the change that detects it.

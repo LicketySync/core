@@ -2,7 +2,7 @@
 
 Where the settings of a device are kept, and what happens when a person edits them. Normative for
 `daemon`. `threat-model.md` TM-25 says what a connectivity setting is; `local-api.md` §7.2 says how
-clients see and change the settings.
+clients see and change the settings. Sections 6 and 7 are agreed but not built.
 
 ## 1. What is where
 
@@ -141,3 +141,42 @@ file changed while it is saved; a file put back, cut short at each point;
 `tm_25_confirm_accepts_only_what_the_file_says`; every kind of file and directory that fails section
 3's checks; and, for any right file and any change, that the text written reads back as the settings
 saved.
+
+## 6. To come: `.syncsettings`, for everyone in a folder
+
+A file at the top of a folder, in section 2's form, at most 16 KiB. It syncs like any other file, so
+only a write key can change it, and a conflict copy of it is an ordinary file. It is read through the
+beneath-root resolver (TM-4); no rule of `.syncignore` matches it; sealed copies cannot read it.
+
+| Name | Does here |
+| --- | --- |
+| `name` | The folder's name when it is added here, unless the person types one. A later change is only suggested, and a name that another folder here has is never taken |
+| `keep-deleted-days` | Raises this device's archive days for the folder, to at most 365. It never lowers them, and does nothing where the archive is off or the person chose their own days for this folder. It comes only once the archive has a limit on size, which goes first. A file keeps the days it was given when it entered the archive |
+
+- A line that is wrong or unknown is skipped here, with no mistake shown: a newer release may have
+  written it.
+- **What can never be here** (TM-25): anything about connections, the change brake, turning the
+  archive off or shortening it, a folder's place, a pause, what this device leaves out, and any
+  program to run. A name may be added only once `threat-model.md` says what the worst is that a stolen
+  write key can do with it, and it does nothing on a device until the person there has seen it.
+
+## 7. To come: `--config`
+
+`--config FILE` uses that file in place of `settings.ini`, by the same rules. It moves the settings
+alone, unless the file has a line of its own for where the rest goes:
+
+- `data-directory = PATH`, from the directory the file is in, not from where the command was typed.
+  If the file is a link, the path must be absolute, or keys could land in a repository of
+  configuration files. In a `settings.ini` that was not named with `--config` this line is a mistake.
+  `--data-dir` with another directory is refused. In a portable copy, `--config` without a directory
+  is refused.
+- A start by hand refuses a file that is missing or has a mistake, and names the line: a misspelled
+  `data-directory` would otherwise open the person's usual data. A start by the system uses the
+  directory that was recorded (`local-api.md` §11.3), treats a wrong or missing file as section 3
+  does, and refuses only a file that names another directory. A changed `data-directory` counts after
+  a restart.
+- Another file is new to the data, by section 3: what it says about connections answers nothing, and
+  what differs is listed. The store remembers which file its last right text and an unfinished save
+  belong to, and never writes one file's settings to another. Putting back keeps the directory that
+  the service was started with.
+- Other commands find the service by its data directory, so they need the same option.
