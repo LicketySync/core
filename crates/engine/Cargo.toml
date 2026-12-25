@@ -18,6 +18,9 @@ licketysync-protocol = { path = "../protocol" }
 # One Index per folder: records, heads, bases, cleanups, serving (protocol.md
 # 4.4, 4.5, 4.7).
 licketysync-index = { path = "../index" }
+# NFC, the form of index paths (protocol.md 4.4), for the ignore patterns that
+# are matched against them.
+unicode-normalization = "0.1.26"
 
 [dev-dependencies]
 # Signatures that reproduce to the byte (suites.md 2.2).

@@ -481,6 +481,7 @@ dependencies = [
  "licketysync-index",
  "licketysync-keys",
  "licketysync-protocol",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -507,6 +508,7 @@ name = "licketysync-fuzz"
 version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
+ "licketysync-engine",
  "licketysync-fs",
  "licketysync-index",
  "licketysync-keys",

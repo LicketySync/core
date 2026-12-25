@@ -1,9 +1,9 @@
 # Ignore files: findings and rules to build
 
-Input for the scanner's ignore rules, which are not built yet. The plan fixes the frame: `.syncignore` files in any
-directory, gitignore syntax, synced; a list of its own on each device, not synced; the two added together; a synced
-file that becomes ignored stays on every device. This page fills in the rest. Where the specs come to say something
-else, they win.
+Input for the scanner's ignore rules. The matcher is built (`engine::ignore`); nothing loads or applies rules yet. The
+plan fixes the frame: `.syncignore` files in any directory, gitignore syntax, synced; a list of its own on each
+device, not synced; the two added together; a synced file that becomes ignored stays on every device. This page fills
+in the rest. Where the specs come to say something else, they win.
 
 Marks: **[read]** the source was read; **[excerpt]** only a search excerpt was; **[tried]** run against git 2.53.0 on
 Linux with `git check-ignore --no-index`; **[ours]** inferred or chosen here, with no source.
@@ -20,7 +20,7 @@ Linux with `git check-ignore --no-index`; **[ours]** inferred or chosen here, wi
 | Which spelling is matched | The index path, not the disk's | One path, one answer on every device [ours] |
 | Unicode | Patterns are put in NFC, as index paths are; `?` and `[...]` take one character | git compares bytes: a decomposed `é` in a pattern misses the composed name, and `?` does not match `é` [tried] |
 | Encoding | UTF-8; a byte order mark and a CR before a line's end are dropped, as in git [tried] | UTF-16, which Windows PowerShell 5's `>` writes [ours], is not UTF-8: see "When rules change" |
-| A bad line | Skipped, with one issue naming file and line; the other lines hold (see also "When rules change") | git does the same in silence [tried: `foo[`] |
+| A bad line: one that can match nothing (`foo[`, `a//b`, `./a`, `a\\b`, a lone `/`) | Skipped, with one issue naming file and line; the other lines hold (see also "When rules change") | git does the same in silence [tried: `foo[`] |
 | `.syncignore` itself | No rule matches it, so `*` and `.*` leave it syncing. One beneath an ignored directory is ignored with it, and not read | In git `.*` ignores `.gitignore` too [tried]; a synced list that ignores itself can no longer be corrected from another device, a risk Syncthing's maintainer names [read: [5]] |
 
 ### The two lists
@@ -103,9 +103,10 @@ the device's own list included, and a start begins with the saved ones.
 ### Limits and safety
 
 - **Read** through the one resolver (TM-4): a regular file, never through a link, as git since 2.32 [read: [8]].
-- **Limits** [ours]: 256 KiB a file, 4 096 bytes a line, 10 000 patterns in force for one directory. A
-  file with a longer line, or whose patterns pass the total (the deepest such file), is one that cannot be used. git's
-  cap is 100 MiB a file [read: [9]].
+- **Limits** [ours]: 256 KiB a file, 4 096 bytes a line; 10 000 patterns and 256 KiB of them in force for one
+  directory; 100 000 patterns and 1 MiB, with the names of the directories they are in, for the folder. A file with a
+  longer line, or whose patterns pass a total (for a directory the deepest such file, for the folder the last in path
+  order), is one that cannot be used. git's cap is 100 MiB a file [read: [9]].
 - **Time:** the pattern text comes from peers, so matching must not backtrack without bound. git's matcher was
   exponential in the number of `*` until 2.41 [read: [10]], and JavaScript glob libraries have had several such
   advisories [read: [11]].
@@ -113,16 +114,19 @@ the device's own list included, and a start begins with the saved ones.
 
 ### Matcher
 
-Write a small one in `fs`. A pattern is split at `/`; `**` is matched over components with a table, and `*` within one
-by the two-pointer method, so the cost is bounded by pattern length times path length, without recursion. A property test
-compares it with `git check-ignore` where git is installed, except for the differences in the table above.
+A small one of our own, pure code in `engine`, which also judges the paths of records, and which a browser runs without
+`fs`. A pattern is split at `/`; `**` is matched over components with a table, and `*` within one by the two-pointer
+method, so the cost is bounded by pattern length times path length, without recursion. A property test
+(`crates/sim/tests/ignore_git.rs`) compares it with `git check-ignore` where git is installed, except for the
+differences in the table above. Some older versions of git let the stars of `a**/b` pass a slash, against its own
+documentation [tried: 2.34.1]; here they do not.
+
+The crates that were looked at instead:
 
 | Crate (22 Nov 2026) | Against it |
 | --- | --- |
 | `ignore` 0.4.35, `globset` 0.4.22 | `{a,b}` is alternation, in git it is literal text (open: [12]; git [tried]); `\` inside `[...]` is not handled (open: [13]); its maintainer says it is not hardened against untrusted input [read: [14]]; brings a directory walker |
 | `gix-ignore` 0.25, `gix-glob` 0.30 | Closest to git, forbids unsafe code; but it matches bytes, backtracks (recursion capped at 64), and brings `gix-path` and `gix-fs` |
-
-If the small matcher turns out larger than expected, `gix-glob` is the fallback.
 
 ## 2. The starter list
 

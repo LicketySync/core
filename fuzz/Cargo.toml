@@ -13,6 +13,7 @@ resolver = "2"
 
 [dependencies]
 libfuzzer-sys = "0.4"
+licketysync-engine = { path = "../crates/engine" }
 licketysync-fs = { path = "../crates/fs" }
 licketysync-index = { path = "../crates/index" }
 licketysync-keys = { path = "../crates/keys", features = ["deterministic-signing"] }
@@ -169,6 +170,13 @@ bench = false
 [[bin]]
 name = "lan_discovery"
 path = "fuzz_targets/lan_discovery.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ignore_rules"
+path = "fuzz_targets/ignore_rules.rs"
 test = false
 doc = false
 bench = false

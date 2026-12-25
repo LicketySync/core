@@ -1375,6 +1375,7 @@ dependencies = [
  "licketysync-protocol",
  "licketysync-sim",
  "proptest",
+ "unicode-normalization",
 ]
 
 [[package]]

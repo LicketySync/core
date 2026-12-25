@@ -45,7 +45,8 @@
 //! - `write`: keyed chunking and the four writes; [`inspect`]: read-only
 //!   views and [`Engine::read_file`].
 //! - [`brake`]: the change brake's count, settle time and brake list, not
-//!   yet wired to a disk.
+//!   yet wired to a disk; [`ignore`]: the ignore files' matcher, which
+//!   nothing asks yet.
 //! - `issues`: the bounded Issues list and the log counters; `folder`: the
 //!   folder state machine; `pacing`: the send budget; `timers`: timer ids.
 //!
@@ -79,6 +80,7 @@ mod conn;
 pub mod disk;
 mod engine;
 mod folder;
+pub mod ignore;
 mod inflight;
 pub mod inspect;
 mod issues;

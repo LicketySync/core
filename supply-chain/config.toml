@@ -1097,7 +1097,7 @@ notes = "Phase 0 exemption (licketysync-keys): build-time only, beneath proc-mac
 [[exemptions.unicode-normalization]]
 version = "0.1.26"
 criteria = "safe-to-deploy"
-notes = "Phase 1 exemption (licketysync-fs, licketysync-daemon): NFC normalisation of path components (protocol.md 4.4 step 7) and of the key store's passphrase (keys.md 8.2); its one dependency, tinyvec, is covered by the imported audits; unicode-rs (Manish Goregaokar, kwantam). Its code the compiler cannot check is in the Hangul arithmetic: five char::from_u32_unchecked calls, three in decompose_hangul (an unsafe fn whose callers check that the character is a Hangul syllable) and two in compose_hangul, each read and in range. Not covered by the imported audits at this version."
+notes = "Phase 1 exemption (licketysync-engine, licketysync-fs, licketysync-daemon): NFC normalisation of path components (protocol.md 4.4 step 7), of ignore patterns, which peers write (docs/ignore-files.md), and of the key store's passphrase (keys.md 8.2); its one dependency, tinyvec, is covered by the imported audits; unicode-rs (Manish Goregaokar, kwantam). Its code the compiler cannot check is in the Hangul arithmetic: five char::from_u32_unchecked calls, three in decompose_hangul (an unsafe fn whose callers check that the character is a Hangul syllable) and two in compose_hangul, each read and in range. Not covered by the imported audits at this version."
 
 [[exemptions.universal-hash]]
 version = "0.6.1"

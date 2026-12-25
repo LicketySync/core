@@ -107,6 +107,13 @@ changed and why.
     `scan` is built on it.
   - `Index::live_files` says how many files a folder has here, for the change brake, whose limit is a
     share of them. Counted as it changes, not by a walk.
+- Engine: the matcher for ignore files, `.syncignore` and a device's own list (`engine::ignore`;
+  `docs/ignore-files.md`; TM-2, TM-3). Nothing loads or applies rules yet.
+  - It follows git's syntax and is compared with `git check-ignore` on generated files. A matcher of our
+    own, since the crates looked at differ from git or can be made to backtrack for long.
+  - The rules come from other devices, so their size and number are limited, and the time for one path
+    is at most the length of the patterns times that of the path.
+  - A line that can match nothing, such as `secrets[` or `./build`, is reported; git skips it in silence.
 - Daemon: devices that share a folder find each other on the local network and show as connected
   (`protocol.md` §3; TM-25, TM-31), on the command line and in the web GUI. No files sync yet, and
   those in the folders are not touched.
