@@ -830,6 +830,21 @@ impl State {
         paths.flat_map(|(path, places)| places.keys().map(move |p| (path.as_str(), p)))
     }
 
+    /// The applied records held at `dir` and beneath it that are versions, no
+    /// deletion, path by path.
+    pub(crate) fn versions_at_or_beneath<'a>(
+        &'a self,
+        dir: &str,
+    ) -> impl Iterator<Item = (&'a str, Vec<&'a RecordHash>)> + use<'a> {
+        at_or_beneath(&self.paths, dir).map(|(path, hashes)| {
+            let live = |h: &&RecordHash| {
+                let meta = self.held.get(*h).and_then(Held::meta);
+                meta.is_some_and(|m| !m.deleted)
+            };
+            (path.as_str(), hashes.iter().filter(live).collect())
+        })
+    }
+
     /// Counts a new base slot at `tag`, whose record is `hash`: the first
     /// slot of a file ID enters the paths with a base slot, at the path of
     /// its record (a base slot's record lies at its file ID).

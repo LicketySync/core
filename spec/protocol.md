@@ -1263,8 +1263,8 @@ that a version still arriving whose only change is its mode or time stays a conf
   twins). Written in that order and pushed in it (4.5), a peer that receives both from one device
   over one connection sees at worst both paths for a moment, never neither; from two devices, or
   through a reconciliation, the tombstone may arrive first. A directory moved with what it holds is
-  a version at every new path, then a tree delete of the old directory. A copy is a version at the
-  new path.
+  a version at every new path, then the old directory's deletion (a tree delete, below). A copy is a
+  version at the new path.
 - **A tree delete** of directory `P` that `d` writes when its disk no longer holds `P`: its vector
   is the join of the dots and vectors of every base `d` keeps at or beneath `P` (the versions on its
   disk there, and the tombstones and tree deletes it applied there), of their twins and of the
@@ -1279,11 +1279,26 @@ that a version still arriving whose only change is its mode or time stays a conf
   device IDs made `P` alike, apart, the directory comes back, until it is deleted again, made with
   them on the disk (a stated residual, section 9; `threat-model.md` TM-43). Like `S`, the join is
   built from the disk: a version `d` holds beneath `P` whose content never reached its disk is not
-  in it, and survives the delete, unless the join reaches a later record of its device beneath `P`
-  ("Why it is safe" 8a). Opaque records are never bases or twins, so they are in neither. When the
-  pruned vector leaves some base or twin beneath `P` uncovered, `d` then writes a tombstone at its
-  path (as above, `S` holding that path's bases and twins), after the tree delete, so that `d` holds
-  nothing of its own beneath `P` but tombstones; this happens when more than 32 device IDs wrote at
+  in it, yet the vector covers that version once the join reaches a later record of its device
+  beneath `P` ("Why it is safe" 8a). So **`d` writes no tree delete whose join covers a live version
+  that `d` holds at or beneath its path and that is neither a base nor the twin of one**: a file
+  still arriving, the newer version of one it has, a conflict copy with no place on its disk; nor
+  one whose join is over `MAX_VECTOR_ENTRIES` while it holds such a version, since the tombstones
+  that go with it (below) could. It writes a tombstone at `P` instead, and deletes what is gone from
+  its disk beneath `P` path by path, by the same rule. Each covers only what was on the disk at its
+  own path or directory, so the version that had not arrived stays live, and its file comes with the
+  directories it needs. A subdirectory that the arriving file brings back before `d` has looked at
+  it stays too. The rest of the deletion does not wait for the version, with one exception. A path
+  at which a version `d` wrote is not on its disk refuses a tombstone ("What becomes of a conflict
+  copy"). `d` deletes it by a tree delete of that path instead, be it a file's: a tree delete is in
+  no `S`, so its dot goes into no later write at the path. Where the rule above forbids that tree
+  delete too, the path stays on the other devices until the refusal ends, and what is gone beneath it
+  is deleted path by path.
+
+  Opaque records are never bases or twins, so they are in neither. When the pruned vector leaves
+  some base or twin beneath `P` uncovered, `d` then writes a tombstone at its path (as above, `S`
+  holding that path's bases and twins), after the tree delete, so that `d` holds nothing of its own
+  beneath `P` but tombstones; this happens when more than 32 device IDs wrote at
   or beneath `P`, and the files of the devices pruned out each get a tombstone. An archived version
   beneath `P` that the pruned vector leaves uncovered gets no such tombstone, no version of it being
   held here to write over: the tree delete does not take it, the cleanup does not name it, and it
@@ -1526,8 +1541,9 @@ message CleanupMeta {
   is deleted any more, the last case-(c) and watermark-only cleanups stay held at every tier until a
   watermark that a deletion, or
   a cleanup with a `because`, brings, and no case-(c) cleanup follows them.
-- **A folder of 100 000 files deleted.** The deleting device writes one tree delete (a few hundred
-  bytes) and, in the same commit, 7 cleanup records naming the 100 000 fingerprints `because` the
+- **A folder of 100 000 files deleted**, every version on the disk. The deleting device writes one
+  tree delete (a few hundred bytes) and, in the same commit, 7 cleanup records naming the 100 000
+  fingerprints `because` the
   tree delete, about 3.4 MB in all (34 bytes per name, 16 384 names per record). Every peer receives
   them once, by push or by reconciliation. A sealed peer holds the tree delete, applies the groups,
   drops the 100 000 records and frees every chunk they alone named; a read or write holder has
@@ -1967,7 +1983,8 @@ verification below.
   in 128 bits. A copy has no place on the disk where not one character of its name fits, or where a
   copy before it in display order has its name (two copies of one path kept whole share one when
   their record hashes share their first four bytes): another device's write leaves it a head, a
-  conflict. A device does not write, delete or rename a path while a version it wrote at the path is
+  conflict. A device does not write or rename a path, nor delete it by a tombstone, while a version
+  it wrote at the path is
   a head that is not on its disk: one that is the record of no base there, unless it is a twin of
   the version shown (holding that version's content, which a write covers with that version's base)
   and that one is on the disk; a copy with no place, or a version whose content it lacks, is such a
@@ -1980,11 +1997,10 @@ verification below.
   under the device's ID with its content withheld), no other honest device's write, delete or rename
   ends it, since a version beats a tombstone and no device's `S` holds it: only its content
   arriving, a write holder's record that covers or names it (the forger relenting, for example), a
-  tree delete above the path that covers it ("Why it is safe" 8a), or the folder shared again does,
-  and at the folder's root only the content, such a record or a re-share. A tree delete of a
-  directory above the path, by any device (a directory moved is deleted where it was), covers a copy
-  with no place on the disk once its join reaches a later record of the copy's writer beneath that
-  directory ("Why it is safe" 8a), and then no device has the copy, none having had it on its disk.
+  tree delete above the path by a device that never held its record ("Why it is safe" 8a), or the
+  folder shared again does. A device that holds the record writes no tree delete that covers the
+  version while it is not on its disk ("A tree delete", above), so a copy with no place outlives the
+  directory and comes to the path.
   Contents are never merged, so every overlap of two concurrent edits leaves one such file, and the
   index grows with these live files, one record each, never with history.
 - So a device restored from an old backup, which still holds an old head, makes its next edit cover
@@ -2061,17 +2077,16 @@ anything, which a write holder can do anyway by writing over it.
    that a stale peer still holds can come back, and nothing is deleted that `D`'s join did not
    reach.
 8. *Stated residuals.* (a) By 3's second case, a tree delete also covers a version beneath its
-   directory that its writer never held, held but had not yet on its disk, or held but could not
-   read (a newer release's version, judged at a release that reads it), when its join reached
+   directory that its writer never held, or held but could not read (a newer release's version,
+   judged at a release that reads it), when its join reached
    a later record that the version's device wrote at or beneath that directory, as the dot of a
    base or twin there or through one's vector: the version's device wrote it, then wrote something
    else in the same tree, and only the second reached the deleter's disk before the delete. The
    commonest case is a rename within the directory: a version at `P/b` and then a tombstone at
    `P/a`, of which the deleter received only the tombstone, so that deleting `P` also deletes `P/b`,
-   which it never saw. Another is a folder linked on two devices, deleted on one while a file only
-   the other had is still arriving there, when a file the other wrote after it beneath the folder
-   holds what one of the deleter's holds, a twin or the base there (a folder delete takes what is
-   inside it, a file still on its way included). Arrival
+   which it never saw. A version whose record the deleter held, its content still arriving, is
+   spared: no tree delete that covers it is written ("The vector and names of a new record").
+   Arrival
    order makes it, so a sealed peer that withholds the version, or a reconciliation that happens to
    deliver the tombstone's subtree first, can bring it about (`threat-model.md` §3.3). That version
    was written before the delete in the order the folder's devices saw events (Lamport 1978); it is
@@ -2105,9 +2120,10 @@ anything, which a write holder can do anyway by writing over it.
    covers `V`, or `B` is a later record of `V`'s own device at that path; either way, by 3, the disk
    held the content of a version that came after `V` (for an archived version, until the path lost
    its heads). For a tree delete, `B` can also be a
-   later record of `V`'s device at another path beneath its directory, and then `V` goes though its
-   content never reached the disk: the residual of 8a. Its names are the fingerprints of `S` (for a
-   tree delete, of records at its own path that its vector covers) and of stale copies the new
+   later record of `V`'s device at another path beneath its directory, which is why none that
+   covers such a `V` is written; a `V` not held yet is the residual of 8a. Its names are the
+   fingerprints of `S` (for a tree delete, of records at its own path that its vector covers) and of
+   stale copies the new
    vector covers, so they add nothing. So a version that arrived but whose content had not reached
    the disk when the person changed or deleted the file stays live beside the write: a conflict, or,
    against a delete, a file that comes back. The old file stays on disk until the new content is in
@@ -3193,7 +3209,10 @@ not the only way to build it.
      digest the simulator compares becomes the root set digest (4.5), equal on every tier for equal
      records, followed, for a key holder, by each path's heads by hash in display order.
    - *Tree deletes.* A scan that finds a directory gone, with everything beneath it, writes one tree
-     delete of that directory (after the change brake, item 9), its vector the join of the bases
+     delete of that directory (after the change brake, item 9), unless that would cover a live
+     version whose content is not on the disk: then a tombstone at the directory, and what is gone
+     beneath it path by path (4.4, "A tree delete"). The tree delete has as its vector the join of
+     the bases
      beneath it, their twins and the archived versions there, its names the first 32 of those at the
      directory's own path (4.4, "The vector and names of a new record"); the index then writes a
      tombstone for each base or twin beneath it that the pruned vector leaves uncovered (an archived
@@ -3201,7 +3220,7 @@ not the only way to build it.
      cleanup that names, `because` the tree delete, every record beneath it that it covers, paged by
      `MAX_CLEANUP_ENTRIES` and `MAX_CLEANUP_GROUPS`, all in one commit. Files that vanished from a
      directory that remains get a tombstone each. A directory renamed with what it holds is a put
-     at every new path, then a tree delete of the old directory, in one commit. A tree delete
+     at every new path, then the old directory's deletion, as above. A tree delete
      received makes the engine move to the archive every file beneath it that has no live version
      left, and remove each directory beneath it with no applied live record left beneath it (a
      record this release cannot read keeps no directory, 4.4 "A path with no heads"); a file that a
@@ -3728,8 +3747,9 @@ interval in section 5's constants is a vector.
    under a tree delete in three display orders (32 named, every one covered by its vector; the eight
    named nowhere left, the directory back, until the next delete takes them), a directory with 71
    conflict copies at its path (deleted, 32 names, the 40 copies past them left), and a folder
-   deleted while a file beneath it is still arriving, reached through a twin's dot or a base's
-   (deleted: the residual of 4.4 "Why it is safe" 8a); a conflict copy written beside the path (its
+   deleted, by the index alone, while a file beneath it is still arriving, reached through a twin's
+   dot or a base's (deleted, which is why the engine writes no such tree delete, 4.4 "A tree
+   delete"); a conflict copy written beside the path (its
    record a base of the path's file ID; after a write over the conflict, the base of its own path,
    and no longer of the original); a store whose greatest counter lies years ahead of the clock at
    open, after the clock was set back (the folder opens, nothing is removed, no issue, the
@@ -3869,7 +3889,9 @@ interval in section 5's constants is a vector.
    tree delete covers a held version whose content was not on the writing device's disk (a base
    there, a twin of one, or an archived version), unless a base or twin there covered it or is a
    later record of its device there, for a tree delete at or beneath its directory (4.4 "Why it is
-   safe" 9 and 8a); (l) for every tree delete, the index of 4.4 "Judging a tree delete without a
+   safe" 9 and 8a; this is the index's promise, and the engine first asks it whether a tree delete
+   would cover such a version, 4.4 "A tree delete"); (l) for every tree delete, the index of 4.4
+   "Judging a tree delete without a
    walk" finds the same held records covered as a walk over every record held beneath its directory
    does, nested tree deletes included (in a model: 135 470 tree deletes over paths that
    share prefixes, all alike); (m) a device's set digests equal those computed afresh from the

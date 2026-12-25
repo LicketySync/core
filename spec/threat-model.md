@@ -397,8 +397,9 @@ display order and not the first head there, which that device's next write there
 names (`protocol.md` §4.4, "Bases"), only removing the
 forged version, and whose vector the write joins. Through a tree delete that join reaches further
 than the forged version does: each entry of its vector covers the records of that entry's device at
-other paths beneath the directory, versions the deleter holds whose content may not have reached
-its disk ("Why it is safe" 8a). It gains the forger nothing it lacks: a forged version given a later
+other paths beneath the directory, versions the deleter does not hold yet among them ("Why it is
+safe" 8a; one it holds whose content has not reached its disk is spared, no tree delete being
+written then). It gains the forger nothing it lacks: a forged version given a later
 `mtime_ns` becomes the base, its vector joined as much, with no twin at all; and a write holder can
 sign any tree delete, with any vector, itself; **issue cleanups**: name any record in a signed
 cleanup, so that every peer forgets it, the same power over sealed peers that writing over a file or
@@ -2351,14 +2352,23 @@ stays a head, so a writer who sets a future modification time or grinds record h
 which copy is shown first; a later record that covers them all replaces them. A write holder can
 also keep an honest device from writing a path, with no grinding: one record signed under that
 device's ID at the path, its content withheld, is a version of that device's that is not on its
-disk, so the device refuses to write, delete or rename the path (`protocol.md` §4.4), at the cost of
+disk, so the device refuses to write or rename the path (`protocol.md` §4.4), at the cost of
 one record per path; where no name fits, or for two copies that share a name, the display order also
 decides which writer is refused. Since no device has that content, no other honest device's write,
 earlier or later, delete or rename ends the refusal (a version beats a tombstone, and no device's
 `S` holds it): only the content arriving, a write holder's record that covers or names it (the
-forger relenting, for example), a tree delete above the path that covers it through a later record
-under the device's ID beneath it (`protocol.md` §4.4, "Why it is safe" 8a), or sharing the folder
-again; at the folder's root, only the content, such a record or a re-share. That is within §3.6: a
+forger relenting, for example), a tree delete above the path by a device that never held its record
+(`protocol.md` §4.4, "Why it is safe" 8a), or sharing the folder again. It can still delete
+what its disk shows at the path, or a directory above it, and that version stays with the
+directories it needs; only while a tree delete of the path itself would cover that version, through a
+later record under the device's ID at the path or beneath it, or another version whose content is
+still to come, or while its join has more than 32 entries, does the path stay on the other devices,
+what was beneath it gone (`protocol.md` §4.4, "A tree delete").
+Another device keeps the file it has at the path while the content of the version now shown there is
+awaited, for ever if it is withheld. A version still to come, and a later record of its device
+beneath the same directory, also make the deletion of that directory cost a look and a record for
+each path in the directories that hold it, instead of one record for all, linear in what the folder
+holds. That is within §3.6: a
 write holder can write over or delete the file anyway, other devices can still write the path, and
 counter exhaustion, already accepted, is worse. The modification time is only ever compared, never
 subtracted, and a value the local file system cannot set is an issue raised against the record,
@@ -2492,11 +2502,10 @@ such a path (`protocol.md` §4.4): the archive holds the only copy on each devic
 record of a kind no release knows takes the file off those disks until someone saves it, and stays
 beside it for good; and a read holder cannot clear a fault. The stated residuals, each of which
 replaces a version as a later edit would and moves its file to the archive (TM-35): a tree delete
-also covers a version beneath its directory that its writer never held, held but had not yet on its
-disk, or held but could not read, when that version's device later wrote another record there that
-the writer had on its disk, as a base or a twin, or knew of through one, which a sealed peer or the
-order of a reconciliation can bring about for a file renamed within the directory (§3.3), and a
-folder linked on two devices can for a file still arriving when the folder is deleted; two devices
+also covers a version beneath its directory that its writer never held, or held but could not read,
+when that version's device later wrote another record there that the writer had on its disk, as a
+base or a twin, or knew of through one, which a sealed peer or the order of a reconciliation can
+bring about for a file renamed within the directory (§3.3); two devices
 under one device ID (a cloned disk image) can replace each
 other's concurrent edits of a path one of them had written before, and so can a third device's edit
 made from one of their records; and a device restored from a backup while its clock reads earlier

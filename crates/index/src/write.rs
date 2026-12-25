@@ -45,7 +45,7 @@ use licketysync_protocol::record::{
     Record, Vector, WriterFault, check_path,
 };
 
-use crate::index::{Accepted, Seq, Txn};
+use crate::index::{Accepted, Index, Seq, Txn};
 use crate::state::{BaseRecord, Noted};
 use crate::store::Place;
 use crate::views::{display_rank, same_content};
@@ -263,7 +263,7 @@ type Base = (Place, RecordHash, Meta);
 /// can come after. A conflict copy's base is matched by the first two alone:
 /// its place is beside the path, whatever the display order. (Two records'
 /// display ranks are never equal, the record hash ending them, so "after" is a
-/// strict order.) [`Txn::twins_at`] adds the last condition, for every base: a
+/// strict order.) [`Index::twins_at`] adds the last condition, for every base: a
 /// twin is never the first head in display order at its path, so it is never
 /// the head the engine has yet to put at the path, its time and mode not on
 /// the disk.
@@ -284,6 +284,16 @@ fn join<'a>(metas: impl IntoIterator<Item = &'a Meta>) -> BTreeMap<DeviceId, u64
         }
     }
     out
+}
+
+/// The join of a tree delete whose directory has these bases at or beneath it,
+/// with these twins (4.4, "A tree delete").
+fn tree_join(
+    bases: &[((PathTag, Place), RecordHash, Meta)],
+    twins: &[(PathTag, RecordHash, Meta)],
+) -> BTreeMap<DeviceId, u64> {
+    let bases = bases.iter().map(|(_, _, m)| m);
+    join(bases.chain(twins.iter().map(|(_, _, m)| m)))
 }
 
 /// Tombstones for the bases beneath `dir` that the pruned `vector` misses:
@@ -358,23 +368,136 @@ pub(crate) fn prune(
     Vector::from_sorted(entries).ok_or(WriteError::Draft(DraftError::VectorCounter))
 }
 
+impl Index {
+    /// The **twins** at `tag` of `bases` (records at `tag`; 4.4, "Bases"):
+    /// every other applied record held there that is a twin of one of them
+    /// ([`twin_of`]) and is not the first head there in display order, in
+    /// ascending record hash. At a read or write holder every such record is
+    /// live, a head beside the base it matches, which the display order shows
+    /// as one file with no conflict copy. The first head (never a tree delete)
+    /// is the record the engine puts at the path, its time and mode not on the
+    /// disk until it is a base; it is no twin even where [`twin_of`]'s display
+    /// order does not keep it out: when the base at the path is no longer the
+    /// first head (a later version still arriving replaced it), or when it
+    /// matches a conflict copy's base.
+    fn twins_at(&self, tag: &PathTag, bases: &[Base]) -> Vec<(RecordHash, Meta)> {
+        let applied: Vec<(RecordHash, &Meta)> = self
+            .s
+            .at_tag
+            .get(tag)
+            .into_iter()
+            .flatten()
+            .filter_map(|h| Some((*h, self.s.held.get(h)?.meta()?)))
+            .collect();
+        let first = applied
+            .iter()
+            .filter(|(_, m)| !m.tree)
+            .min_by_key(|(h, m)| display_rank(h, m))
+            .map(|(h, _)| *h);
+        applied
+            .into_iter()
+            .filter(|(h, _)| bases.iter().all(|(_, b, _)| b != h))
+            .filter(|(h, _)| Some(*h) != first)
+            .filter(|(h, m)| {
+                bases
+                    .iter()
+                    .any(|(place, b, bm)| twin_of(place, b, bm, h, m))
+            })
+            .map(|(h, m)| (h, m.clone()))
+            .collect()
+    }
+
+    /// Whether a tree delete of `dir` would take a version held whose content
+    /// is not on this device's disk (`lacking_beneath`): the vector it
+    /// would have covers one, through a later record of that version's device
+    /// (4.4, "Why it is safe" 8a), or is over its bound, so that tombstones
+    /// would be written with it at paths that may have one. The engine then
+    /// writes no tree delete there.
+    #[must_use]
+    pub fn tree_delete_takes_unseen(&self, dir: &str) -> bool {
+        let mut lacking = self.lacking_beneath(dir).peekable();
+        if lacking.peek().is_none() {
+            return false;
+        }
+        let bases = self.slots_beneath(dir);
+        let joined = tree_join(&bases, &self.twins_beneath(&bases));
+        let covers = |m: &Meta| {
+            let last = joined.get(&m.dot.device);
+            last.is_some_and(|counter| *counter >= m.dot.counter)
+        };
+        joined.len() > self.bounds.vector || lacking.any(covers)
+    }
+
+    /// The versions held at `dir` and beneath it, in path order, whose content
+    /// is not on this device's disk: each live record that is no base and no
+    /// twin of one ([`Self::twins_at`]), its file still to arrive, say, or a
+    /// conflict copy with no place. A sealed holder reads no path and has none.
+    pub(crate) fn lacking_beneath(&self, dir: &str) -> impl Iterator<Item = &Meta> {
+        let versions = self.s.versions_at_or_beneath(dir);
+        let lacking = versions.flat_map(|(path, mut versions)| {
+            versions.retain(|h| !self.s.slots_of.contains_key(*h));
+            let keys = self.keys.as_ref().filter(|_| !versions.is_empty());
+            let Some(tag) = keys.map(|k| k.path_tag(path)) else {
+                return Vec::new();
+            };
+            let twins = self.twins_at(&tag, &self.version_bases(&tag));
+            versions.retain(|h| twins.iter().all(|(twin, _)| twin != *h));
+            versions
+        });
+        lacking.filter_map(|h| self.s.held.get(h)?.meta())
+    }
+
+    /// The base slots at `dir` and beneath it, each with its record.
+    fn slots_beneath(&self, dir: &str) -> Vec<((PathTag, Place), RecordHash, Meta)> {
+        let slots = self.s.base_slots_at_or_beneath(dir);
+        slots
+            .filter_map(|(_, slot, h)| Some((slot.clone(), *h, self.s.base_meta(h)?.clone())))
+            .collect()
+    }
+
+    /// The bases at `tag` but for tree deletes, each with its place.
+    fn version_bases(&self, tag: &PathTag) -> Vec<Base> {
+        let bases = self.s.bases_at(tag).into_iter();
+        bases
+            .filter_map(|((_, place), h)| Some((place, h, self.s.base_meta(&h)?.clone())))
+            .filter(|(_, _, m)| !m.tree)
+            .collect()
+    }
+
+    /// The twins of the bases `beneath` a tree delete's directory, path by
+    /// path ([`Index::twins_at`]), each with its tag.
+    fn twins_beneath(
+        &self,
+        beneath: &[((PathTag, Place), RecordHash, Meta)],
+    ) -> Vec<(PathTag, RecordHash, Meta)> {
+        let mut by_tag: BTreeMap<PathTag, Vec<Base>> = BTreeMap::new();
+        for ((t, place), h, m) in beneath {
+            by_tag
+                .entry(*t)
+                .or_default()
+                .push((place.clone(), *h, m.clone()));
+        }
+        by_tag
+            .iter()
+            .flat_map(|(t, bases)| {
+                self.twins_at(t, bases)
+                    .into_iter()
+                    .map(move |(h, m)| (*t, h, m))
+            })
+            .collect()
+    }
+}
+
 impl Txn<'_> {
     /// `S` at a tag (4.4, "The vector and names of a new record"): its
-    /// bases, never a tree delete, and their twins ([`Self::twins_at`]), the
+    /// bases, never a tree delete, and their twins ([`Index::twins_at`]), the
     /// first `MAX_VECTOR_ENTRIES` in `S`'s order ([`Self::first_in_s_order`]).
     /// A twin's content is a base's, so it is on the disk as much as that
     /// base is ("Why it is safe" 9); past the cap, the twins last in that
     /// order are left out and stay heads until the next write there.
     fn s_at(&self, tag: &PathTag) -> Vec<(RecordHash, Meta)> {
-        let bases: Vec<Base> = self
-            .ix
-            .s
-            .bases_at(tag)
-            .into_iter()
-            .filter_map(|((_, place), h)| Some((place, h, self.ix.s.base_meta(&h)?.clone())))
-            .filter(|(_, _, m)| !m.tree)
-            .collect();
-        let twins = self.twins_at(tag, &bases);
+        let bases = self.ix.version_bases(tag);
+        let twins = self.ix.twins_at(tag, &bases);
         self.first_in_s_order(bases, twins)
     }
 
@@ -401,68 +524,6 @@ impl Txn<'_> {
         s.dedup_by_key(|(_, h, _)| *h);
         s.truncate(self.ix.bounds.vector);
         s.into_iter().map(|(_, h, m)| (h, m)).collect()
-    }
-
-    /// The **twins** at `tag` of `bases` (records at `tag`; 4.4, "Bases"):
-    /// every other applied record held there that is a twin of one of them
-    /// ([`twin_of`]) and is not the first head there in display order, in
-    /// ascending record hash. At a read or write holder every such record is
-    /// live, a head beside the base it matches, which the display order shows
-    /// as one file with no conflict copy. The first head (never a tree delete)
-    /// is the record the engine puts at the path, its time and mode not on the
-    /// disk until it is a base; it is no twin even where [`twin_of`]'s display
-    /// order does not keep it out: when the base at the path is no longer the
-    /// first head (a later version still arriving replaced it), or when it
-    /// matches a conflict copy's base.
-    fn twins_at(&self, tag: &PathTag, bases: &[Base]) -> Vec<(RecordHash, Meta)> {
-        let applied: Vec<(RecordHash, &Meta)> = self
-            .ix
-            .s
-            .at_tag
-            .get(tag)
-            .into_iter()
-            .flatten()
-            .filter_map(|h| Some((*h, self.ix.s.held.get(h)?.meta()?)))
-            .collect();
-        let first = applied
-            .iter()
-            .filter(|(_, m)| !m.tree)
-            .min_by_key(|(h, m)| display_rank(h, m))
-            .map(|(h, _)| *h);
-        applied
-            .into_iter()
-            .filter(|(h, _)| bases.iter().all(|(_, b, _)| b != h))
-            .filter(|(h, _)| Some(*h) != first)
-            .filter(|(h, m)| {
-                bases
-                    .iter()
-                    .any(|(place, b, bm)| twin_of(place, b, bm, h, m))
-            })
-            .map(|(h, m)| (h, m.clone()))
-            .collect()
-    }
-
-    /// The twins of the bases `beneath` a tree delete's directory, path by
-    /// path ([`Self::twins_at`]), each with its tag.
-    fn twins_beneath(
-        &self,
-        beneath: &[((PathTag, Place), RecordHash, Meta)],
-    ) -> Vec<(PathTag, RecordHash, Meta)> {
-        let mut by_tag: BTreeMap<PathTag, Vec<Base>> = BTreeMap::new();
-        for ((t, place), h, m) in beneath {
-            by_tag
-                .entry(*t)
-                .or_default()
-                .push((place.clone(), *h, m.clone()));
-        }
-        by_tag
-            .iter()
-            .flat_map(|(t, bases)| {
-                self.twins_at(t, bases)
-                    .into_iter()
-                    .map(move |(h, m)| (*t, h, m))
-            })
-            .collect()
     }
 
     /// The shared writer faults held at `tag` that no held cleanup names:
@@ -604,22 +665,12 @@ impl Txn<'_> {
         spent: &mut Spent,
     ) -> Result<(), WriteError> {
         let tag = self.tag(&dir).ok_or(WriteError::NotWriteKey)?;
-        let beneath: Vec<((PathTag, Place), RecordHash, Meta)> = self
-            .ix
-            .s
-            .base_slots_at_or_beneath(&dir)
-            .filter_map(|(_, slot, h)| Some((slot.clone(), *h, self.ix.s.base_meta(h)?.clone())))
-            .collect();
+        let beneath = self.ix.slots_beneath(&dir);
         // The twins of those bases, on the disk as much as they are (4.4,
         // "The vector and names of a new record": without them, two identical
         // directories, one deleted, came back).
-        let twins = self.twins_beneath(&beneath);
-        let joined = join(
-            beneath
-                .iter()
-                .map(|(_, _, m)| m)
-                .chain(twins.iter().map(|(_, _, m)| m)),
-        );
+        let twins = self.ix.twins_beneath(&beneath);
+        let joined = tree_join(&beneath, &twins);
         // The records it names at its own tag, each in the join: their
         // devices mandatory, the pruned vector covers every one.
         let named = self.first_in_s_order(

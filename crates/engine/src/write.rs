@@ -27,8 +27,14 @@
 //!    edit, a delete (a tombstone taking the kind of the base it deletes) or
 //!    a new file is a put at the path; a rename is a put at the new path with
 //!    the old path's base content, then a tombstone at the old path; deleting
-//!    a directory is one tree delete of it. The index builds every vector
-//!    from the path's bases and their twins (the heads of a base's content
+//!    a directory is one tree delete of it, or, when that would cover a
+//!    version whose content is not on the disk
+//!    (`Index::tree_delete_takes_unseen`; 4.4, "Why it is safe" 8a), a
+//!    tombstone of the directory alone. What had a base beneath it is then
+//!    looked at (`crate::local`), and each path that is gone is deleted by
+//!    itself, in the same way. The version outlives them all, and its file
+//!    comes with the directories it needs. The index builds every vector from
+//!    the path's bases and their twins (the heads of a base's content
 //!    concurrent with it and, at the path, after it in display order, never
 //!    the first head), so a version still arriving (not yet a base, its
 //!    content not on the disk, or a later version of a base with its
@@ -40,7 +46,9 @@
 //!    place on the disk (`crate::sync::disk`) is left a head, a conflict.
 //!    While a version this device wrote is a head at a path the write writes
 //!    and is not on the disk, the write is refused
-//!    ([`WriteFailure::OwnVersionNotOnDisk`]).
+//!    ([`WriteFailure::OwnVersionNotOnDisk`]); a deletion only when a tree
+//!    delete of the path would cover that version or another not on the disk,
+//!    and otherwise it is that tree delete, of a file too.
 //! 4. In phase B the index signs the records (`Txn::write`, counters from the
 //!    high-water mark and the wall clock), and each blob that is not stored
 //!    as it should be is staged then: a blob the book counts as stored is
@@ -115,10 +123,10 @@ pub enum WriteFailure {
     /// under this device's ID with its content withheld), no other honest
     /// device's write, delete or rename ends it: only the content arriving,
     /// a write holder's record that covers or names it (the forger relenting,
-    /// for example), a tree delete of a directory above the path that covers
-    /// it through a later record of this device's beneath (4.4, "Why it is
-    /// safe" 8a), or the folder shared again; at the folder's root, only the
-    /// content, such a record or a re-share.
+    /// for example), a tree delete above the path by a device that never held
+    /// its record, or the folder shared again. A deletion is refused only
+    /// when a tree delete of the path would take a version unseen (module
+    /// documentation, step 3).
     OwnVersionNotOnDisk,
     /// The next counter would pass `MAX_COUNTER`: the folder must be shared
     /// again (4.4, section 5), as the issue [`IssueKind::CounterExhausted`]
@@ -215,6 +223,21 @@ fn on_disk(view: &PathView, bases: &[(Place, RecordHash)], head: &RecordHash) ->
         || (!view.conflict_copies.contains(head) && view.current.as_ref().is_some_and(is_base))
 }
 
+/// Whether a version this device wrote is a head at `path` that is not on its
+/// disk there ([`WriteFailure::OwnVersionNotOnDisk`]).
+fn own_off_disk(index: &Index, path: &str) -> bool {
+    let own = index.own();
+    let mine = |record: &RecordHash| {
+        let dot = index.record(record).and_then(|r| r.dot);
+        dot.is_some_and(|d| d.device == own)
+    };
+    let bases = index.bases(path);
+    index.path(path).is_some_and(|v| {
+        let mut heads = v.heads.iter();
+        heads.any(|h| !h.tombstone && mine(&h.hash) && !on_disk(&v, &bases, &h.hash))
+    })
+}
+
 /// The names of the conflict copies on the disk beside `path`: its
 /// `Place::Copy` bases. A write over `path` promotes those whose record is
 /// still a head (`Engine::promotions`); a slot whose record is no head is
@@ -292,9 +315,12 @@ impl Engine {
         self.write(cx, folder, edit, mtime_ns)
     }
 
-    /// Deletes what is on the disk at `path`: a tombstone for a file, one
-    /// tree delete for a directory and everything beneath it (4.4, "Tree
-    /// deletes").
+    /// Deletes what is on the disk at `path`: a tombstone for a file, one tree
+    /// delete for a directory and everything beneath it (4.4, "Tree deletes").
+    /// When that would take a version that is not on the disk, the directory
+    /// gets a tombstone, and what is gone from the disk beneath it is found
+    /// and deleted path by path (module documentation, step 3), so the caller
+    /// has taken it off the disk first: what is still there stays.
     ///
     /// # Errors
     /// [`WriteFailure`].
@@ -495,21 +521,25 @@ impl Engine {
                     .current(path)
                     .filter(|c| !c.deleted)
                     .ok_or(WriteFailure::NoSuchPath)?;
-                if base.kind == Kind::Directory {
-                    return Ok(planned(
-                        Change::TreeDelete {
-                            path: path.to_owned(),
-                            mtime_ns,
-                        },
-                        vec![],
-                        None,
-                    ));
+                let directory = base.kind == Kind::Directory;
+                let whole = directory && !f.index.tree_delete_takes_unseen(path);
+                // In the second case `promotions` found the same, for a file
+                // too, and a tree delete's dot goes into no later write at the
+                // path, as a tombstone's would.
+                if whole || own_off_disk(&f.index, path) {
+                    let tree = Change::TreeDelete {
+                        path: path.to_owned(),
+                        mtime_ns,
+                    };
+                    return Ok(planned(tree, vec![], None));
                 }
-                Ok(planned(
-                    Change::Put(Put::tombstone(path.to_owned(), base.kind, mtime_ns)),
-                    vec![],
-                    target,
-                ))
+                let tombstone = Put::tombstone(path.to_owned(), base.kind, mtime_ns);
+                if directory {
+                    // Each path beneath takes its turn, whose own deletion
+                    // covers no other's version.
+                    self.look_beneath(&(folder, path.to_owned()));
+                }
+                Ok(planned(Change::Put(tombstone), vec![], target))
             }
             Edit::Rename { from, to } => {
                 let base = f
@@ -561,7 +591,8 @@ impl Engine {
     ///
     /// # Errors
     /// [`WriteFailure::OwnVersionNotOnDisk`]: a version this device wrote is a
-    /// head at one of those paths that is not on the disk there.
+    /// head at one of those paths that is not on the disk there, but for a
+    /// deletion whose tree delete takes no version unseen, which it then is.
     pub(crate) fn promotions(
         &self,
         folder: FolderId,
@@ -574,22 +605,13 @@ impl Engine {
             Edit::Rename { from, to } => vec![*from, *to],
             _ => vec![op.path()],
         };
-        let own = f.index.own();
-        let mine = |record: &RecordHash| {
-            f.index
-                .record(record)
-                .and_then(|r| r.dot)
-                .is_some_and(|d| d.device == own)
-        };
         let mut out = Vec::new();
         for path in paths {
             let view = f.index.path(path);
             let bases = f.index.bases(path);
-            if view.as_ref().is_some_and(|v| {
-                v.heads
-                    .iter()
-                    .any(|h| !h.tombstone && mine(&h.hash) && !on_disk(v, &bases, &h.hash))
-            }) {
+            let by_tree =
+                || matches!(op, Edit::Delete { .. }) && !f.index.tree_delete_takes_unseen(path);
+            if own_off_disk(&f.index, path) && !by_tree() {
                 return Err(WriteFailure::OwnVersionNotOnDisk);
             }
             let heads = view.map(|v| v.heads).unwrap_or_default();

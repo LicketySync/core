@@ -14,6 +14,7 @@
 )]
 
 use core::time::Duration;
+use std::collections::BTreeSet;
 
 use licketysync_index::PeerState;
 use licketysync_keys::chunk::{SealedChunk, seal_chunk};
@@ -25,13 +26,15 @@ use licketysync_protocol::limits::MAX_PATH_BYTES;
 use licketysync_protocol::record::Kind;
 
 use crate::config::EngineConfig;
+use crate::disk::{Delay, DiskEvent, Outcome, Seen};
 use crate::inspect::Place;
 use crate::issues::{IssueClass, IssueKind, StoreFailureCause, Subject};
+use crate::place::FULL_RETRY;
 use crate::rules::{conflict, conflict_at, conflict_in, file, heads};
 use crate::runtime::{Instant, Peer, PeerId, Storage};
 use crate::store::{chunk_key, held_key};
 use crate::sync::disk::copy_name;
-use crate::testkit::{Hold, Net, chunk_hash, config, folder_key, write_key};
+use crate::testkit::{Hold, Net, Upset, chunk_hash, config, folder_key, write_key};
 use crate::tests::{folder, pair, state, write};
 use crate::timers::Purpose;
 use crate::{FolderState, WriteFailure};
@@ -1652,7 +1655,6 @@ fn a_conflict_copy_that_no_name_fits_is_never_replaced_unseen() {
     let f = folder();
     let refused = [
         net.with(author, |e, cx| e.write_file(cx, f, &path, b"x", 9)),
-        net.with(author, |e, cx| e.delete(cx, f, &path, 9)),
         net.with(author, |e, cx| e.mkdir(cx, f, &path, 9)),
         net.with(author, |e, cx| e.rename(cx, f, &path, "short", 9)),
         net.with(author, |e, cx| e.rename(cx, f, "short", &path, 9)),
@@ -1689,15 +1691,154 @@ fn a_conflict_copy_that_no_name_fits_is_never_replaced_unseen() {
     }
 }
 
+/// A person deletes what is at `path` on node `n`'s disk, which reports it.
+fn person_deletes(net: &mut Net, n: usize, path: &str) {
+    net.nodes[n].cx.files.edit(folder(), path, None);
+    let report = DiskEvent::Report {
+        folder: folder(),
+        path: path.to_owned(),
+        seen: Seen::Absent,
+    };
+    net.with(n, |e, cx| e.disk_event(cx, report));
+    net.advance(Duration::from_secs(10));
+}
+
 #[test]
-fn a_tree_delete_above_a_copy_with_no_name_takes_it_only_past_a_later_record_of_its_writer() {
+fn a_file_deleted_over_a_version_of_this_devices_with_no_name_is_deleted_everywhere() {
+    // The deletion was refused, and waited for ever: the file was gone here
+    // and stayed on the other device. Now it is a tree delete of the file's
+    // path, whose dot goes into no later write there, and the copy comes.
+    let path = long_path(MAX_PATH_BYTES, "f.txt");
+    let (mut net, v2, _) = conflict_at(&path);
+    let copy = file(&net, 0, &path).unwrap().conflict_copies[0];
+    let author = usize::from(copy != v2);
+    person_deletes(&mut net, author, &path);
+    for i in 0..2 {
+        let v = file(&net, i, &path).unwrap();
+        assert_eq!(v.bases, vec![(Place::Path, copy)], "node {i}: on the disk");
+        assert!(v.conflict_copies.is_empty(), "node {i}");
+        assert!(!net.nodes[i].engine.local_changes_pending(), "node {i}");
+    }
+    // Its writer has it on the disk again, and may write.
+    let v4 = write(&mut net, author, &path, b"next").unwrap();
+    net.advance(Duration::from_secs(5));
+    for i in 0..2 {
+        assert_eq!(heads(&file(&net, i, &path).unwrap()), [v4], "node {i}");
+    }
+}
+
+/// Two nodes, a directory `d` of node 1's on both, and, on both, a file record
+/// at `path` under node 0's ID whose content nobody has.
+fn withheld_under_own_id(path: &str) -> Net {
+    let own = crafted_file_with_no_chunk(path, device_of(0), PLANTED + 1, 0, b"none");
+    let mut net = Net::new(vec![key_config(0), key_config(1)]);
+    for i in 0..2 {
+        plant_files(&mut net, i, core::slice::from_ref(&own), &[]);
+    }
+    net.connect(0, 1);
+    net.advance(Duration::from_secs(3));
+    for dir in BTreeSet::from(["d", path]) {
+        net.with(1, |e, cx| e.mkdir(cx, folder(), dir, 1)).unwrap();
+    }
+    net.advance(Duration::from_secs(3));
+    net
+}
+
+#[test]
+fn a_refused_path_deleted_takes_no_file_beneath_it_that_was_still_to_come() {
+    // A tree delete of the refused `d/p` had node 1's later record of `d/p`
+    // itself in its vector, and covered `d/p/x`, whose content had not come.
+    // Once `d/p/x` came or was deleted too, nothing refused the deletion of
+    // `d/p` any more, yet it waited for the next start.
+    for arrives in [true, false] {
+        let mut net = withheld_under_own_id("d/p");
+        let full = Upset::Says {
+            made: false,
+            outcome: Outcome::Later(Delay::Full),
+        };
+        net.nodes[0].cx.files.upset = Some(("fill", full));
+        write(&mut net, 1, "d/p/x", b"late").unwrap();
+        net.advance(Duration::from_secs(5));
+        net.with(1, |e, cx| e.mkdir(cx, folder(), "d/p", 2))
+            .unwrap();
+        net.advance(Duration::from_secs(5));
+        let x = file(&net, 0, "d/p/x").unwrap();
+        assert!(x.bases.is_empty(), "still to come");
+        let p = file(&net, 0, "d/p").unwrap();
+        assert_eq!(p.bases.len(), 1, "the later record is on the disk");
+        person_deletes(&mut net, 0, "d");
+        assert!(net.nodes[0].engine.local_changes_pending(), "refused");
+        if !arrives {
+            net.with(1, |e, cx| e.delete(cx, folder(), "d/p/x", 3))
+                .unwrap();
+        }
+        net.advance(FULL_RETRY.saturating_mul(2));
+        for i in 0..2 {
+            let x = file(&net, i, "d/p/x");
+            let here = x.is_some_and(|v| v.current.is_some());
+            assert_eq!(here, arrives, "node {i}");
+            // The withheld version, and the directory while `d/p/x` needs it.
+            let p = heads(&file(&net, i, "d/p").unwrap());
+            assert_eq!(p.len(), 1 + usize::from(arrives), "node {i}");
+        }
+        assert!(!net.nodes[0].engine.local_changes_pending(), "{arrives}");
+    }
+}
+
+#[test]
+fn what_was_in_a_directory_whose_own_deletion_is_refused_is_deleted() {
+    // The refusal, for node 0's later record of `d/b`, stopped before anything
+    // beneath was looked at.
+    let mut net = withheld_under_own_id("d");
+    write(&mut net, 0, "d/b", b"b").unwrap();
+    write(&mut net, 1, "d/a", b"a").unwrap();
+    net.advance(Duration::from_secs(70));
+    assert_eq!(file(&net, 0, "d/a").unwrap().bases.len(), 1, "on the disk");
+    person_deletes(&mut net, 0, "d");
+    for i in 0..2 {
+        for path in ["d/a", "d/b"] {
+            let v = file(&net, i, path);
+            assert!(v.is_none_or(|v| v.current.is_none()), "node {i}: {path}");
+        }
+        let d = file(&net, i, "d").unwrap();
+        assert_eq!(heads(&d).len(), 2, "node {i}: refused");
+    }
+}
+
+#[test]
+fn a_file_deleted_after_a_restored_backup_takes_no_earlier_version_still_to_come() {
+    // Node 0 wrote `x/a`, was restored from a backup, and wrote it again: the
+    // later record knows nothing of the earlier one, and a tree delete that
+    // joins the later one's dot covers the earlier one.
+    let own = device_of(0);
+    let lost = crafted_file_with_no_chunk("x/a", own, PLANTED + 1, 0, b"lost");
+    let (new, chunk) = crafted_file("x/a", own, PLANTED + 2, 1, b"new");
+    let mut net = Net::new(vec![key_config(0), key_config(1)]);
+    let records = [lost.clone(), new.clone()];
+    for i in 0..2 {
+        plant_files(&mut net, i, &records, core::slice::from_ref(&chunk));
+    }
+    net.connect(0, 1);
+    net.advance(Duration::from_secs(5));
+    let a = file(&net, 0, "x/a").unwrap();
+    assert_eq!(a.bases, vec![(Place::Path, new.hash())], "on the disk");
+    person_deletes(&mut net, 0, "x/a");
+    for i in 0..2 {
+        let a = file(&net, i, "x/a").unwrap();
+        assert!(heads(&a).contains(&lost.hash()), "node {i}: not taken");
+    }
+}
+
+#[test]
+fn a_directory_deleted_above_a_copy_with_no_name_never_takes_it() {
     // 4.4, "What becomes of a conflict copy", and "Why it is safe" 8a: a tree
-    // delete of a directory above the path, by any device, covers a copy
-    // that no name fits once the delete's join reaches a later record of the
-    // copy's writer beneath that directory, and then no device has the copy,
-    // none having had it on its disk. Without such a record the copy is not
-    // covered: it comes to the path on every device.
-    for later in [false, true] {
+    // delete of a directory above the path covers a copy that no name fits
+    // once its join reaches a later record of the copy's writer beneath that
+    // directory, and no device had the copy on its disk. So none is written:
+    // the copy comes to the path on every device, later record or not, and
+    // whoever deletes: the copy's writer, whose tombstone at the path is
+    // refused, once kept the other version for ever, gone from its disk alone.
+    for (later, by_author) in [(false, false), (true, false), (false, true), (true, true)] {
         let dir = "d".repeat(4_085);
         let path = format!("{dir}/f.txt");
         let f = folder();
@@ -1707,25 +1848,65 @@ fn a_tree_delete_above_a_copy_with_no_name_takes_it_only_past_a_later_record_of_
         let (mut net, v2, _) = conflict_in(net, &path);
         let copy = file(&net, 0, &path).unwrap().conflict_copies[0];
         assert_eq!(copy_name(&path, &copy), None, "no name fits");
-        let (author, other) = if copy == v2 { (0, 1) } else { (1, 0) };
+        let author = usize::from(copy != v2);
+        let deleter = if by_author { author } else { 1 - author };
         if later {
             write(&mut net, author, &format!("{dir}/g.txt"), b"later").unwrap();
             net.advance(Duration::from_secs(3));
         }
-        net.with(other, |e, cx| e.delete(cx, f, &dir, 9)).unwrap();
-        net.advance(Duration::from_secs(5));
+        person_deletes(&mut net, deleter, &dir);
         for i in 0..2 {
-            let view = file(&net, i, &path);
-            let held = view
-                .as_ref()
-                .is_some_and(|v| v.heads.iter().any(|h| h.hash == copy));
-            assert_eq!(held, !later, "later record {later}, node {i}: {view:?}");
-            if !later {
-                let v = view.unwrap();
-                assert_eq!(v.current, Some(copy), "node {i}: the copy at the path");
-                assert_eq!(v.bases, vec![(Place::Path, copy)], "node {i}: on the disk");
-            }
+            let v = file(&net, i, &path).unwrap();
+            assert!(
+                v.conflict_copies.is_empty(),
+                "node {i}: {later} {by_author}"
+            );
+            assert_eq!(v.current, Some(copy), "node {i}: the copy at the path");
+            assert_eq!(v.bases, vec![(Place::Path, copy)], "node {i}: on the disk");
+            let g = file(&net, i, &format!("{dir}/g.txt"));
+            assert!(g.is_none_or(|v| v.current.is_none()), "node {i}: deleted");
+            assert!(!net.nodes[i].engine.local_changes_pending(), "node {i}");
         }
+    }
+}
+
+#[test]
+fn a_directory_deleted_above_a_refused_path_never_takes_its_own_file_through_a_later_record() {
+    // 4.4, "A tree delete" and "Why it is safe" 8a: node 0's file at `d/p` is
+    // a copy that no name fits, a directory of node 1's being at the path, and
+    // node 0 wrote in that directory later. A tree delete of `d/p` would join
+    // that later record, and so cover the file, which no disk has. So none is
+    // written: what is in the directory goes, and the file stays a version.
+    let dir = "d".repeat(4_085);
+    let path = format!("{dir}/p.txt");
+    let inside = format!("{path}/x");
+    let f = folder();
+    let mut net = pair();
+    net.with(0, |e, cx| e.mkdir(cx, f, &dir, 0)).unwrap();
+    net.advance(Duration::from_secs(3));
+    net.disconnect(0, 1);
+    let own = write(&mut net, 0, &path, &[1u8; 2000]).unwrap();
+    net.with(1, |e, cx| e.mkdir(cx, f, &path, 1)).unwrap();
+    net.connect(0, 1);
+    net.advance(Duration::from_secs(30));
+    assert_eq!(copy_name(&path, &own), None, "no name fits");
+    for i in 0..2 {
+        let v = file(&net, i, &path).unwrap();
+        assert_eq!(
+            v.conflict_copies,
+            vec![own],
+            "node {i}: the directory shown"
+        );
+    }
+    write(&mut net, 0, &inside, b"later").unwrap();
+    net.advance(Duration::from_secs(3));
+    person_deletes(&mut net, 0, &dir);
+    for i in 0..2 {
+        let v = file(&net, i, &path).unwrap();
+        assert!(heads(&v).contains(&own), "node {i}: the file is a version");
+        let x = file(&net, i, &inside);
+        assert!(x.is_none_or(|v| v.current.is_none()), "node {i}: deleted");
+        assert_eq!(net.nodes[i].engine.counters().internal_errors, 0);
     }
 }
 

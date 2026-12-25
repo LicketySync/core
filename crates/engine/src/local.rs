@@ -43,12 +43,13 @@
 //! until it is written down or is no change. One whose write waits for
 //! something else is looked at once that has passed, and nothing is asked
 //! until then: the folder resumes after a store failure, is back on the disk
-//! ([`Trouble::Gone`]), or no longer has a version of this device's own that is
-//! not on its disk ([`WriteFailure::OwnVersionNotOnDisk`]; TM-22, TM-40), for
-//! which only the paths a commit touched are checked. At most [`MAX_BLOCKED`]
-//! of these are kept by name; past that a path is looked at whenever a commit
-//! touches it, and all of them once those kept are done. A
-//! file the disk refuses ([`Outcome::Cannot`]) raises an issue and waits for
+//! ([`Trouble::Gone`]), or no longer has a version of this device's own that
+//! is not on its disk ([`WriteFailure::OwnVersionNotOnDisk`]; TM-22, TM-40),
+//! for which only the paths a commit touched, and the deleted directories
+//! above them, are checked. At most [`MAX_BLOCKED`] of these are kept by name;
+//! past that a path is looked at whenever a commit touches it, but no longer
+//! when one touches what is beneath, and all of them once those kept are done.
+//! A file the disk refuses ([`Outcome::Cannot`]) raises an issue and waits for
 //! its next report, which the disk owes once it may be read. After a restart
 //! the disk reports again what it finds, and the engine looks at every path it
 //! has a base for, or a file deleted while the program was off would stay on
@@ -159,9 +160,10 @@ pub(crate) struct Pending {
     pub(crate) stuck: BTreeSet<String>,
     /// Paths to look at once the retry timer fires.
     pub(crate) later: BTreeSet<String>,
-    /// Paths to look at once no version of this device's own there is off its
-    /// disk.
-    blocked: BTreeSet<String>,
+    /// Paths to look at once no version of this device's own there refuses
+    /// their change, and whether that is a deletion, which such a version
+    /// refuses only while the tree delete would take one unseen.
+    blocked: BTreeMap<String, bool>,
     /// The least path of those for which `blocked` had no room.
     blocked_from: Option<String>,
     /// The path last asked for: the turn goes to the one after it.
@@ -257,20 +259,33 @@ impl Pending {
         self.waiting.len() + self.later.len()
     }
 
-    /// `path` is to be looked at once a commit touched it.
-    fn block(&mut self, path: String) {
-        self.blocked.insert(path);
+    /// `path` is to be looked at once a commit touched it or, for a
+    /// `deletion`, what is beneath it.
+    fn block(&mut self, path: String, deletion: bool) {
+        self.blocked.insert(path, deletion);
         if self.blocked.len() > MAX_BLOCKED
-            && let Some(last) = self.blocked.pop_last()
+            && let Some((last, _)) = self.blocked.pop_last()
         {
             least(&mut self.blocked_from, last);
         }
     }
 
     /// A commit touched `path`: whether its write may have been waiting for
-    /// that.
+    /// that. A deletion of `path` or of a directory above it is looked at when
+    /// the retry timer fires, not at each such commit: whether it may be
+    /// written takes a walk of all that is beneath.
     fn unblock(&mut self, path: &str) -> bool {
-        self.blocked.remove(path) || self.blocked_from.as_deref().is_some_and(|f| f <= path)
+        if !self.blocked.is_empty() {
+            let ends = path.match_indices('/').map(|(i, _)| i);
+            for at in ends.chain([path.len()]).filter_map(|i| path.get(..i)) {
+                if self.blocked.get(at) == Some(&true) {
+                    self.blocked.remove(at);
+                    self.later.insert(at.to_owned());
+                }
+            }
+        }
+        self.blocked.remove(path).is_some()
+            || self.blocked_from.as_deref().is_some_and(|f| f <= path)
     }
 
     /// The next path to look at: one reported and one due take turns.
@@ -464,7 +479,7 @@ impl Engine {
     fn reported(&mut self, cx: &mut dyn Context, at: At, seen: Seen) -> Option<LocalChange> {
         let Some(f) = self.folders.get(&at.0) else {
             bump(&mut self.counters.writes_refused);
-            return Some(self.local_refused(at, WriteFailure::UnknownFolder));
+            return Some(self.local_refused(at, WriteFailure::UnknownFolder, false));
         };
         let paused = f.held_paused();
         let room = self.local.has_room();
@@ -484,7 +499,9 @@ impl Engine {
         pending.last.clone_from(&at.1);
         pending.waiting.remove(&at.1);
         pending.due.remove(&at.1);
-        if pending.later.remove(&at.1) | pending.blocked.remove(&at.1) {
+        let later = pending.later.remove(&at.1);
+        let blocked = pending.blocked.remove(&at.1).is_some();
+        if later || blocked {
             // An old report must not settle a change still to be written down.
             self.ask(cx, at.0, What::Look(at.1));
             return None;
@@ -543,10 +560,10 @@ impl Engine {
             }
             for path in paths {
                 if self.local.pending(*folder).unblock(path) {
-                    let refused = self.promotions(*folder, &file(path, &[])).is_err();
+                    let refused = self.refused(*folder, path, false);
                     let p = self.local.pending(*folder);
                     if refused {
-                        p.block(path.clone());
+                        p.block(path.clone(), false);
                     } else {
                         p.wait(path.clone());
                     }
@@ -560,6 +577,16 @@ impl Engine {
             }
         }
         self.next_local(cx);
+    }
+
+    /// Whether a version of this device's own refuses the change of `path`.
+    fn refused(&self, folder: FolderId, path: &str, deletion: bool) -> bool {
+        let edit = if deletion {
+            Edit::Delete { path }
+        } else {
+            file(path, &[])
+        };
+        self.promotions(folder, &edit).is_err()
     }
 
     /// The files that may not hold what they are to wait for their turn.
@@ -755,11 +782,12 @@ impl Engine {
         None
     }
 
-    /// What a write came to; `None` when it was no change.
+    /// What a write came to, a `deletion` or not; `None` when it was no change.
     pub(crate) fn local_written(
         &mut self,
         at: At,
         written: Result<Option<RecordHash>, WriteFailure>,
+        deletion: bool,
     ) -> Option<LocalChange> {
         match written {
             Ok(None) => None,
@@ -768,25 +796,33 @@ impl Engine {
                 path: at.1,
                 result: Ok(record),
             }),
-            Err(why) => Some(self.local_refused(at, why)),
+            Err(why) => Some(self.local_refused(at, why, deletion)),
         }
     }
 
     /// A change refused, kept to be looked at again if that can help.
-    pub(crate) fn local_refused(&mut self, (folder, path): At, why: WriteFailure) -> LocalChange {
+    pub(crate) fn local_refused(
+        &mut self,
+        (folder, path): At,
+        why: WriteFailure,
+        deletion: bool,
+    ) -> LocalChange {
         match why {
             WriteFailure::Paused | WriteFailure::Store(_) => {
                 self.local.pending(folder).later.insert(path.clone());
             }
             WriteFailure::OwnVersionNotOnDisk => {
                 // The same handler may have committed what it waits for.
-                let refused = self.promotions(folder, &file(&path, &[])).is_err();
+                let refused = self.refused(folder, &path, deletion);
                 if refused {
-                    self.set_aside(&(folder, path.clone()));
+                    let at = (folder, path.clone());
+                    // What is gone with a directory is deleted without it.
+                    self.look_beneath(&at);
+                    self.set_aside(&at);
                 }
                 let p = self.local.pending(folder);
                 if refused {
-                    p.block(path.clone());
+                    p.block(path.clone(), deletion);
                 } else {
                     p.later.insert(path.clone());
                 }
@@ -834,6 +870,24 @@ mod tests {
     use crate::runtime::{Peer, Storage};
     use crate::testkit::{Net, config, folder_key, noise};
     use crate::tests::folder;
+
+    #[test]
+    fn a_refused_path_past_the_names_kept_is_known_by_the_least_of_them() {
+        let mut p = Pending::default();
+        p.block("b".into(), false);
+        p.block("c/d".into(), true);
+        assert_eq!((p.blocked.len(), &p.blocked_from), (MAX_BLOCKED, &None));
+        p.block("a".into(), true);
+        assert_eq!(p.blocked_from.as_deref(), Some("c/d"));
+        // A deletion waits for the timer, at its path or above it; a write is
+        // looked at now, and so is any path past those kept.
+        assert!(!p.unblock("a/x") && p.later.contains("a"));
+        assert!(p.unblock("b") && p.unblock("c/d") && p.unblock("z"));
+        assert!(!p.unblock("b"));
+        p.block("b".into(), true);
+        assert!(!p.unblock("b") && p.later.contains("b"));
+        assert!(p.blocked.is_empty());
+    }
 
     fn found(kind: Kind, size: usize, version: u8) -> Found {
         Found {

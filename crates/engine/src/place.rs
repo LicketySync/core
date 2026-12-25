@@ -327,11 +327,15 @@ impl Engine {
         }
     }
 
-    /// Whatever is on the disk beneath `at` by its base is due a look.
-    fn look_beneath(&mut self, at: &At) {
+    /// Whatever is on the disk beneath `at` by its base is due a look; what
+    /// was deleted there is not.
+    pub(crate) fn look_beneath(&mut self, at: &At) {
         if let Some(f) = self.folders.get(&at.0) {
-            let slots = f.index.bases_beneath(&at.1).filter(|(p, ..)| *p != at.1);
-            let files = slots.map(|(path, place, _)| crate::sync::disk::file(path, place));
+            let slots = f
+                .index
+                .live_bases_beneath(&at.1)
+                .filter(|(p, _)| *p != at.1);
+            let files = slots.map(|(path, place)| crate::sync::disk::file(path, place));
             let files: Vec<String> = files.map(str::to_owned).collect();
             self.local.pending(at.0).due.extend(files);
         }
@@ -434,7 +438,7 @@ impl Engine {
         }
         if let Err(why) = allowed {
             bump(&mut self.counters.writes_refused);
-            return Some(self.local_refused(at, why));
+            return Some(self.local_refused(at, why, false));
         }
         self.read(cx, at, found);
         None
@@ -477,7 +481,7 @@ impl Engine {
         let hashes = if target.has_size(found.size) {
             match self.plain_hashes(at.0, bytes) {
                 Ok(hashes) => Some(hashes),
-                Err(why) => return Some(self.local_refused(at, why)),
+                Err(why) => return Some(self.local_refused(at, why, false)),
             }
         } else {
             None
@@ -594,6 +598,7 @@ impl Engine {
             Seen::Here(f) => (file(&at.1, bytes.unwrap_or_default()), Some(f)),
             _ => (Edit::Delete { path: &at.1 }, None),
         };
+        let deletion = matches!(edit, Edit::Delete { .. });
         match self.refuse_up_front(at.0, &edit) {
             Ok(()) => {}
             Err(WriteFailure::NotWriteKey) if !target.settled() => {
@@ -602,7 +607,7 @@ impl Engine {
             }
             Err(why) => {
                 bump(&mut self.counters.writes_refused);
-                return Some(self.local_refused(at, why));
+                return Some(self.local_refused(at, why, false));
             }
         }
         if !looked {
@@ -617,7 +622,7 @@ impl Engine {
         if emptied && matches!(target.own(), State::Directory) {
             let gone = Edit::Delete { path: &at.1 };
             if let Err(why) = self.write_unless_same(cx, at.0, gone, now_ns) {
-                return Some(self.local_refused(at, why));
+                return Some(self.local_refused(at, why, true));
             }
         } else if emptied {
             self.look_beneath(&at);
@@ -630,7 +635,7 @@ impl Engine {
             let known = &mut self.local.pending(at.0).known;
             known.insert(at.1.clone(), (f.stamp, *record));
         }
-        self.local_written(at, written)
+        self.local_written(at, written, deletion)
     }
 
     /// Asks for what makes `at`, which holds `seen`, hold what it is to.

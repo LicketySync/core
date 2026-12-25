@@ -5,6 +5,21 @@ changed and why.
 
 ## Unreleased
 
+- Engine, index: deleting or moving a directory no longer deletes a file in it that had not arrived
+  yet (`protocol.md` 4.4, "A tree delete"). One record deletes a directory and all in it, and it could
+  cover such a file through a later change of the device it came from: with a full disk, say, the file
+  went from every device, into the archive at best, and nowhere if a link had taken its place on the
+  one device that had it.
+  - When that record would cover a version that is not on the disk, the directory now gets a deletion of
+    its own and what was in it is deleted path by path. The file that was still to come arrives, with the
+    directories it needs. This costs a record for each file in a directory that holds such a version,
+    instead of one for all.
+  - Making the whole deletion wait for that file was the other choice. It would wait for ever for one
+    whose content no device has any more.
+  - A conflict copy that no name fits is kept the same way.
+  - Deleting a file while another version of it, written on this device, is not on its disk is now
+    a deletion for the other devices too, unless that would take the other version. It was refused, and
+    waited until that version came.
 - Fs, engine: the engine's changes go to real files (`fs::disk`, Unix so far; TM-4, TM-35). `FolderDisk`
   is the engine's disk interface over the writer, the resolver and the scan: it passes the same checks
   as the simulated disk, and two engines sync two directories through it in the tests. The daemon does

@@ -19,6 +19,7 @@ use licketysync_protocol::frame::MessageType;
 use crate::disk::{Action, Delay, DiskEvent, Outcome, Refusal, Seen, Trouble};
 use crate::issues::IssueKind;
 use crate::local::{LOCAL_RETRY, LocalChange};
+use crate::place::FULL_RETRY;
 use crate::store::chunk_key;
 use crate::sync::disk::{OnDisk, State};
 use crate::testkit::{Content, Files, Hold, Net, Upset, config, folder_key, noise};
@@ -1182,6 +1183,118 @@ fn a_deleted_directory_goes_at_once_and_stays_only_for_what_a_person_put_in_it()
     settled(&net);
     report(&mut net, "x/mine");
     assert_eq!(versions(&net, 0), [("x/mine".to_owned(), 1)]);
+    settled(&net);
+}
+
+/// Node 1 has `x` with `x/a`, `x/y/b` and `x/e` on its disk, and holds the
+/// record of `x/late`, for whose content its disk had no room. The record of
+/// `x/e` is the later one, so a tree delete of `x` would cover both.
+fn with_one_still_to_come() -> Net {
+    let mut net = pair(1);
+    for dir in ["x", "x/y"] {
+        net.with(0, |e, cx| e.mkdir(cx, folder(), dir, 0)).unwrap();
+    }
+    send(&mut net, "x/a", b"one");
+    send(&mut net, "x/y/b", b"two");
+    says(&mut net, "fill", Outcome::Later(Delay::Full));
+    send(&mut net, "x/late", b"late");
+    net.with(0, |e, cx| e.mkdir(cx, folder(), "x/e", 0))
+        .unwrap();
+    net.advance(LOCAL_RETRY);
+    assert_eq!(on_disk(&net, "x/late"), None);
+    assert_eq!(on_disk(&net, "x/e"), DIRECTORY);
+    net
+}
+
+#[test]
+fn a_deleted_directory_takes_no_file_that_was_still_to_come() {
+    // The bug: the one tree delete of `x` covered `x/late` through the later
+    // record of `x/e`, and the file went from every device.
+    let mut net = with_one_still_to_come();
+    edit(&mut net, "x", None);
+    report(&mut net, "x");
+    let late = [("x/late".to_owned(), 1)];
+    assert_eq!(versions(&net, 0), late, "all else went, at once");
+    let there = net.nodes[0].cx.files.content(&folder(), "x/late").cloned();
+    assert_eq!(there, file(b"late"));
+    // What is whole beneath goes by one tree delete, the rest by tombstones.
+    let heads = |path: &str| {
+        let files = net.nodes[0].engine.files(&folder());
+        let file = files.iter().find(|f| f.path == path);
+        file.map_or(0, |f| f.heads.len())
+    };
+    assert_eq!((heads("x"), heads("x/a"), heads("x/y/b")), (1, 1, 0));
+    net.advance(FULL_RETRY + LOCAL_RETRY);
+    assert_eq!(on_disk(&net, "x/late"), file(b"late"), "it came");
+    assert_eq!(files(&mut net).paths(&folder()), ["x", "x/late"]);
+    assert_eq!(versions(&net, 0), late);
+    settled(&net);
+    // Nothing is still to come now: the directory goes as any other does.
+    edit(&mut net, "x", None);
+    report(&mut net, "x/late");
+    assert_eq!(versions(&net, 0), []);
+    assert_eq!(net.nodes[0].cx.files.paths(&folder()), Vec::<String>::new());
+    settled(&net);
+}
+
+#[test]
+fn a_deleted_directory_takes_no_newer_version_of_a_file_that_was_in_it() {
+    let mut net = pair(1);
+    net.with(0, |e, cx| e.mkdir(cx, folder(), "x", 0)).unwrap();
+    send(&mut net, "x/a", b"one");
+    says(&mut net, "fill", Outcome::Later(Delay::Full));
+    send(&mut net, "x/a", b"two");
+    net.with(0, |e, cx| e.mkdir(cx, folder(), "x/e", 0))
+        .unwrap();
+    net.advance(LOCAL_RETRY);
+    assert_eq!(on_disk(&net, "x/a"), file(b"one"));
+    assert_eq!(on_disk(&net, "x/e"), DIRECTORY);
+    edit(&mut net, "x", None);
+    report(&mut net, "x");
+    assert_eq!(versions(&net, 0), [("x/a".to_owned(), 1)]);
+    net.advance(FULL_RETRY + LOCAL_RETRY);
+    assert_eq!(on_disk(&net, "x/a"), file(b"two"));
+    assert_eq!(on_disk(&net, "x/e"), None);
+    assert_eq!(versions(&net, 0), [("x/a".to_owned(), 1)]);
+    settled(&net);
+}
+
+#[test]
+fn a_file_put_where_a_directory_was_takes_no_file_that_was_still_to_come() {
+    let mut net = with_one_still_to_come();
+    edit(&mut net, "x", None);
+    edit(&mut net, "x", file(b"file"));
+    report(&mut net, "x");
+    let both = [("x".to_owned(), 1), ("x/late".to_owned(), 1)];
+    assert_eq!(versions(&net, 0), both);
+    net.advance(FULL_RETRY + LOCAL_RETRY);
+    assert_eq!(on_disk(&net, "x"), file(b"file"), "never over a file");
+    // Once the file is gone there is room for the directory.
+    edit(&mut net, "x", None);
+    report(&mut net, "x");
+    net.advance(FULL_RETRY);
+    assert_eq!(on_disk(&net, "x/late"), file(b"late"));
+    assert_eq!(versions(&net, 0), [("x/late".to_owned(), 1)]);
+    settled(&net);
+}
+
+#[test]
+fn a_directory_deleted_in_part_when_the_program_ends_goes_after_a_start() {
+    let mut net = with_one_still_to_come();
+    edit(&mut net, "x", None);
+    // The look at `x` alone is answered.
+    files(&mut net).by_hand = true;
+    report(&mut net, "x");
+    step(&mut net);
+    let left = versions(&net, 1).into_iter().map(|(path, _)| path);
+    assert_eq!(
+        left.collect::<Vec<_>>(),
+        ["x/a", "x/e", "x/late", "x/y", "x/y/b"]
+    );
+    start(&mut net, 1);
+    net.advance(LOCAL_RETRY);
+    assert_eq!(versions(&net, 0), [("x/late".to_owned(), 1)]);
+    assert_eq!(on_disk(&net, "x/late"), file(b"late"));
     settled(&net);
 }
 

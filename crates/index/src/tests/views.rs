@@ -293,6 +293,102 @@ fn the_files_on_the_disk_are_counted_with_copies_and_without_directories() {
 }
 
 #[test]
+fn a_directory_lacks_each_version_beneath_it_that_is_no_base_and_no_twin() {
+    let lacks = |d: &Dev, dir: &str| d.ix.lacking_beneath(dir).next().is_some();
+    let mut a = Dev::writer(0xa0);
+    let mut b = Dev::writer(0xb0);
+    a.mkdir("dir");
+    let one = a.put("dir/a", 1);
+    let next_door = a.put("dir-x", 2);
+    b.take_all(&a);
+    let all = b.ix.lacking_beneath("dir").map(|m| m.path.as_str());
+    let all: Vec<&str> = all.collect();
+    assert_eq!(all, ["dir", "dir/a"], "nothing is on its disk");
+    b.apply("dir");
+    assert!(lacks(&b, "dir"), "the file is not");
+    b.apply("dir/a");
+    assert!(!lacks(&b, "dir"));
+    assert!(b.holds(&next_door) && lacks(&b, "dir-x"));
+    assert!(lacks(&b, ""), "the root is every path");
+    assert!(!lacks(&b, "di") && !lacks(&b, "none"));
+    // A newer version, whose predecessor is still the base.
+    let two = a.put("dir/a", 3);
+    b.take(&a, &[two]);
+    assert_eq!(b.heads("dir/a"), [two]);
+    assert!(b.ix.bases("dir/a").contains(&(Place::Path, one)));
+    assert!(lacks(&b, "dir"));
+    b.apply("dir/a");
+    // A conflict version, until its copy is a base too.
+    let (mine, theirs) = (b.put("dir/a", 4), a.put("dir/a", 5));
+    b.take(&a, &[theirs]);
+    assert!(b.holds(&mine) && lacks(&b, "dir"));
+    let mut txn = b.ix.begin();
+    txn.set_base("dir/a", Place::Copy("dir/a (1)".into()), Some(theirs))
+        .unwrap();
+    let (changes, pending) = txn.finish();
+    b.store.commit(&changes).unwrap();
+    pending.commit();
+    assert!(!lacks(&b, "dir"));
+    // The same bytes, saved on both: the later one in display order is on the
+    // disk as the other is, on each side.
+    let (first, second) = (b.put("dir/same", 7), a.put("dir/same", 7));
+    b.take(&a, &[second]);
+    a.take(&b, &[first]);
+    let shown = b.heads("dir/same")[0];
+    let (has_first, other) = if shown == first { (&b, &a) } else { (&a, &b) };
+    let there = |d: &Dev| !lacks(d, "dir/same");
+    assert!(there(has_first), "a twin");
+    assert!(!there(other), "the first head is still to be put there");
+    // A deletion is nothing to come.
+    a.take_all(&b);
+    a.apply_all();
+    let gone = a.delete("dir/same");
+    b.apply("dir/same");
+    b.take(&a, &[gone]);
+    assert!(!lacks(&b, "dir/same"));
+    // Nor is a record this release cannot read.
+    let unread = opaque_at("dir/unread", 9);
+    b.accept(&unread).unwrap();
+    assert!(b.holds(&unread.hash()) && !lacks(&b, "dir/unread"));
+    let mut s = Dev::sealed(0xc0);
+    s.take_all(&a);
+    assert!(!lacks(&s, "dir"));
+}
+
+#[test]
+fn a_tree_delete_takes_a_version_unseen_only_through_a_later_record_of_its_device() {
+    let takes = |d: &Dev, dir: &str| d.ix.tree_delete_takes_unseen(dir);
+    let mut a = Dev::writer(0xa0);
+    let mut b = Dev::writer(0xb0);
+    a.mkdir("d");
+    a.put("d/late", 1);
+    b.take_all(&a);
+    b.apply("d");
+    b.put("d/own", 2);
+    assert!(!takes(&b, "d"), "only an earlier record is on its disk");
+    // Past the bound of a vector, tombstones go with the tree delete.
+    b.ix.bounds.vector = 2;
+    assert!(!takes(&b, "d"), "two devices");
+    b.ix.bounds.vector = 1;
+    assert!(takes(&b, "d"));
+    b.ix.bounds = crate::index::Bounds::SPEC;
+    a.put("d/later", 3);
+    b.take_all(&a);
+    b.apply("d/later");
+    assert!(takes(&b, "d") && takes(&b, ""));
+    assert!(!takes(&b, "d/late") && !takes(&b, "d/later"));
+    b.apply("d/late");
+    assert!(!takes(&b, "d"), "all is on its disk");
+    // Two records under one dot, as a cloned disk image can write.
+    for (path, n) in [("e/p", 4), ("e/q", 5)] {
+        let meta = sealed_file(path, dev(0xe0), T0 + 5);
+        b.accept(&forge(path, &[chunk(n)], &meta, &[])).unwrap();
+    }
+    b.apply("e/p");
+    assert!(takes(&b, "e"));
+}
+
+#[test]
 fn set_base_refuses_what_it_cannot_name() {
     let (d, _, v1, _, bad) = conflict_and_opaque();
     let mut x = Dev::reader(0xa0);

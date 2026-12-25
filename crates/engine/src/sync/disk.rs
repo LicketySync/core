@@ -26,10 +26,9 @@
 //!   counted (`copies_unplaced`): a write leaves it a head, and its own
 //!   writer refuses to write the path (`WriteFailure::OwnVersionNotOnDisk`),
 //!   as it does while any version of its own there is not on its disk.
-//!   A tree delete of a directory above the path, by any device, covers a
-//!   copy with no place once the delete's join reaches a later record of
-//!   the copy's writer beneath that directory (4.4, "Why it is safe" 8a),
-//!   and then it is gone from every device, none having had it on its disk;
+//!   A directory above the path that is deleted gets no tree delete that would
+//!   cover the copy (`Index::tree_delete_takes_unseen`), which no device had on
+//!   its disk (4.4, "Why it is safe" 8a);
 //! - a path with no heads (a tree delete took its versions, or it is the
 //!   tree delete's own directory) has one slot, its `Place::Path`: the
 //!   greatest, by record hash, of the tree deletes held at its tag
