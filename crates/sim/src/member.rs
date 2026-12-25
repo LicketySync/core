@@ -114,8 +114,14 @@ pub struct Ledger {
     /// oracle compares the count with the scenario's
     /// [`crate::oracle::Expect::refused`].
     pub refused: u64,
+    /// Those of them refused because the key cannot write.
+    pub no_key: u64,
+    /// Why, for the first of them, and whose it was.
+    pub why_refused: Option<(PeerId, WriteFailure)>,
     /// Every write that made a record: its peer, path and record hash.
     pub written: Vec<(PeerId, String, RecordHash)>,
+    /// Those of them that are deletions.
+    pub deletions: BTreeSet<RecordHash>,
     /// Configs the engine refused: a scenario bug.
     pub configs_refused: Vec<(PeerId, ConfigError)>,
     /// Each member's high-water mark when it was last looked at, over every
@@ -348,8 +354,8 @@ impl Member {
                 cx.storage().rollback();
                 self.arm(cx, RETRY);
             }
-            Err(_) => {
-                self.ledger.borrow_mut().refused += 1;
+            Err(why) => {
+                self.refused(why);
                 if cx.storage().commit().is_err() {
                     cx.storage().rollback();
                     self.arm(cx, RETRY);
@@ -358,6 +364,13 @@ impl Member {
                 self.advance(cx);
             }
         }
+    }
+
+    fn refused(&self, why: WriteFailure) {
+        let mut ledger = self.ledger.borrow_mut();
+        ledger.refused += 1;
+        ledger.no_key += u64::from(why == WriteFailure::NotWriteKey);
+        ledger.why_refused.get_or_insert((self.peer, why));
     }
 
     /// Has the simulator do what `action` does to this member's files, on the
@@ -388,7 +401,12 @@ impl Member {
     /// and its counter, noting a counter given to two records.
     fn record(&self, folder: &FolderId, path: &str, hash: RecordHash, bytes: Vec<u8>) {
         let dot = self.engine().and_then(|e| e.dot(folder, &hash));
+        let files = self.engine().map(|e| e.files(folder)).unwrap_or_default();
+        let live = files.iter().any(|f| f.path == path && f.current.is_some());
         let mut ledger = self.ledger.borrow_mut();
+        if !live {
+            ledger.deletions.insert(hash);
+        }
         ledger.bytes.insert(hash, bytes);
         ledger.written.push((self.peer, path.to_owned(), hash));
         if let Some(d) = dot {
@@ -464,8 +482,8 @@ impl Member {
             .and_then(|f| f.current)
     }
 
-    /// Whether the folder's start showed Checking and then Syncing or Up to
-    /// date.
+    /// Whether the folder's start showed Checking and then Syncing, Up to date
+    /// or, if the store failed (an issue, which the oracle judges), Paused.
     fn started_checking(&self) -> bool {
         let Some(engine) = self.engine() else {
             return false;
@@ -479,7 +497,12 @@ impl Member {
                 t.as_slice(),
                 [
                     (_, FolderState::Checking),
-                    (_, FolderState::Syncing { .. } | FolderState::UpToDate),
+                    (
+                        _,
+                        FolderState::Syncing { .. }
+                            | FolderState::UpToDate
+                            | FolderState::Paused(_)
+                    ),
                     ..
                 ]
             )
@@ -568,7 +591,7 @@ impl Peer for Member {
                     | WriteFailure::Store(_)
                     | WriteFailure::OwnVersionNotOnDisk,
                 ) => {}
-                Err(_) => self.ledger.borrow_mut().refused += 1,
+                Err(why) => self.refused(why),
             }
         }
         self.note();

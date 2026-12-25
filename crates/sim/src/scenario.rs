@@ -56,6 +56,9 @@ const DISK_STEP: (Duration, Duration) = (Duration::from_micros(10), Duration::fr
 /// arrives: a watcher's delay, long enough for reports to overtake each other.
 const REPORT: (Duration, Duration) = (Duration::from_millis(1), Duration::from_secs(1));
 
+/// [`REPORT`] while the watcher is [late](Watch::Late).
+const LATE: (Duration, Duration) = (Duration::from_millis(1), Duration::from_secs(5));
+
 /// A fault the scenario injects at a simulation time. Every time here is
 /// unskewed simulation time, not any peer's view of its clock; a window whose
 /// `until` precedes its `from` is taken the other way round.
@@ -173,6 +176,19 @@ pub enum Fault {
         /// How they fail.
         fault: DiskFault,
     },
+    /// The peer's watcher fails as `how` says from `from` until `until`; then a
+    /// walk reports each path whose event was lost, if the peer runs. A start in
+    /// between has its own reports fail the same way.
+    WatchFails {
+        /// Which peer.
+        peer: PeerId,
+        /// When it starts to fail.
+        from: Instant,
+        /// When it works again.
+        until: Instant,
+        /// How it fails.
+        how: Watch,
+    },
     /// The power fails: as a `Crash`, and the files lose what was not synced
     /// ([`SimDisk::cut_power`]); the store loses only staged writes. It
     /// reaches the files of a peer that is down too.
@@ -182,6 +198,18 @@ pub enum Fault {
         /// When.
         at: Instant,
     },
+}
+
+/// How a peer's watcher fails its files ([`Fault::WatchFails`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Watch {
+    /// Its events are lost: nothing is reported until a walk when it works
+    /// again.
+    Lost,
+    /// Its events are up to five seconds late, and so overtake each other more.
+    Late,
+    /// Every event comes twice, so that an old report may come after a newer.
+    Twice,
 }
 
 /// The end of a fault that kept a member from the others, or a member
@@ -440,6 +468,8 @@ impl<P: Peer> Scenario<P> {
                     disk: SimDisk::new(),
                     instance: 0,
                     stepping: BTreeSet::new(),
+                    watch: None,
+                    missed: BTreeSet::new(),
                 },
             );
         }
@@ -489,6 +519,9 @@ struct Node<P> {
     instance: u64,
     /// The folders whose files' next step is scheduled.
     stepping: BTreeSet<FolderId>,
+    /// How its watcher fails, if it does, and the paths whose events it lost.
+    watch: Option<Watch>,
+    missed: BTreeSet<At>,
 }
 
 /// A notice owed to `to` that its connection to `about` ended, with the bytes
@@ -654,6 +687,8 @@ enum FaultEvent {
     FilesFail(PeerId, DiskFault),
     FilesWork(PeerId),
     PowerCut(PeerId),
+    WatchFails(PeerId, Watch),
+    WatchWorks(PeerId),
     /// From a `Fault::Reconnect`.
     Reconnect(PeerId, PeerId),
     /// The network's own reconnection after a drop, carrying the epoch the
@@ -1368,6 +1403,16 @@ impl<P: Peer> Sim<P> {
                 self.schedule_fault_event(from, FaultEvent::FilesFail(peer, fault));
                 self.schedule_fault_event(until, FaultEvent::FilesWork(peer));
             }
+            Fault::WatchFails {
+                peer,
+                from,
+                until,
+                how,
+            } => {
+                let (from, until) = window(from, until);
+                self.schedule_fault_event(from, FaultEvent::WatchFails(peer, how));
+                self.schedule_fault_event(until, FaultEvent::WatchWorks(peer));
+            }
             Fault::PowerCut { peer, at } => {
                 self.schedule_fault_event(at, FaultEvent::PowerCut(peer));
             }
@@ -1876,21 +1921,52 @@ impl<P: Peer> Sim<P> {
                     let event = DiskEvent::Folder { folder, trouble };
                     self.invoke(id, Call::Disk(event));
                 }
-                News::Path(at) => self.schedule_report(id, instance, at, None),
+                News::Path(at) => {
+                    if let Some(node) = self.nodes.get_mut(&id)
+                        && node.watch == Some(Watch::Lost)
+                    {
+                        node.missed.insert(at);
+                    } else {
+                        self.schedule_report(id, instance, &at, None);
+                    }
+                }
             }
         }
     }
 
-    fn schedule_report(&mut self, peer: PeerId, instance: u64, at: At, seen: Option<Seen>) {
-        let after = self.rng.duration_between(REPORT.0, REPORT.1);
-        self.in_flight = self.in_flight.saturating_add(1);
-        let event = Event::Report {
-            peer,
-            instance,
-            at,
-            seen,
+    fn schedule_report(&mut self, peer: PeerId, instance: u64, at: &At, seen: Option<Seen>) {
+        let (delay, times) = match self.nodes.get(&peer).and_then(|n| n.watch) {
+            Some(Watch::Late) => (LATE, 1),
+            Some(Watch::Twice) => (REPORT, 2),
+            Some(Watch::Lost) | None => (REPORT, 1),
         };
-        self.schedule(self.now.saturating_add(after), event);
+        for _ in 0..times {
+            let after = self.rng.duration_between(delay.0, delay.1);
+            self.in_flight = self.in_flight.saturating_add(1);
+            let event = Event::Report {
+                peer,
+                instance,
+                at: at.clone(),
+                seen,
+            };
+            self.schedule(self.now.saturating_add(after), event);
+        }
+    }
+
+    /// `id`'s watcher works again: a walk reports what it missed.
+    fn walk(&mut self, id: PeerId) {
+        let Some(node) = self.nodes.get_mut(&id) else {
+            return;
+        };
+        node.watch = None;
+        let paths = core::mem::take(&mut node.missed);
+        let (runs, instance) = (node.peer.is_some(), node.instance);
+        self.record(Some(id), EventKind::WatchWorks);
+        if runs {
+            for at in paths {
+                self.schedule_report(id, instance, &at, None);
+            }
+        }
     }
 
     fn deliver_report(&mut self, peer: PeerId, instance: u64, at: At, seen: Option<Seen>) {
@@ -1903,7 +1979,7 @@ impl<P: Peer> Sim<P> {
         }
         let Some(seen) = seen else {
             if let Some(seen) = node.disk.report(&at) {
-                self.schedule_report(peer, instance, at, Some(seen));
+                self.schedule_report(peer, instance, &at, Some(seen));
             }
             return;
         };
@@ -1911,6 +1987,19 @@ impl<P: Peer> Sim<P> {
         self.record(Some(peer), EventKind::DiskReport(path.clone()));
         let event = DiskEvent::Report { folder, path, seen };
         self.invoke(peer, Call::Disk(event));
+    }
+
+    /// A person edits `id`'s files now, as [`Fault::Edit`] does at its time:
+    /// for a script that decides by what is on the files at this moment.
+    pub fn edit(&mut self, id: PeerId, folder: FolderId, edit: Edit) {
+        self.edit_files(id, folder, edit);
+        self.settle();
+        self.watch_predicate();
+    }
+
+    /// Adds `fault` to a run under way; one whose time has passed comes next.
+    pub fn inject(&mut self, fault: Fault) {
+        self.schedule_fault(fault);
     }
 
     fn edit_files(&mut self, id: PeerId, folder: FolderId, edit: Edit) {
@@ -1996,6 +2085,13 @@ impl<P: Peer> Sim<P> {
                     self.tell(p);
                 }
             }
+            FaultEvent::WatchFails(p, how) => {
+                if let Some(node) = self.nodes.get_mut(&p) {
+                    node.watch = Some(how);
+                    self.record(Some(p), EventKind::WatchFails);
+                }
+            }
+            FaultEvent::WatchWorks(p) => self.walk(p),
             FaultEvent::PowerCut(p) => {
                 self.take_down(p, false);
                 if let Some(node) = self.nodes.get_mut(&p) {

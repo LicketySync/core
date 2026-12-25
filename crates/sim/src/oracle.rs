@@ -43,6 +43,9 @@
 //! every instance of each member, no high-water mark that fell and no counter
 //! given to two records (no counter reuse within one device, checked
 //! everywhere).
+//!
+//! A scenario may expect less ([`Expect`]). What it may only because the engine
+//! still does it wrong, [`Expect::strict`] leaves out.
 
 use core::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -50,7 +53,7 @@ use std::rc::Rc;
 
 use licketysync_engine::disk::Seen;
 use licketysync_engine::inspect::{
-    FolderView, Place, RecordState, conflict_copy_name, stored_blob,
+    FolderView, Place, RecordState, RecordView, conflict_copy_name, stored_blob,
 };
 use licketysync_engine::runtime::PeerId;
 use licketysync_engine::{Engine, FolderState, Issue, IssueKind};
@@ -80,6 +83,16 @@ fn digest(engine: &Engine, folder: &FolderId, heads: bool) -> u64 {
 /// The cheap convergence predicate (module documentation).
 #[must_use]
 pub fn converged(sim: &Sim<Member>) -> bool {
+    agreed(sim, false)
+}
+
+/// [`converged`], but for what [`Expect::stale`] allows.
+#[must_use]
+pub fn converged_but_stale(sim: &Sim<Member>) -> bool {
+    agreed(sim, true)
+}
+
+fn agreed(sim: &Sim<Member>, stale: bool) -> bool {
     let members: Vec<(PeerId, &Member)> = sim.peers().collect();
     // The cheap checks first, a member's views only if they all pass: the
     // simulator may evaluate this after every event.
@@ -101,7 +114,16 @@ pub fn converged(sim: &Sim<Member>) -> bool {
         for folder in e.folder_ids() {
             let r = digest(e, &folder, false);
             if *records.entry(folder).or_insert(r) != r {
-                return false;
+                let first = members
+                    .iter()
+                    .find_map(|(_, m)| m.engine()?.folder(&folder));
+                let both = first.zip(e.folder(&folder));
+                if !(stale
+                    && both
+                        .is_some_and(|(all, one)| only_stale(&all.records, one.tier, &one.records)))
+                {
+                    return false;
+                }
             }
             if e.folder(&folder).is_some_and(|v| v.tier != Tier::Sealed) {
                 let full = digest(e, &folder, true);
@@ -112,6 +134,15 @@ pub fn converged(sim: &Sim<Member>) -> bool {
         }
     }
     true
+}
+
+/// Whether `one` is a sealed holder's and has every record of `all`, and beside
+/// them only versions and deletions: copies that no write holder has named to it.
+fn only_stale(all: &[RecordView], tier: Tier, one: &[RecordView]) -> bool {
+    let has: BTreeSet<_> = one.iter().map(|r| r.hash).collect();
+    let want: BTreeSet<_> = all.iter().map(|r| r.hash).collect();
+    let mut more = one.iter().filter(|r| !want.contains(&r.hash));
+    tier == Tier::Sealed && want.is_subset(&has) && more.all(|r| !r.cleanup)
 }
 
 /// A digest of every running member's final state, records, heads and
@@ -148,6 +179,10 @@ fn named(v: &FolderView) -> BTreeSet<CipherHash> {
 
 /// What a scenario expects beyond the common criteria.
 #[derive(Clone, Copy, Debug, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is one thing a scenario expects, apart from the others"
+)]
 pub struct Expect {
     /// The own-ID hint (a restored or cloned device) is expected.
     pub own_counter_ahead: bool,
@@ -155,12 +190,43 @@ pub struct Expect {
     pub store_failure: bool,
     /// What the peers' files are expected to raise.
     pub files: &'static [IssueKind],
+    /// The engine is expected to write a conflict copy down as a file of its
+    /// own, in a record no member asked for: one the ledger does not know has
+    /// to hold bytes that it does.
+    pub promoted: bool,
+    /// Any number of writes refused because the key cannot write is expected
+    /// beside [`Expect::refused`]: a device with a read key whose file a crash
+    /// left as no base says.
+    pub no_key: bool,
+    /// A sealed holder may keep copies that no other holds (`protocol.md` 4.5,
+    /// "Stale copies"): of a directory deleted within another while it was
+    /// away, it gets the outer deletion alone. The cleanup of the inner one
+    /// then never applies there, and since it names the copies, no write holder
+    /// names them again while it lasts. And of a file replaced twice while its
+    /// store failed it keeps the first version, which the write holders note but
+    /// do not name until something else starts a round.
+    pub stale: bool,
+    /// Empty directories that no record names may be left: one that was to go
+    /// while a person's new file was in it, and which nobody looks at again
+    /// when that file goes too.
+    pub leftover: bool,
     /// How many writes the engine refuses ([`Ledger::refused`]): exactly
     /// these, so that fewer writes never pass for convergence.
     pub refused: u64,
 }
 
 impl Expect {
+    /// The same, less what is allowed only because the engine still does it
+    /// wrong ([`Expect::stale`], [`Expect::leftover`]).
+    #[must_use]
+    pub const fn strict(self) -> Self {
+        Self {
+            stale: false,
+            leftover: false,
+            ..self
+        }
+    }
+
     fn allows(self, issue: &Issue) -> bool {
         match issue.kind {
             IssueKind::OwnCounterAhead => self.own_counter_ahead,
@@ -207,11 +273,11 @@ pub fn check(
         return Err("no member runs".to_owned());
     }
     for (folder, views) in &by_folder {
-        check_records(folder, views)?;
+        check_records(expect, folder, views)?;
         check_heads(sim, folder, views)?;
         check_bases(sim, folder, views)?;
-        check_chunks(sim, ledger, folder, views)?;
-        check_files(sim, folder, views)?;
+        check_chunks(sim, ledger, expect, folder, views)?;
+        check_files(sim, expect, folder, views)?;
     }
     Ok(())
 }
@@ -233,10 +299,11 @@ fn check_ledger(sim: &Sim<Member>, ledger: &Ledger, expect: Expect) -> Result<()
     if ledger.internal_errors > 0 {
         return Err(format!("{} internal errors", ledger.internal_errors));
     }
-    if ledger.refused != expect.refused {
+    let free = if expect.no_key { ledger.no_key } else { 0 };
+    if ledger.refused - free != expect.refused {
         return Err(format!(
-            "{} writes refused, not {}",
-            ledger.refused, expect.refused
+            "{} writes refused, not {}: the first {:?}",
+            ledger.refused, expect.refused, ledger.why_refused
         ));
     }
     if let Some((peer, before, after)) = ledger.hw_fell.first() {
@@ -260,14 +327,18 @@ fn check_ledger(sim: &Sim<Member>, ledger: &Ledger, expect: Expect) -> Result<()
 
 /// (a), and (b)'s no opaque record (no scenario plants one; the adversary
 /// tests do, outside the oracle).
-fn check_records(folder: &FolderId, views: &[(PeerId, FolderView)]) -> Result<(), String> {
+fn check_records(
+    expect: Expect,
+    folder: &FolderId,
+    views: &[(PeerId, FolderView)],
+) -> Result<(), String> {
     let Some((first_peer, first)) = views.first() else {
         return Ok(());
     };
     let hashes = |v: &FolderView| v.records.iter().map(|r| r.hash).collect::<BTreeSet<_>>();
     let want = hashes(first);
     for (peer, v) in views {
-        if hashes(v) != want {
+        if hashes(v) != want && !(expect.stale && only_stale(&first.records, v.tier, &v.records)) {
             return Err(format!(
                 "{peer} and {first_peer} hold different records of {folder}"
             ));
@@ -347,12 +418,17 @@ fn expected_bases(
 /// beneath a tree delete keeps a base unless it is live; and every read and
 /// write holder has the same slots. Every path
 /// is checked, since (b) refuses opaque records in every gate scenario
-/// (module documentation).
-fn check_bases(
+/// (module documentation), but for one that a link hides on a holder's disk:
+/// what is there stays as it is, and so does its base.
+pub(crate) fn check_bases(
     sim: &Sim<Member>,
     folder: &FolderId,
     views: &[(PeerId, FolderView)],
 ) -> Result<(), String> {
+    let hidden = |peer: PeerId, path: &str| {
+        let look = sim.disk(peer).map(|d| d.look(&(*folder, path.to_owned())));
+        matches!(look, Some(Seen::Foreign | Seen::Unseen))
+    };
     let mut want: Option<(PeerId, Disk)> = None;
     for (peer, v) in views {
         if v.tier == Tier::Sealed {
@@ -366,9 +442,7 @@ fn check_bases(
             let mut expected =
                 expected_bases(&f.path, f.heads.first().map(|h| h.hash), &f.conflict_copies);
             let mut bases = f.bases.clone();
-            let at = (*folder, f.path.clone());
-            let look = sim.disk(*peer).map(|d| d.look(&at));
-            if matches!(look, Some(Seen::Foreign | Seen::Unseen)) {
+            if hidden(*peer, &f.path) {
                 // A link is in the way, so its base stays what it was.
                 bases.clone_from(&expected);
             }
@@ -398,7 +472,7 @@ fn check_bases(
             .map(|r| r.hash)
             .collect();
         for (path, place, hash) in e.bases_beneath(folder, "") {
-            if headed.contains(&path) {
+            if headed.contains(&path) || views.iter().any(|(p, _)| hidden(*p, &path)) {
                 continue;
             }
             if place != Place::Path || !trees.contains(&hash) {
@@ -426,6 +500,7 @@ fn check_bases(
 /// (b′): each read and write holder's files hold just what its bases say.
 fn check_files(
     sim: &Sim<Member>,
+    expect: Expect,
     folder: &FolderId,
     views: &[(PeerId, FolderView)],
 ) -> Result<(), String> {
@@ -471,10 +546,16 @@ fn check_files(
             }
         }
         for (_, path) in disk.paths().filter(|at| at.0 == *folder) {
-            let within = || want.keys().any(|p| p.starts_with(&format!("{path}/")));
+            // A link keeps the directories above it.
+            let links = || disk.paths().filter(|at| disk.look(at) == Seen::Foreign);
+            let beneath = |p: &String| p.starts_with(&format!("{path}/"));
+            let within =
+                || want.keys().any(beneath) || links().any(|(f, p)| f == folder && beneath(p));
             let look = disk.look(&(*folder, path.clone()));
             let directory = matches!(look, Seen::Here(f) if f.kind == Kind::Directory);
-            if !want.contains_key(path) && look != Seen::Foreign && !(directory && within()) {
+            // A file in one is itself no base, or it is within.
+            let may_stay = directory && (within() || expect.leftover);
+            if !want.contains_key(path) && look != Seen::Foreign && !may_stay {
                 return Err(format!("{peer}: {path} is on the disk and is no base"));
             }
         }
@@ -486,6 +567,7 @@ fn check_files(
 fn check_chunks(
     sim: &Sim<Member>,
     ledger: &Rc<RefCell<Ledger>>,
+    expect: Expect,
     folder: &FolderId,
     views: &[(PeerId, FolderView)],
 ) -> Result<(), String> {
@@ -514,8 +596,12 @@ fn check_chunks(
                 let bytes = e
                     .read_file(storage, folder, &head.hash)
                     .map_err(|e| format!("{peer}: head {} does not read back: {e:?}", head.hash))?;
-                let expected = ledger.borrow().bytes.get(&head.hash).cloned();
-                if expected.as_ref() != Some(&bytes) {
+                let all = &ledger.borrow().bytes;
+                let known = match all.get(&head.hash) {
+                    Some(expected) => *expected == bytes,
+                    None => expect.promoted && all.values().any(|b| *b == bytes),
+                };
+                if !known {
                     return Err(format!(
                         "{peer}: head {} reads other bytes than were written",
                         head.hash
@@ -564,6 +650,25 @@ mod tests {
             *b = *x;
         }
         RecordHash(h)
+    }
+
+    #[test]
+    fn a_sealed_device_may_keep_versions_but_lack_nothing_and_keep_no_cleanup() {
+        let record = |n: u8, cleanup| RecordView {
+            hash: hash(&[n]),
+            state: RecordState::Sealed,
+            cleanup,
+            forget_before: 0,
+            dot: None,
+            chunks: Vec::new(),
+        };
+        let all = [record(1, false), record(2, true)];
+        let more = |n, cleanup| [all.to_vec(), vec![record(n, cleanup)]].concat();
+        assert!(only_stale(&all, Tier::Sealed, &more(3, false)));
+        assert!(!only_stale(&all, Tier::Sealed, &more(3, true)));
+        assert!(!only_stale(&all, Tier::Read, &more(3, false)));
+        let lacks = [record(1, false), record(3, false)];
+        assert!(!only_stale(&all, Tier::Sealed, &lacks));
     }
 
     #[test]

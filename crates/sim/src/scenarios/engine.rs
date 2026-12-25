@@ -25,6 +25,7 @@
 //! 117 s in `engine-reconnect`, 92 s in `engine-late-joiner` (77 s after its
 //! isolation ends), 116 s in `engine-partition` and `engine-tree-delete`
 //! (1.3 s after their cut heals), 73 s in `engine-chaos` (99 % by 47 s) and
+//! 71 s in `engine-person`, whose people go on editing (seeds 0 to 479), and
 //! 52 s or less elsewhere. Each bound is about three times its scenario's
 //! latest, but in `engine-partition` and `engine-tree-delete` 240 s is about
 //! twice their 116 s and about 125 s past their cut, which heals at a fixed
@@ -41,12 +42,13 @@
 //! then, needs no rule for which fault holds which member back, and counts
 //! fault time on purpose: a member restarted inside a cut that lasts past
 //! the bound fails however well its engine does. Of overlapping cuts, each
-//! is timed from its own end. Today only `engine-chaos` restarts a member
-//! while another fault lasts (2 s of a full disk). A clock step, a
+//! is timed from its own end. Only `engine-chaos` (2 s of a full disk)
+//! and `engine-person` restart a member while another fault lasts. A clock step, a
 //! [`Fault::Reconnect`] or the network's own reconnection is no comeback,
 //! and a change made after the first match with no later comeback is not
 //! timed: [`LIMIT`] alone bounds those. Over the same seeds the latest
 //! catch-up is 77 s in `engine-late-joiner` (its cut healing; median 47 s),
+//! 79 s in `engine-person` (seeds 0 to 479),
 //! 67 s in `engine-chaos` (99 % by 40 s), 40 s in the `engine-identical-*`
 //! runs, 34 s in `engine-crash`, 31 s in `engine-clones` and 27 s or less
 //! elsewhere; 240 s is about three times the latest.
@@ -89,6 +91,10 @@
 //! members that write one path with the same bytes apart, meet, and then
 //! change it once: every twin is covered, and nothing of the old content is
 //! left anywhere (the identical-heads bug).
+//!
+//! In `engine-person` and `engine-person-calm` (the [`person`] module) the
+//! edits are made as the run goes, and a second oracle asks whether anything a
+//! person wrote is lost.
 
 use core::cell::RefCell;
 use core::time::Duration;
@@ -157,6 +163,10 @@ pub struct Run {
     probes: Vec<(Instant, Extra)>,
     /// By when the files must first match.
     match_by: Duration,
+    /// Who edits the files as the run goes, if anyone does.
+    pub person: Option<person::Person>,
+    /// Whether a failure says the fewest acts of theirs that still fail.
+    shrinks: bool,
 }
 
 /// What [`Run::check`] found.
@@ -205,6 +215,10 @@ impl Run {
                 break;
             }
         }
+        if let Some(mut person) = self.person.take() {
+            probed = probed.or(person.act(self).err());
+            self.person = Some(person);
+        }
         let mut outcome = self.sim.run_until_quiescent(LIMIT);
         let failure = if let Some(why) = probed {
             Some(why)
@@ -220,7 +234,29 @@ impl Run {
                 .or_else(|| self.late_match())
                 .or_else(|| self.slow_catch_up())
         };
-        let failure = failure.or_else(|| {
+        let failure = failure.or_else(|| self.recheck());
+        let failure = failure.map(|why| match &self.person {
+            Some(person) if self.shrinks => format!("{why}\n{}", person.smallest()),
+            _ => why,
+        });
+        if failure.is_some() {
+            outcome.converged = false;
+        }
+        outcome.trace_hash = self.sim.trace_hash();
+        outcome.failure = failure;
+        Report {
+            outcome,
+            digest: oracle::state_digest(&self.sim),
+        }
+    }
+
+    /// Runs [`RECHECK`] longer, and says what changed. A state that only an
+    /// excuse allows ([`Expect::strict`]) may still be put right: one that was
+    /// is looked at again.
+    fn recheck(&mut self) -> Option<String> {
+        const LOOKS: u32 = 4;
+        for _ in 0..LOOKS {
+            let excused = oracle::check(&self.sim, &self.ledger, self.expect.strict()).is_err();
             let before = (
                 oracle::state_digest(&self.sim),
                 self.ledger.borrow().issues.len(),
@@ -236,30 +272,26 @@ impl Run {
                 self.ledger.borrow().issues.len(),
             );
             if !(again.converged && again.quiescent) || again.exhausted {
-                Some("no quiet moment after the recheck".to_owned())
-            } else if before == after {
-                self.verify()
-                    .err()
-                    .map(|e| format!("after the recheck: {e}"))
-            } else if before.0 == after.0 {
+                return Some("no quiet moment after the recheck".to_owned());
+            }
+            if before.1 != after.1 {
                 let issues = self.ledger.borrow().issues.clone();
-                Some(format!(
+                return Some(format!(
                     "new issues during the recheck: {:?}",
                     issues.get(before.1..)
-                ))
-            } else {
-                Some("the state changed during the recheck".to_owned())
+                ));
             }
-        });
-        if failure.is_some() {
-            outcome.converged = false;
+            if let Err(e) = self.verify() {
+                return Some(format!("after the recheck: {e}"));
+            }
+            if before.0 == after.0 {
+                return None;
+            }
+            if !excused {
+                break;
+            }
         }
-        outcome.trace_hash = self.sim.trace_hash();
-        outcome.failure = failure;
-        Report {
-            outcome,
-            digest: oracle::state_digest(&self.sim),
-        }
+        Some("the state changed during the recheck".to_owned())
     }
 
     /// Why the files first matched too late, if they did.
@@ -312,6 +344,9 @@ impl Run {
 
     fn verify(&self) -> Result<(), String> {
         oracle::check(&self.sim, &self.ledger, self.expect)?;
+        if let Some(person) = &self.person {
+            person.check(self)?;
+        }
         self.extra.map_or(Ok(()), |f| f(self))
     }
 
@@ -452,7 +487,11 @@ impl Plan {
         let edited = Rc::clone(&ledger);
         let scenario = Scenario::new(seed, peers, factory)
             .edited_by(move || core::mem::take(&mut edited.borrow_mut().hands))
-            .converged_when(oracle::converged)
+            .converged_when(if self.expect.stale {
+                oracle::converged_but_stale
+            } else {
+                oracle::converged
+            })
             .watch_first_converged(true);
         Run {
             name,
@@ -463,6 +502,8 @@ impl Plan {
             extra: self.extra,
             probes: self.probes,
             match_by: self.match_by,
+            person: None,
+            shrinks: true,
         }
     }
 }
@@ -1749,7 +1790,7 @@ fn random_edits_expect(run: &Run) -> Result<(), String> {
 pub type Builder = fn(u64) -> Run;
 
 /// Every engine scenario's name and builder.
-pub const ALL: [(&str, Builder); 34] = [
+pub const ALL: [(&str, Builder); 36] = [
     ("engine-clean", clean),
     ("engine-drops", drops),
     ("engine-drops-stress", drops_stress),
@@ -1772,6 +1813,8 @@ pub const ALL: [(&str, Builder); 34] = [
     ("engine-disk-edits", disk_edits),
     ("engine-disk-random", disk_random),
     ("engine-disk-random-links", disk_random_links),
+    ("engine-person", person::person),
+    ("engine-person-calm", person::calm),
     ("engine-watermark-offline", watermark::offline),
     ("engine-watermark-late", watermark::late),
     ("engine-watermark-two", watermark::two),
@@ -1816,6 +1859,7 @@ pub fn run(name: &str, seed: u64) -> Outcome {
 }
 
 mod identical;
+pub mod person;
 pub mod watermark;
 
 #[cfg(test)]
@@ -1839,8 +1883,14 @@ mod tests {
     #[test]
     fn a_run_with_a_write_refused_unexpectedly_fails_the_oracle() {
         let failure = |refused| one_refused(refused).check().outcome.failure;
-        assert_eq!(failure(0).as_deref(), Some("1 writes refused, not 0"));
-        assert_eq!(failure(2).as_deref(), Some("1 writes refused, not 2"));
+        assert_eq!(
+            failure(0).as_deref(),
+            Some("1 writes refused, not 0: the first Some((PeerId(1), NotWriteKey))")
+        );
+        assert_eq!(
+            failure(2).as_deref(),
+            Some("1 writes refused, not 2: the first Some((PeerId(1), NotWriteKey))")
+        );
         assert_eq!(failure(1), None);
     }
 

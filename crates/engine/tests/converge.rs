@@ -111,6 +111,8 @@ gate! {
     disk_edits => "engine-disk-edits",
     disk_random => "engine-disk-random",
     disk_random_links => "engine-disk-random-links",
+    person => "engine-person",
+    person_calm => "engine-person-calm",
     watermark_offline => "engine-watermark-offline",
     watermark_late => "engine-watermark-late",
     watermark_two => "engine-watermark-two",

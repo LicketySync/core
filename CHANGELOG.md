@@ -191,6 +191,26 @@ changed and why.
   - The rules come from other devices, so their size and number are limited, and the time for one path
     is at most the length of the patterns times that of the path.
   - A line that can match nothing, such as `secrets[` or `./build`, is reported; git skips it in silence.
+- Sim: a test that nothing a person wrote is lost (TM-35), for the folder scanner's pieces to be checked
+  by. The scenarios asked only whether the devices agree, which they also do when a file is gone from
+  all of them.
+  - `engine-person`: people save, move, delete and replace files on three devices at random, through
+    crashes, power cuts, failing disks and stores, a watcher that loses, delays or repeats events, and
+    lost connections. An oracle follows each saved content: it has to end at its path or in a conflict
+    copy beside it, unless a person took it away on a device that showed it. Being only in an archive
+    counts as lost. `engine-person-calm` makes one edit at a time and asks that every device then has
+    just those files. A failing run is cut down to the fewest acts that still fail.
+  - It found six faults of the engine. One is mended: a directory deleted on one device took files
+    along that had never reached it. The others are not yet, each excused by a name of its own with
+    a test that fails once it is mended: a file can be deleted in place of the newer one a person
+    deleted, if the store failed or the program stopped just as that one came; a sealed device can
+    keep the files of a nested directory deleted while it was away, or an old version of a file
+    replaced while a store failed or changed on two devices within seconds; and an empty directory
+    can stay behind. Three that the scripts leave out have such tests too: a conflict copy deleted
+    by a person stays on the other devices, a link taken away again deletes the file it hid, and a
+    file being moved can have neither name for a moment.
+  - Ignored files, a folder that comes back empty, older disks and databases, joining again, and the
+    brake are not covered: the engine or the simulated disk has none of them yet.
 - Daemon: devices that share a folder find each other on the local network and show as connected
   (`protocol.md` §3; TM-25, TM-31), on the command line and in the web GUI. No files sync yet, and
   those in the folders are not touched.

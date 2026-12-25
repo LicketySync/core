@@ -190,10 +190,11 @@ jobs:
       # real engine: engine-late-joiner for 100 seeds, every other one for
       # 300. Measured in release, one process, on a 16-thread build machine:
       # one seed takes 3.2 s for engine-late-joiner, 0.6 s for engine-clean,
-      # 0.45 s for engine-pacing and 0.7 s for the other 27 together, about
-      # 14 minutes for these counts. This job's runner took half as long
-      # again for the four it has timed (engine-clean to
-      # engine-cross-reorder), so about 22 minutes here. That leaves a margin
+      # 0.45 s for engine-pacing and 0.7 s for the other 27 before
+      # engine-person together, about 14 minutes for these counts; the two
+      # engine-person add about 0.1 s a seed together, some 40 seconds. This
+      # job's runner took half as long again for the four it has timed
+      # (engine-clean to engine-cross-reorder), so about 22 minutes here. That leaves a margin
       # against the 60 of this job's 120 minutes that the engine scenarios may
       # take. `engine-drops-stress` is left out: a stress run that not every
       # seed passes, its pass rate reported by hand.

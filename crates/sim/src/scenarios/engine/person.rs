@@ -1,0 +1,2341 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! **Nothing a person wrote is lost** (TM-35): people edit the files of three
+//! devices at random, through crashes and failures, and an oracle of its own
+//! follows every file they saved.
+//!
+//! [`crate::oracle`] asks whether the devices agree. A program that deletes
+//! everything everywhere passes it. This one asks what became of the bytes: it
+//! holds, for each content a person saved, the paths it has to be at.
+//! Only a person's own act on a device that showed the file there takes a path
+//! away: saving over it, moving or deleting it. At the end each content has to
+//! be in a file at each of its paths, or in a conflict copy beside it. One that
+//! is only in an archive counts as lost, since nobody deleted it.
+//!
+//! Two people who put the same file in the same place have one file there, and
+//! who then takes it away takes it from both, if the engine had not written it
+//! down for each.
+//!
+//! What excuses the engine:
+//! - a power cut that takes back what no sync had written out, unless a record
+//!   says the engine had written it down (it promises to do so only with what is
+//!   on the disk to stay);
+//! - what it still does wrong, each by a name of its own, only where it happened
+//!   (`Gap`).
+//!
+//! Two things more it still does wrong, which no script here does: a conflict
+//! copy that a person deletes stays on the other devices, and a link taken away
+//! again deletes the file it hid. And a file that moves can be at neither name
+//! for a moment on another device, which no script looks for. For each of these
+//! and each `Gap` a test below (`..._still_...`) holds that it is wrong: it
+//! fails once that is mended, and then the excuse goes, or the scripts do it.
+//!
+//! On a device with a read key people edit nothing here: its files are then no
+//! longer what its engine says, which the common oracle cannot tell from a
+//! fault. A test of its own does that.
+//!
+//! What cannot be said here yet, since the engine or the simulated disk has no
+//! such thing: ignored files, a folder that comes back empty or is another one,
+//! an older disk or database, joining again, and the brake with its undo. Nor do
+//! the scripts make empty files, which no content tells apart, files of several
+//! chunks, other modes, a directory where a file was or a file where a directory
+//! was, or names that differ only in case.
+//!
+//! An act is decided when its turn comes, by what is on the disk at that
+//! moment, as a person does ([`Act`]). So any part of a script is a script, and
+//! a run that fails is cut down to the fewest acts that still fail, which the
+//! report lists.
+
+use core::fmt;
+use core::time::Duration;
+use std::collections::{BTreeMap, BTreeSet};
+
+use licketysync_engine::IssueKind;
+use licketysync_engine::disk::{Seen, Trouble};
+use licketysync_engine::inspect::{FileView, Place};
+use licketysync_engine::runtime::{Instant, PeerId};
+use licketysync_keys::{FolderId, RecordHash, Tier};
+
+use super::{Plan, Run, p};
+use crate::disk::{DiskFault, Edit, SimDisk};
+use crate::member::{Ledger, Member, content};
+use crate::network::Partition;
+use crate::rng::SimRng;
+use crate::scenario::{Fault, Sim, Watch};
+use crate::storage::FailureMode;
+use crate::world::MAIN;
+
+/// The files and directories people name; what else is on the disk by then
+/// they use too.
+const FILES: [&str; 6] = ["f", "g", "d/f", "d/g", "d/e/f", "h/f"];
+const DIRS: [&str; 4] = ["d", "d/e", "h", "i"];
+
+/// How close to a store's failure, or to another device's change, a change is
+/// that may leave an old version on a sealed device.
+const SOON: Duration = Duration::from_secs(10);
+
+/// The files on a device that hold something: where, and what.
+type Contents = BTreeMap<String, Vec<u8>>;
+
+/// How long before an act.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wait {
+    /// This many milliseconds.
+    Ms(u64),
+    /// This many events of the simulator while something is under way, so that
+    /// an act falls between any two steps of the engine and the disk.
+    Events(u64),
+    /// Until the device's disk is to change a path, or for two seconds, and then
+    /// this many events more. The act is at that path if it can be.
+    Change(u64),
+}
+
+/// What is done, on or to one device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum What {
+    /// Just this, whatever is there.
+    #[cfg(test)]
+    Do(Edit),
+    /// Saves a file of this many bytes in place.
+    Save(usize),
+    /// Saves one as editors do: written beside it, and then renamed.
+    SafeSave(usize),
+    Mkdir,
+    Delete,
+    Move,
+    /// Puts a link where a file or directory is, which deletes nothing.
+    Link,
+    /// The system writes everything out.
+    Sync,
+    /// The process dies, and starts again.
+    Crash,
+    PowerCut,
+    Files(DiskFault),
+    /// The store's commits fail.
+    Commits,
+    /// The store is full.
+    StoreFull,
+    Watch(Watch),
+    /// The device meets no other.
+    Apart,
+}
+
+/// One act; `pick` chooses among what is there, and how long a failure lasts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Act {
+    peer: PeerId,
+    wait: Wait,
+    what: What,
+    pick: [u64; 2],
+}
+
+impl fmt::Display for Act {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}, {}: {:?}", self.wait, self.peer, self.what)
+    }
+}
+
+/// One of `all`, if there is one.
+fn one_of<T: Clone>(all: &[T], pick: u64) -> Option<T> {
+    let at = pick.checked_rem(all.len() as u64)?;
+    all.get(usize::try_from(at).ok()?).cloned()
+}
+
+/// The number of the content a person saved ([`Person::fresh`]), for a report.
+fn number(bytes: &[u8]) -> u64 {
+    let first = bytes.first_chunk().copied().unwrap_or_default();
+    u64::from_be_bytes(first)
+}
+
+/// `edit` in a report: [`Edit`]'s own text has every byte.
+fn told(edit: &Edit) -> String {
+    match edit {
+        Edit::Write { path, content } => {
+            format!(
+                "saves {path}: #{}, {} bytes",
+                number(content),
+                content.len()
+            )
+        }
+        other => format!("{other:?}"),
+    }
+}
+
+/// The path a conflict copy stands beside, if `path` is the name of one.
+fn beside(path: &str) -> Option<&str> {
+    let (of, hash) = path.strip_suffix(')')?.rsplit_once(" (conflict ")?;
+    hash.bytes().all(|b| b.is_ascii_hexdigit()).then_some(of)
+}
+
+/// Whether what is at `at` stands for `path`: there, or a conflict copy of it.
+fn stands_for(at: &str, path: &str) -> bool {
+    at == path || beside(at) == Some(path)
+}
+
+/// One path where a content has to be.
+#[derive(Clone, Copy, Debug)]
+struct Put {
+    /// On which device a person put it there.
+    by: PeerId,
+    /// How many records there were then.
+    since: usize,
+    /// It has to be there only if a record written since says that it was.
+    if_written: bool,
+}
+
+impl Put {
+    /// Whether this is another device's file, by the engine's word: the same
+    /// bytes were written down there at the same path, and still stood when
+    /// they were put here, never as this device's own; and another person then
+    /// took them away, which was written down too. Two people who put the same
+    /// file in the same place have one file there. `away` says who took these
+    /// bytes from where, and how many records there were.
+    fn belongs_to_another(
+        &self,
+        ledger: &Ledger,
+        path: &str,
+        bytes: &[u8],
+        away: &[(PeerId, String, usize)],
+    ) -> bool {
+        let is = |(_, at, hash): &(PeerId, String, RecordHash)| {
+            at == path && ledger.bytes.get(hash).is_some_and(|b| b == bytes)
+        };
+        let all = || ledger.written.iter().enumerate();
+        // Another version, or a deletion of what is around it.
+        let change = |w: &(PeerId, String, RecordHash)| {
+            let deleted = within(path, &w.1) && ledger.deletions.contains(&w.2);
+            !is(w) && (w.1 == path || deleted)
+        };
+        let own = all().any(|(n, w)| n >= self.since && w.0 == self.by && is(w));
+        !own && all().any(|(first, w)| {
+            let mut later = all().skip(first + 1);
+            let mut before = later.clone().take_while(|(n, _)| *n < self.since);
+            let mut away = away.iter();
+            w.0 != self.by
+                && is(w)
+                && !before.any(|(_, w)| change(w))
+                && later.any(|(_, w)| w.0 != self.by && change(w))
+                && away.any(|(by, at, n)| *by != self.by && at == path && *n > first)
+        })
+    }
+}
+
+/// Where one content has to be.
+#[derive(Clone, Debug, Default)]
+struct Places {
+    at: BTreeMap<String, Put>,
+    /// The paths a person took it from while it was not one of those: another
+    /// had taken it there before. If it is moved back there, that may go
+    /// unseen, and then the other's act stands.
+    taken: BTreeSet<String>,
+    /// Who took it from where by hand and has not put it back, and how many
+    /// records there were then.
+    away: Vec<(PeerId, String, usize)>,
+}
+
+/// Every content people saved, and the paths where it has to be.
+#[derive(Clone, Debug, Default)]
+struct Wrote(BTreeMap<Vec<u8>, Places>);
+
+/// The files in `one` that `other` does not have, or not with those bytes.
+fn only_in<'a>(
+    one: &'a Contents,
+    other: &'a Contents,
+) -> impl Iterator<Item = (&'a String, &'a Vec<u8>)> {
+    one.iter()
+        .filter(|(path, bytes)| other.get(*path) != Some(*bytes))
+}
+
+impl Wrote {
+    /// `bytes` were put at `path` on `by`, with `records` written so far.
+    fn put(&mut self, by: PeerId, path: &str, bytes: &[u8], records: usize) {
+        let places = self.0.entry(bytes.to_vec()).or_default();
+        places.away.retain(|(id, at, _)| *id != by || at != path);
+        let put = Put {
+            by,
+            since: records,
+            if_written: places.taken.contains(path),
+        };
+        places.at.insert(path.to_owned(), put);
+    }
+
+    /// A person changed `peer`'s files from `before` to `after`, and by a link
+    /// if `link`. What is no longer at a path is gone from it by their will; but
+    /// a link deletes nothing that was written down. The paths and contents that
+    /// the act took away.
+    fn by_hand(
+        &mut self,
+        peer: PeerId,
+        before: &Contents,
+        after: &Contents,
+        link: bool,
+        ledger: &Ledger,
+    ) -> Vec<(String, Vec<u8>)> {
+        let mut took = Vec::new();
+        for (path, bytes) in only_in(before, after) {
+            let Some(places) = self.0.get_mut(bytes) else {
+                continue;
+            };
+            let away = (peer, path.clone(), ledger.written.len());
+            let mut place = [path.as_str()].into_iter().chain(beside(path));
+            let place = place.find(|p| places.at.contains_key(*p));
+            let Some(place) = place else {
+                places.taken.insert(path.clone());
+                places.away.push(away);
+                continue;
+            };
+            let put = places.at.get(place);
+            let stays = put.is_some_and(|put| link && written(ledger, put.since, place, bytes));
+            if !stays {
+                places.away.push(away);
+                places.at.remove(place);
+                took.push((place.to_owned(), bytes.clone()));
+            }
+        }
+        for (path, bytes) in only_in(after, before) {
+            self.put(peer, path, bytes, ledger.written.len());
+        }
+        took
+    }
+
+    /// The power failed and took `peer`'s files from `before` to `after`.
+    /// What went and was not written down is excused. If the cut undid a
+    /// person's act, the file is again where that took it from: `undid` says
+    /// so of a path and its bytes. How many are excused.
+    fn power_cut(
+        &mut self,
+        peer: PeerId,
+        before: &Contents,
+        after: &Contents,
+        ledger: &Ledger,
+        undid: impl Fn(&str, &[u8]) -> bool,
+    ) -> u64 {
+        let mut undone = BTreeSet::new();
+        for (path, bytes) in only_in(before, after) {
+            if let Some(places) = self.0.get_mut(bytes)
+                && let Some(put) = places.at.get(path)
+                && !written(ledger, put.since, path, bytes)
+            {
+                places.at.remove(path);
+                undone.insert(bytes);
+            }
+        }
+        for (path, bytes) in only_in(after, before) {
+            if undone.contains(bytes) || undid(path, bytes) {
+                self.put(peer, path, bytes, ledger.written.len());
+            }
+        }
+        undone.len() as u64
+    }
+
+    /// The first content that is not where it has to be, if one is not: `files`
+    /// are each device's, `archived` whether an archive has it. One that is only
+    /// there passes if `excused` says so of its path and bytes; how many did.
+    fn check(
+        &self,
+        files: &[(PeerId, Contents)],
+        ledger: &Ledger,
+        archived: impl Fn(&[u8]) -> bool,
+        excused: impl Fn(&str, &Vec<u8>) -> bool,
+    ) -> Result<u64, String> {
+        let mut passed = 0;
+        for (bytes, places) in &self.0 {
+            for (path, put) in &places.at {
+                if put.if_written && !written(ledger, put.since, path, bytes) {
+                    continue;
+                }
+                let all = files
+                    .iter()
+                    .flat_map(|(id, f)| f.iter().map(move |x| (id, x)));
+                let at: Vec<_> = all.filter(|(_, (_, b))| *b == bytes).collect();
+                if at.iter().any(|(_, (p, _))| stands_for(p, path)) {
+                    continue;
+                }
+                if put.belongs_to_another(ledger, path, bytes, &places.away) {
+                    continue;
+                }
+                let n = number(bytes);
+                let kept = archived(bytes);
+                if (!at.is_empty() || kept) && excused(path, bytes) {
+                    passed += 1;
+                    continue;
+                }
+                return Err(if let Some((id, (p, _))) = at.first() {
+                    format!("#{n}, which a person has at {path}, is only at {p} on {id}")
+                } else if kept {
+                    format!("#{n}, which a person has at {path}, is only in an archive")
+                } else {
+                    format!("#{n}, which a person has at {path}, is lost")
+                });
+            }
+        }
+        Ok(passed)
+    }
+}
+
+/// A file that a person changed while the engine's word for it was still that
+/// of the version before.
+#[derive(Clone, Debug)]
+struct Unwritten {
+    peer: PeerId,
+    path: String,
+    /// The version the engine held to be there.
+    base: RecordHash,
+    /// How many records there were.
+    since: usize,
+}
+
+impl Unwritten {
+    /// Whether the engine then wrote down a change of its version, which has
+    /// these bytes.
+    fn took(&self, ledger: &Ledger, path: &str, bytes: &Vec<u8>) -> bool {
+        let mut written = ledger.written.iter().skip(self.since);
+        self.path == path
+            && ledger.bytes.get(&self.base) == Some(bytes)
+            && written.any(|(peer, at, _)| *peer == self.peer && within(path, at))
+    }
+}
+
+/// Whether `inner` is `outer` or beneath it.
+fn within(inner: &str, outer: &str) -> bool {
+    let rest = inner.strip_prefix(outer);
+    rest.is_some_and(|r| r.is_empty() || r.starts_with('/'))
+}
+
+/// How often a script did what, by what came of it.
+type Did = BTreeMap<&'static str, u64>;
+
+/// The people of one run and what they do.
+#[derive(Clone, Debug)]
+pub struct Person {
+    script: Script,
+    folder: FolderId,
+    wrote: Wrote,
+    did: Did,
+    gone: Vec<String>,
+    unwritten: Vec<Unwritten>,
+    /// The version that each device's engine held to be at each path when last
+    /// looked at.
+    bases: BTreeMap<PeerId, BTreeMap<String, RecordHash>>,
+    /// Whose store failed, from when and until when.
+    broke: Vec<(PeerId, Instant, Instant)>,
+    /// How many records there were at each act.
+    acted: Vec<(Instant, usize)>,
+    /// What each device's person took from a path, and the disk's
+    /// [`SimDisk::syncs`] then.
+    took: Vec<(PeerId, String, Vec<u8>, u64)>,
+    /// The path the disk was to change when an act waited for that.
+    aim: Option<String>,
+    /// Until when each device's files take no edit.
+    shut: BTreeMap<PeerId, Instant>,
+    /// By when every failure has passed.
+    over: Instant,
+    /// The last content's number.
+    last: u64,
+    /// What was done, a line each, for the report of a failure.
+    log: Vec<String>,
+}
+
+/// What the engine still does wrong, and is excused. Each goes with the change
+/// that mends it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gap {
+    /// The engine has put a newer version in the place of one that is now a
+    /// conflict copy, and has not written that down when a person acts, since its
+    /// store fails or the program has stopped.
+    /// What a person then does to the newer one it takes for a change of the
+    /// older one, which goes to the archive.
+    UnwrittenPlacement,
+    /// A sealed device keeps what was in a directory that was deleted, and then
+    /// the one around it, while it was away.
+    SealedKeepsNested,
+    /// A sealed device keeps an old version of a file that was replaced or
+    /// deleted while a store failed, its own or another's, or soon after.
+    SealedKeepsReplaced,
+    /// A sealed device keeps an old version of a file that two devices changed
+    /// within seconds of each other.
+    SealedKeepsContested,
+    /// An empty directory stays on one device where a person deleted or moved
+    /// it, or what is around or in it: if a new file in it moved away before it
+    /// was written down, and it may be otherwise too.
+    EmptyDirectoryStays,
+}
+
+/// Every excuse there is.
+const GAPS: &[Gap] = &[
+    Gap::UnwrittenPlacement,
+    Gap::SealedKeepsNested,
+    Gap::SealedKeepsReplaced,
+    Gap::SealedKeepsContested,
+    Gap::EmptyDirectoryStays,
+];
+
+/// What a run is made from.
+#[derive(Clone, Debug)]
+struct Script {
+    name: &'static str,
+    seed: u64,
+    /// The third device's tier; it edits only with the write key.
+    third: Tier,
+    /// Each act waits until the one before is on every device, whose files are
+    /// then just the editor's.
+    calm: bool,
+    /// People also delete, move and link conflict copies.
+    copies: bool,
+    /// The run keeps every event.
+    traced: bool,
+    /// What the engine is known to do wrong is excused.
+    excused: &'static [Gap],
+    acts: Vec<Act>,
+}
+
+/// `disk`'s files that hold something.
+fn files(disk: &SimDisk, folder: FolderId) -> Contents {
+    let of = disk.paths().filter(|at| at.0 == folder);
+    of.filter_map(|at| Some((at.1.clone(), disk.content(at)?.to_vec())))
+        .filter(|(_, bytes)| !bytes.is_empty())
+        .collect()
+}
+
+/// The files on `disk` that a placement has moved aside and that hold something.
+fn aside(disk: &SimDisk, folder: FolderId) -> Contents {
+    let of = disk.aside(folder).filter(|(_, bytes)| !bytes.is_empty());
+    of.map(|(path, bytes)| (path.to_owned(), bytes.to_vec()))
+        .collect()
+}
+
+/// Everything on `disk`: each file's bytes, `None` for a directory.
+fn tree(disk: &SimDisk, folder: FolderId) -> BTreeMap<String, Option<Vec<u8>>> {
+    let of = disk.paths().filter(|at| at.0 == folder);
+    of.map(|at| (at.1.clone(), disk.content(at).map(<[u8]>::to_vec)))
+        .collect()
+}
+
+/// Whether a record written after the first `since` says `path` held `bytes`.
+fn written(ledger: &Ledger, since: usize, path: &str, bytes: &[u8]) -> bool {
+    let mut at = ledger
+        .written
+        .iter()
+        .skip(since)
+        .filter(|(_, p, _)| p == path);
+    at.any(|(_, _, hash)| ledger.bytes.get(hash).is_some_and(|b| b == bytes))
+}
+
+impl Person {
+    fn new(script: Script, folder: FolderId) -> Self {
+        Self {
+            script,
+            folder,
+            wrote: Wrote::default(),
+            did: Did::default(),
+            gone: Vec::new(),
+            unwritten: Vec::new(),
+            bases: BTreeMap::new(),
+            broke: Vec::new(),
+            acted: Vec::new(),
+            took: Vec::new(),
+            aim: None,
+            shut: BTreeMap::new(),
+            over: Instant::ZERO,
+            last: 0,
+            log: Vec::new(),
+        }
+    }
+
+    fn count(&mut self, what: &'static str, n: u64) {
+        *self.did.entry(what).or_default() += n;
+    }
+
+    /// Does every act, and waits until every failure has passed.
+    pub(super) fn act(&mut self, run: &mut Run) -> Result<(), String> {
+        for (n, act) in self.script.acts.clone().into_iter().enumerate() {
+            self.wait(&mut run.sim, act.peer, act.wait);
+            self.one(run, &act);
+            if self.script.calm {
+                self.settled(run, &act)
+                    .map_err(|e| format!("act {n} ({act}): {e}"))?;
+            }
+        }
+        run.sim.run_until(self.over);
+        Ok(())
+    }
+
+    fn wait(&mut self, sim: &mut Sim<Member>, peer: PeerId, wait: Wait) {
+        self.aim = None;
+        match wait {
+            Wait::Ms(ms) => {
+                let until = sim.now().saturating_add(Duration::from_millis(ms));
+                sim.run_until(until);
+            }
+            Wait::Change(n) => {
+                let until = sim.now().saturating_add(Duration::from_secs(2));
+                while sim.now() < until && self.changing(sim, peer).is_none() && sim.step() {}
+                let aim = self.changing(sim, peer);
+                self.wait(sim, peer, Wait::Events(n));
+                self.aim = aim;
+            }
+            Wait::Events(n) => {
+                for _ in 0..n {
+                    if sim.in_flight() == 0 || !sim.step() {
+                        break;
+                    }
+                    self.count("waits for an event", 1);
+                }
+            }
+        }
+    }
+
+    /// The path that `peer`'s disk is changing.
+    fn changing(&self, sim: &Sim<Member>, peer: PeerId) -> Option<String> {
+        sim.disk(peer).and_then(|d| d.changing(self.folder))
+    }
+
+    fn one(&mut self, run: &mut Run, act: &Act) {
+        let peer = act.peer;
+        let now = run.sim.now();
+        let lasts = Duration::from_millis(200 + act.pick[0] % 6000);
+        let until = now.saturating_add(lasts);
+        self.acted.push((now, run.ledger.borrow().written.len()));
+        if matches!(act.what, What::Commits | What::StoreFull) {
+            self.broke.push((peer, now, until));
+        }
+        self.look(&run.sim, peer);
+        let fault = match act.what.clone() {
+            #[cfg(test)]
+            What::Do(edit) => return self.hand(run, peer, edit),
+            What::Save(_)
+            | What::SafeSave(_)
+            | What::Mkdir
+            | What::Delete
+            | What::Move
+            | What::Link
+            | What::Sync => {
+                if self.shut.get(&peer).is_none_or(|until| *until < now) {
+                    self.edit(run, act);
+                }
+                return;
+            }
+            What::PowerCut => {
+                self.cut_power(run, peer);
+                Fault::Restart { peer, at: until }
+            }
+            What::Crash => {
+                run.sim.inject(Fault::Crash { peer, at: now });
+                Fault::Restart { peer, at: until }
+            }
+            What::Files(fault) => {
+                if matches!(
+                    fault,
+                    DiskFault::Gone | DiskFault::ReadOnly | DiskFault::Full
+                ) {
+                    self.shut.insert(peer, until);
+                }
+                Fault::FilesFail {
+                    peer,
+                    from: now,
+                    until,
+                    fault,
+                }
+            }
+            What::Commits => Fault::CommitsFail {
+                peer,
+                from: now,
+                until,
+                mode: FailureMode::DropsStaged,
+            },
+            What::StoreFull => Fault::DiskFull {
+                peer,
+                from: now,
+                until,
+            },
+            What::Watch(how) => Fault::WatchFails {
+                peer,
+                from: now,
+                until,
+                how,
+            },
+            What::Apart => Fault::Partition {
+                partition: Partition::isolate(peer, (0..3).map(p).filter(|q| *q != peer)),
+                from: now,
+                until,
+            },
+        };
+        self.note(now, peer, &format!("{fault:?}"));
+        run.sim.inject(fault);
+        self.over = self.over.max(until);
+    }
+
+    /// `peer`'s files, one that a placement has moved aside for a moment
+    /// included.
+    fn files(&self, sim: &Sim<Member>, peer: PeerId) -> Contents {
+        let Some(disk) = sim.disk(peer) else {
+            return Contents::new();
+        };
+        let mut all = aside(disk, self.folder);
+        all.extend(files(disk, self.folder));
+        all
+    }
+
+    fn cut_power(&mut self, run: &mut Run, peer: PeerId) {
+        // Whatever else falls on this instant first.
+        run.sim.run_until(run.sim.now());
+        let before = self.files(&run.sim, peer);
+        let at = run.sim.now();
+        let syncs = run.sim.disk(peer).map(SimDisk::syncs);
+        run.sim.inject(Fault::PowerCut { peer, at });
+        run.sim.run_until(at);
+        let after = self.files(&run.sim, peer);
+        self.note(at, peer, "loses power");
+        let ledger = run.ledger.borrow();
+        let took = &self.took;
+        let undid = |path: &str, bytes: &[u8]| {
+            let mut took = took.iter().filter(|t| t.0 == peer && Some(t.3) == syncs);
+            took.any(|t| t.1 == path && t.2 == bytes)
+        };
+        let excused = self.wrote.power_cut(peer, &before, &after, &ledger, undid);
+        drop(ledger);
+        self.count("loses to a power cut", excused);
+        self.took.retain(|t| t.0 != peer);
+    }
+
+    /// Which version `peer`'s engine holds to be at each path, if it runs.
+    fn look(&mut self, sim: &Sim<Member>, peer: PeerId) {
+        let Some(engine) = sim.peer(peer).and_then(Member::engine) else {
+            return;
+        };
+        let bases = engine.files(&self.folder).into_iter().filter_map(|f| {
+            let base = f.bases.iter().find(|(place, _)| *place == Place::Path)?.1;
+            Some((f.path, base))
+        });
+        self.bases.insert(peer, bases.collect());
+    }
+
+    /// One edit of `peer`'s files, and who has to be where after it.
+    fn hand(&mut self, run: &mut Run, peer: PeerId, edit: Edit) {
+        self.look(&run.sim, peer);
+        let before = self.files(&run.sim, peer);
+        self.note(run.sim.now(), peer, &told(&edit));
+        let link = matches!(edit, Edit::Link { .. });
+        let what = match edit {
+            Edit::Write { .. } => "saves",
+            Edit::Mkdir { .. } => "makes a directory",
+            Edit::Delete { .. } => "deletes",
+            Edit::Rename { .. } => "moves",
+            Edit::Link { .. } => "links",
+            Edit::Sync => "syncs",
+        };
+        let all = |sim: &Sim<Member>| {
+            let disk = sim.disk(peer)?;
+            let looks = disk.paths().filter(|at| at.0 == self.folder);
+            Some(
+                looks
+                    .map(|at| (at.1.clone(), disk.look(at)))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let was = all(&run.sim);
+        let dirs = match &edit {
+            Edit::Delete { path } => vec![path],
+            Edit::Rename { from, to } => vec![from, to],
+            _ => Vec::new(),
+        };
+        self.gone.extend(dirs.into_iter().cloned());
+        let now = run.sim.now();
+        let retried = Duration::from_secs(2);
+        let mut broke = self.broke.iter();
+        let unsure = run.sim.peer(peer).and_then(Member::engine).is_none()
+            || broke.any(|(id, from, until)| {
+                *id == peer && *from <= now && now <= until.saturating_add(retried)
+            });
+        let at_work = run.sim.in_flight() > 0;
+        let syncs = run.sim.disk(peer).map_or(0, SimDisk::syncs);
+        run.sim.edit(peer, self.folder, edit);
+        // What was aside behind a file that went is not there by this act.
+        let mut after = self.files(&run.sim, peer);
+        let disk = run.sim.disk(peer);
+        let real = disk.map(|d| files(d, self.folder)).unwrap_or_default();
+        after.retain(|path, bytes| real.contains_key(path) || before.get(path) == Some(bytes));
+        let synced = run.sim.disk(peer).map_or(0, SimDisk::syncs) > syncs;
+        if synced || was != all(&run.sim) {
+            self.count(what, 1);
+        }
+        if before != after {
+            self.count("changes files while the engine works", at_work.into());
+        }
+        let ledger = run.ledger.borrow();
+        let took = self.wrote.by_hand(peer, &before, &after, link, &ledger);
+        for (path, bytes) in &took {
+            let at = (self.folder, path.clone());
+            let placed = run.sim.disk(peer).is_some_and(|d| d.placed(&at, bytes));
+            if let Some(base) = self.bases.get(&peer).and_then(|b| b.get(path))
+                && unsure
+                && placed
+                && ledger.bytes.get(base) != Some(bytes)
+            {
+                self.unwritten.push(Unwritten {
+                    peer,
+                    path: path.clone(),
+                    base: *base,
+                    since: ledger.written.len(),
+                });
+            }
+        }
+        let took = took.into_iter().map(|(p, b)| (peer, p, b, syncs));
+        self.took.extend(took);
+    }
+
+    fn note(&mut self, at: Instant, peer: PeerId, what: &str) {
+        self.log.push(format!("{at} {peer} {what}"));
+    }
+
+    /// New bytes, never the same twice.
+    fn fresh(&mut self, len: usize) -> Vec<u8> {
+        self.last += 1;
+        let mut bytes = self.last.to_be_bytes().to_vec();
+        bytes.extend(content(self.script.seed, self.last, len));
+        bytes
+    }
+
+    /// Whether a person does something with `path` on `disk`. A link, and what
+    /// is above or beneath one, they leave alone, and a conflict copy unless the
+    /// script says otherwise.
+    fn free(&self, disk: &SimDisk, path: &str) -> bool {
+        let at = (self.folder, path.to_owned());
+        let mut all = disk.paths().filter(|q| q.0 == self.folder);
+        !matches!(disk.look(&at), Seen::Foreign | Seen::Unseen)
+            && !all.any(|q| {
+                let copy = !self.script.copies && beside(&q.1).is_some();
+                within(&q.1, path) && (copy || disk.look(q) == Seen::Foreign)
+            })
+    }
+
+    fn edit(&mut self, run: &mut Run, act: &Act) {
+        let peer = act.peer;
+        let [first, second] = act.pick;
+        let Some(disk) = run.sim.disk(peer) else {
+            return;
+        };
+        let names = |of: &[&str]| of.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        let there = disk.paths().filter(|at| at.0 == self.folder);
+        let (files, dirs): (Vec<String>, Vec<String>) = there
+            .map(|at| at.1.clone())
+            .filter(|path| self.free(disk, path))
+            .partition(|path| disk.content(&(self.folder, path.clone())).is_some());
+        let of = |new: &[&str], old: &[String]| -> Vec<String> {
+            let all = names(new).into_iter().chain(old.iter().cloned());
+            all.filter(|p| self.free(disk, p)).collect()
+        };
+        let (new_files, new_dirs) = (of(&FILES, &files), of(&DIRS, &dirs));
+        let (file, dir) = (one_of(&new_files, second), one_of(&new_dirs, second));
+        let any: Vec<String> = files.iter().chain(&dirs).cloned().collect();
+        let aim = self.aim.clone().filter(|path| self.free(disk, path));
+        let new = |path: &String| files.contains(path) || FILES.contains(&path.as_str());
+        let file = aim.clone().filter(new).or(file);
+        let there = aim.filter(|path| any.contains(path));
+        let any = there.or_else(|| one_of(&any, first));
+        let aimed = self.aim.is_some() && self.aim == file;
+        self.count("aims at a change", aimed.into());
+        let edit = match act.what {
+            What::Save(len) => file.map(|path| Edit::Write {
+                path,
+                content: self.fresh(len),
+            }),
+            What::SafeSave(len) => {
+                if let Some(path) = file {
+                    self.safe_save(run, peer, &path, len, first);
+                }
+                None
+            }
+            What::Mkdir => dir.map(|path| Edit::Mkdir { path }),
+            What::Delete => any.map(|path| Edit::Delete { path }),
+            What::Move => any.and_then(|from| {
+                let to = if files.contains(&from) {
+                    new_files
+                } else {
+                    new_dirs
+                };
+                let to: Vec<String> = to.into_iter().filter(|to| !within(to, &from)).collect();
+                one_of(&to, second).map(|to| Edit::Rename { from, to })
+            }),
+            What::Link => any.map(|path| Edit::Link { path }),
+            _ => Some(Edit::Sync),
+        };
+        if let Some(edit) = edit {
+            self.hand(run, peer, edit);
+        }
+    }
+
+    /// Saves `path` as editors do, with a moment between the steps.
+    fn safe_save(&mut self, run: &mut Run, peer: PeerId, path: &str, len: usize, how: u64) {
+        self.count("saves safely", 1);
+        let (new, old) = (format!("{path}.new"), format!("{path}.old"));
+        let rename = |from: &str, to: &str| Edit::Rename {
+            from: from.to_owned(),
+            to: to.to_owned(),
+        };
+        let delete = |path: &str| Edit::Delete {
+            path: path.to_owned(),
+        };
+        let write = Edit::Write {
+            path: new.clone(),
+            content: self.fresh(len),
+        };
+        let steps = match how % 3 {
+            0 => vec![write, rename(&new, path)],
+            1 => vec![write, rename(path, &old), rename(&new, path), delete(&old)],
+            _ => vec![write, delete(path), rename(&new, path)],
+        };
+        for (n, step) in steps.into_iter().enumerate() {
+            self.hand(run, peer, step);
+            self.wait(&mut run.sim, peer, Wait::Ms((how >> (8 * n)) % 2500));
+        }
+    }
+
+    /// In a calm run: every device's files are the editor's, soon.
+    fn settled(&self, run: &mut Run, act: &Act) -> Result<(), String> {
+        let of = |sim: &Sim<Member>, id| sim.disk(id).map(|d| tree(d, self.folder));
+        let want = of(&run.sim, act.peer);
+        let limit = run.sim.now().saturating_add(Duration::from_secs(300));
+        // The watcher's delay first: until then nothing is under way.
+        let end = run.sim.run_until_quiescent(limit);
+        if !(end.converged && end.quiescent) {
+            return Err("the devices do not agree".to_owned());
+        }
+        for id in run.world.ids() {
+            if run.world.tier(id, MAIN) != Some(Tier::Sealed) && of(&run.sim, id) != want {
+                return Err(format!("{id} does not have the files of {}", act.peer));
+            }
+        }
+        Ok(())
+    }
+
+    /// Every content is where it has to be (module documentation).
+    pub(super) fn check(&self, run: &Run) -> Result<u64, String> {
+        let ids = run.world.ids().into_iter();
+        let ids: Vec<PeerId> = ids
+            .filter(|id| run.world.tier(*id, MAIN) != Some(Tier::Sealed))
+            .collect();
+        let files: Vec<_> = ids.iter().map(|id| (*id, self.kept(run, *id))).collect();
+        let archived = |bytes: &[u8]| {
+            let disks = ids.iter().filter_map(|id| run.sim.disk(*id));
+            disks.flat_map(SimDisk::archive).any(|(_, b)| b == bytes)
+        };
+        let ledger = run.ledger.borrow();
+        let excused = |path: &str, bytes: &Vec<u8>| {
+            let mut unwritten = self.unwritten.iter();
+            self.script.excused.contains(&Gap::UnwrittenPlacement)
+                && unwritten.any(|u| u.took(&ledger, path, bytes))
+        };
+        self.stale(run, &ledger, &self.broken(&ledger))?;
+        for id in &ids {
+            self.leftover(run, *id)?;
+            let mut held = run.sim.disk(*id).into_iter();
+            if let Some((path, _)) = held.find_map(|d| d.aside(self.folder).next()) {
+                return Err(format!("{id} keeps what was at {path} out of sight"));
+            }
+        }
+        self.wrote.check(&files, &ledger, archived, excused)
+    }
+
+    /// The records written while a store failed, or by the first act 10 s after.
+    fn broken(&self, ledger: &Ledger) -> Vec<core::ops::Range<usize>> {
+        let count = |at: Instant| {
+            let after = self.acted.iter().find(|(then, _)| *then >= at);
+            after.map_or(ledger.written.len(), |(_, n)| *n)
+        };
+        let spans = self.broke.iter();
+        spans
+            .map(|(_, from, until)| count(*from)..count(until.saturating_add(SOON)))
+            .collect()
+    }
+
+    /// What a sealed device keeps that no other holds is excused by name. How
+    /// many records that is.
+    fn stale(
+        &self,
+        run: &Run,
+        ledger: &Ledger,
+        broken: &[core::ops::Range<usize>],
+    ) -> Result<u64, String> {
+        let of = |id| run.sim.peer(id).and_then(Member::engine);
+        let records = |id| -> BTreeSet<RecordHash> {
+            let view = of(id).and_then(|e| e.folder(&self.folder));
+            view.map(|v| v.records.iter().map(|r| r.hash).collect())
+                .unwrap_or_default()
+        };
+        let (sealed, others) = (records(p(2)), records(p(0)));
+        if self.script.third != Tier::Sealed {
+            return Ok(0);
+        }
+        let replaced = |path: &str, hash: &RecordHash| {
+            let all = ledger.written.iter().enumerate();
+            let mut later = all.skip_while(|(_, (_, _, h))| h != hash).skip(1);
+            self.script.excused.contains(&Gap::SealedKeepsReplaced)
+                && later.any(|(n, (_, at, _))| {
+                    within(path, at) && broken.iter().any(|b| b.contains(&n))
+                })
+        };
+        let deleted = ledger.written.iter();
+        let deleted = deleted.filter(|(_, _, hash)| ledger.deletions.contains(hash));
+        let deleted: Vec<&String> = deleted.map(|(_, path, _)| path).collect();
+        let nested = |path: &str| {
+            let mut inner = deleted.iter().filter(|dir| within(path, dir));
+            self.script.excused.contains(&Gap::SealedKeepsNested)
+                && inner.any(|i| deleted.iter().any(|o| i != o && within(i, o)))
+        };
+        // The last act before each record: no later than it was written.
+        let when = |n: usize| {
+            let before = self.acted.iter().rev().find(|(_, count)| *count <= n);
+            before.map_or(Instant::default(), |(at, _)| *at)
+        };
+        // Two changes, not both by one device, the kept one or later ones.
+        let contested = |path: &str, hash: &RecordHash| {
+            let all = ledger.written.iter().enumerate();
+            let here = all.filter(|(_, (_, at, _))| at == path);
+            let here: Vec<_> = here.map(|(n, (id, _, h))| (when(n), id, h)).collect();
+            let from = here.iter().position(|(_, _, h)| *h == hash);
+            let from = from.map_or(&[][..], |n| here.get(n..).unwrap_or_default());
+            let near = |a: Instant, b: Instant| a.max(b) <= a.min(b).saturating_add(SOON);
+            self.script.excused.contains(&Gap::SealedKeepsContested)
+                && from.iter().any(|(a, one, _)| {
+                    let mut others = here.iter();
+                    others.any(|(b, other, _)| one != other && near(*a, *b))
+                })
+        };
+        let mut kept = 0;
+        for hash in sealed.difference(&others) {
+            kept += 1;
+            let path = ledger.written.iter().find(|(_, _, h)| h == hash);
+            let path = path.map_or("", |(_, path, _)| path);
+            if !replaced(path, hash) && !contested(path, hash) && !nested(path) {
+                return Err(format!("the sealed device keeps {hash} of {path:?}"));
+            }
+        }
+        Ok(kept)
+    }
+
+    /// An empty directory that no record names is excused by name.
+    fn leftover(&self, run: &Run, id: PeerId) -> Result<(), String> {
+        let engine = run.sim.peer(id).and_then(Member::engine);
+        let (Some(engine), Some(disk)) = (engine, run.sim.disk(id)) else {
+            return Ok(());
+        };
+        let named = engine.files(&self.folder);
+        let named = |dir: &str| {
+            let live = |f: &FileView| f.heads.iter().any(|h| !h.tombstone);
+            named.iter().any(|f| within(&f.path, dir) && live(f))
+        };
+        let moved = |dir: &str| {
+            let mut gone = self.gone.iter();
+            gone.any(|g| within(dir, g) || within(g, dir))
+        };
+        for (dir, bytes) in tree(disk, self.folder) {
+            let link = disk.look(&(self.folder, dir.clone())) == Seen::Foreign;
+            if bytes.is_none() && !link && !named(&dir) && !moved(&dir) {
+                return Err(format!("{id} keeps {dir}, which nobody deleted"));
+            }
+        }
+        Ok(())
+    }
+
+    /// `peer`'s files, and what its engine has for each path that a link hides
+    /// there.
+    fn kept(&self, run: &Run, peer: PeerId) -> Contents {
+        let mut files = self.files(&run.sim, peer);
+        let engine = run.sim.peer(peer).and_then(Member::engine);
+        let (Some(engine), Some(store), Some(disk)) =
+            (engine, run.sim.storage(peer), run.sim.disk(peer))
+        else {
+            return files;
+        };
+        for file in engine.files(&self.folder) {
+            let look = disk.look(&(self.folder, file.path.clone()));
+            if let (Seen::Foreign | Seen::Unseen, Some(head)) = (look, file.current)
+                && let Ok(bytes) = engine.read_file(store, &self.folder, &head)
+            {
+                files.insert(file.path, bytes);
+            }
+        }
+        files
+    }
+
+    /// The fewest acts found that still fail, if perhaps otherwise, one a line:
+    /// halves, quarters and so on are left out while the rest fails.
+    pub(super) fn smallest(&self) -> String {
+        let fails = |acts: &[Act]| -> Option<String> {
+            let script = Script {
+                acts: acts.to_vec(),
+                ..self.script.clone()
+            };
+            let mut run = script.build();
+            run.shrinks = false;
+            let why = run.check().outcome.failure?;
+            let log = run.person.map(|p| p.log).unwrap_or_default();
+            Some(format!("{why}, after\n  {}", log.join("\n  ")))
+        };
+        let mut found = fails(&self.script.acts).unwrap_or_default();
+        let mut acts = self.script.acts.clone();
+        let mut size = acts.len().div_ceil(2);
+        while size > 0 {
+            let mut from = 0;
+            while from < acts.len() {
+                let kept = acts.iter().enumerate();
+                let kept: Vec<Act> = kept
+                    .filter(|(n, _)| !(from..from + size).contains(n))
+                    .map(|(_, a)| a.clone())
+                    .collect();
+                if let Some(why) = fails(&kept) {
+                    (acts, found) = (kept, why);
+                } else {
+                    from += size;
+                }
+            }
+            size /= 2;
+        }
+        let n = acts.len();
+        format!("the fewest acts that still fail, perhaps in another way ({n}): {found}")
+    }
+}
+
+impl Script {
+    fn build(self) -> Run {
+        let mut plan = Plan::quiet(3);
+        plan.world = plan.world.holds(p(2), MAIN, Some(self.third));
+        plan.expect.store_failure = true;
+        plan.expect.promoted = true;
+        plan.expect.no_key = self.third != Tier::Write;
+        // [`Person::check`] looks closer.
+        let excused = |gap| self.excused.contains(&gap);
+        plan.expect.stale = self.third == Tier::Sealed
+            && [
+                Gap::SealedKeepsNested,
+                Gap::SealedKeepsReplaced,
+                Gap::SealedKeepsContested,
+            ]
+            .into_iter()
+            .any(excused);
+        plan.expect.leftover = excused(Gap::EmptyDirectoryStays);
+        plan.expect.files = &[
+            IssueKind::DiskRefused,
+            IssueKind::DiskFull,
+            IssueKind::DiskTrouble(Trouble::Gone),
+            IssueKind::DiskTrouble(Trouble::ReadOnly),
+        ];
+        let folder = plan.world.folder_id(MAIN).unwrap_or(FolderId([0; 32]));
+        let mut run = plan.build(self.name, self.seed, |s| s.record_trace(self.traced));
+        run.person = Some(Person::new(self, folder));
+        run
+    }
+}
+
+/// `n` acts for `seed`; `calm` has edits only.
+fn script(name: &'static str, seed: u64, n: usize, calm: bool) -> Script {
+    // Each after a number of 8 bytes, which makes it unlike any other.
+    const SIZES: [usize; 5] = [0, 50, 50, 5000, 60_000];
+    const FAULTS: [DiskFault; 5] = [
+        DiskFault::Full,
+        DiskFault::Io,
+        DiskFault::ReadOnly,
+        DiskFault::Denied,
+        DiskFault::Gone,
+    ];
+    const WATCHES: [Watch; 3] = [Watch::Lost, Watch::Late, Watch::Twice];
+    // Apart from the run's own draws from the seed.
+    let mut rng = SimRng::from_seed(seed ^ 0x9e75_0a11);
+    let third = one_of(&[Tier::Write, Tier::Read, Tier::Sealed], rng.next_u64());
+    let third = third.unwrap_or(Tier::Write);
+    let acts = (0..n)
+        .map(|_| {
+            let size = one_of(&SIZES, rng.next_u64()).unwrap_or(0);
+            let what = match rng.below(if calm { 12 } else { 24 }) {
+                0..=3 => What::Save(size),
+                4 | 5 => What::SafeSave(size),
+                6 => What::Mkdir,
+                7 | 8 => What::Delete,
+                9..=12 => What::Move,
+                13 => What::Link,
+                14 => What::Sync,
+                15 | 16 => What::Crash,
+                17 => What::PowerCut,
+                18 | 19 => What::Files(one_of(&FAULTS, rng.next_u64()).unwrap_or(DiskFault::Io)),
+                20 => What::Commits,
+                21 => What::StoreFull,
+                22 => What::Watch(one_of(&WATCHES, rng.next_u64()).unwrap_or(Watch::Lost)),
+                _ => What::Apart,
+            };
+            let edits = matches!(
+                what,
+                What::Save(_)
+                    | What::SafeSave(_)
+                    | What::Mkdir
+                    | What::Delete
+                    | What::Move
+                    | What::Link
+                    | What::Sync
+            );
+            let hands = if edits && third != Tier::Write { 2 } else { 3 };
+            let wait = if calm || rng.below(2) == 0 {
+                Wait::Ms(rng.below(3000))
+            } else if rng.below(2) == 0 {
+                Wait::Change(rng.below(6))
+            } else {
+                Wait::Events(rng.below(60))
+            };
+            Act {
+                peer: p(rng.below(hands)),
+                wait,
+                what,
+                pick: [rng.next_u64(), rng.next_u64()],
+            }
+        })
+        .collect();
+    Script {
+        name,
+        seed,
+        third,
+        calm,
+        copies: false,
+        traced: false,
+        excused: GAPS,
+        acts,
+    }
+}
+
+/// Forty acts, each soon after the last (module documentation).
+pub(super) fn person(seed: u64) -> Run {
+    script("engine-person", seed, 40, false).build()
+}
+
+/// Twelve edits, each made once the one before is on every device: then every
+/// device has just the files of the one that made it, so that keeping too much,
+/// and doing nothing, fail too.
+pub(super) fn calm(seed: u64) -> Run {
+    script("engine-person-calm", seed, 12, true).build()
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "test code"
+)]
+mod tests {
+    use super::*;
+    use crate::oracle::{self, Expect};
+    use crate::trace::EventKind;
+
+    fn save(path: &str, n: u64) -> What {
+        let content = [&n.to_be_bytes()[..], b"what a person wrote"].concat();
+        let path = path.to_owned();
+        What::Do(Edit::Write { path, content })
+    }
+
+    fn mkdir(path: &str) -> What {
+        What::Do(Edit::Mkdir {
+            path: path.to_owned(),
+        })
+    }
+
+    fn delete(path: &str) -> What {
+        What::Do(Edit::Delete {
+            path: path.to_owned(),
+        })
+    }
+
+    fn rename(from: &str, to: &str) -> What {
+        What::Do(Edit::Rename {
+            from: from.to_owned(),
+            to: to.to_owned(),
+        })
+    }
+
+    /// Each act: how many milliseconds after the last, on which device, what.
+    /// A failure lasts 6.2 s. Nothing is excused but what a power cut takes.
+    fn just(third: Tier, acts: &[(u64, u64, What)]) -> Run {
+        seeded(0, third, acts)
+    }
+
+    fn seeded(seed: u64, third: Tier, acts: &[(u64, u64, What)]) -> Run {
+        excusing(&[], seed, third, acts)
+    }
+
+    fn excusing(excused: &'static [Gap], seed: u64, third: Tier, acts: &[(u64, u64, What)]) -> Run {
+        let acts = acts.iter();
+        let acts: Vec<_> = acts
+            .map(|(ms, peer, what)| (Wait::Ms(*ms), *peer, what.clone()))
+            .collect();
+        waiting(excused, seed, third, &acts)
+    }
+
+    fn waiting(excused: &'static [Gap], seed: u64, third: Tier, acts: &[(Wait, u64, What)]) -> Run {
+        let acts = acts.iter().map(|(wait, peer, what)| Act {
+            peer: p(*peer),
+            wait: *wait,
+            what: what.clone(),
+            pick: [5999, 0],
+        });
+        let script = Script {
+            name: "by-hand",
+            seed,
+            third,
+            calm: false,
+            copies: true,
+            traced: false,
+            excused,
+            acts: acts.collect(),
+        };
+        let mut run = script.build();
+        run.shrinks = false;
+        run
+    }
+
+    fn failure(mut run: Run) -> Option<String> {
+        run.check().outcome.failure
+    }
+
+    fn on(run: &Run, peer: u64) -> Contents {
+        files(
+            run.sim.disk(p(peer)).unwrap(),
+            run.world.folder_id(MAIN).unwrap(),
+        )
+    }
+
+    const ONLY_ARCHIVED: &str = "is only in an archive";
+
+    fn fails_with(run: Run, why: &str) {
+        let failed = failure(run);
+        assert!(
+            failed.as_ref().is_some_and(|f| f.contains(why)),
+            "{failed:?}: if this is mended, its excuse goes (module documentation)"
+        );
+    }
+
+    /// `acts` fail, and with the excuse of that name alone they do not.
+    fn is_gap(gap: Gap, third: Tier, acts: &[(u64, u64, What)], why: &str) {
+        is_gap_at(0, gap, third, acts, why);
+    }
+
+    fn is_gap_at(seed: u64, gap: Gap, third: Tier, acts: &[(u64, u64, What)], why: &str) {
+        fails_with(seeded(seed, third, acts), why);
+        for one in GAPS.chunks(1) {
+            let failed = failure(excusing(one, seed, third, acts));
+            assert_eq!(failed.is_none(), one == [gap], "{one:?}: {failed:?}");
+        }
+    }
+
+    // What is still wrong.
+
+    #[test]
+    fn a_file_replaced_while_the_store_fails_is_still_lost_with_the_one_in_its_place() {
+        // Both devices save `f` at once. Device 0 makes its own a conflict copy
+        // and puts the other's in its place, but its store fails about then, and
+        // the person deletes what is at `f`, perhaps with the program stopped.
+        for stops in [false, true] {
+            is_unwritten_gap(stops);
+        }
+    }
+
+    fn is_unwritten_gap(stops: bool) {
+        let run = |excused, seed, steps| {
+            let mut acts = vec![
+                (Wait::Ms(0), 0, save("f", 1)),
+                (Wait::Ms(0), 1, save("f", 2)),
+                (Wait::Change(steps), 0, What::StoreFull),
+                (Wait::Ms(1000), 0, delete("f")),
+            ];
+            if stops {
+                acts.insert(3, (Wait::Ms(500), 0, What::Crash));
+            }
+            failure(waiting(excused, seed, Tier::Write, &acts))
+        };
+        let mut lost = 0;
+        for seed in 0..4 {
+            for steps in 0..24 {
+                let Some(failed) = run(&[], seed, steps) else {
+                    continue;
+                };
+                lost += 1;
+                assert!(failed.contains(ONLY_ARCHIVED), "{failed}");
+                for one in GAPS.chunks(1) {
+                    let failed = run(one, seed, steps);
+                    let mends = one == [Gap::UnwrittenPlacement];
+                    assert_eq!(failed.is_none(), mends, "{one:?}: {failed:?}");
+                }
+            }
+        }
+        assert!(lost > 0, "mended, with the program stopped: {stops}");
+    }
+
+    #[test]
+    fn an_unwritten_placement_excuses_only_the_version_it_replaced_and_what_came_after() {
+        let hash = |n| RecordHash([n; 32]);
+        let mut ledger = Ledger::default();
+        for (peer, path, n) in [(1, "f", 1), (0, "f", 2)] {
+            ledger.written.push((p(peer), path.into(), hash(n)));
+        }
+        let old = b"old".to_vec();
+        ledger.bytes = [(hash(1), old.clone())].into();
+        let took = |peer, since, path: &str, bytes: &[u8]| {
+            let unwritten = Unwritten {
+                peer: p(peer),
+                path: "f".into(),
+                base: hash(1),
+                since,
+            };
+            unwritten.took(&ledger, path, &bytes.to_vec())
+        };
+        assert!(took(0, 1, "f", &old));
+        assert!(!took(0, 1, "f", b"other"), "another version");
+        assert!(!took(0, 1, "g", &old), "elsewhere");
+        assert!(!took(1, 1, "f", &old), "another device");
+        assert!(!took(0, 2, "f", &old), "before the act");
+    }
+
+    #[test]
+    fn a_file_that_is_what_its_device_says_excuses_nothing_while_its_store_fails() {
+        let acts = [
+            (0, 0, save("f", 1)),
+            (4000, 0, What::StoreFull),
+            (100, 0, delete("f")),
+        ];
+        let mut run = excusing(GAPS, 0, Tier::Write, &acts);
+        assert_eq!(run.check().outcome.failure, None);
+        assert!(run.person.unwrap().unwritten.is_empty());
+    }
+
+    #[test]
+    fn a_file_deleted_just_after_it_came_excuses_nothing_while_the_store_works() {
+        for (seed, steps) in (0..2).flat_map(|seed| (0..44).map(move |n| (seed, n))) {
+            let acts = [
+                (Wait::Ms(0), 0, save("f", 1)),
+                (Wait::Ms(0), 1, save("f", 2)),
+                (Wait::Change(steps), 0, delete("f")),
+            ];
+            let mut run = waiting(GAPS, seed, Tier::Write, &acts);
+            assert_eq!(run.check().outcome.failure, None);
+            let noted = run.person.unwrap().unwritten;
+            assert!(noted.is_empty(), "seed {seed}, {steps} events");
+        }
+    }
+
+    #[test]
+    fn an_empty_directory_that_was_to_go_is_still_left_when_a_new_file_in_it_moves() {
+        let acts = [
+            (0, 0, mkdir("h")),
+            (4000, 1, What::Watch(Watch::Lost)),
+            (100, 1, save("h/f", 1)),
+            (1500, 0, delete("h")),
+            (2500, 1, rename("h/f", "f")),
+        ];
+        let why = "h is on the disk and is no base";
+        is_gap(Gap::EmptyDirectoryStays, Tier::Write, &acts, why);
+        // Not if nobody had deleted it.
+        let mut run = excusing(GAPS, 0, Tier::Write, &acts);
+        assert_eq!(run.check().outcome.failure, None);
+        let mut person = run.person.clone().unwrap();
+        person.gone.clear();
+        let failed = person.check(&run).unwrap_err();
+        assert!(failed.contains("which nobody deleted"), "{failed}");
+    }
+
+    #[test]
+    fn a_sealed_device_still_keeps_what_was_in_a_directory_deleted_while_it_was_away() {
+        let acts = |dir| {
+            [
+                (0, 0, mkdir("d/e")),
+                (100, 0, save("d/e/f", 1)),
+                (6000, 2, What::Apart),
+                (1000, 0, delete(dir)),
+            ]
+        };
+        let why = "hold different records";
+        is_gap(Gap::SealedKeepsNested, Tier::Sealed, &acts("d"), why);
+        let run = just(Tier::Sealed, &acts("d/e"));
+        assert_eq!(failure(run), None, "a directory in no other");
+    }
+
+    #[test]
+    fn a_sealed_device_whose_store_failed_still_keeps_an_old_version_of_a_file() {
+        // It misses the deletion, which names the first version; the second
+        // names the deletion alone. Both others note the first to name it in a
+        // cleanup, but no round follows in which they do.
+        let acts = |how| {
+            [
+                (0, 0, save("f", 1)),
+                (4000, 2, how),
+                (100, 0, delete("f")),
+                (1500, 0, save("f", 2)),
+            ]
+        };
+        for how in [What::StoreFull, What::Commits] {
+            let why = "hold different records";
+            is_gap(Gap::SealedKeepsReplaced, Tier::Sealed, &acts(how), why);
+        }
+        let run = just(Tier::Sealed, &acts(What::Apart));
+        assert_eq!(failure(run), None, "it connects again");
+        // Not if no store had failed then.
+        let mut run = excusing(GAPS, 0, Tier::Sealed, &acts(What::Commits));
+        assert_eq!(run.check().outcome.failure, None);
+        let mut person = run.person.clone().unwrap();
+        assert_eq!(person.check(&run), Ok(0));
+        // Nor if it failed only later.
+        let now = run.sim.now();
+        for later in [None, Some((p(2), now, now))] {
+            person.broke = later.into_iter().collect();
+            let failed = person.check(&run).unwrap_err();
+            assert!(failed.contains("the sealed device keeps"), "{failed}");
+        }
+    }
+
+    #[test]
+    fn a_sealed_device_still_keeps_an_old_version_of_a_file_that_two_devices_change_at_once() {
+        // No device and no store fails. One in nine such timings does this.
+        let acts = [
+            (0, 0, save("f", 1)),
+            (6000, 0, delete("f")),
+            (100, 1, save("f", 2)),
+            (700, 0, save("f", 3)),
+            (1600, 1, delete("f")),
+        ];
+        let why = "hold different records";
+        is_gap_at(1, Gap::SealedKeepsContested, Tier::Sealed, &acts, why);
+        // Not if the changes were further apart.
+        let mut run = excusing(GAPS, 1, Tier::Sealed, &acts);
+        assert_eq!(run.check().outcome.failure, None);
+        let mut person = run.person.clone().unwrap();
+        assert!(person.check(&run).is_ok());
+        let records = run.ledger.borrow().written.len();
+        let mut at = Instant::ZERO;
+        person.acted.clear();
+        for n in 0..records {
+            person.acted.push((at, n));
+            at = at.saturating_add(SOON * 2);
+        }
+        let failed = person.check(&run).unwrap_err();
+        assert!(failed.contains("the sealed device keeps"), "{failed}");
+    }
+
+    #[test]
+    fn a_link_taken_away_again_still_deletes_the_file_it_hid() {
+        let link = What::Do(Edit::Link { path: "f".into() });
+        let run = just(
+            Tier::Write,
+            &[
+                (0, 0, save("f", 1)),
+                (4000, 0, link),
+                (4000, 0, delete("f")),
+            ],
+        );
+        fails_with(run, ONLY_ARCHIVED);
+    }
+
+    #[test]
+    fn a_conflict_copy_a_person_deleted_still_stays_on_the_other_devices() {
+        let mut run = just(
+            Tier::Write,
+            &[
+                (0, 1, What::Apart),
+                (100, 0, save("f", 1)),
+                (100, 1, save("f", 2)),
+                // The second of its files.
+                (12_000, 1, What::Delete),
+            ],
+        );
+        run.person.as_mut().unwrap().script.acts[3].pick = [1, 0];
+        let _ = run.check();
+        assert_eq!(on(&run, 1).len(), 1, "{:?}", on(&run, 1).keys());
+        let mended = "if this is mended, let the scripts do it (`Script::copies`)";
+        assert_eq!(on(&run, 0).len(), 2, "{mended}");
+    }
+
+    #[test]
+    fn a_file_moved_elsewhere_still_has_neither_name_here_for_a_moment() {
+        // Which name is seen first is chance.
+        let neither = |seed| {
+            let mut run = seeded(seed, Tier::Write, &[(0, 0, save("f", 1))]);
+            assert_eq!(run.check().outcome.failure, None);
+            let folder = run.world.folder_id(MAIN).unwrap();
+            let (from, to) = ("f".to_owned(), "g".to_owned());
+            run.sim.edit(p(0), folder, Edit::Rename { from, to });
+            let mut neither = false;
+            while !on(&run, 1).contains_key("g") {
+                assert!(run.sim.step());
+                neither |= on(&run, 1).is_empty();
+            }
+            neither
+        };
+        assert!(
+            (0..12).any(neither),
+            "if this is mended, hold it in every script"
+        );
+    }
+
+    /// The scripts cannot do this: [`crate::oracle`] takes a device's files to be
+    /// what its engine says is there.
+    #[test]
+    fn a_file_deleted_on_a_device_with_a_read_key_stays_away_until_its_next_version() {
+        let mut acts = vec![
+            (0, 0, save("f", 1)),
+            (4000, 2, delete("f")),
+            (4000, 2, What::Crash),
+        ];
+        let mut run = just(Tier::Read, &acts);
+        let failed = run.check().outcome.failure.unwrap();
+        assert!(
+            failed.contains("p2: the file at f is not its base"),
+            "{failed}"
+        );
+        assert_eq!((on(&run, 0).len(), on(&run, 2).len()), (1, 0));
+        acts.push((8000, 0, save("f", 2)));
+        let mut run = just(Tier::Read, &acts);
+        assert_eq!(run.check().outcome.failure, None);
+        assert_eq!(on(&run, 2), on(&run, 0));
+    }
+
+    // What the oracle sees.
+
+    #[test]
+    fn a_file_no_person_deleted_that_goes_from_every_device_fails_the_run() {
+        let acts = [(0, 0, save("d/f", 1)), (4000, 0, save("g", 2))];
+        let mut run = just(Tier::Write, &acts);
+        assert_eq!(run.check().outcome.failure, None);
+        let folder = run.world.folder_id(MAIN).unwrap();
+        let path = "d/f".to_owned();
+        run.sim.edit(p(1), folder, Edit::Delete { path });
+        run.sim
+            .run_until(run.sim.now().saturating_add(Duration::from_secs(30)));
+        let person = run.person.as_ref().unwrap();
+        let failed = person.check(&run).unwrap_err();
+        assert!(failed.contains(ONLY_ARCHIVED), "{failed}");
+    }
+
+    /// Deletes `path` on `peer` as no act does, and says what the oracle does.
+    fn behind_its_back(mut run: Run, peer: u64, path: &str) -> Result<u64, String> {
+        assert_eq!(run.check().outcome.failure, None);
+        assert!(on(&run, peer).contains_key(path));
+        let folder = run.world.folder_id(MAIN).unwrap();
+        let path = path.to_owned();
+        run.sim.edit(p(peer), folder, Edit::Delete { path });
+        run.sim
+            .run_until(run.sim.now().saturating_add(Duration::from_secs(30)));
+        run.person.as_ref().unwrap().check(&run)
+    }
+
+    #[test]
+    fn a_file_that_a_device_had_is_not_excused_by_its_directory_deleted_there_before() {
+        let acts = [
+            (0, 0, What::Apart),
+            (100, 1, save("h/f", 1)),
+            (100, 0, mkdir("h")),
+            (2000, 0, delete("h")),
+        ];
+        let run = excusing(GAPS, 0, Tier::Write, &acts);
+        assert!(behind_its_back(run, 1, "h/f").is_err());
+    }
+
+    #[test]
+    fn a_file_whose_deletion_a_power_cut_undid_is_followed_again() {
+        let acts = [
+            (0, 0, save("f", 1)),
+            (6000, 0, delete("f")),
+            (0, 0, What::PowerCut),
+        ];
+        let mut back = 0;
+        for seed in 0..16 {
+            let mut run = seeded(seed, Tier::Write, &acts);
+            assert_eq!(run.check().outcome.failure, None);
+            if on(&run, 0).contains_key("f") {
+                back += 1;
+                let run = seeded(seed, Tier::Write, &acts);
+                assert!(behind_its_back(run, 0, "f").is_err(), "seed {seed}");
+            }
+        }
+        assert!(back > 0);
+    }
+
+    #[test]
+    fn a_file_moved_back_long_after_another_took_it_away_is_followed_again() {
+        let acts = [
+            (0, 0, save("f", 1)),
+            (6000, 1, What::Apart),
+            (500, 0, save("f", 2)),
+            (500, 1, rename("f", "g")),
+            (20_000, 1, rename("g", "f")),
+        ];
+        let run = just(Tier::Write, &acts);
+        assert!(behind_its_back(run, 1, "f").is_err());
+    }
+
+    #[test]
+    fn a_file_moved_aside_for_a_moment_is_still_shown() {
+        // Another's `f` arrives while a person saves theirs twice, the second
+        // time with the first just moved aside.
+        let mut hit = 0;
+        for steps in 0..8 {
+            let mut run = just(Tier::Write, &[(0, 0, save("f", 1))]);
+            assert_eq!(run.check().outcome.failure, None);
+            let mut person = run.person.take().unwrap();
+            person.last = 1;
+            let write = |person: &mut Person| Edit::Write {
+                path: "f".into(),
+                content: person.fresh(9),
+            };
+            let edit = write(&mut person);
+            person.hand(&mut run, p(1), edit);
+            while person.changing(&run.sim, p(0)).is_none() {
+                assert!(run.sim.step());
+            }
+            person.wait(&mut run.sim, p(0), Wait::Events(steps));
+            let edit = write(&mut person);
+            person.hand(&mut run, p(0), edit);
+            for _ in 0..40 {
+                if run.sim.disk(p(0)).unwrap().aside(person.folder).count() > 0 {
+                    let edit = write(&mut person);
+                    person.hand(&mut run, p(0), edit);
+                    hit += 1;
+                    break;
+                }
+                assert!(run.sim.step());
+            }
+            let limit = run.sim.now().saturating_add(Duration::from_secs(300));
+            assert!(run.sim.run_until_quiescent(limit).converged);
+            assert_eq!(person.check(&run), Ok(0), "{steps} events");
+        }
+        assert!(hit > 0);
+    }
+
+    #[test]
+    fn a_script_does_what_it_says() {
+        const SEEDS: u64 = 40;
+        let mut did = Did::new();
+        for seed in 0..SEEDS {
+            let mut script = script("traced", seed, 40, false);
+            script.traced = true;
+            let tier = match script.third {
+                Tier::Write => "third writes",
+                Tier::Read => "third reads",
+                Tier::Sealed => "third is sealed",
+            };
+            let mut run = script.build();
+            run.shrinks = false;
+            assert_eq!(run.check().outcome.failure, None, "seed {seed}");
+            let copies = on(&run, 0).keys().any(|path| beside(path).is_some());
+            let person = run.person.as_mut().unwrap();
+            person.count(tier, 1);
+            person.count("ends with a conflict copy", copies.into());
+            for event in run.sim.trace().unwrap() {
+                let what = match event.kind {
+                    EventKind::Crash => "crashes",
+                    EventKind::PowerCut => "power cuts",
+                    EventKind::PartitionStart => "partitions",
+                    EventKind::DiskFull => "stores full",
+                    EventKind::CommitsFail => "commits fail",
+                    EventKind::FilesFail => "files fail",
+                    EventKind::WatchFails => "watchers fail",
+                    _ => continue,
+                };
+                person.count(what, 1);
+            }
+            let said = |what: &str| person.log.iter().filter(|l| l.contains(what)).count();
+            let hows = [
+                ("lost", said("how: Lost")),
+                ("late", said("how: Late")),
+                ("twice", said("how: Twice")),
+                ("files full", said("fault: Full")),
+                ("files io", said("fault: Io")),
+                ("files read only", said("fault: ReadOnly")),
+                ("files denied", said("fault: Denied")),
+                ("files gone", said("fault: Gone")),
+            ];
+            for (what, n) in hows {
+                person.count(what, n as u64);
+            }
+            let person = person.clone();
+            let excused = person.check(&run).unwrap();
+            let ledger = run.ledger.borrow();
+            let kept = person
+                .stale(&run, &ledger, &person.broken(&ledger))
+                .unwrap();
+            drop(ledger);
+            *did.entry("excused at the sealed device").or_default() += kept;
+            person_total(&mut did, &run.person.as_ref().unwrap().did);
+            *did.entry("excused").or_default() += excused;
+        }
+        let least = [
+            ("saves", 400),
+            ("saves safely", 40),
+            ("syncs", 20),
+            ("makes a directory", 20),
+            ("deletes", 80),
+            ("moves", 200),
+            ("links", 20),
+            ("changes files while the engine works", 200),
+            ("aims at a change", 20),
+            ("waits for an event", 2000),
+            ("crashes", 100),
+            ("power cuts", 20),
+            ("partitions", 20),
+            ("stores full", 20),
+            ("commits fail", 20),
+            ("files fail", 50),
+            ("watchers fail", 20),
+            ("lost", 5),
+            ("late", 5),
+            ("twice", 5),
+            ("files full", 5),
+            ("files io", 5),
+            ("files read only", 5),
+            ("files denied", 5),
+            ("files gone", 5),
+            ("third writes", 5),
+            ("third reads", 5),
+            ("third is sealed", 5),
+            ("ends with a conflict copy", 5),
+        ];
+        for (what, n) in least {
+            assert!(did.get(what).is_some_and(|m| *m >= n), "{what}: {did:?}");
+        }
+        let most = [
+            ("excused", 8),
+            ("excused at the sealed device", 20),
+            ("loses to a power cut", 40),
+        ];
+        for (what, n) in most {
+            assert!(did.get(what).is_none_or(|m| *m <= n), "{what}: {did:?}");
+        }
+    }
+
+    fn person_total(all: &mut Did, one: &Did) {
+        for (what, n) in one {
+            *all.entry(what).or_default() += n;
+        }
+    }
+
+    #[test]
+    fn a_calm_script_fails_where_a_device_has_other_files_than_the_editor() {
+        let mut run = just(Tier::Write, &[(0, 0, save("f", 1))]);
+        assert_eq!(run.check().outcome.failure, None);
+        let folder = run.world.folder_id(MAIN).unwrap();
+        let person = run.person.take().unwrap();
+        let act = person.script.acts[0].clone();
+        assert_eq!(person.settled(&mut run, &act), Ok(()));
+        // p1's own deletion reaches every device after the look at p0's files.
+        let path = "f".to_owned();
+        run.sim.edit(p(1), folder, Edit::Delete { path });
+        let failed = person.settled(&mut run, &act).unwrap_err();
+        assert!(failed.contains("does not have the files of"), "{failed}");
+    }
+
+    #[test]
+    fn a_directory_deleted_or_moved_leaves_what_never_reached_that_device() {
+        // Device 0 has no room for `h/f`, but then gets `h/e`, a later record of
+        // the same device. In the second case a link hides `h/f` on device 1, and
+        // no archive could give it back. In the third, device 0 had it once.
+        let cases = [
+            (
+                Tier::Write,
+                vec![(100, 1, save("h/f", 1)), (3000, 1, mkdir("h/e"))],
+            ),
+            (
+                Tier::Sealed,
+                vec![
+                    (100, 1, save("h/f", 1)),
+                    (3000, 1, mkdir("h/e")),
+                    (1500, 1, What::Do(Edit::Link { path: "h/f".into() })),
+                ],
+            ),
+            (
+                Tier::Write,
+                vec![(100, 1, rename("f", "h/f")), (3000, 1, mkdir("h/e"))],
+            ),
+        ];
+        for goes in [delete("h"), rename("h", "i")] {
+            for (n, (third, there)) in cases.iter().enumerate() {
+                let mut acts = vec![(0, 0, mkdir("h"))];
+                if n == 2 {
+                    acts.push((100, 0, save("h/f", 1)));
+                    acts.push((4000, 0, rename("h/f", "f")));
+                }
+                acts.push((4000, 0, What::Files(DiskFault::Full)));
+                acts.extend(there.iter().cloned());
+                acts.push((8000, 0, goes.clone()));
+                assert_eq!(failure(just(*third, &acts)), None, "case {n}, {goes:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_every_device_hides_behind_a_link_is_not_lost() {
+        let link = || What::Do(Edit::Link { path: "f".into() });
+        let acts = [
+            (0, 0, save("f", 1)),
+            (6000, 0, link()),
+            (0, 1, link()),
+            (0, 2, link()),
+        ];
+        let run = just(Tier::Write, &acts);
+        assert_eq!(failure(run), None);
+    }
+
+    #[test]
+    fn a_base_that_is_not_the_first_head_is_excused_only_behind_a_link() {
+        let bases = |hides: bool| {
+            let mut acts = vec![(0, 0, save("f", 1))];
+            if hides {
+                acts.push((4000, 0, What::Do(Edit::Link { path: "f".into() })));
+            }
+            acts.push((4000, 0, What::Files(DiskFault::Full)));
+            acts.push((100, 1, save("f", 2)));
+            let mut run = just(Tier::Write, &acts);
+            let mut person = run.person.take().unwrap();
+            for act in person.script.acts.clone() {
+                person.wait(&mut run.sim, act.peer, act.wait);
+                person.one(&mut run, &act);
+            }
+            person.wait(&mut run.sim, p(0), Wait::Ms(4000));
+            let view = |id| {
+                let engine = run.sim.peer(id).and_then(Member::engine).unwrap();
+                (id, engine.folder(&person.folder).unwrap())
+            };
+            oracle::check_bases(&run.sim, &person.folder, &[view(p(0)), view(p(1))])
+        };
+        assert!(bases(false).unwrap_err().contains("is not its heads"));
+        assert_eq!(bases(true), Ok(()));
+    }
+
+    #[test]
+    fn a_file_put_where_another_has_the_same_is_the_others_unless_written_down() {
+        let hash = |n| RecordHash([n; 32]);
+        let one = b"one".to_vec();
+        let ledger = |all: &[(u64, &str, u8)]| {
+            let mut ledger = Ledger::default();
+            for (peer, path, n) in all {
+                ledger.written.push((p(*peer), (*path).into(), hash(*n)));
+            }
+            // Records 1 and 2 have these bytes, any other has others.
+            // Record 4 is a deletion.
+            ledger.bytes = [(hash(1), one.clone()), (hash(2), one.clone())].into();
+            ledger.deletions = [hash(4)].into();
+            ledger
+        };
+        let taken = |away: &[(PeerId, String, usize)], since, all: &[(u64, &str, u8)]| {
+            let put = Put {
+                by: p(1),
+                since,
+                if_written: false,
+            };
+            put.belongs_to_another(&ledger(all), "h/f", &one, away)
+        };
+        let away = |by, n| [(p(by), "h/f".to_owned(), n)];
+        let of_another = |since, all: &[_]| taken(&away(0, 1), since, all);
+        assert!(of_another(1, &[(0, "h/f", 1), (0, "h/f", 3)]));
+        assert!(
+            of_another(1, &[(0, "h/f", 1), (0, "h", 4)]),
+            "its directory"
+        );
+        assert!(
+            !of_another(1, &[(0, "h/f", 1), (0, "h", 3)]),
+            "its directory was made"
+        );
+        let all = [(0, "h/f", 1), (0, "h/f", 4)];
+        assert!(!taken(&[], 1, &all), "nobody took it");
+        assert!(!taken(&away(1, 1), 1, &all), "the same person took it");
+        assert!(!taken(&away(0, 0), 1, &all), "taken before it was there");
+        let gone = [(0, "h/f", 1), (0, "h/f", 4), (0, "h/f", 3)];
+        assert!(!of_another(2, &gone), "gone before it was put");
+        assert!(
+            of_another(0, &[(0, "h/f", 1), (0, "h/f", 3)]),
+            "written later"
+        );
+        assert!(!of_another(1, &[(0, "h/f", 1)]), "nobody changed it");
+        assert!(
+            !of_another(2, &[(0, "h/f", 1), (0, "h/f", 3)]),
+            "before it was put"
+        );
+        assert!(!of_another(1, &[(0, "h/f", 1), (0, "g", 3)]), "elsewhere");
+        assert!(
+            !of_another(1, &[(0, "h/f", 1), (1, "h/f", 3)]),
+            "by the same person"
+        );
+        assert!(
+            !of_another(1, &[(0, "f", 1), (0, "h/f", 3)]),
+            "no such file there"
+        );
+        let own = [(0, "h/f", 1), (1, "h/f", 2), (0, "h/f", 3)];
+        assert!(!of_another(1, &own), "it is written down");
+    }
+
+    #[test]
+    fn two_people_who_move_one_file_to_one_place_have_one_file_there() {
+        // Device 0 moves `g` to `f`, and another file over it, just as device 1
+        // moves its own `g` to `f`: to the engine that is the same file.
+        let acts = [
+            (0, 0, save("g", 1)),
+            (100, 0, save("d/f", 2)),
+            (6000, 0, rename("g", "f")),
+            (1500, 0, rename("d/f", "f")),
+            (0, 1, rename("g", "f")),
+        ];
+        let mut run = excusing(&[], 1, Tier::Write, &acts);
+        assert_eq!(run.check().outcome.failure, None);
+        // Had nobody taken it from there, it would be missed.
+        let person = run.person.as_mut().unwrap();
+        for places in person.wrote.0.values_mut() {
+            places.away.clear();
+        }
+        assert!(missed(&run).contains(ONLY_ARCHIVED), "{}", missed(&run));
+    }
+
+    #[test]
+    fn a_state_may_change_once_it_was_checked_only_if_it_needed_an_excuse() {
+        let first = [
+            (0, 0, save("f", 1)),
+            (6000, 0, delete("f")),
+            (100, 1, save("f", 2)),
+            (700, 0, save("f", 3)),
+            (1600, 1, delete("f")),
+        ];
+        // A sealed device keeps an old version, or one save reached every device.
+        for (acts, third, changed) in [
+            (&first[..], Tier::Sealed, None),
+            (
+                &first[..1],
+                Tier::Write,
+                Some("the state changed during the recheck"),
+            ),
+        ] {
+            let mut run = excusing(GAPS, 1, third, acts);
+            assert_eq!(run.check().outcome.failure, None);
+            assert_eq!(run.recheck(), None, "nothing happens");
+            let What::Do(edit) = save("g", 4) else {
+                unreachable!()
+            };
+            run.sim.inject(Fault::Edit {
+                peer: p(0),
+                at: run.sim.now().saturating_add(Duration::from_secs(5)),
+                folder: run.world.folder_id(MAIN).unwrap(),
+                edit,
+            });
+            assert_eq!(run.recheck().as_deref(), changed, "{third:?}");
+        }
+    }
+
+    #[test]
+    fn a_run_is_looked_at_again_after_it_was_checked() {
+        let mut run = just(Tier::Write, &[(0, 0, save("f", 1))]);
+        assert_eq!(run.check().outcome.failure, None);
+        let agreed = run.sim.first_converged().unwrap();
+        assert!(run.sim.now() >= agreed.saturating_add(super::super::RECHECK));
+    }
+
+    /// `path` goes from `peer`'s disk and no person did it, and all is quiet again.
+    fn vanishes(run: &mut Run, peer: u64, path: &str) {
+        let folder = run.world.folder_id(MAIN).unwrap();
+        run.sim.edit(p(peer), folder, delete_of(path));
+        let quiet = run.sim.now().saturating_add(Duration::from_secs(40));
+        run.sim.run_until(quiet);
+    }
+
+    fn delete_of(path: &str) -> Edit {
+        Edit::Delete { path: path.into() }
+    }
+
+    fn missed(run: &Run) -> String {
+        run.person.as_ref().unwrap().check(run).unwrap_err()
+    }
+
+    #[test]
+    fn a_file_moved_away_and_back_that_then_vanishes_is_missed() {
+        let acts = [
+            (0, 0, save("f", 1)),
+            (6000, 1, rename("f", "g")),
+            (0, 1, rename("g", "f")),
+        ];
+        let mut run = excusing(GAPS, 0, Tier::Write, &acts);
+        assert_eq!(run.check().outcome.failure, None);
+        vanishes(&mut run, 0, "f");
+        assert!(missed(&run).contains(ONLY_ARCHIVED), "{}", missed(&run));
+    }
+
+    #[test]
+    fn a_file_that_two_people_moved_away_and_back_that_then_vanishes_is_missed() {
+        let acts = [
+            (0, 0, save("f", 1)),
+            (6000, 0, rename("f", "g")),
+            (0, 0, rename("g", "f")),
+            (6000, 1, rename("f", "g")),
+            (0, 1, rename("g", "f")),
+        ];
+        let mut run = excusing(GAPS, 0, Tier::Write, &acts);
+        assert_eq!(run.check().outcome.failure, None);
+        vanishes(&mut run, 0, "f");
+        assert!(missed(&run).contains(ONLY_ARCHIVED), "{}", missed(&run));
+    }
+
+    #[test]
+    fn a_file_behind_a_link_that_vanishes_with_it_is_missed() {
+        for later in [0, 6000] {
+            let acts = [
+                (0, 0, save("f", 1)),
+                (6000, 0, What::Do(Edit::Link { path: "f".into() })),
+                (later, 1, rename("f", "g")),
+                (0, 1, rename("g", "f")),
+            ];
+            let mut run = excusing(GAPS, 0, Tier::Write, &acts);
+            assert_eq!(run.check().outcome.failure, None);
+            vanishes(&mut run, 0, "f");
+            assert!(missed(&run).contains(ONLY_ARCHIVED), "{}", missed(&run));
+        }
+    }
+
+    #[test]
+    fn a_file_moved_back_where_an_old_version_was_that_then_vanishes_is_missed() {
+        let acts = [(0, 0, save("f", 1)), (6000, 0, rename("f", "g"))];
+        let mut run = excusing(GAPS, 0, Tier::Write, &acts);
+        assert_eq!(run.check().outcome.failure, None);
+        let mut person = run.person.take().unwrap();
+        let mut hand = |run: &mut Run, peer, what| {
+            let What::Do(edit) = what else { unreachable!() };
+            person.hand(run, p(peer), edit);
+        };
+        hand(&mut run, 1, rename("g", "f"));
+        let folder = run.world.folder_id(MAIN).unwrap();
+        run.sim.edit(p(1), folder, delete_of("f"));
+        let soon = run.sim.now().saturating_add(Duration::from_millis(300));
+        run.sim.run_until(soon);
+        hand(&mut run, 0, save("f", 2));
+        let quiet = run.sim.now().saturating_add(Duration::from_secs(40));
+        run.sim.run_until(quiet);
+        run.person = Some(person);
+        assert!(missed(&run).contains(ONLY_ARCHIVED), "{}", missed(&run));
+    }
+
+    #[test]
+    fn a_file_saved_in_a_directory_made_again_that_then_vanishes_is_missed() {
+        let acts = [
+            (0, 0, mkdir("h")),
+            (4000, 0, delete("h")),
+            (8000, 0, save("h/f", 1)),
+        ];
+        let mut run = excusing(GAPS, 0, Tier::Write, &acts);
+        assert_eq!(run.check().outcome.failure, None);
+        vanishes(&mut run, 0, "h");
+        assert!(missed(&run).contains(ONLY_ARCHIVED), "{}", missed(&run));
+    }
+
+    #[test]
+    fn a_watcher_that_reports_twice_does() {
+        let reports = |how: Option<Watch>| {
+            let mut acts = vec![(0, 0, save("f", 1))];
+            if let Some(how) = how {
+                acts.insert(0, (900, 0, What::Watch(how)));
+            }
+            let mut run = just(Tier::Write, &acts);
+            let mut script = run.person.take().unwrap().script;
+            script.traced = true;
+            let mut run = script.build();
+            run.shrinks = false;
+            assert_eq!(run.check().outcome.failure, None);
+            let trace = run.sim.trace().unwrap();
+            let reported = trace
+                .iter()
+                .filter(|e| e.peer == Some(p(0)) && matches!(e.kind, EventKind::DiskReport(_)));
+            reported.count()
+        };
+        assert_eq!(reports(Some(Watch::Twice)), reports(None) + 1);
+    }
+
+    #[test]
+    fn what_is_expected_of_the_engine_excuses_no_more() {
+        let mut run = just(Tier::Write, &[(0, 0, save("f", 1))]);
+        assert_eq!(run.check().outcome.failure, None);
+        let says = |run: &Run, expect| oracle::check(&run.sim, &run.ledger, expect);
+        let (common, promoted) = (
+            run.expect,
+            Expect {
+                promoted: false,
+                ..run.expect
+            },
+        );
+        // A record nobody asked for passes with bytes the ledger knows alone.
+        let hash = run.ledger.borrow().written[0].2;
+        let bytes = run.ledger.borrow_mut().bytes.remove(&hash).unwrap();
+        assert!(says(&run, common).unwrap_err().contains("other bytes"));
+        let other = RecordHash([1; 32]);
+        run.ledger.borrow_mut().bytes.insert(other, bytes);
+        assert_eq!(says(&run, common), Ok(()));
+        assert!(says(&run, promoted).is_err());
+        // A write refused for another reason than the key.
+        run.ledger.borrow_mut().refused = 1;
+        let no_key = Expect {
+            no_key: true,
+            ..common
+        };
+        assert!(says(&run, no_key).is_err());
+        run.ledger.borrow_mut().no_key = 1;
+        assert_eq!(says(&run, no_key), Ok(()));
+        assert!(says(&run, common).is_err());
+    }
+
+    #[test]
+    fn a_failing_script_is_cut_down_to_the_acts_that_fail() {
+        let link = What::Do(Edit::Link { path: "f".into() });
+        let mut run = just(
+            Tier::Write,
+            &[
+                (0, 1, save("d/f", 7)),
+                (900, 0, save("f", 1)),
+                (100, 1, mkdir("i")),
+                (4000, 0, link),
+                (4000, 0, delete("f")),
+                (100, 1, save("g", 8)),
+            ],
+        );
+        run.shrinks = true;
+        let failed = failure(run).unwrap();
+        let least = failed.split_once("another way (3): ").unwrap().1;
+        let acts: Vec<&str> = least.lines().skip(1).collect();
+        assert!(least.starts_with("#1") && acts.len() == 3, "{failed}");
+    }
+
+    /// How many milliseconds after a file is saved, at 1 s, device 0 writes it
+    /// down, its watcher failing as `how` says from 0.9 s for 6.2 s.
+    fn noticed(seed: u64, how: Option<Watch>) -> u64 {
+        let mut acts = vec![(900, 0, What::Sync), (100, 0, save("f", 1))];
+        if let Some(how) = how {
+            acts[0].2 = What::Watch(how);
+        }
+        let mut run = seeded(seed, Tier::Write, &acts);
+        let mut person = run.person.take().unwrap();
+        for act in person.script.acts.clone() {
+            person.wait(&mut run.sim, act.peer, act.wait);
+            person.one(&mut run, &act);
+        }
+        while run.ledger.borrow().written.is_empty() {
+            assert!(run.sim.step());
+        }
+        (run.sim.now().as_nanos() / 1_000_000).saturating_sub(1000)
+    }
+
+    #[test]
+    fn a_watcher_that_loses_events_is_made_up_for_by_a_walk_and_a_late_one_is_late() {
+        assert!((0..20).all(|seed| noticed(seed, None) < 2500));
+        assert!((0..20).all(|seed| noticed(seed, Some(Watch::Twice)) < 2500));
+        assert!((0..20).any(|seed| noticed(seed, Some(Watch::Late)) > 5000));
+        // It works again 6.1 s after the file was saved.
+        assert!((0..20).all(|seed| noticed(seed, Some(Watch::Lost)) > 6000));
+    }
+
+    // What a person's acts make of it.
+
+    fn files_of(all: &[(&str, &str)]) -> Contents {
+        all.iter()
+            .map(|(p, b)| ((*p).to_owned(), b.as_bytes().to_vec()))
+            .collect()
+    }
+
+    /// The paths each content has to be at.
+    fn at(wrote: &Wrote) -> Vec<(String, Vec<&str>)> {
+        let all = wrote.0.iter().map(|(bytes, places)| {
+            let sure = places.at.iter().filter(|(_, put)| !put.if_written);
+            let paths: Vec<&str> = sure.map(|(path, _)| path.as_str()).collect();
+            (String::from_utf8(bytes.clone()).unwrap(), paths)
+        });
+        all.filter(|(_, paths)| !paths.is_empty()).collect()
+    }
+
+    fn does(wrote: &mut Wrote, before: &[(&str, &str)], after: &[(&str, &str)]) {
+        wrote.by_hand(
+            p(0),
+            &files_of(before),
+            &files_of(after),
+            false,
+            &Ledger::default(),
+        );
+    }
+
+    #[test]
+    fn a_person_moves_overwrites_and_deletes_and_each_content_follows() {
+        let mut w = Wrote::default();
+        does(&mut w, &[], &[("f", "one")]);
+        does(&mut w, &[("f", "one")], &[("g", "one"), ("f", "two")]);
+        let both = [("one".into(), vec!["g"]), ("two".into(), vec!["f"])];
+        assert_eq!(at(&w), both);
+        // Another device, which never showed `one`, deletes `f` alone.
+        does(&mut w, &[("f", "two")], &[]);
+        assert_eq!(at(&w), both[..1]);
+        // A conflict copy deleted stands for the path beside it.
+        does(&mut w, &[("g (conflict 0a1b)", "one")], &[]);
+        assert_eq!(at(&w), []);
+    }
+
+    #[test]
+    fn what_one_person_deleted_another_who_moves_it_back_does_not_restore() {
+        let mut w = Wrote::default();
+        does(&mut w, &[], &[("f", "one")]);
+        does(&mut w, &[("f", "one")], &[]);
+        does(&mut w, &[("f", "one")], &[("g", "one")]);
+        does(&mut w, &[("g", "one")], &[("f", "one")]);
+        assert_eq!(at(&w), []);
+    }
+
+    #[test]
+    fn a_power_cut_that_undoes_a_move_leaves_the_file_where_it_was() {
+        let mut w = Wrote::default();
+        does(&mut w, &[], &[("f", "one")]);
+        does(&mut w, &[("f", "one")], &[("g", "one")]);
+        let (before, after) = (files_of(&[("g", "one")]), files_of(&[("f", "one")]));
+        let none = Ledger::default();
+        assert_eq!(w.power_cut(p(0), &before, &after, &none, |_, _| false), 1);
+        assert_eq!(at(&w), [("one".into(), vec!["f"])]);
+    }
+
+    #[test]
+    fn a_power_cut_excuses_only_what_no_record_says_was_written_down() {
+        let hash = licketysync_keys::RecordHash([1; 32]);
+        let mut ledger = Ledger::default();
+        let cut = |ledger: &Ledger| {
+            let mut w = Wrote::default();
+            does(&mut w, &[], &[("f", "one")]);
+            let excused = w.power_cut(
+                p(0),
+                &files_of(&[("f", "one")]),
+                &files_of(&[]),
+                ledger,
+                |_, _| false,
+            );
+            (excused, at(&w).len())
+        };
+        assert_eq!(cut(&ledger), (1, 0));
+        ledger.bytes.insert(hash, b"one".to_vec());
+        ledger.written.push((p(1), "g".into(), hash));
+        assert_eq!(cut(&ledger), (1, 0), "at another path");
+        ledger.written.push((p(1), "f".into(), hash));
+        assert_eq!(cut(&ledger), (0, 1));
+    }
+
+    #[test]
+    fn a_content_counts_at_its_path_or_in_a_conflict_copy_beside_it() {
+        let mut w = Wrote::default();
+        does(&mut w, &[], &[("f", "one")]);
+        let check = |there: &[(&str, &str)], archived: bool, excused: bool| {
+            let files = [(p(0), files_of(there))];
+            let none = Ledger::default();
+            w.check(&files, &none, |_| archived, |_, _| excused)
+        };
+        assert_eq!(check(&[("f", "one")], false, false), Ok(0));
+        assert_eq!(check(&[("f (conflict 0a1b)", "one")], false, false), Ok(0));
+        let failed = |r: Result<u64, String>, why| assert!(r.unwrap_err().ends_with(why));
+        failed(
+            check(&[("f (conflict of hers)", "one")], true, false),
+            "on p0",
+        );
+        assert_eq!(check(&[("g", "one")], false, true), Ok(1));
+        failed(check(&[("f", "two")], true, false), ONLY_ARCHIVED);
+        assert_eq!(check(&[("f", "two")], true, true), Ok(1));
+        failed(check(&[], false, true), "is lost");
+    }
+}

@@ -335,6 +335,10 @@ pub struct SimDisk {
     /// What each path was last reported as, unless the engine was told
     /// something else since.
     told: BTreeMap<At, Seen>,
+    /// Where the engine ever put which content, by a hash.
+    placed: BTreeSet<(At, u64)>,
+    /// How many times the disk wrote everything out.
+    syncs: u64,
     next: u64,
     /// The time the files get, set by each call that takes one.
     now_ns: i64,
@@ -345,13 +349,17 @@ thread_local! {
     static CONTENTS: RefCell<BTreeMap<u64, Weak<Vec<u8>>>> = const { RefCell::new(BTreeMap::new()) };
 }
 
+fn hash_of(content: &Vec<u8>) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    content.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// `content`, or the same bytes already in use: a scenario ends with a copy of
 /// every file on every peer, which are gigabytes if each is its own.
 fn shared(content: Rc<Vec<u8>>) -> Rc<Vec<u8>> {
-    let mut hasher = DefaultHasher::new();
-    content.hash(&mut hasher);
     CONTENTS.with_borrow_mut(|all| {
-        let known = all.entry(hasher.finish()).or_default();
+        let known = all.entry(hash_of(&content)).or_default();
         if let Some(same) = known.upgrade().filter(|c| *c == content) {
             return same;
         }
@@ -503,6 +511,35 @@ impl SimDisk {
             .map(|(f, _)| *f)
     }
 
+    /// The files in `folder` that a placement under way has moved aside: each
+    /// is put back unless it was what the engine meant to replace.
+    pub fn aside(&self, folder: FolderId) -> impl Iterator<Item = (&str, &[u8])> {
+        let held = self.live.held.iter().filter(move |(at, _)| at.0 == folder);
+        held.map(|(at, node)| (at.1.as_str(), node.content.as_slice()))
+    }
+
+    /// Whether the engine ever put a file with these bytes at `at`.
+    #[must_use]
+    pub fn placed(&self, at: &At, content: &Vec<u8>) -> bool {
+        self.placed.contains(&(at.clone(), hash_of(content)))
+    }
+
+    /// How many times everything was written out: a power cut takes back only
+    /// what came after the last.
+    #[must_use]
+    pub const fn syncs(&self) -> u64 {
+        self.syncs
+    }
+
+    /// The path in `folder` that the oldest request, waiting or being carried
+    /// out, changes, if it does.
+    #[must_use]
+    pub fn changing(&self, folder: FolderId) -> Option<String> {
+        let (_, request) = self.queues.get(&folder)?.requests.front()?;
+        let ((_, path), changing) = about(request)?;
+        changing.then_some(path)
+    }
+
     /// What is at `at` now, as a report says it.
     #[must_use]
     pub fn look(&self, at: &At) -> Seen {
@@ -567,6 +604,7 @@ impl SimDisk {
     fn sync_names(&mut self) {
         self.durable = self.live.clone();
         self.unsynced.clear();
+        self.syncs += 1;
     }
 
     /// Makes the directories above `at`; the paths made.
@@ -1048,6 +1086,7 @@ impl SimDisk {
         if let Some(New::File { temp, mtime_ns, .. }) = change.new {
             let content = self.live.temps.remove(&(at.0, temp));
             node.content = shared(content.unwrap_or_default());
+            self.placed.insert((at.clone(), hash_of(&node.content)));
             node.mtime_ns = mtime_ns;
         }
         node.synced = true;

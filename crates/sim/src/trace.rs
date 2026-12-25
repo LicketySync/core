@@ -156,6 +156,10 @@ pub enum EventKind {
     FilesWork,
     /// The power failed: the peer's files lost what was not synced.
     PowerCut,
+    /// The peer's watcher fails from now on.
+    WatchFails,
+    /// The peer's watcher works again, and a walk reports what it missed.
+    WatchWorks,
     /// The peer asked this of its files.
     DiskAsk(&'static str),
     /// The files answered this, bytes left out.
@@ -219,6 +223,8 @@ impl fmt::Display for TraceEvent {
             EventKind::FilesFail => f.write_str("files fail"),
             EventKind::FilesWork => f.write_str("files work"),
             EventKind::PowerCut => f.write_str("power cut"),
+            EventKind::WatchFails => f.write_str("watcher fails"),
+            EventKind::WatchWorks => f.write_str("watcher works"),
             EventKind::DiskAsk(what) => write!(f, "asks the disk to {what}"),
             EventKind::DiskAnswer(what) => write!(f, "disk answers {what}"),
             EventKind::DiskReport(path) => write!(f, "disk reports {path}"),
@@ -366,6 +372,8 @@ impl TraceEvent {
                 h.write(&[32]);
                 h.write_bytes(what.as_bytes());
             }
+            EventKind::WatchFails => h.write(&[34]),
+            EventKind::WatchWorks => h.write(&[35]),
             EventKind::DiskReport(path) => {
                 h.write(&[33]);
                 h.write_bytes(path.as_bytes());
@@ -579,6 +587,8 @@ mod tests {
             EventKind::FilesFail,
             EventKind::FilesWork,
             EventKind::PowerCut,
+            EventKind::WatchFails,
+            EventKind::WatchWorks,
             EventKind::DiskAsk("look"),
             EventKind::DiskAnswer("look".into()),
             EventKind::DiskReport("look".into()),
