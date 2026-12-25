@@ -29,10 +29,12 @@
 //!   [`RETRY`]. No link went down, so what was heard stays. So is a group of
 //!   multicast DNS that cannot be joined, without closing anything.
 //! - A dial names no peer ID. Its route is checked just before each attempt
-//!   ([`route`], TM-31), and the peer's identity, once the transport has
-//!   authenticated it, against the beacons that led there: any other peer is
-//!   refused before the connection is established, so before a stream of either
-//!   side (TM-32).
+//!   ([`route`], TM-31), and the peer's identity against the beacons that led
+//!   there: within the TLS handshake, before this device's certificate goes
+//!   out (the threat model's 3.1), and again once the transport has
+//!   authenticated it, for the folders to prove. Any other peer is refused
+//!   before the connection is established, so before a stream of either side
+//!   (TM-32).
 //!
 //! The caller proves the folders [`Event::Connected`] and [`Event::Prove`]
 //! name, and says what came of it: [`Behaviour::set_standing`] and
@@ -71,6 +73,7 @@ use licketysync_protocol::lan::{
 use tokio::time::{Instant, Sleep};
 
 use crate::admission::Prefix;
+use crate::expected::Expected;
 use crate::identity::peer_key;
 use crate::interfaces::{self, Address, Interface, Interfaces, Kind, Watch, link_prefixes};
 use carrier::{Carrier, OpenCarrier};
@@ -357,6 +360,12 @@ impl Behaviour {
         if let Ok(key) = peer_key(peer) {
             self.peers.connected(connection, key);
         }
+    }
+
+    /// Whom the attempt `connection` expects, if it is one of discovery's: asked
+    /// just before the transport makes it.
+    pub(crate) fn expected(&mut self, connection: ConnectionId) -> Option<Expected> {
+        self.dials.expected(connection, &self.discovery)
     }
 
     fn now(&mut self) -> Now {

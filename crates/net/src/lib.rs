@@ -28,8 +28,9 @@
 //!   what changed between two readings.
 //! - [`lan`]: LAN discovery's network side: the beacons' sockets, the service
 //!   that follows the folders, and its dials.
-//! - `tls`, `binding`: TLS 1.3 with no session resumed, and its channel
-//!   binding, brought to each stream's event.
+//! - `tls`, `binding`, `expected`: TLS 1.3 with no session resumed, its channel
+//!   binding, brought to each stream's event, and the peer each dial expects,
+//!   checked before the dialer shows who it is.
 //! - [`node`]: the swarm: QUIC and TCP, each with exactly one security
 //!   protocol (TLS 1.3, `libp2p-tls`), yamux on TCP, the limit behaviours and
 //!   [`sync`].
@@ -57,6 +58,7 @@ use idna_adapter as _;
 
 pub mod admission;
 mod binding;
+mod expected;
 pub mod identity;
 pub mod interfaces;
 pub mod lan;

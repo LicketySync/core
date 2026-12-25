@@ -68,7 +68,7 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use futures::stream::SelectAll;
-use futures::{FutureExt as _, StreamExt as _};
+use futures::{FutureExt as _, StreamExt as _, TryFutureExt as _};
 use if_watch::IfEvent;
 use if_watch::tokio::IfWatcher;
 use libp2p_core::Endpoint;
@@ -78,6 +78,8 @@ use libp2p_identity::PeerId;
 
 pub use config::{Config, ConfigError};
 pub use connection::{Connection, Stream};
+
+use crate::expected::Expectations;
 
 /// The attempts a listener answers in one turn; it then lets the rest of the
 /// swarm run, so that a flood does not hold it up.
@@ -93,6 +95,12 @@ pub enum Error {
     Connect(quinn::ConnectError),
     /// The connection failed.
     Connection(quinn::ConnectionError),
+    /// The dial was not configured (not expected).
+    Config(ConfigError),
+    /// The dial names no peer to expect.
+    NobodyExpected,
+    /// Another peer than the expected one answered.
+    UnexpectedPeer,
     /// The peer's certificate names no libp2p identity (not expected: TLS has
     /// verified it).
     NoIdentity,
@@ -109,6 +117,9 @@ impl fmt::Display for Error {
             Self::Io(e) => write!(f, "{e}"),
             Self::Connect(e) => write!(f, "the dial could not start: {e}"),
             Self::Connection(e) => write!(f, "{e}"),
+            Self::Config(e) => write!(f, "{e}"),
+            Self::NobodyExpected => f.write_str("the dial names no peer to expect"),
+            Self::UnexpectedPeer => f.write_str("another peer than the expected one answered"),
             Self::NoIdentity => f.write_str("the peer's certificate names no identity"),
             Self::NoBinding => f.write_str("the session gave no channel binding"),
             Self::HandshakeTimedOut => f.write_str("the handshake timed out"),
@@ -143,11 +154,12 @@ type Upgrade = BoxFuture<'static, Result<(PeerId, Connection), Error>>;
 type Event = TransportEvent<Upgrade, Error>;
 
 /// QUIC version 1 as the swarm's transport. Its addresses are
-/// `/ip4/…/udp/…/quic-v1` and `/ip6/…/udp/…/quic-v1`. Must run inside a Tokio
-/// runtime.
+/// `/ip4/…/udp/…/quic-v1` and `/ip6/…/udp/…/quic-v1`, and a dial's names the
+/// peer it expects after that. Must run inside a Tokio runtime.
 #[derive(Debug)]
 pub struct Transport {
     config: Config,
+    expectations: Expectations,
     listeners: SelectAll<Listener>,
     /// The endpoint that dials leave from while no listener suits them, by
     /// whether it is IPv4's.
@@ -160,8 +172,15 @@ impl Transport {
     /// A transport that listens nowhere yet.
     #[must_use]
     pub fn new(config: Config) -> Self {
+        Self::expecting(config, Expectations::default())
+    }
+
+    /// [`Self::new`], whose dials that name no peer expect what `expectations`
+    /// says.
+    pub(crate) fn expecting(config: Config, expectations: Expectations) -> Self {
         Self {
             config,
+            expectations,
             listeners: SelectAll::new(),
             dialers: HashMap::new(),
             waker: None,
@@ -287,10 +306,16 @@ impl libp2p_core::Transport for Transport {
         let (Some(remote), Endpoint::Dialer) = (remote, opts.role) else {
             return Err(TransportError::MultiaddrNotSupported(address));
         };
+        let Some(expected) = self.expectations.of(&address) else {
+            return Err(TransportError::Other(Error::NobodyExpected));
+        };
+        let client = self
+            .config
+            .dialing(expected.clone())
+            .map_err(|e| TransportError::Other(Error::Config(e)))?;
         let endpoint = self
             .dialing_endpoint(remote, opts.port_use)
             .map_err(TransportError::Other)?;
-        let client = self.config.client.clone();
         let limit = self.config.handshake_timeout;
         Ok(connection::handshake(
             // A name rustls takes, though the certificate is not checked
@@ -298,6 +323,13 @@ impl libp2p_core::Transport for Transport {
             move || Ok(endpoint.connect_with(client, remote, "l")?),
             limit,
         )
+        .map_err(move |e| {
+            if expected.met_another() {
+                Error::UnexpectedPeer
+            } else {
+                e
+            }
+        })
         .boxed())
     }
 

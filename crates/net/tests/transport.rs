@@ -744,8 +744,7 @@ async fn dial_expecting_another_identity_is_refused(kind: Kind) {
     let _seen = serve(listener, Serve::Echo);
     let mut dialer = dialer_of(0xb0, &Limits::default(), kind).await;
     let expected = peer_of(0xc0);
-    // Without its /p2p/ part, so that the expectation is the dial's alone
-    // and only the TLS handshake can find it wrong.
+    // Without its /p2p/ part, so that the expectation is the dial's alone.
     let addr: Multiaddr = addr
         .iter()
         .filter(|p| !matches!(p, Protocol::P2p(_)))
@@ -753,16 +752,10 @@ async fn dial_expecting_another_identity_is_refused(kind: Kind) {
     dialer
         .dial(DialOpts::peer_id(expected).addresses(vec![addr]).build())
         .unwrap();
-    let obtained = within("dial fails", async {
+    let error = within("dial fails", async {
         loop {
             match dialer.select_next_some().await {
-                SwarmEvent::OutgoingConnectionError {
-                    error: DialError::WrongPeerId { obtained, .. },
-                    ..
-                } => return obtained,
-                SwarmEvent::OutgoingConnectionError { error, .. } => {
-                    panic!("refused, but not for the identity: {error}")
-                }
+                SwarmEvent::OutgoingConnectionError { error, .. } => return error,
                 SwarmEvent::ConnectionEstablished { peer_id, .. } => {
                     panic!("connected to {peer_id}, which is not the peer expected")
                 }
@@ -771,7 +764,10 @@ async fn dial_expecting_another_identity_is_refused(kind: Kind) {
         }
     })
     .await;
-    assert_eq!(obtained, peer_of(0xa0), "the identity the listener proved");
+    // Not the swarm's `WrongPeerId`, which would come after the handshake.
+    // What the listener learns is `tests/expected_peer.rs`'s to show.
+    let why = format!("{error:?}");
+    assert!(why.contains("UnexpectedPeer"), "{why}");
     assert_eq!(dialer.network_info().num_peers(), 0);
 }
 

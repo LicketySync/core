@@ -420,6 +420,14 @@ impl Discovery {
         wakes.into_iter().flatten().min()
     }
 
+    /// The beacons that led to the dial to `address`, as they are now. The
+    /// transport gives this device's identity only to the device of one of them
+    /// ([`Beacon::is_from`]), so it asks before the attempt starts.
+    #[must_use]
+    pub fn beacons(&self, address: IpAddr) -> Vec<Beacon> {
+        self.dialer.beacons(address)
+    }
+
     /// The transport of the dial to `address` authenticated the peer's libp2p
     /// identity key as `peer`: the folders to prove to it. With none, the peer
     /// is not the one a beacon named, or has nothing left to open: the caller

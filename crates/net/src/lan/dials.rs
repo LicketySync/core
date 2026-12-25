@@ -25,6 +25,7 @@ use licketysync_protocol::limits::{HELLO_TIMEOUT, PROOF_TIMEOUT};
 use super::peers::Known;
 use super::route::{Query, Refused, Routes};
 use super::{DialFailure, Event};
+use crate::expected::Expected;
 use crate::interfaces::Address;
 
 /// A discovery dial's peer that no beacon named, or an attempt given up.
@@ -66,6 +67,8 @@ struct Running {
     /// When the current attempt, or the proof of the folders once it connected,
     /// has taken too long; zero before the attempt starts.
     deadline: Duration,
+    /// Whom the current attempt expects, once the swarm makes it.
+    expected: Option<Expected>,
     state: State,
 }
 
@@ -97,6 +100,7 @@ impl Dials {
             held,
             attempts: dial.attempts.into(),
             deadline: Duration::ZERO,
+            expected: None,
             state: State::Next,
         };
         self.running.insert(dial.address, running);
@@ -112,6 +116,18 @@ impl Dials {
             return Err(NotWanted);
         }
         Ok(())
+    }
+
+    /// Whom the attempt `connection` expects, if it is one of ours: the device
+    /// of any beacon known to lead there by now.
+    pub(super) fn expected(
+        &mut self,
+        connection: ConnectionId,
+        discovery: &Discovery,
+    ) -> Option<Expected> {
+        let (address, dial) = self.of(connection)?;
+        dial.expected = Some(Expected::announcer(discovery.beacons(address)));
+        dial.expected.clone()
     }
 
     /// The address and dial whose attempt is `connection`, connected or not.
@@ -151,14 +167,9 @@ impl Dials {
                 .saturating_add(PROOF_TIMEOUT);
             return Ok(());
         }
-        let transport = dial.attempts.front().map(|(transport, _)| *transport);
+        let refused = dial.next(address, DialFailure::NotThePeer);
         self.running.remove(&address);
-        self.news
-            .extend(transport.map(|transport| Event::DialFailed {
-                address,
-                transport,
-                why: DialFailure::NotThePeer,
-            }));
+        self.news.extend(refused);
         Err(NotWanted)
     }
 
@@ -195,6 +206,13 @@ impl Dials {
             return;
         }
         if let Some((address, dial)) = self.of(connection) {
+            if dial.expected.as_ref().is_some_and(Expected::met_another) {
+                let refused = dial.next(address, DialFailure::NotThePeer);
+                self.running.remove(&address);
+                self.news.extend(refused);
+                discovery.dial_ended(now, address, DialEnd::Failed);
+                return;
+            }
             let failed = dial.next(address, DialFailure::Connect(why.to_owned()));
             self.news.extend(failed);
         }
@@ -353,6 +371,7 @@ impl Running {
     /// The current attempt, to `address`, failed: on to the next.
     fn next(&mut self, address: IpAddr, why: DialFailure) -> Option<Event> {
         self.state = State::Next;
+        self.expected = None;
         self.deadline = Duration::ZERO;
         let (transport, _) = self.attempts.pop_front()?;
         Some(Event::DialFailed {
@@ -392,9 +411,9 @@ fn sources(bound: &[IpAddr], transport: Transport, address: IpAddr) -> Vec<Optio
     sources
 }
 
-/// The swarm's dial to `ip`, naming no peer ID. TCP leaves from a port of its
-/// own: from the listener's, two devices that dial each other at once would
-/// make one connection with two dialers.
+/// The swarm's dial to `ip`, naming no peer ID ([`Dials::expected`]). TCP
+/// leaves from a port of its own: from the listener's, two devices that dial
+/// each other at once would make one connection with two dialers.
 fn dial_opts(ip: IpAddr, transport: Transport, port: u16) -> DialOpts {
     let address = Multiaddr::from(ip);
     match transport {

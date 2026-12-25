@@ -928,6 +928,14 @@ fn a_dial_proves_the_folders_of_the_beacons_whose_tag_is_the_peers() {
     let late = beacon(&[folder(1)], 4);
     assert_eq!(hear(&mut d, at(5_000), host(8), &late), Ok(None));
     assert_eq!(dials(&mut d, 5_000, 9_000), []);
+    let salts = |d: &Discovery, address| -> Vec<_> {
+        let beacons = d.beacons(address).into_iter();
+        beacons.map(|beacon| *beacon.salt()).collect()
+    };
+    let all = salts(&d, host(8));
+    assert_eq!(all.len(), 4, "the dial's three and the late one");
+    assert_eq!(all[3], *Beacon::decode(&late).unwrap().salt());
+    assert_eq!(salts(&d, host(9)), [[0; 16]; 0]);
     let folders = d.authenticated(at(9_000), host(8), &SENDER, &nobody());
     assert_eq!(folders, [folder(0), folder(1), folder(2)]);
     d.dial_ended(at(9_100), host(8), DialEnd::Opened);

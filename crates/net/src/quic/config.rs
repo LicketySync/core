@@ -34,6 +34,7 @@ use std::sync::Arc;
 
 use quinn::crypto::rustls::{NoInitialCipherSuite, QuicClientConfig, QuicServerConfig};
 
+use crate::expected::Expected;
 use crate::limits::{
     Limits, QUIC_MAX_WAITING_ATTEMPTS, QUIC_WAITING_ATTEMPT_BYTES, QUIC_WAITING_ATTEMPTS_BYTES,
 };
@@ -67,7 +68,8 @@ impl std::error::Error for ConfigError {}
 /// The configuration of a [`Transport`](super::Transport).
 #[derive(Clone, Debug)]
 pub struct Config {
-    pub(super) client: quinn::ClientConfig,
+    client: tls::Client,
+    transport: Arc<quinn::TransportConfig>,
     pub(super) server: quinn::ServerConfig,
     pub(super) handshake_timeout: Duration,
 }
@@ -83,10 +85,7 @@ impl Config {
     ///
     /// [`ConfigError`], when TLS cannot be configured.
     pub fn new(keypair: &libp2p_identity::Keypair, limits: &Limits) -> Result<Self, ConfigError> {
-        let client_tls = QuicClientConfig::try_from(
-            tls::client_config(keypair).map_err(ConfigError::Certificate)?,
-        )
-        .map_err(ConfigError::CipherSuite)?;
+        let client = tls::Client::new(keypair).map_err(ConfigError::Certificate)?;
         let server_tls = QuicServerConfig::try_from(
             tls::server_config(keypair).map_err(ConfigError::Certificate)?,
         )
@@ -94,19 +93,13 @@ impl Config {
 
         let transport = Arc::new(transport_config(limits));
 
-        let mut client = quinn::ClientConfig::new(Arc::new(client_tls));
-        client
-            .transport_config(Arc::clone(&transport))
-            // A peer's token for later connections would only tie them together.
-            .token_store(Arc::new(quinn::NoneTokenStore));
-
         let mut validation = quinn::ValidationTokenConfig::default();
         // Only a Retry's token, good for one address and 15 s, counts as
         // validation; none is given out for later connections.
         validation.sent(0).log(Arc::new(quinn::NoneTokenLog));
         let mut server = quinn::ServerConfig::with_crypto(Arc::new(server_tls));
         server
-            .transport_config(transport)
+            .transport_config(Arc::clone(&transport))
             // The swarm is told of no address change, so none is followed.
             .migration(false)
             .validation_token_config(validation)
@@ -116,9 +109,22 @@ impl Config {
 
         Ok(Self {
             client,
+            transport,
             server,
             handshake_timeout: limits.handshake_timeout,
         })
+    }
+
+    /// The configuration of a dial to `expected`.
+    pub(super) fn dialing(&self, expected: Expected) -> Result<quinn::ClientConfig, ConfigError> {
+        let tls = QuicClientConfig::try_from(self.client.expecting(expected))
+            .map_err(ConfigError::CipherSuite)?;
+        let mut client = quinn::ClientConfig::new(Arc::new(tls));
+        client
+            .transport_config(Arc::clone(&self.transport))
+            // A peer's token for later connections would only tie them together.
+            .token_store(Arc::new(quinn::NoneTokenStore));
+        Ok(client)
     }
 }
 

@@ -317,9 +317,10 @@ that it equals the peer's `libp2p_identity`, closing with `PROTOCOL_ERROR` other
 for which the runtime reports no channel or no such key is ended before any Hello. The simulator
 alone has no authenticated transport identity: on its channel the check is a no-op, and the Hello
 field alone is what the transcript binds. The protocol identifier chosen in step 2 is bound into the
-transcript as well. On a connection that a LAN discovery dial made, the dialer first checks the
-authenticated identity against the peer tags of the beacons it dialed for, before any stream opens
-(3.7).
+transcript as well. A dialer expects one peer, named by its peer ID or, on a LAN discovery dial, by
+the peer tags of the beacons it dialed for (3.7), and checks on QUIC and TCP that the listener is
+that peer within the TLS handshake, before its own certificate, which carries its identity, goes out
+(`threat-model.md` §3.1). It makes no dial that expects nobody.
 
 ### 3.2 Step 3: Hello, roles and DeviceProof
 
@@ -736,45 +737,44 @@ So each beacon past step 6 costs at most `C + 1 + 11 × F` hashes, for `C` peers
 folders with LAN discovery on (`threat-model.md` TM-22).
 
 **Dials.** A candidate is dialed only at addresses on-link for the interface the beacon came on: its
-source; or, where that is an IPv6 link-local address, which phase 1 cannot dial (`net`'s QUIC
-takes no address with a zone and `libp2p-tcp` drops the zone), its dial addresses (step 3). An
-address is dialed only when the system's route to it is that interface's own prefix, with no
-gateway, looked up at the moment of the dial with the dial socket's own selectors (its source
-address and, where the platform has them, its mark or user), so that policy routing, a VPN's rules
-say, counts. Phase 1's transports cannot bind one dial to one interface (`libp2p-tcp` makes its dial
-socket itself, and `net`'s QUIC dials from the listener's shared endpoint), so phase 1 relies on
-that check; binding each dial to its interface (`SO_BINDTODEVICE` or `IP_UNICAST_IF` on Linux,
-`IP_BOUND_IF` on macOS, `IP_UNICAST_IF` on Windows) comes with dial sockets of `net`'s own. Since
-AAAA records carry only temporary addresses, an IPv6-only link whose devices have link-local
-addresses alone, or have temporary addresses turned off, finds no one in phase 1, until `net` dials
-with a zone; its QUIC listener takes link-local sources already (`threat-model.md`
-TM-22 (a)). Candidates, dials and backoffs are keyed by IP address. A candidate keeps the salt,
-peer tag, ports and folders of at most 4 beacons, the oldest dropped; at most 16 candidates wait,
-the oldest dropped for a new one; at most 4 discovery dials run at once, one per address, and at
-most 16 start in any minute, each after a random 0 to 1 s, which spreads the dials of many listeners
-and hides how many folders the listener checked. A dial goes to the ports of the candidate's newest
-beacon, QUIC first, then TCP, skipping a port of 0, each for at most 10 s, and names no peer ID. As
-soon as the transport has authenticated the peer's identity `p`, before any stream opens on the
-connection (identify's and this protocol's alike), the dialer computes
-`H("licketysync/v1/hash/discovery-peer", salt || p)[0..16]` for each beacon the candidate keeps; it
-proves the folders of every beacon whose tag matches (3.5), and if none does it closes the
-connection, sending nothing of its own but the transport's close: a replayed beacon cannot steer the
-dial to another device. To a peer it is already connected with, it proves only the folders not open
-on an on-link direct connection with it; `net` allows at most two established connections per peer
-(`max_established_per_peer`), which bounds such second connections. The folder proof, not the
-beacon, decides whether a folder opens (`threat-model.md` TM-32). An address whose discovery dial
-fails to connect, matches no tag or opens no folder is not dialed by discovery again for 30 s,
-doubled after each such dial up to 10 min, in a table of 256 addresses, the least recently used
-evicted; a dial that opens a folder clears its address, and a change of the device's own addresses
-clears them all. A link that goes down drops the candidates heard on it and ends the dials that run
-on it, so that no address heard on one network is dialed on the next, once the change is seen
-(`threat-model.md` TM-22). A dial the device gives up itself, because its link went down or its last
-folder was turned off, leaves its address's backoff as it was, but counts among the 16 of its
-minute, and among the 4 until its attempt under way ends. A device keeps a peer's address for later
-dials only once a folder has opened on a connection to it, so a beacon alone never adds one. Until
-the dial checks the tag inside the TLS handshake, before its own certificate goes (`threat-model.md`
-§3.1, a phase 1 item), that certificate, and with it the dialer's libp2p identity, reaches whoever
-answers.
+source; or, where that is an IPv6 link-local address, which phase 1 cannot dial (`net`'s QUIC takes
+no address with a zone and `libp2p-tcp` drops the zone), its dial addresses (step 3). An address is
+dialed only when the system's route to it is that interface's own prefix, with no gateway, looked up
+at the moment of the dial with the dial socket's own selectors (its source address and, where the
+platform has them, its mark or user), so that policy routing, a VPN's rules say, counts. Phase 1's
+transports cannot bind one dial to one interface (`libp2p-tcp` makes its dial socket itself, and
+`net`'s QUIC dials from the listener's shared endpoint), so phase 1 relies on that check; binding
+each dial to its interface (`SO_BINDTODEVICE` or `IP_UNICAST_IF` on Linux, `IP_BOUND_IF` on macOS,
+`IP_UNICAST_IF` on Windows) comes with dial sockets of `net`'s own. Since AAAA records carry only
+temporary addresses, an IPv6-only link whose devices have link-local addresses alone, or have
+temporary addresses turned off, finds no one in phase 1, until `net` dials with a zone; its QUIC
+listener takes link-local sources already (`threat-model.md` TM-22 (a)). Candidates, dials and
+backoffs are keyed by IP address. A candidate keeps the salt, peer tag, ports and folders of at most
+4 beacons, the oldest dropped; at most 16 candidates wait, the oldest dropped for a new one; at most
+4 discovery dials run at once, one per address, and at most 16 start in any minute, each after a
+random 0 to 1 s, which spreads the dials of many listeners and hides how many folders the listener
+checked. A dial goes to the ports of the candidate's newest beacon, QUIC first, then TCP, skipping a
+port of 0, each for at most 10 s, and names no peer ID. Within the TLS handshake, before the
+dialer's own certificate goes out (3.1), and again once the transport has authenticated the peer's
+identity `p`, before any stream opens on the connection (identify's and this protocol's alike), the
+dialer computes `H("licketysync/v1/hash/discovery-peer", salt || p)[0..16]` for each beacon the
+candidate keeps (in the handshake, each it kept when the attempt began); it proves the folders of
+every beacon whose tag matches (3.5), and if none does it ends the handshake or the connection,
+sending nothing of its own but the transport's close, and the dial with it: a replayed beacon cannot
+steer the dial to another device, nor have the dial tell another device who dialed. To a peer it is
+already connected with, it proves only the folders not open on an on-link direct connection with it;
+`net` allows at most two established connections per peer (`max_established_per_peer`), which bounds
+such second connections. The folder proof, not the beacon, decides whether a folder opens
+(`threat-model.md` TM-32). An address whose discovery dial fails to connect, matches no tag or opens
+no folder is not dialed by discovery again for 30 s, doubled after each such dial up to 10 min, in a
+table of 256 addresses, the least recently used evicted; a dial that opens a folder clears its
+address, and a change of the device's own addresses clears them all. A link that goes down drops the
+candidates heard on it and ends the dials that run on it, so that no address heard on one network is
+dialed on the next, once the change is seen (`threat-model.md` TM-22). A dial the device gives up
+itself, because its link went down or its last folder was turned off, leaves its address's backoff
+as it was, but counts among the 16 of its minute, and among the 4 until its attempt under way ends.
+A device keeps a peer's address for later dials only once a folder has opened on a connection to it,
+so a beacon alone never adds one.
 
 **Which folders open.** A side cannot tell a connection that a LAN discovery dial made from another
 direct connection whose peer address is on-link, by the test above for the interface the connection
@@ -825,11 +825,11 @@ carries no beacons) a folder may open only if its direct-connections switch is o
   discovery on and direct connections off can open with that peer, which still has to prove a key.
 - An mDNS reflector or repeater (Avahi's reflector, a router's mDNS gateway) that carries a beacon
   to another network makes listeners there dial the reflector, which fails the tag check and is
-  backed off, after the dialer's certificate has reached it.
+  backed off.
 - Turning a folder's LAN discovery off, or a link going down, ends the dials it leaves without a
   reason: no further attempt starts, and one under way is refused if it connects. The swarm cannot
   stop an attempt it is making, though, so for at most the handshake timeout (5 s) that one goes on
-  sending, and its certificate can still reach whoever answers.
+  sending, and its certificate can still reach the device it was for.
 - Two devices that hear each other's beacons at once may both dial, and both connections open: a
   harmless duplicate, since a peer may have several connections (4.6), bounded by the dial caps and
   by `net`'s two connections per peer, and not repeated, since a folder open on an on-link direct

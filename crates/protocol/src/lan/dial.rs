@@ -223,6 +223,17 @@ impl Dialer {
             .min()
     }
 
+    /// The beacons kept for `address`, those of the dial that runs and those
+    /// that came since.
+    pub(crate) fn beacons(&self, address: IpAddr) -> Vec<Beacon> {
+        let running = self.running.get(&address).into_iter().flatten();
+        let waiting = self.waiting.get(&address).into_iter();
+        running
+            .chain(waiting.flat_map(|candidate| &candidate.kept))
+            .map(|kept| kept.beacon.clone())
+            .collect()
+    }
+
     /// The dial to `address` connected to the peer whose authenticated identity
     /// is `peer`: the folders to prove to it, those of every beacon kept for
     /// the address whose tag is the peer's, but the ones open with it already.

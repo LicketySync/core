@@ -20,6 +20,7 @@ use std::sync::mpsc as threads;
 use std::task::{Context, Poll, ready};
 
 use futures::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
+use licketysync_keys::device::Libp2pIdentity;
 use licketysync_keys::secret::DeviceSeed;
 use licketysync_keys::{FolderKey, Suite, Tier, WriteKey, WriteSecret};
 use licketysync_net::interfaces::{Address, Kind};
@@ -184,7 +185,7 @@ impl End {
 
 fn identity(device: u8) -> [u8; 32] {
     let seed = DeviceSeed::from_bytes([device; 32]);
-    licketysync_keys::device::Libp2pIdentity::from_device_seed(&seed).public_key()
+    Libp2pIdentity::from_device_seed(&seed).public_key()
 }
 
 fn device_id(device: u8) -> licketysync_keys::DeviceId {
@@ -999,7 +1000,10 @@ type Session = (
 /// Gives what keeps the session going if the folder opens.
 async fn attempt(device: &Arc<Device>, swarm: &mut Swarm) -> Option<Session> {
     let address = format!("/ip4/192.0.2.1/udp/{SYNC_PORT}/quic-v1");
-    swarm.dial(address.parse::<Multiaddr>().unwrap()).unwrap();
+    let address = address.parse::<Multiaddr>().unwrap();
+    let there = Libp2pIdentity::from_device_seed(&DeviceSeed::from_bytes([1; 32]));
+    let there = licketysync_net::identity::peer_id(&there).unwrap();
+    swarm.dial(address.with(Protocol::P2p(there))).unwrap();
     let wanted = open(2, "", vec![folder(1, Tier::Write)]);
     let mut wanted = Wanted::new(wanted, &Wanted::default()).unwrap();
     wanted.device = Some(device.clone());

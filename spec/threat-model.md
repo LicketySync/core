@@ -106,8 +106,8 @@ libp2p identity key, and tell that a device they have met before is announcing i
 its identity key; **with a folder ID**, tell which address announces the folder, which device too
 with a known identity key, and the announcer's clock to the minute, and forge a beacon that names
 the folder, from any on-link source and with any ports, which makes every device that holds the
-folder with LAN discovery on dial that source and send its certificate and, past the tag check, its
-Hello and FolderProofs; replay a captured beacon to listeners that did not hear the original (on
+folder with LAN discovery on dial that source and, past the tag check, send its certificate, Hello
+and FolderProofs; replay a captured beacon to listeners that did not hear the original (on
 another network, at a listener that missed it, after a flood of their own kept it from being
 handled, or after forged beacons from the announcer's address kept its bucket empty), for up to 11
 minutes after its making (about 6 where the clocks agree), so that every listener on the segment
@@ -159,21 +159,29 @@ announcements to the next without the folder ID, a stable address or a stable pu
 (TM-24); impersonate a peer, because peers authenticate by key, not address (TM-32), except as TM-33
 states of a quantum forger.
 
-What a network observer who answers at an address can also learn: **a dialer's libp2p identity**.
-`net` dials with the peer ID it expects, but `libp2p-tls` builds its client configuration without
-one, so the dialer's TLS client certificate, which carries its identity, goes to whichever server
-answers at the address, and only after the handshake does the dialer compare the identity the server
-proved with the one it expected and close (`WrongPeerId`). Whoever can answer at an address a device
-dials (a spoofed LAN beacon's address, a poisoned DHT record) therefore learns the dialing device's
-stable identity, and, for a LAN discovery dial, that it holds a folder the beacon named. The same
-holds inside a WebSocket: whoever ends its outer TLS and answers the Noise handshake itself reads
-the dialer's identity in message 3 before the dialer finds the peer ID wrong (`suites.md`,
-transport); preventing that needs a change to `libp2p-noise`, not made, and the item below covers
-TLS only. A phase 1 item: a dial path whose certificate verifier checks the server's identity,
-against the peer ID the dialer expects or, for a LAN discovery dial, which names none, against the
-beacon's peer tag (`protocol.md` §3.7), and fails the handshake before the dialer's certificate is
-sent, which TLS 1.3 sends only once it has verified the server's; `libp2p-tls` takes only an
-expected peer ID and keeps its verifier private, so `net` writes its own.
+**A dialer's libp2p identity** goes, in the handshake it dials, only to the peer it dialed for. The
+dialer's TLS certificate carries it, and TLS 1.3 sends that certificate only once the listener's has
+been verified. `net`'s verifier checks there, on QUIC and TCP, that the listener has the identity
+the dial expects and its key: the peer ID it names or, for a LAN discovery dial, which names none,
+the device of one of the beacons that led to it, by its peer tag (`protocol.md` §3.7). With any
+other the handshake fails, and a copy of a certificate fails alike whoever the dial expects, so it
+tells nothing of that either; a dial that expects nobody is not made. So whoever else answers at an
+address a device dials (a spoofed LAN beacon's address, a poisoned DHT record) learns from the dial
+only that a LicketySync device made it, from which address, and, for a LAN discovery dial, that the
+dialer holds a folder the beacon named. What remains:
+
+- Whoever knows a folder ID can announce the folder under an identity of its own, which the dialer
+  then expects, and learns the identity of every device that dials it.
+- A quantum forger of the expected peer's identity passes for that peer (TM-33).
+- This covers the dial alone. A listener shows its certificate first, so whoever dials a device
+  learns its identity, whether or not the device ever dialed them (section 5).
+- A TCP dial that takes TLS's server side, as hole punching will have some do (phase 2), shows its
+  certificate first and checks the peer after. Nothing dials so yet.
+- Whoever answers and passes the packets on to another device sees whether the handshake goes on, and
+  so whether the dial expected that device.
+- Inside a WebSocket, whoever ends its outer TLS and answers the Noise handshake itself reads the
+  dialer's identity in message 3 before the dialer finds the peer ID wrong (`suites.md`, transport);
+  preventing that needs a change to `libp2p-noise`, not made.
 
 ### 3.2 A peer holding a valid key
 

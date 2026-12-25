@@ -18,13 +18,11 @@
 //!
 //! Each side's TLS certificate carries its libp2p identity, which the other
 //! side verifies; the peer ID a connection reports is the one its peer
-//! proved. A dial names the peer ID it expects ([`dial_opts`]), but only the
-//! swarm compares it, after the TLS handshake, and refuses a connection whose
-//! peer proved another (TM-32: the peer is known by its key); by then the
-//! dialer's certificate, and so its identity, has gone to whoever answered.
-//! Giving `libp2p-tls`'s verifier the expected peer, so that the handshake
-//! fails first, is a phase 1 item (the threat model's 3.1). The folder proof
-//! stays the protocol's.
+//! proved. A dial names the peer ID it expects ([`dial_opts`]), or is LAN
+//! discovery's and expects the device of a beacon; any other dial is refused.
+//! The dialer's TLS checks that the listener is that peer before the dialer's
+//! own certificate, and so its identity, goes out (the threat model's 3.1;
+//! TM-32: the peer is known by its key). The folder proof stays the protocol's.
 //!
 //! A QUIC dial leaves from the endpoint of a QUIC listener of the same
 //! address family (one on loopback, for a loopback address) when the swarm
@@ -57,7 +55,6 @@ use core::convert::Infallible;
 use core::fmt;
 use core::task::{Context, Poll};
 
-use futures::FutureExt as _;
 use futures::future::Either;
 use libp2p_core::muxing::StreamMuxerBox;
 use libp2p_core::transport::timeout::TransportTimeout;
@@ -71,6 +68,7 @@ use libp2p_swarm::{
 use licketysync_keys::device::Libp2pIdentity;
 
 use crate::binding::{self, Bound};
+use crate::expected::Expectations;
 use crate::limits::{Limits, LimitsError, has_memory_limit};
 use crate::provider::{self, ProviderError};
 use crate::{admission, identity, interfaces, lan, muxer, quic, sync, tcp, tls};
@@ -104,6 +102,8 @@ pub struct Behaviour {
     memory_limit: MemoryLimit,
     sync: sync::Behaviour,
     lan: Option<lan::Behaviour>,
+    /// Whom LAN discovery's dials expect, for the transports.
+    expectations: Expectations,
 }
 
 /// The process-memory limit: `libp2p-memory-connection-limits`, which
@@ -299,6 +299,12 @@ impl NetworkBehaviour for Behaviour {
                 effective_role,
             )?);
         }
+        // The swarm hands the dial to the transport next.
+        let expected = self
+            .lan
+            .as_mut()
+            .and_then(|lan| lan.expected(connection_id));
+        self.expectations.note(addresses, expected);
         Ok(combined)
     }
 
@@ -489,15 +495,13 @@ fn swarm(
 ) -> Result<Swarm, BuildError> {
     let keypair = identity::keypair(identity).map_err(BuildError::Identity)?;
     let peer_id = keypair.public().to_peer_id();
-    let transport = transport(&keypair, limits)?;
+    let behaviour = behaviour(limits);
+    let transport = transport(&keypair, limits, &behaviour.expectations)?;
     let config = config
         .with_idle_connection_timeout(limits.idle_timeout)
         .with_max_negotiating_inbound_streams(to_usize(limits.max_negotiating_inbound_streams));
     Ok(libp2p_swarm::Swarm::new(
-        transport,
-        behaviour(limits),
-        peer_id,
-        config,
+        transport, behaviour, peer_id, config,
     ))
 }
 
@@ -517,6 +521,7 @@ fn behaviour(limits: &Limits) -> Behaviour {
         memory_limit: memory_limit(limits),
         sync: sync::Behaviour::new(limits.max_inbound_sync_streams, limits.negotiation_timeout),
         lan: None,
+        expectations: Expectations::default(),
     }
 }
 
@@ -524,6 +529,7 @@ fn behaviour(limits: &Limits) -> Behaviour {
 fn transport(
     keypair: &libp2p_identity::Keypair,
     limits: &Limits,
+    expectations: &Expectations,
 ) -> Result<Boxed<(PeerId, StreamMuxerBox)>, BuildError> {
     let yamux = muxer::Config::new(
         to_usize(limits.max_streams_per_connection),
@@ -534,14 +540,10 @@ fn transport(
         rule: "must be between 1 and YAMUX_MAX_STREAMS",
     }))?;
     let tls = tls::Upgrade::new(keypair, yamux).map_err(BuildError::Certificate)?;
-    let tcp = libp2p_tcp::tokio::Transport::new(libp2p_tcp::Config::new().nodelay(true))
-        .map({
-            let linger = limits.close_timeout;
-            move |stream, _| tcp::Socket::new(stream, linger)
-        })
-        .and_then(move |socket, endpoint| tls.run(socket, endpoint).boxed());
+    let tcp = tcp::Transport::new(tls, limits.close_timeout, expectations.clone());
     let tcp = TransportTimeout::new(tcp, limits.handshake_timeout);
-    let quic = quic::Transport::new(quic::Config::new(keypair, limits).map_err(BuildError::Quic)?);
+    let quic = quic::Config::new(keypair, limits).map_err(BuildError::Quic)?;
+    let quic = quic::Transport::expecting(quic, expectations.clone());
 
     Ok(quic
         .map(|(peer, connection), _| {
@@ -936,5 +938,25 @@ mod tests {
             pend(&mut node, "/ip6/2001:db8:1:2::d/tcp/1").unwrap();
         }
         pend(&mut node, "/ip6/2001:db8:1:2::d/tcp/1").unwrap_err();
+    }
+
+    /// What an earlier dial expected, one refused before a transport saw it,
+    /// say, is not what a later one to the same address does.
+    #[tokio::test]
+    async fn a_dial_that_names_no_peer_takes_no_older_dials_expectation() {
+        let identity = Libp2pIdentity::from_device_seed(&DeviceSeed::from_bytes([1; 32]));
+        let mut node = build(&identity, &Limits::default()).unwrap();
+        let to: Multiaddr = "/ip4/127.0.0.1/tcp/1".parse().unwrap();
+        let older = crate::expected::Expected::announcer(Vec::new());
+        let expectations = &node.behaviour().expectations;
+        expectations.note(core::slice::from_ref(&to), Some(older));
+        node.dial(to).unwrap();
+        let failed = loop {
+            if let SwarmEvent::OutgoingConnectionError { error, .. } = node.select_next_some().await
+            {
+                break format!("{error:?}");
+            }
+        };
+        assert!(failed.contains("NobodyExpected"), "{failed}");
     }
 }

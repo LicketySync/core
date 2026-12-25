@@ -5,6 +5,18 @@ changed and why.
 
 ## Unreleased
 
+- Net: a dial shows who makes it only to the peer it means to reach (the threat model's 3.1;
+  `protocol.md` 3.7). On QUIC and TCP a dialer sent its certificate, which carries its lasting
+  network identity, to whoever answered at the address, and compared identities only afterwards. A
+  stranger could so recognise a device by replaying a LAN beacon, or by taking an address the device
+  dials.
+  - The dialer now checks the listener within the TLS handshake, before its own certificate goes out:
+    against the peer ID it dials or, for LAN discovery, against the beacons that led there.
+  - `net` has a certificate verifier of its own for this. `libp2p-tls`'s takes a peer ID alone, and a
+    LAN beacon names its device only by a salted hash.
+  - A dial that names no peer, and is not LAN discovery's, is refused.
+  - A dial that meets another peer fails as a transport error (`UnexpectedPeer`), no longer as the
+    swarm's `WrongPeerId`.
 - Engine, index: deleting or moving a directory no longer deletes a file in it that had not arrived
   yet (`protocol.md` 4.4, "A tree delete"). One record deletes a directory and all in it, and it could
   cover such a file through a later change of the device it came from: with a full disk, say, the file

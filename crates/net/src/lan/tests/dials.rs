@@ -463,6 +463,45 @@ async fn a_route_that_is_never_answered_times_out() {
     assert_eq!(failed, ["failed Quic Timeout", "failed Tcp Timeout"]);
 }
 
+/// The device of any beacon that led to the dial is expected, one heard since
+/// it started among them, and nobody else.
+#[tokio::test(start_paused = true)]
+async fn an_attempt_expects_the_device_of_every_beacon_heard_by_then() {
+    let fake = Fake::new();
+    let (mut lan, out) = dialing(&fake, (5_000, 0)).await;
+    let connection = dial_of(&out);
+    during(&mut lan, 6 * SECOND).await;
+    fake.arrives(THEIRS, beacon(device(8).public_key(), (5_000, 0), &[1], 2));
+    during(&mut lan, SECOND).await;
+    let expected = lan.expected(connection).unwrap();
+    assert!(expected.admits(&peer_id(9)));
+    assert!(expected.admits(&peer_id(8)));
+    assert!(!expected.admits(&peer_id(7)));
+    let other = ConnectionId::new_unchecked(usize::MAX);
+    assert!(lan.expected(other).is_none(), "no dial of discovery's");
+}
+
+/// An address where another device answers is not tried over TCP too, and is
+/// left alone for a while.
+#[tokio::test(start_paused = true)]
+async fn an_attempt_that_met_another_device_ends_its_dial_as_failed() {
+    let fake = Fake::new();
+    let (mut lan, out) = dialing(&fake, (5_000, 5_001)).await;
+    let connection = dial_of(&out);
+    let expected = lan.expected(connection).unwrap();
+    assert!(!expected.admits(&peer_id(8)));
+    fails(&mut lan, connection);
+    assert!(lan.dials.is_empty());
+    let out = told(&during(&mut lan, SECOND).await);
+    assert_eq!(out, ["failed Quic NotThePeer"]);
+    let again = beacon(device(9).public_key(), (5_000, 0), &[1], 2);
+    fake.arrives(THEIRS, again);
+    let out = told(&during(&mut lan, 20 * SECOND).await);
+    assert!(!out.contains(&"dial".to_owned()), "{out:?}");
+    let out = told(&during(&mut lan, 12 * SECOND).await);
+    assert!(out.contains(&"dial".to_owned()), "and then dialed: {out:?}");
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_connection_that_is_no_discovery_dial_is_not_judged() {
     let fake = Fake::new();
@@ -657,6 +696,7 @@ async fn a_node_takes_one_service_which_knows_the_connections_open_before() {
     let mut ours = node_of(1, None);
     let to = Multiaddr::from(IpAddr::from(Ipv4Addr::LOCALHOST));
     let to = to.with(Protocol::Udp(ports.0)).with(Protocol::QuicV1);
+    let to = to.with(Protocol::P2p(peer_id(9)));
     ours.dial(to).unwrap();
     loop {
         tokio::select! {
@@ -735,7 +775,8 @@ async fn quic_failing_falls_back_to_tcp() {
 }
 
 /// TM-32: a beacon replayed from another device's address leads to that
-/// device, whose identity matches no tag: no stream opens on either side.
+/// device, whose identity matches no tag. The handshake fails before the
+/// dialer's certificate goes, so the other device never learns who dialed.
 #[tokio::test]
 async fn tm_32_a_peer_no_beacon_named_ends_before_a_stream() {
     let (mut theirs, ports) = listener().await;
@@ -755,18 +796,10 @@ async fn tm_32_a_peer_no_beacon_named_ends_before_a_stream() {
                     _ => {}
                 },
                 other = event(&mut theirs) => match other {
-                    // It opens a stream as soon as it can.
-                    SwarmEvent::ConnectionEstablished { peer_id, connection_id, .. } => {
-                        theirs.behaviour_mut().sync().open(peer_id, connection_id);
+                    SwarmEvent::ConnectionEstablished { peer_id, .. } => {
+                        panic!("it learned who dialed: {peer_id}")
                     }
-                    SwarmEvent::Behaviour(node::Event::Sync(event)) => {
-                        assert!(
-                            matches!(event, sync::Event::OpenFailed { .. }),
-                            "{event:?}"
-                        );
-                    }
-                    SwarmEvent::ConnectionClosed { .. }
-                    | SwarmEvent::IncomingConnectionError { .. } => ended = true,
+                    SwarmEvent::IncomingConnectionError { .. } => ended = true,
                     _ => {}
                 },
             }

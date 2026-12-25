@@ -326,16 +326,16 @@ who knows a device's identity key (anyone who has connected to it or that it dia
 beacons. Someone who knows a folder ID can tell which address announces the folder, which device too
 with a known identity key, and the announcer's clock to the minute, by trying minutes; and can forge
 a beacon that names the folder, from any on-link source and with any ports, which makes every device
-that holds the folder with LAN discovery on dial that source and send its certificate and, past the
-tag check, its Hello and FolderProofs, which only a key holder opens (`threat-model.md` §3.1).
-Anyone can capture a beacon and send it again. A listener checks the peer's authenticated identity
-against the peer tag before anything else on the connection, so a replay cannot steer its sync to
-another device, and drops a salt it has heard from another address, so a replay works only where the
-original went unheard, on another network or at a listener that missed it, while the hashes match:
-up to 11 minutes after the beacon was made, about 6 where the clocks agree, unless
-the listener's clock is set back (`protocol.md` §3.7).
-There the dials that follow tell the replayer that each dialer holds a folder the beacon named,
-though not which: the dial is the signal, a residual leak (`threat-model.md` §5).
+that holds the folder with LAN discovery on dial that source and, past the tag check, send its
+certificate, Hello and FolderProofs, which only a key holder opens (`threat-model.md` §3.1). Anyone
+can capture a beacon and send it again. A listener checks the peer's identity against the peer tag
+within the TLS handshake, before it shows its own, so a replay cannot steer its sync to another
+device or have the dial tell that device who dialed, and drops a salt it has heard from another
+address, so a replay works only where the original went unheard, on another network or at a listener
+that missed it, while the hashes match: up to 11 minutes after the beacon was made, about 6 where
+the clocks agree, unless the listener's clock is set back (`protocol.md` §3.7). There the dials that
+follow tell the replayer that each dialer holds a folder the beacon named, though not which: the
+dial is the signal, a residual leak (`threat-model.md` §5).
 
 **Mainline DHT (phase 2).** `day = floor(unix_seconds / 86400)` and
 `dht_id(day) = H("licketysync/v1/hash/discovery-dht", folder_id || be64(day))[0..20]`. A device

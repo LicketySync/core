@@ -119,7 +119,7 @@ async fn raw_quic(addr: Multiaddr) -> (quic::Transport, StreamMuxerBox) {
     transport.listen_on(ListenerId::next(), loopback).unwrap();
     let dial = transport
         .dial(
-            addr,
+            addr.with(Protocol::P2p(peer_of(0xa0))),
             DialOpts {
                 role: Endpoint::Dialer,
                 port_use: PortUse::Reuse,

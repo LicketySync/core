@@ -554,6 +554,10 @@ certificate, and refused when it is not.
   tokens is random and the transport's; none is stored, so no reset outlives a restart: after a
   crash a peer notices by its idle timeout (30 s).
 - **TCP** through `futures-rustls` with the same configuration.
+- **The expected peer**, on QUIC and TCP. `libp2p-tls`'s verifier is private and takes a peer ID
+  alone, so a dialer verifies the listener's certificate with `net`'s own: the same checks, made by
+  `libp2p-tls`'s public functions, and that the identity is the one the dial expects, a peer ID or a
+  LAN beacon's peer tag (`threat-model.md` section 3.1).
 - **No session is resumed**, on QUIC or TCP. A listener chooses the bytes of its tickets, and a
   dialer would show them in later dials to any peer, in the clear on TCP and under keys anyone can
   derive on QUIC, so a ticket could mark a device and tell it from others on another network

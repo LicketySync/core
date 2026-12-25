@@ -21,11 +21,19 @@ use crate::limits::Limits;
 
 const DEADLINE: Duration = Duration::from_secs(60);
 
-fn transport() -> Transport {
+fn keypair() -> libp2p_identity::Keypair {
     // A public test seed, never a real key (TM-6).
     let seed = DeviceSeed::from_bytes([0xa0; 32]);
-    let keypair = crate::identity::keypair(&Libp2pIdentity::from_device_seed(&seed)).unwrap();
-    Transport::new(Config::new(&keypair, &Limits::default()).unwrap())
+    crate::identity::keypair(&Libp2pIdentity::from_device_seed(&seed)).unwrap()
+}
+
+/// The end of an address that names the peer every [`transport`] is.
+fn this_peer() -> Protocol<'static> {
+    Protocol::P2p(keypair().public().to_peer_id())
+}
+
+fn transport() -> Transport {
+    Transport::new(Config::new(&keypair(), &Limits::default()).unwrap())
 }
 
 fn address(text: &str) -> Multiaddr {
@@ -288,7 +296,7 @@ async fn a_waiting_transport_hears_of_a_new_and_a_closed_listener() {
 async fn a_closed_listener_ends_its_connections() {
     let (mut listening, mut dialing) = (transport(), transport());
     let (id, to) = listen(&mut listening, "/ip4/127.0.0.1").await;
-    let dial = dialing.dial(to, DIAL).unwrap();
+    let dial = dialing.dial(to.with(this_peer()), DIAL).unwrap();
     let accept = async {
         match next(&mut listening).await {
             TransportEvent::Incoming { upgrade, .. } => upgrade.await.unwrap(),
@@ -359,7 +367,9 @@ async fn a_link_local_source_connects() {
     to.set_port(listening.listeners.iter().next().unwrap().bound.port());
 
     let raw = quinn::Endpoint::client(every).unwrap();
-    let client = transport().config.client;
+    let this = Multiaddr::empty().with(this_peer());
+    let expected = Expectations::default().of(&this).unwrap();
+    let client = transport().config.dialing(expected).unwrap();
     let dial = async { raw.connect_with(client, to, "l").unwrap().await };
     let accept = async {
         loop {

@@ -2,8 +2,9 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! A TCP connection's socket, which bounds what its drop leaves behind
-//! (TM-22's residual (i)).
+//! TCP as the swarm's transport: `libp2p-tcp`, then TLS and yamux ([`tls`]),
+//! each dial with the peer it expects, and a socket that bounds what its drop
+//! leaves behind (TM-22's residual (i)).
 //!
 //! A system goes on sending what a closed socket still holds. To a peer that
 //! answers but does not read, Linux does so for minutes, and the megabytes it
@@ -27,8 +28,95 @@ use core::task::{Context, Poll};
 use core::time::Duration;
 use std::io::{self, IoSlice, IoSliceMut};
 
-use futures::{AsyncRead, AsyncWrite};
+use futures::future::BoxFuture;
+use futures::{AsyncRead, AsyncWrite, FutureExt as _};
+use libp2p_core::Multiaddr;
+use libp2p_core::transport::{DialOpts, ListenerId, TransportError, TransportEvent};
+use libp2p_identity::PeerId;
 use libp2p_tcp::tokio::TcpStream;
+use licketysync_protocol::channel::Channel;
+
+use crate::expected::Expectations;
+use crate::tls::{self, Error, Session};
+
+type Upgrade = BoxFuture<'static, Result<(PeerId, Session<Socket>, Channel), Error>>;
+
+/// The transport. `libp2p-core`'s `and_then` would not do: it looks at a dial
+/// only once the dial has connected, when [`Expectations`] may be about another.
+pub(crate) struct Transport {
+    tcp: libp2p_tcp::tokio::Transport,
+    tls: tls::Upgrade,
+    linger: Duration,
+    expectations: Expectations,
+}
+
+impl Transport {
+    /// TCP with `tls` over it, whose sockets linger for `linger` at most
+    /// ([`Socket::new`]).
+    pub(crate) fn new(tls: tls::Upgrade, linger: Duration, expectations: Expectations) -> Self {
+        Self {
+            tcp: libp2p_tcp::Transport::new(libp2p_tcp::Config::new().nodelay(true)),
+            tls,
+            linger,
+            expectations,
+        }
+    }
+}
+
+impl libp2p_core::Transport for Transport {
+    type Output = (PeerId, Session<Socket>, Channel);
+    type Error = Error;
+    type ListenerUpgrade = Upgrade;
+    type Dial = Upgrade;
+
+    fn listen_on(
+        &mut self,
+        id: ListenerId,
+        address: Multiaddr,
+    ) -> Result<(), TransportError<Self::Error>> {
+        self.tcp
+            .listen_on(id, address)
+            .map_err(|e| e.map(Error::Io))
+    }
+
+    fn remove_listener(&mut self, id: ListenerId) -> bool {
+        self.tcp.remove_listener(id)
+    }
+
+    fn dial(
+        &mut self,
+        address: Multiaddr,
+        opts: DialOpts,
+    ) -> Result<Self::Dial, TransportError<Self::Error>> {
+        let dial = self
+            .tcp
+            .dial(address.clone(), opts)
+            .map_err(|e| e.map(Error::Io))?;
+        let Some(expected) = self.expectations.of(&address) else {
+            return Err(TransportError::Other(Error::NobodyExpected));
+        };
+        let (tls, linger) = (self.tls.clone(), self.linger);
+        Ok(async move {
+            let socket = Socket::new(dial.await?, linger);
+            tls.dial(socket, opts.role, expected).await
+        }
+        .boxed())
+    }
+
+    fn poll(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<TransportEvent<Self::ListenerUpgrade, Self::Error>> {
+        let this = self.get_mut();
+        Pin::new(&mut this.tcp).poll(cx).map(|event| {
+            let (tls, linger) = (&this.tls, this.linger);
+            event.map_err(Error::Io).map_upgrade(|accepted| {
+                let tls = tls.clone();
+                async move { tls.accept(Socket::new(accepted.await?, linger)).await }.boxed()
+            })
+        })
+    }
+}
 
 /// `libp2p-tcp`'s stream, which leaves little behind when it is dropped.
 #[derive(Debug)]
