@@ -122,6 +122,9 @@ struct World {
     multicast: Vec<(u32, IpAddr, Vec<u8>)>,
     interfaces: Vec<Interface>,
     listing_fails: bool,
+    /// How long the next listing takes, and the next question for the counts.
+    listing_takes: Duration,
+    asking_takes: Duration,
     listed: usize,
     links_fail: bool,
     links_opened: usize,
@@ -243,12 +246,24 @@ impl Links for FakeLinks {
             if let Some(seen) = w.seen.pop_front() {
                 return Poll::Ready(seen);
             }
+            if w.asked {
+                pass(core::mem::take(&mut w.asking_takes));
+            }
             if !w.counts_silent && core::mem::take(&mut w.asked) {
                 return Poll::Ready(Ok(Seen::Counts(w.counts.clone())));
             }
             w.links_waker = Some(cx.waker().clone());
             Poll::Pending
         })
+    }
+}
+
+/// Moves the clock on by `time`, without giving way.
+fn pass(time: Duration) {
+    if !time.is_zero() {
+        // Its first poll moves the clock.
+        let passing = pin!(tokio::time::advance(time));
+        let _ = passing.poll(&mut Context::from_waker(Waker::noop()));
     }
 }
 
@@ -300,11 +315,7 @@ impl Carrier for FakeCarrier {
                 return Poll::Pending;
             };
             w.received += 1;
-            if !w.reading_takes.is_zero() {
-                // Its first poll moves the clock.
-                let passing = pin!(tokio::time::advance(w.reading_takes));
-                let _ = passing.poll(&mut Context::from_waker(Waker::noop()));
-            }
+            pass(w.reading_takes);
             Poll::Ready(next.map(|datagram| {
                 datagram.map(|(received, payload)| {
                     buffer[..payload.len()].copy_from_slice(&payload);
@@ -350,6 +361,7 @@ impl Interfaces for Fake {
     fn list(&mut self) -> io::Result<Vec<Interface>> {
         self.world(|w| {
             w.listed += 1;
+            pass(core::mem::take(&mut w.listing_takes));
             if w.listing_fails {
                 return Err(io::ErrorKind::OutOfMemory.into());
             }

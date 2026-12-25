@@ -640,8 +640,8 @@ prefix it was in (IPv4 and IPv6 link-local ones, the same on every network, say 
 count), and when the service stops; after the link went down or moved to another network, or where
 the system's reports leave that in doubt, none, so that no record ties the two networks. It repeats
 no beacon: its TXT record is empty. It goes as soon as the interfaces have been read again and, on
-Linux, the count of carrier changes asked for then has come (within 1 s, or none goes), only for
-names that were announced.
+Linux, the count of carrier changes asked for then has come (within 1 s of being asked, or none
+goes), only for names that were announced.
 
 Each beacon is an update of the TXT record (RFC 6762 §8.4), announced twice, 1 s apart: its data
 changes, so it is not the periodic announcement of unchanged records that §8.3 forbids. Every packet

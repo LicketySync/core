@@ -54,6 +54,12 @@ changed and why.
     taken for a LAN, and IPv6 addresses say whether they are temporary; only those are listed.
   - `Event::Heard` names the carrier, and `examples/lan.rs --only broadcast|mdns` tries one alone.
     `net` depends on `socket2` on Linux too, at the version already in the lockfile.
+  - A goodbye was dropped when a busy system took over 1 s to list the interfaces, since the wait
+    for the links' answer counted that time; a test failed on it now and then. The wait starts once
+    the question is sent, and stopping has a wait of its own. No goodbye goes on an answer that
+    comes later, since the device may have changed networks meanwhile.
+  - On Linux, a turn that read of a link going down could still send before it was told of it; the
+    link is now down first.
 - The web GUI is installed with the program, so `licketysync open` shows the page (`local-api.md` §8;
   TM-21). The page's files lie in `licketysync-page/` beside the program, which has their digest
   compiled in (`LICKETYSYNC_PAGE_DIGEST`, a labelled BLAKE3 hash, new label `hash/page`) and serves

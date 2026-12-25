@@ -279,6 +279,93 @@ async fn tm_31_a_goodbye_waits_for_the_links_answer() {
     }
 }
 
+/// The time a busy system takes to list the interfaces and to take the question
+/// is not counted against the links' answer, nor is an earlier question's.
+#[tokio::test(start_paused = true)]
+async fn a_goodbye_is_not_lost_to_a_slow_system() {
+    let slow = ANSWER * 2;
+    let none = Duration::ZERO;
+    for (listing, asking, earlier) in [(slow, none, false), (none, slow, false), (none, none, true)]
+    {
+        let (fake, mut lan) = started(false);
+        fake.world(|w| w.counts = BTreeMap::from([(LAN, 1)]));
+        during(&mut lan, SETTLED).await;
+        fake.world(|w| w.counts_silent = true);
+        if earlier {
+            fake.reports(Ok(Seen::Change { down: None }));
+            during(&mut lan, ANSWER * 3 / 4).await;
+        }
+        fake.world(|w| {
+            w.multicast.clear();
+            (w.listing_takes, w.asking_takes) = (listing, asking);
+        });
+        lan.set_folders(folders(&[]));
+        let out = told(&during(&mut lan, ANSWER / 2).await);
+        assert!(out.is_empty(), "{listing:?} {asking:?} {earlier}: {out:?}");
+        fake.reports(Ok(Seen::Counts(BTreeMap::from([(LAN, 1)]))));
+        let out = told(&during(&mut lan, Duration::from_millis(1)).await);
+        assert_eq!(out, ["multicast 2", "stopped"]);
+    }
+}
+
+/// TM-31: counts that come when the time is up may be from before the device
+/// changed networks, so no goodbye goes on them, though they are the same.
+#[tokio::test(start_paused = true)]
+async fn tm_31_no_goodbye_goes_on_a_late_answer() {
+    // Also where the turn that asks ends on many other reports.
+    for (after, reports, says) in [
+        (ANSWER / 2, 0, true),
+        (ANSWER / 2, MAX_PER_WAKE, true),
+        (ANSWER, 0, false),
+        (ANSWER, MAX_PER_WAKE, false),
+        (ANSWER * 5, 0, false),
+    ] {
+        let (fake, mut lan) = started(false);
+        fake.world(|w| w.counts = BTreeMap::from([(LAN, 1)]));
+        during(&mut lan, SETTLED).await;
+        fake.world(|w| {
+            w.multicast.clear();
+            w.counts_silent = true;
+        });
+        for _ in 0..reports {
+            fake.reports(Ok(Seen::Change { down: None }));
+        }
+        lan.set_folders(folders(&[]));
+        poll_fn(|cx| {
+            assert!(lan.poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        // The service has no turn meanwhile.
+        tokio::time::advance(after).await;
+        fake.reports(Ok(Seen::Counts(BTreeMap::from([(LAN, 1)]))));
+        let out = told(&during(&mut lan, Duration::from_millis(1)).await);
+        assert_eq!(out.last().unwrap(), "stopped");
+        let goodbye = fake.world(|w| w.multicast.iter().any(|(.., p)| is_response(p)));
+        assert_eq!(goodbye, says, "{after:?} {reports}");
+    }
+}
+
+/// Links that keep changing while no answer comes hold nothing back for longer.
+#[tokio::test(start_paused = true)]
+async fn a_question_asked_again_does_not_extend_the_wait() {
+    let (fake, mut lan) = started(false);
+    during(&mut lan, SETTLED).await;
+    fake.world(|w| {
+        w.counts_silent = true;
+        w.sent.clear();
+        w.multicast.clear();
+    });
+    // Longer than between two beacons.
+    let mut looks = 0;
+    while fake.world(|w| w.sent.is_empty() && w.multicast.is_empty()) {
+        assert!(looks < 4 * 60, "nothing is sent");
+        looks += 1;
+        fake.reports(Ok(Seen::Change { down: None }));
+        during(&mut lan, ANSWER / 4).await;
+    }
+}
+
 /// A folder turned on again while the goodbyes wait starts the service anew.
 #[tokio::test(start_paused = true)]
 async fn a_folder_that_comes_back_while_it_stops_starts_it_again() {

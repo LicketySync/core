@@ -186,6 +186,9 @@ pub struct Behaviour {
     links_at: Duration,
     /// Until when nothing is sent, for the links' counts asked for.
     awaited: Option<Duration>,
+    /// Whether the links were not looked at since, before which the question
+    /// does not go out.
+    unsent: bool,
     /// Whether the last folder was turned off and the goodbyes wait for them.
     stopping: bool,
     /// The count of carrier changes of each interface in `held`, once known.
@@ -246,6 +249,7 @@ impl Behaviour {
             links: None,
             links_at: Duration::ZERO,
             awaited: None,
+            unsent: false,
             stopping: false,
             counts: BTreeMap::new(),
             asleep: None,
@@ -435,6 +439,8 @@ impl Behaviour {
             self.notice_sleep(now);
             if !core::mem::replace(&mut self.stopping, true) {
                 self.read_at = now.monotonic;
+                // The goodbyes have the whole time for their own question.
+                self.awaited = None;
                 self.read_interfaces(now);
             }
             if self.links.is_some() {
@@ -518,7 +524,16 @@ impl Behaviour {
             let Some(links) = &mut self.links else {
                 return;
             };
-            match links.poll_seen(cx) {
+            let seen = links.poll_seen(cx);
+            // From here, whatever it told: the question goes out in this look or a
+            // later one, and reading the interfaces and sending it may take a
+            // busy system long.
+            if core::mem::take(&mut self.unsent)
+                && let Some(until) = &mut self.awaited
+            {
+                *until = self.epoch.elapsed().saturating_add(ANSWER);
+            }
+            match seen {
                 Poll::Pending => return,
                 Poll::Ready(Ok(Seen::Change { down })) => {
                     if let Some(interface) = down {
@@ -540,9 +555,17 @@ impl Behaviour {
         self.trouble(Trouble::Links, error);
     }
 
-    /// A link whose carrier came or went since the last counts was down.
+    /// A link whose carrier came or went since the last counts was down. Counts
+    /// that come late may be from before the device changed networks, so no
+    /// goodbye goes on them.
     fn compare(&mut self, now: Now, counts: &BTreeMap<u32, u32>) {
-        self.awaited = None;
+        let late = self.awaited.take().is_some_and(|until| {
+            // By the clock: this turn may have begun before the time was up.
+            until <= self.epoch.elapsed()
+        });
+        if late {
+            self.discovery.forget_goodbyes();
+        }
         let held: Vec<u32> = self.held.keys().copied().collect();
         for interface in held {
             let Some(count) = counts.get(&interface) else {
@@ -567,6 +590,8 @@ impl Behaviour {
         if let Some(links) = &mut self.links
             && links.ask()
         {
+            // A question asked again does not extend the wait.
+            self.unsent |= self.awaited.is_none();
             let until = now.monotonic.saturating_add(ANSWER);
             self.awaited.get_or_insert(until);
         }

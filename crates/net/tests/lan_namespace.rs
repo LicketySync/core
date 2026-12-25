@@ -28,7 +28,7 @@ use std::process::Command;
 use std::sync::mpsc;
 use std::task::Poll;
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use futures::StreamExt as _;
 use futures::future::select;
@@ -61,6 +61,11 @@ const EVERYONE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 255);
 /// Three rounds of beacons: a device that starts after the other's first round
 /// hears its second.
 const DEADLINE: Duration = Duration::from_secs(120);
+
+/// How long the service waits for the links' answer.
+const ANSWER: Duration = Duration::from_secs(1);
+/// How long without a turn the service takes for a sleep.
+const STOOD_STILL: Duration = Duration::from_secs(10);
 
 /// The variable that marks the child [`in_namespace`] starts.
 const CHILD: &str = "LICKETYSYNC_NET_TEST_IN_NAMESPACE";
@@ -560,18 +565,49 @@ fn a_link_that_bounces_is_reported() {
     on_a_cable(here, || {});
 }
 
-/// Whether a response of multicast DNS waits in `socket`, which is emptied.
-fn hears_a_response(socket: &UdpSocket) -> bool {
-    let mut buffer = [0; 1_500];
-    let mut heard = false;
-    while socket.recv(&mut buffer).is_ok() {
-        heard |= buffer[2] & 0x80 != 0;
+/// TM-31: a link whose going down waits in the socket is told of in the turn
+/// that reads it, before the service sends anything in that turn.
+#[test]
+fn tm_31_a_link_that_went_down_is_told_of_in_one_turn() {
+    if !in_namespace("tm_31_a_link_that_went_down_is_told_of_in_one_turn") {
+        return;
     }
-    heard
+    let here = || {
+        let index = cable().index;
+        run(async {
+            let mut links = links::System.open().unwrap();
+            links.ask();
+            while !matches!(
+                poll_fn(|cx| links.poll_seen(cx)).await.unwrap(),
+                Seen::Counts(_)
+            ) {}
+            ip("link set here down");
+            // The runtime learns here that the socket has something.
+            tokio::task::yield_now().await;
+            let mut down = false;
+            poll_fn(|cx| {
+                while let Poll::Ready(seen) = links.poll_seen(cx) {
+                    down |= seen.unwrap() == Seen::Change { down: Some(index) };
+                }
+                Poll::Ready(())
+            })
+            .await;
+            assert!(down);
+        });
+    };
+    on_a_cable(here, || {});
+}
+
+/// Returns once `socket` hears a response of multicast DNS.
+async fn a_response(socket: &tokio::net::UdpSocket) {
+    let mut buffer = [0; 1_500];
+    while socket.recv(&mut buffer).await.is_err() || buffer[2] & 0x80 == 0 {}
 }
 
 /// TM-31: the service took no turn since its link went down and up, perhaps on
-/// another network: turning the last folder off says no goodbye there.
+/// another network: turning the last folder off says no goodbye there. What the
+/// service reports as sent decides, since the system may take a while to deliver
+/// it.
 #[test]
 fn tm_31_no_goodbye_goes_out_after_a_bounce_not_seen_yet() {
     if !in_namespace("tm_31_no_goodbye_goes_out_after_a_bounce_not_seen_yet") {
@@ -581,33 +617,63 @@ fn tm_31_no_goodbye_goes_out_after_a_bounce_not_seen_yet() {
         // An IPv6 address would go and come with the link, which tells enough.
         ip("link set here addrgenmode none");
         ip("-6 addr flush dev here");
-        // As the system's responder, it hears what this machine sends.
-        let responder = UdpSocket::from(shared_with_all());
-        responder.join_multicast_v4(&MDNS_GROUP_V4, &HERE).unwrap();
-        responder.set_nonblocking(true).unwrap();
         run(async {
-            for bounced in [false, true] {
+            // The bounced one first, so that no goodbye due is left for it.
+            let mut bounced = true;
+            loop {
+                let start = Instant::now();
+                // As the system's responder, it hears what this machine sends.
+                let responder = UdpSocket::from(shared_with_all());
+                responder.join_multicast_v4(&MDNS_GROUP_V4, &HERE).unwrap();
+                responder.set_nonblocking(true).unwrap();
+                let responder = tokio::net::UdpSocket::from_std(responder).unwrap();
                 let ports = Ports::new(4_000, 4_000).unwrap();
                 let system = Parts::system(random(1));
                 let mut lan = Behaviour::new([1; 32], ports, Vec::new(), system);
                 lan.set_folders([folder()].into());
-                while !hears_a_response(&responder) {
-                    poll_fn(|cx| lan.poll(cx)).await;
-                }
+                let announced = async {
+                    loop {
+                        poll_fn(|cx| lan.poll(cx)).await;
+                    }
+                };
+                select(pin!(announced), pin!(a_response(&responder))).await;
+                // Its reports until now, none of a goodbye.
+                poll_fn(|cx| {
+                    while lan.poll(cx).is_ready() {}
+                    Poll::Ready(())
+                })
+                .await;
                 if bounced {
                     ip("link set here down");
                     ip("link set here up");
                     wait_up("here");
                 }
-                hears_a_response(&responder);
                 lan.set_folders([].into());
+                let mut goodbyes = 0;
+                let (mut looked, mut held_up) = (Instant::now(), false);
                 loop {
-                    let output = poll_fn(|cx| lan.poll(cx)).await;
-                    if matches!(output, ToSwarm::GenerateEvent(Event::Stopped)) {
-                        break;
+                    let next = poll_fn(|cx| {
+                        held_up |= looked.elapsed() >= ANSWER;
+                        let next = lan.poll(cx);
+                        looked = Instant::now();
+                        next
+                    });
+                    match next.await {
+                        ToSwarm::GenerateEvent(Event::Multicast { .. }) => goodbyes += 1,
+                        ToSwarm::GenerateEvent(Event::Stopped) => break,
+                        other => panic!("{other:?}"),
                     }
                 }
-                assert_eq!(hears_a_response(&responder), !bounced);
+                if bounced {
+                    assert_eq!(goodbyes, 0);
+                    bounced = false;
+                } else if goodbyes == 0 && (held_up || start.elapsed() >= STOOD_STILL) {
+                    // Once more: the machine gave the service no turn for so
+                    // long that it rightly says none.
+                } else {
+                    assert_eq!(goodbyes, 1);
+                    break;
+                }
             }
         });
     };

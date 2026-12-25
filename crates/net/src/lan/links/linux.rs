@@ -59,17 +59,23 @@ impl Links for Reports {
 
     fn poll_seen(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<Seen>> {
         let closed = || io::Error::other("the netlink socket closed");
-        if let Poll::Ready(event) = self.events.poll_next_unpin(cx) {
-            return Poll::Ready(event.ok_or_else(closed));
+        // The second time for what the socket read the first: a link that went
+        // down is told before the caller sends anything (TM-31).
+        for _ in 0..2 {
+            if let Poll::Ready(event) = self.events.poll_next_unpin(cx) {
+                return Poll::Ready(event.ok_or_else(closed));
+            }
+            if let Some(asked) = &mut self.asked
+                && let Poll::Ready(counts) = asked.poll_unpin(cx)
+            {
+                self.asked = None;
+                return Poll::Ready(counts.map(Seen::Counts));
+            }
+            if self.socket.poll_unpin(cx).is_ready() {
+                return Poll::Ready(Err(closed()));
+            }
         }
-        if let Some(asked) = &mut self.asked
-            && let Poll::Ready(counts) = asked.poll_unpin(cx)
-        {
-            self.asked = None;
-            return Poll::Ready(counts.map(Seen::Counts));
-        }
-        // What it reads now wakes the task through the two above.
-        self.socket.poll_unpin(cx).map(|()| Err(closed()))
+        Poll::Pending
     }
 }
 
