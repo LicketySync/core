@@ -582,11 +582,19 @@ pub fn restrict(file: BorrowedHandle<'_>, security: &Descriptor) -> io::Result<(
 }
 
 /// Whom the system would let use a file, or a `directory`, made in the
-/// directory that `above` describes.
+/// directory that `above` describes, its entries marked as from there only if
+/// the system would mark them.
 ///
 /// # Errors
 /// The system's refusal.
 pub fn passed_on(above: &Descriptor, directory: bool) -> io::Result<Descriptor> {
+    // Without `SEF_DACL_AUTO_INHERIT` the entries still come from `above`, since
+    // no other descriptor is given: only their marks differ.
+    let marks = if above.is_marked() {
+        SEF_DACL_AUTO_INHERIT
+    } else {
+        0
+    };
     let mut above = aligned(above.as_bytes());
     let token = token()?;
     let rights = GENERIC_MAPPING {
@@ -605,7 +613,7 @@ pub fn passed_on(above: &Descriptor, directory: bool) -> io::Result<Descriptor> 
             &raw mut made,
             ptr::null(),
             i32::from(directory),
-            SEF_DACL_AUTO_INHERIT,
+            marks,
             token.as_raw_handle(),
             &raw const rights,
         )

@@ -229,13 +229,20 @@ impl Descriptor {
         u16_at(&self.0, 2).is_some_and(|control| control & DACL_PROTECTED != 0)
     }
 
+    /// Whether its entries that came from the directory above are marked so.
+    /// Windows marks those of a new file only where its directory's list is.
+    #[cfg(any(windows, test))]
+    pub(crate) fn is_marked(&self) -> bool {
+        u16_at(&self.0, 2).is_some_and(|control| control & DACL_AUTO_INHERITED != 0)
+    }
+
     /// Its bytes for a file to get: one whose entries came from the directory
     /// above has to ask that they stay marked so.
     #[cfg(any(windows, test))]
     pub(crate) fn to_give(&self) -> Vec<u8> {
         let mut bytes = self.0.clone();
-        if let Some(control) = u16_at(&bytes, 2)
-            && control & DACL_AUTO_INHERITED != 0
+        if self.is_marked()
+            && let Some(control) = u16_at(&bytes, 2)
             && let Some(field) = bytes.get_mut(2..4)
         {
             field.copy_from_slice(&(control | DACL_AUTO_INHERIT_REQUEST).to_le_bytes());
@@ -522,11 +529,11 @@ mod tests {
     fn entries_from_above_ask_to_stay_marked() {
         let control = |d: &Descriptor| u16_at(&d.to_give(), 2).unwrap();
         let mine = private(&user(9), false);
-        assert!(mine.is_protected());
+        assert!(mine.is_protected() && !mine.is_marked());
         assert_eq!(mine.to_give(), mine.0);
         let mut taken = mine;
         taken.0[3] = 0x84;
-        assert!(!taken.is_protected());
+        assert!(!taken.is_protected() && taken.is_marked());
         assert_eq!(control(&taken), 0x8504);
         assert_eq!(taken.to_give()[4..], taken.0[4..]);
     }

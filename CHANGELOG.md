@@ -38,6 +38,10 @@ changed and why.
     read and never replaced (`settings-managed`).
   - `default` stands for what it meant when it was chosen: a later release whose default allows more has
     to ask again.
+- Fs: on Windows, the access control list of a new file or directory is marked as passed on from the
+  directory above only where that directory's own list is marked, as Windows does. Ours was always marked,
+  so it differed in a directory whose list was given as it was made, such as CI's temporary one. Who may
+  open the file was the same.
 - Daemon: a folder's name is kept only if the person typed it. The name of the directory was kept as if
   they had, and would have hidden a name that syncs with the folder.
 - Net, protocol, daemon: every QUIC and TCP connection is bound to its TLS session (`protocol.md` 3.3;

@@ -6,7 +6,13 @@
 //! gets from the one it replaces or from its directory, never from the hidden
 //! one it was written in; files another program holds open; and short names.
 
+use std::os::windows::io::AsHandle as _;
+
+use licketysync_fs_windows::security::private;
+use licketysync_fs_windows::{create_dir, user};
+
 use super::*;
+use crate::resolver::scratch::open_itself;
 use crate::resolver::windows::tests::{
     MOVE, READ, WRITE, attributes, give_away, hold, hold_dir, icacls, is_file_mine_alone,
     is_mine_alone, let_everyone_in, list_of, names_everyone, set_attributes, short_name,
@@ -31,8 +37,9 @@ fn place(writer: &mut Writer, path: &str) -> Placed {
     placed.unwrap()
 }
 
-/// As if another program had made it there: with a list that is passed on and
-/// says so, and the directory's own entries for those it makes files for.
+/// As if another program had made it there: with a list that is passed on,
+/// marked so only where the directory's own list is marked, and the directory's
+/// own entries for those it makes files for.
 #[test]
 fn a_new_file_or_directory_gets_what_its_directory_passes_on() {
     let scratch = Scratch::new();
@@ -40,8 +47,12 @@ fn a_new_file_or_directory_gets_what_its_directory_passes_on() {
     let_everyone_in(&scratch.at("shared"));
     // CREATOR OWNER, whose entry becomes this user's in what is made.
     icacls(&scratch.at("shared"), &["/grant", "*S-1-3-0:(OI)(CI)(IO)F"]);
+    // A list given as the directory was made, which marks nothing.
+    let within = open_itself(&scratch.at(""));
+    let list = private(&user().unwrap(), true);
+    create_dir(within.as_handle(), "unmarked", Some(&list)).unwrap();
     let mut writer = writer(&scratch);
-    for dir in ["", "shared/"] {
+    for dir in ["", "shared/", "unmarked/"] {
         let (file, sub) = (format!("{dir}f"), format!("{dir}d"));
         place(&mut writer, &file);
         writer.make_dir(&ip(&sub), None).unwrap();
@@ -54,6 +65,9 @@ fn a_new_file_or_directory_gets_what_its_directory_passes_on() {
         assert_eq!(attributes(&scratch.at(&file)) & KEPT, 0);
     }
     assert!(names_everyone(&scratch.at("shared/f")));
+    // `SE_DACL_AUTO_INHERITED`: both kinds were tried.
+    assert_ne!(list_of(&scratch.at("shared/f2"))[1] & 0x4, 0);
+    assert_eq!(list_of(&scratch.at("unmarked/f2"))[1] & 0x4, 0);
 }
 
 /// Whether its list is its own, passed on or both, and closed to what is
