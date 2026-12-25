@@ -191,8 +191,9 @@ answers! {
         pub connectivity: Vec<ConnectivitySetting>,
         /// This device's name, as other devices see it.
         pub device_name: TextSetting,
-        /// How many days replaced and deleted files are kept.
-        pub archive_days: NumberSetting,
+        /// How many days replaced and deleted files are kept. Missing where
+        /// nothing is kept yet.
+        pub archive_days: Option<NumberSetting>,
         /// Whether advanced views show.
         pub advanced: SwitchSetting,
     }
@@ -253,7 +254,8 @@ requests! {
         pub connectivity: Option<Vec<SettingChange>>,
         /// This device's name.
         pub device_name: Option<String>,
-        /// How many days replaced and deleted files are kept.
+        /// How many days replaced and deleted files are kept, where
+        /// [`Settings`] has it.
         pub archive_days: Option<u32>,
         /// Whether advanced views show.
         pub advanced: Option<bool>,

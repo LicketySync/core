@@ -90,7 +90,7 @@ fn an_answer_tolerates_a_new_field_deep_inside() {
         "archive_days": { "value": 30, "default": 30, "most": 90 },
     });
     let detail: folders::FolderDetail = read(&detail).unwrap();
-    assert_eq!(detail.brake.percent, 20);
+    assert_eq!(detail.brake.unwrap().percent, 20);
 }
 
 #[test]
@@ -471,9 +471,9 @@ fn tm_42_every_key_says_it_cannot_be_taken_back() {
 
 #[test]
 fn versions_not_kept_come_back_only_from_an_archive() {
-    assert!(texts::keep_note(0).contains("cannot be brought back"));
+    assert!(texts::keep_note(None).contains("cannot be brought back"));
     for days in [1, 30] {
-        assert!(texts::keep_note(days).contains("get them back"));
+        assert!(texts::keep_note(Some(days)).contains("get them back"));
     }
 }
 

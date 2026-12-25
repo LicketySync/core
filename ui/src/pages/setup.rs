@@ -3,7 +3,9 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The first-run setup: one question, with every setting explained
-//! (`local-api.md` 7.2, TM-25). Leaving it sends nothing.
+//! (`local-api.md` 7.2, TM-25). It comes first on a new device, and stands
+//! where a folder would be added or joined until it is answered.
+//! Leaving it sends nothing.
 
 use leptos::prelude::*;
 use licketysync_api::route::{ApplySettings, Query};
@@ -11,6 +13,7 @@ use licketysync_api::settings::{ConnectivitySetting, SettingId, SettingLevel, Se
 use licketysync_api::texts::{SETUP_PROMISE, SETUP_QUESTION};
 
 use crate::app::{App, Doing};
+use crate::browser;
 use crate::draft::SettingsDraft;
 use crate::parts::{ActionButton, FailureNote, Heading, Icon, Mood, Pic, Zippy};
 use crate::view::View;
@@ -82,7 +85,12 @@ fn Asking(settings: Settings) -> impl IntoView {
             app.settings.put(applied);
             app.service.refresh();
             app.say("All set. You can change this in the settings at any time.");
-            app.go(View::Folders);
+            // In place of the form for a folder, that form is next.
+            match app.view.get_untracked() {
+                View::Setup => app.go(View::Folders),
+                View::Add | View::Join => browser::focus_soon("heading"),
+                _ => {}
+            }
             Ok(())
         });
     };

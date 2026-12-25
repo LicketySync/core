@@ -182,9 +182,30 @@ fn Frame(link: Link) -> impl IntoView {
     provide_context(app);
 
     let view = Memo::new(move |_| app.view.get());
+    let setup = Memo::new(move |_| {
+        let ask = app
+            .settings
+            .with(|s| (s.setup.answered, s.setup.ask.is_empty()));
+        match ask {
+            Some((false, _)) => Some(false),
+            Some((true, false)) => Some(true),
+            _ => None,
+        }
+    });
+    let unanswered = Memo::new(move |_| setup.get() == Some(false));
+    let adds = move || matches!(view.get(), View::Add | View::Join);
+    // The service makes and joins no folder before the answer. The view comes
+    // first, so that no other one is drawn again with the answer.
+    let asks = move || adds() && unanswered.get();
+    // Until it is known, a form could be filled in for nothing.
+    let known =
+        Memo::new(move |_| app.settings.with(|_| ()).is_some() || app.settings.failure().is_some());
+    Effect::new(move |_| {
+        let shown = if asks() { View::Setup } else { view.get() };
+        set_title(shown.title());
+    });
     Effect::new(move |before: Option<View>| {
         let view = view.get();
-        set_title(view.title());
         if before.is_some_and(|before| before != view) {
             focus_heading();
         }
@@ -197,15 +218,15 @@ fn Frame(link: Link) -> impl IntoView {
         let error = keys_shut(state, lock)?;
         Some((error.message, error.fix))
     });
-    let setup = Memo::new(move |_| {
-        let ask = app
-            .settings
-            .with(|s| (s.setup.answered, s.setup.ask.is_empty()));
-        match ask {
-            Some((false, _)) => Some(false),
-            Some((true, false)) => Some(true),
-            _ => None,
+    // A new device starts with it, once: "Not now" leads to the folders.
+    Effect::new(move |looked: Option<bool>| {
+        if looked == Some(true) {
+            return true;
         }
+        if unanswered.get() && app.view.get_untracked() == View::Folders {
+            app.go(View::Setup);
+        }
+        app.settings.with(|_| ()).is_some()
     });
     view! {
         <a
@@ -249,7 +270,7 @@ fn Frame(link: Link) -> impl IntoView {
                 }}
             </div>
             <Show when=move || {
-                setup.get().is_some() && !matches!(view.get(), View::Setup | View::Settings)
+                setup.get().is_some() && !asks() && !matches!(view.get(), View::Setup | View::Settings)
             }>
                 <div class="note note-sun">
                     <Pic icon=Icon::Gear/>
@@ -273,6 +294,10 @@ fn Frame(link: Link) -> impl IntoView {
             </Show>
             {move || match view.get() {
                 View::Folders => view! { <folders::Folders/> }.into_any(),
+                _ if adds() && !known.get() => {
+                    view! { <p class="loading">"Looking at your settings…"</p> }.into_any()
+                }
+                _ if asks() => view! { <setup::Setup/> }.into_any(),
                 View::Add => view! { <add::Add/> }.into_any(),
                 View::Join => view! { <add::Join/> }.into_any(),
                 View::Folder(folder) => view! { <folder::FolderView folder/> }.into_any(),

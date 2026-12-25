@@ -39,7 +39,7 @@ use crate::keystore::{Asking, KeyStore, KeyStoreError, drawn};
 use crate::places::{Chosen, Places};
 use crate::prompt::Guard;
 use crate::service::{Answer, Backend, Caller, Confirming, check_room, page};
-use crate::settings::{Book, FolderBook, MAX_NAME, turns_on, unlinks};
+use crate::settings::{Book, FolderBook, Has, MAX_NAME, turns_on, unlinks};
 use crate::sharing::{COUNTED, files_there, read_key, shown_tier, tier_from, tier_of, write_out};
 use crate::store::{OpenError, SqliteStorage};
 use crate::syncing::{OpenFolder, OpenFolders, SeenDevice, Syncing};
@@ -57,8 +57,13 @@ const FOLDER: &[u8] = b"folder/";
 /// The major version of the protocol, the only one there is.
 const PROTOCOL: &str = "1";
 
-/// The connectivity settings this release has (TM-25).
-const HAS: &[SettingId] = &[SettingId::LanDiscovery, SettingId::DirectConnections];
+/// The settings that do something in this release. No file syncs, so none is
+/// kept in an archive or held back.
+pub(crate) const HAS: Has = Has {
+    connectivity: &[SettingId::LanDiscovery, SettingId::DirectConnections],
+    archive: false,
+    brake: false,
+};
 
 /// A folder of this device, as it is kept.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -624,15 +629,15 @@ impl Backend for Registry {
     }
 
     fn settings(&self) -> Answer<Settings> {
-        Ok(self.state().settings.view(HAS, &self.parts.computer))
+        Ok(self.state().settings.view(&HAS, &self.parts.computer))
     }
 
     fn apply_settings(&self, request: &ChangeSettings) -> Answer<Settings> {
         let mut state = self.state();
-        let new = state.settings.changed(request, HAS)?;
+        let new = state.settings.changed(request, &HAS)?;
         state.keep(Some(new), BTreeMap::new())?;
         self.tell(&state);
-        let view = state.settings.view(HAS, &self.parts.computer);
+        let view = state.settings.view(&HAS, &self.parts.computer);
         let folders: Vec<_> = state.folders.keys().copied().collect();
         drop(state);
         self.parts.changes.mark(Changed::Settings, None);
@@ -645,7 +650,7 @@ impl Backend for Registry {
     }
 
     fn apply_to_folders(&self, id: SettingId, confirming: &Confirming) -> Answer<Done> {
-        if !(HAS.contains(&id) && id.is_folder_switch()) {
+        if !(HAS.connectivity.contains(&id) && id.is_folder_switch()) {
             return Err(ErrorCode::NotFound.into());
         }
         let mut state = self.state();
@@ -708,7 +713,7 @@ impl Backend for Registry {
             Some(name) => name.clone(),
             None => name_of(chosen.path()),
         };
-        let book = FolderBook::new(&name, request.switches.as_ref())?;
+        let book = FolderBook::new(&name, request.switches.as_ref(), &HAS)?;
         self.open_keys()?;
         if let Some(dir) = chosen.open()? {
             let there = dir.count_files(COUNTED).map_err(|_| ErrorCode::BadPath)?;
@@ -736,12 +741,12 @@ impl Backend for Registry {
             record.path.display().to_string(),
             record.folder_id.clone(),
             &state.settings,
-            HAS,
+            &HAS,
         ))
     }
 
     fn change_folder(&self, folder: FolderRef, request: &ChangeFolder) -> Answer<FolderDetail> {
-        self.change(folder, |book| book.changed(request))
+        self.change(folder, |book| book.changed(request, &HAS))
     }
 
     fn pause(&self, folder: FolderRef) -> Answer<Done> {

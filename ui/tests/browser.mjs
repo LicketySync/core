@@ -17,11 +17,15 @@ let browser;
 before(async () => { browser = await chrome(); });
 after(() => browser.close());
 
+// Which button of each setting is chosen: the default, or a level after it.
+const chosen = (page) => page.run(`return [...document.querySelectorAll(".setting")]
+  .map((s) => [...s.querySelectorAll("input")].findIndex((i) => i.checked))`);
+
 async function signedIn(t, ...options) {
   const service = await standIn(...options);
   t.after(service.stop);
   const page = await browser.tab(service.link);
-  await page.until(`document.querySelector(".folder, .empty")`, "the folders");
+  await page.until(`document.querySelector(".folder, .empty, .setup-answers")`, "the folders");
   return { service, page };
 }
 
@@ -105,6 +109,14 @@ test("a duplicated tab takes the session over", async (t) => {
 
 test("the setup is answered with one click, and nothing before it", async (t) => {
   const { service, page } = await signedIn(t, "--fresh");
+  // A new device starts with it, once.
+  await page.says("Welcome to LicketySync");
+  await page.click("Not now");
+  await page.says("No folders yet");
+  // Nor does it take the place of another view.
+  await page.click("Issues");
+  await page.call("Page.reload");
+  await page.until(`document.querySelector("#heading")?.innerText === "Issues"`, "the issues");
   await page.click("Answer it");
   await page.says("Welcome to LicketySync");
   assert.ok(page.requests.every((r) => r.method !== "PATCH"));
@@ -121,12 +133,12 @@ test("settings wait for Apply, and Discard sends nothing", async (t) => {
   const { service, page } = await signedIn(t);
   await page.click("Settings");
   await page.until(`document.querySelector("form, .settings")`, "the settings");
-  await page.fill("Name", "Attic");
+  await page.fill("This device's name", "Attic");
   await page.says("1 change not applied yet.");
   await page.click("Discard");
   await page.until(`!document.body.innerText.includes("not applied yet")`);
   assert.ok(page.requests.every((r) => r.method !== "PATCH"));
-  await page.fill("Name", "Attic");
+  await page.fill("This device's name", "Attic");
   await page.click("Apply");
   await page.says("Applied.");
   const answer = page.requests.find((r) => r.method === "PATCH");
@@ -267,11 +279,11 @@ test("a change taken back while Apply is under way stays staged", async (t) => {
       return answer;
     };`);
   await pick(before === 1 ? 2 : 1);
-  await page.fill("Name", "Attic");
+  await page.fill("This device's name", "Attic");
   await page.click("Apply");
   await page.until(`window.letGo`, "the held answer");
   await pick(before);
-  await page.fill("Name", "Kitchen laptop");
+  await page.fill("This device's name", "Kitchen laptop");
   await page.run(`window.letGo()`);
   await page.says("Applied.");
   await page.says("2 changes not applied yet.");
@@ -301,7 +313,7 @@ test("a number that does not fit holds back Apply and says why", async (t) => {
   const { service, page } = await signedIn(t);
   await page.click("Settings");
   await page.until(`document.querySelector(".settings")`, "the settings");
-  await page.fill("Name", "Attic");
+  await page.fill("This device's name", "Attic");
   const days = "Keep replaced and deleted files for";
   await page.fill(days, "12");
   await page.says("2 changes not applied yet.");
@@ -507,7 +519,7 @@ test("the setup says what strangers see, and leaves other changes staged", async
   const { service, page } = await signedIn(t, "--fresh");
   await page.click("Settings");
   await page.until(`document.querySelector(".settings")`, "the settings");
-  await page.fill("Name", "Attic");
+  await page.fill("This device's name", "Attic");
   await page.says("1 change not applied yet.");
   await page.run(`location.hash = "#/setup"`);
   await page.says("strangers’ computers on the internet see this device’s internet address");
@@ -561,7 +573,6 @@ test("a real folder is made, shared, unlinked and joined with its key", async (t
   const photos = join(service.home, "Photos");
   mkdirSync(photos);
   writeFileSync(join(photos, "a.txt"), "a");
-  await page.click("Answer it");
   await page.click("Yes, use the recommended settings");
   await page.says("No folders yet");
   const add = async (view, path) => {
@@ -595,6 +606,8 @@ test("a real folder is made, shared, unlinked and joined with its key", async (t
   await page.click("Back to the folder");
   await page.says("Waiting for another device");
   await page.says(photos);
+  const says = await page.run(`return document.body.innerText`);
+  assert.ok(!says.includes("Keep replaced") && !says.includes("Ask me before"));
   await page.click("Unlink folder");
   await page.until(`document.querySelector("dialog[open]")`, "the question");
   await page.run(`[...document.querySelectorAll("dialog button")].at(-1).click()`);
@@ -604,4 +617,53 @@ test("a real folder is made, shared, unlinked and joined with its key", async (t
   await page.says("Can read");
   // Answers such as "confirm first" are failed requests to the browser alone.
   assert.deepEqual(page.problems.filter((p) => !p.startsWith("Failed to load resource")), []);
+});
+
+test("the setup stands where a folder would be added, and then makes way", async (t) => {
+  const { service, page } = await signedIn(t, "--real");
+  for (const view of ["#/join", "#/add"]) {
+    await page.run(`location.hash = "${view}"`);
+    await page.says("Welcome to LicketySync");
+    assert.equal(await page.run(`return document.querySelector("form")`), null);
+    await page.until(`document.title.startsWith("Setup")`, "the title");
+  }
+  await page.click("Yes, use the recommended settings");
+  await page.until(`document.querySelector("form")`, "the form");
+  await page.says("Which folder?");
+  await page.until(`document.activeElement.id === "heading"`, "the keyboard at the form");
+});
+
+test("the real service keeps what is chosen, and shows no setting that does nothing", async (t) => {
+  const { service, page } = await signedIn(t, "--real");
+  await page.click("No, let me choose");
+  await page.says("2 changes not applied yet.");
+  // Nothing is connected before the answer.
+  assert.ok(!(await page.run(`return document.body.innerText`)).includes("interrupts syncing"));
+  assert.ok(!(await page.run(`return document.body.innerText`)).includes("Keep replaced"));
+  assert.ok(page.requests.every((r) => r.method !== "PATCH"));
+  await page.run(`document.querySelectorAll(".setting")[1].querySelectorAll("input")[1].click()`);
+  await page.fill("This device's name", "Attic");
+  await page.click("Apply");
+  await page.says("No folders yet");
+  const other = await browser.tab(await service.newLink());
+  await other.until(`document.querySelector(".empty")`, "the folders");
+  await other.click("Settings");
+  await other.until(`document.querySelector(".setting")`, "the settings");
+  assert.deepEqual(await chosen(other), [0, 1]);
+  assert.equal(await other.run(`return document.querySelector("input[type=text]").value`), "Attic");
+  await other.click("Back to the recommended settings");
+  await other.says("1 change not applied yet.");
+  await other.says("interrupts syncing");
+  // The first page follows, with the settings on show.
+  await page.click("Settings");
+  await page.until(`document.querySelector(".setting")`, "the settings");
+  assert.deepEqual(await chosen(page), [0, 1]);
+  await other.click("Apply");
+  await other.says("Applied.");
+  for (const tab of [page, other]) {
+    await tab.until(`[...document.querySelectorAll(".setting")]
+      .every((s) => s.querySelector("input").checked)`, "the recommended choices");
+    assert.deepEqual(await chosen(tab), [0, 0]);
+  }
+  assert.deepEqual(page.problems, []);
 });

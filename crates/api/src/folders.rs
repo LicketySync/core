@@ -186,10 +186,11 @@ answers! {
         pub folder_id: String,
         /// Its connectivity switches.
         pub switches: Vec<ConnectivitySetting>,
-        /// Its change brake.
-        pub brake: Brake,
-        /// How many days its replaced and deleted files are kept.
-        pub archive_days: NumberSetting,
+        /// Its change brake. Missing where nothing is held back yet.
+        pub brake: Option<Brake>,
+        /// How many days its replaced and deleted files are kept. Missing
+        /// where nothing is kept yet.
+        pub archive_days: Option<NumberSetting>,
     }
 
     /// The change brake: holds back deletions and rewrites found on this
@@ -300,9 +301,10 @@ requests! {
         pub name: Option<String>,
         /// The switches to change.
         pub switches: Option<Vec<SettingChange>>,
-        /// Its change brake.
+        /// Its change brake, where [`FolderDetail`] has it.
         pub brake: Option<SetBrake>,
-        /// How many days its replaced and deleted files are kept.
+        /// How many days its replaced and deleted files are kept, where
+        /// [`FolderDetail`] has it.
         pub archive_days: Option<u32>,
     }
 

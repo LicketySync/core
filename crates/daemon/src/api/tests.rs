@@ -53,7 +53,7 @@ use crate::page::{Page, PageFile};
 use crate::places::Places;
 use crate::prompt::testing::FakePrompt;
 use crate::prompt::{Guard, NoPrompt, Outcome, Prompt};
-use crate::registry::{self, LOOK_AGAIN, Record, Registry};
+use crate::registry::{self, HAS, LOOK_AGAIN, Record, Registry};
 use crate::run::{RunDir, check_run_dir, socket_path, token_path};
 use crate::serve::ServeError;
 use crate::service::{Backend, Confirming, check_room, random_secret};
@@ -1184,7 +1184,7 @@ async fn every_change_of_the_service_is_told() {
         folder_id: "id".to_owned(),
         tier: Tier::Read,
         addresses: Vec::new(),
-        book: FolderBook::new("Photos", None).unwrap(),
+        book: FolderBook::new("Photos", None, &HAS).unwrap(),
     };
     first.insert(FolderRef::new(77).unwrap(), record).unwrap();
     drop(first);
@@ -2593,7 +2593,7 @@ async fn settings_and_folders_outlive_the_service() {
         folder_id: "id".to_owned(),
         tier: Tier::Read,
         addresses: Vec::new(),
-        book: FolderBook::new("Photos", None).unwrap(),
+        book: FolderBook::new("Photos", None, &HAS).unwrap(),
     };
     first.insert(number, record).unwrap();
     drop(first);

@@ -10,21 +10,20 @@ use licketysync_api::event::Changed;
 use licketysync_api::folders::{
     Brake, Confirm, ConsequenceKind, FolderDetail, FolderRef, FolderState, Tier,
 };
-use licketysync_api::limits::MAX_ARCHIVE_DAYS;
 use licketysync_api::peers::{FolderPeer, HeldBy, PathStatus, Reason, WaitingFiles, WaitingTotal};
 use licketysync_api::route::{
     ChangeFolder, GetFolder, ListFolderPeers, ListWaiting, Query, UnlinkFolder,
 };
 use licketysync_api::settings::SettingState;
-use licketysync_api::texts::{ARCHIVE_NAME, BRAKE_NAME, KEEP_OUT, KEY_GONE};
+use licketysync_api::texts::{BRAKE_NAME, KEEP_OUT, KEY_GONE};
 
 use crate::app::{App, Doing, Feed, all};
 use crate::draft::{Edit, FolderDraft};
 use crate::format;
 use crate::pages::folders::{Facts, PauseButton, StateLine, whereabouts};
 use crate::parts::{
-    ActionButton, ApplyBar, DeviceName, DeviceNames, FailureNote, Heading, Icon, NumberField,
-    Numbers, Pic, Piece, Setting, TextField, Tick, Zippy, state, theirs,
+    ActionButton, ApplyBar, ArchiveField, DeviceName, DeviceNames, FailureNote, Heading, Icon,
+    NumberField, Numbers, Pic, Piece, Setting, TextField, Tick, Zippy, state, theirs,
 };
 use crate::view::View;
 
@@ -335,16 +334,18 @@ fn FolderSettings(folder: FolderRef, detail: Feed<FolderDetail>) -> impl IntoVie
     };
     let doing = Doing::default();
     let numbers = Numbers::default();
-    let writes = Memo::new(move |_| detail.with(|d| d.folder.tier == Tier::Write) == Some(true));
+    let brakes = Memo::new(move |_| {
+        detail.with(|d| d.folder.tier == Tier::Write && d.brake.is_some()) == Some(true)
+    });
     let brake = Signal::derive(move || {
-        let brake = detail.with(|now| draft.with(|d| d.own(now)));
+        let brake = detail.with(|now| draft.with(|d| d.own(now))).flatten();
         brake.unwrap_or(Brake {
             on: false,
             percent: 0,
             files: 0,
         })
     });
-    let edit = move |edit: Edit<Brake>| {
+    let edit = move |edit: Edit<Option<Brake>>| {
         if let Some(now) = detail.now() {
             change(&|d| d.edit(&now, edit.clone()));
         }
@@ -427,20 +428,16 @@ fn FolderSettings(folder: FolderRef, detail: Feed<FolderDetail>) -> impl IntoVie
                 })
                 on_input=move |name| edit(Edit::Name(name))
             />
-            <NumberField
-                label=ARCHIVE_NAME
-                hint="They go to an archive on this device, so that you can get them back. 0 keeps none."
-                unit="days"
-                max=MAX_ARCHIVE_DAYS
-                numbers
-                value=Signal::derive(move || {
-                    detail.with(|now| draft.with(|d| d.archive_days(now))).unwrap_or_default()
+            <ArchiveField
+                days=Signal::derive(move || {
+                    detail.with(|now| draft.with(|d| d.archive_days(now))).flatten()
                 })
+                numbers
                 on_input=move |days| edit(Edit::ArchiveDays(days))
             />
             // Only a write key's changes go out, so only they can be held back.
-            <Show when=move || writes.get()>
-                <BrakeFields detail brake numbers on_edit=move |brake| edit(Edit::Own(brake))/>
+            <Show when=move || brakes.get()>
+                <BrakeFields detail brake numbers on_edit=move |brake| edit(Edit::Own(Some(brake)))/>
             </Show>
             <details class="more">
                 <summary>"How this folder may connect"</summary>
@@ -473,7 +470,7 @@ fn BrakeFields(
     #[prop(into)] on_edit: Callback<Brake>,
 ) -> impl IntoView {
     // A field that holds no number stages what the brake is now.
-    let now = move || detail.now().map(|d| d.brake);
+    let now = move || detail.now().and_then(|d| d.brake);
     let percent_typed = move |percent: Option<u32>| {
         if let Some(percent) = percent.or_else(|| Some(now()?.percent)) {
             on_edit.run(Brake {

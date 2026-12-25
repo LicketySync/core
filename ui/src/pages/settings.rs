@@ -7,17 +7,16 @@
 use leptos::prelude::*;
 use licketysync_api::ErrorCode;
 use licketysync_api::folders::Confirm;
-use licketysync_api::limits::MAX_ARCHIVE_DAYS;
 use licketysync_api::route::{
     ApplySettings, ApplyToFolders, GetSettings, Query, SignOut, SignOutAll,
 };
 use licketysync_api::settings::{SettingId, SettingState, Settings};
-use licketysync_api::texts::{ADVANCED_NAME, ARCHIVE_NAME};
+use licketysync_api::texts::{ADVANCED_NAME, DEVICE_NAME};
 
 use crate::app::{App, Doing};
 use crate::draft::{Draft, Edit, SettingsDraft};
 use crate::parts::{
-    ActionButton, ApplyBar, FailureNote, Heading, NumberField, Numbers, Piece, Setting, TextField,
+    ActionButton, ApplyBar, ArchiveField, FailureNote, Heading, Numbers, Piece, Setting, TextField,
     Tick,
 };
 use crate::view::View;
@@ -58,22 +57,16 @@ pub fn SettingsView() -> impl IntoView {
             <section class="card form" aria-labelledby="settings-device">
                 <h2 id="settings-device">"This device"</h2>
                 <TextField
-                    label="Name"
+                    label=DEVICE_NAME
                     hint="The devices you share a folder with see this name."
                     value=shown(Draft::name)
                     on_input=move |name| edit(Edit::Name(name))
                 />
-                <NumberField
-                    label=ARCHIVE_NAME
-                    hint="They go to an archive on this device, so that you can get them back. 0 keeps none."
-                    unit="days"
-                    max=MAX_ARCHIVE_DAYS
-                    numbers
-                    value=Signal::derive(move || {
-                        app.settings
-                            .with(|s| draft.with(|d| d.archive_days(s)))
-                            .unwrap_or_default()
+                <ArchiveField
+                    days=Signal::derive(move || {
+                        app.settings.with(|s| draft.with(|d| d.archive_days(s))).flatten()
                     })
+                    numbers
                     on_input=move |days| edit(Edit::ArchiveDays(days))
                 />
                 <Tick
@@ -90,7 +83,9 @@ pub fn SettingsView() -> impl IntoView {
         <ApplyBar
             count=Signal::derive(move || draft.with(SettingsDraft::count))
             restarts=Signal::derive(move || {
-                app.settings.with(|s| draft.with(|d| d.restarts(s))) == Some(true)
+                // Before the setup's answer there is nothing to interrupt.
+                app.settings.with(|s| s.setup.answered && draft.with(|d| d.restarts(s)))
+                    == Some(true)
             })
             numbers
             doing

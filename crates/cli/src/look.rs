@@ -290,7 +290,8 @@ impl<D: Dial, C: Console> App<D, C> {
             {
                 let number = folder.to_string();
                 let detail = self.client.call::<GetFolder>(&[&number], &()).await?.value;
-                self.say(&format!("  {}", keep_note(detail.archive_days.value)))?;
+                let days = detail.archive_days.map(|days| days.value);
+                self.say(&format!("  {}", keep_note(days)))?;
             }
         }
         Ok(true)

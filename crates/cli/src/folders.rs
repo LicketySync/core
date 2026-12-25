@@ -90,15 +90,6 @@ impl<D: Dial, C: Console> App<D, C> {
         if let Some(issue) = folder.issue {
             state = format!("{state} (issue {issue}, see \"licketysync issues\")");
         }
-        let brake = if detail.brake.on {
-            format!(
-                "On, for more than {}% of the files or more than {} within an hour",
-                detail.brake.percent,
-                count(detail.brake.files, "file", "files")
-            )
-        } else {
-            "Off".to_owned()
-        };
         let mut rows = vec![
             ("Name", folder.name.clone()),
             ("Number", number),
@@ -122,12 +113,22 @@ impl<D: Dial, C: Console> App<D, C> {
                 ),
             ),
             ("Devices connected", folder.peers_connected.to_string()),
-            (BRAKE_NAME, brake),
-            (
-                ARCHIVE_NAME,
-                count(u64::from(detail.archive_days.value), "day", "days"),
-            ),
         ];
+        if let Some(brake) = &detail.brake {
+            let brake = if brake.on {
+                format!(
+                    "On, for more than {}% of the files or more than {} within an hour",
+                    brake.percent,
+                    count(brake.files, "file", "files")
+                )
+            } else {
+                "Off".to_owned()
+            };
+            rows.push((BRAKE_NAME, brake));
+        }
+        if let Some(days) = &detail.archive_days {
+            rows.push((ARCHIVE_NAME, count(u64::from(days.value), "day", "days")));
+        }
         for switch in &detail.switches {
             let now = format!(
                 "{} ({})",

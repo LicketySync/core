@@ -31,7 +31,7 @@ use licketysync_api::settings::{
     ConnectivitySetting, NumberSetting, SettingId, SettingLevel, SettingState, Settings, Setup,
     SwitchSetting, TextSetting,
 };
-use licketysync_api::texts::keep_note;
+use licketysync_api::texts::{ADVANCED_NAME, ARCHIVE_NAME, BRAKE_NAME, DEVICE_NAME, keep_note};
 use licketysync_api::{ApiError, ErrorCode, Secret, limits};
 use serde_json::{Value, json};
 use tokio::io::DuplexStream;
@@ -371,10 +371,10 @@ fn settings(state: SettingState) -> Settings {
             value: "Desk".to_owned(),
             default: "desk".to_owned(),
         },
-        archive_days: NumberSetting {
+        archive_days: Some(NumberSetting {
             value: 30,
             default: 30,
-        },
+        }),
         advanced: SwitchSetting {
             value: false,
             default: false,
@@ -566,15 +566,15 @@ fn detail(number: u64, place: &str) -> FolderDetail {
         path: place.to_owned(),
         folder_id: "abc".to_owned(),
         switches: vec![connectivity(SettingId::Tor, SettingState::Default)],
-        brake: Brake {
+        brake: Some(Brake {
             on: true,
             percent: 25,
             files: 1000,
-        },
-        archive_days: NumberSetting {
+        }),
+        archive_days: Some(NumberSetting {
             value: 30,
             default: 30,
-        },
+        }),
     }
 }
 
@@ -844,6 +844,60 @@ async fn settings_are_listed_with_what_is_not_answered() {
     let out = ran.console.out();
     assert!(
         out.contains("lan-discovery") && !out.contains("hole-punching"),
+        "{out}"
+    );
+}
+
+#[tokio::test]
+async fn what_the_service_does_not_have_yet_is_not_listed() {
+    let mut now = settings(SettingState::Default);
+    now.archive_days = None;
+    let mut folder = detail(7, "/a/Photos");
+    (folder.archive_days, folder.brake) = (None, None);
+    let without = with_folder()
+        .on("GET /settings", json!(now))
+        .on("GET /folders/7", json!(folder));
+    let line = ["settings", "set", "archive-days=9", "advanced=on"];
+    let ran = run(&without, Lines::default(), &line).await;
+    assert_eq!(ran.code(), 1);
+    let said = format!("{:?}", ran.result);
+    assert!(said.contains("no archive-days"), "{said}");
+    assert_eq!(without.bodies("PATCH /settings"), [] as [Value; 0]);
+    let with = with_folder()
+        .on("GET /settings", json!(settings(SettingState::Default)))
+        .on("GET /folders/7", json!(detail(7, "/a/Photos")));
+    for (fake, shown) in [(without, false), (with, true)] {
+        let ran = run(&fake, Lines::default(), &["settings", "list"]).await;
+        let out = ran.console.out();
+        assert_eq!(out.contains(ARCHIVE_NAME), shown, "{out}");
+        assert!(out.contains(DEVICE_NAME) && out.contains(ADVANCED_NAME));
+        let ran = run(&fake, Lines::default(), &["folder", "show", "7"]).await;
+        let out = ran.console.out();
+        assert_eq!(out.contains(ARCHIVE_NAME), shown, "{out}");
+        assert_eq!(out.contains(BRAKE_NAME), shown, "{out}");
+    }
+}
+
+#[tokio::test]
+async fn tm_25_reset_sets_every_setting_to_default() {
+    // Not only what is unanswered.
+    let off = settings(SettingState::At(SettingLevel::Off));
+    let fake = Fake::default()
+        .on("GET /settings", json!(off))
+        .on("PATCH /settings", json!(settings(SettingState::Default)));
+    let ran = run(&fake, Lines::default(), &["settings", "reset"]).await;
+    assert_eq!(ran.code(), 0);
+    let sent = json!({
+        "revision": 5,
+        "connectivity": [
+            { "id": "lan-discovery", "state": "default" },
+            { "id": "hole-punching", "state": "default" },
+        ],
+    });
+    assert_eq!(fake.bodies("PATCH /settings"), [sent]);
+    let out = ran.console.out();
+    assert!(
+        out.contains("lan-discovery") && out.contains("hole-punching"),
         "{out}"
     );
 }
@@ -1255,7 +1309,7 @@ async fn doctor_checks_first_and_its_exit_code_says_what_it_found() {
         "Version 1: from id2, 5 bytes",
         "licketysync issues run 3 keep --versions NUMBER",
         "licketysync issues run 3 keep-all",
-        keep_note(30),
+        keep_note(Some(30)),
     ];
     for part in parts {
         assert!(out.contains(part), "{part} in {out}");
@@ -1264,7 +1318,7 @@ async fn doctor_checks_first_and_its_exit_code_says_what_it_found() {
 
     // Where nothing is archived, a version left out is gone.
     let mut without = detail(7, "/a/Photos");
-    without.archive_days.value = 0;
+    without.archive_days.as_mut().unwrap().value = 0;
     let gone = with_folder()
         .on("GET /folders/7", json!(without))
         .on("GET /issues", json!({ "items": [issue()] }));
@@ -1273,7 +1327,7 @@ async fn doctor_checks_first_and_its_exit_code_says_what_it_found() {
         .console
         .out();
     assert!(
-        out.contains(keep_note(0)) && !out.contains(keep_note(30)),
+        out.contains(keep_note(Some(0))) && !out.contains(keep_note(Some(30))),
         "{out}"
     );
 

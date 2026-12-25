@@ -17,7 +17,7 @@ use std::sync::Barrier;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use licketysync_api::Secret;
-use licketysync_api::folders::{ConsequenceKind, DirectoryRefusal};
+use licketysync_api::folders::{ConsequenceKind, DirectoryRefusal, SetBrake};
 use licketysync_api::limits::PROMPT_PAUSE;
 use licketysync_api::peers::Connection;
 use licketysync_api::route::Listener;
@@ -127,7 +127,7 @@ impl Rig {
         let registry = Registry::open(&data, parts).unwrap();
         let settings = registry.settings().unwrap();
         if !settings.setup.answered {
-            let all = HAS.iter().map(|id| SettingChange {
+            let all = HAS.connectivity.iter().map(|id| SettingChange {
                 id: *id,
                 state: SettingState::Default,
             });
@@ -401,7 +401,7 @@ fn of_two_requests_for_one_place_or_folder_the_first_counts() {
     let (mut first, mut second, mut music) = (choose("Photos"), choose("Photos"), choose("Music"));
     let insert = |chosen: &mut Chosen, byte| {
         let key = FolderKey::from_key_string(&key(byte, KeyTier::Write)).unwrap();
-        let book = FolderBook::new("Photos", None).unwrap();
+        let book = FolderBook::new("Photos", None, &HAS).unwrap();
         registry.insert_chosen(chosen, key, Vec::new(), book)
     };
     let photos = insert(&mut first, 1).unwrap();
@@ -425,7 +425,7 @@ fn a_request_that_comes_too_late_leaves_the_first_ones_directory() {
         (&mut second, Some(ErrorCode::PathInUse)),
     ] {
         let key = registry.make_key().unwrap();
-        let book = FolderBook::new("New", None).unwrap();
+        let book = FolderBook::new("New", None, &HAS).unwrap();
         let inserted = registry.insert_chosen(chosen, key, Vec::new(), book);
         assert_eq!(code(inserted), expected);
         assert!(path.is_dir());
@@ -787,7 +787,7 @@ fn the_name_of_a_directory_becomes_the_folders_and_fits() {
         (long.as_str(), &long[..MAX_NAME]),
     ] {
         assert_eq!(name_of(Path::new(path)), name);
-        FolderBook::new(&name_of(Path::new(path)), None).unwrap();
+        FolderBook::new(&name_of(Path::new(path)), None, &HAS).unwrap();
     }
 }
 
@@ -1007,7 +1007,7 @@ fn record(name: &str) -> Record {
         folder_id: "id".to_owned(),
         tier: Tier::Read,
         addresses: Vec::new(),
-        book: FolderBook::new(name, None).unwrap(),
+        book: FolderBook::new(name, None, &HAS).unwrap(),
     }
 }
 
@@ -1086,22 +1086,28 @@ fn a_store_of_an_older_release_still_reads() {
     store.commit().unwrap();
 
     let state = State::load(Box::new(store)).unwrap();
-    let view = state.settings.view(HAS, "tower");
+    // Kept, though this release does not show it.
+    let all = Has {
+        archive: true,
+        brake: true,
+        ..HAS
+    };
+    let view = state.settings.view(&all, "tower");
     assert!(view.setup.answered && view.advanced.value);
-    assert_eq!(view.archive_days.value, 7);
+    assert_eq!(view.archive_days.unwrap().value, 7);
     assert_eq!(view.device_name.value, "Attic");
     let first = &state.folders.get(&number(1)).unwrap().book;
     assert_eq!((first.name.as_str(), first.paused), ("A", true));
     let second = &state.folders.get(&number(2)).unwrap().book;
-    assert_eq!(*second, FolderBook::new("B", None).unwrap());
+    assert_eq!(*second, FolderBook::new("B", None, &HAS).unwrap());
 
     let mut store = state.store;
     store.put(SETTINGS, br#"{"answered":true}"#).unwrap();
     store.commit().unwrap();
     let state = State::load(store).unwrap();
     assert!(state.settings.is_answered());
-    let default = Book::default().view(HAS, "tower");
-    let view = state.settings.view(HAS, "tower");
+    let default = Book::default().view(&all, "tower");
+    let view = state.settings.view(&all, "tower");
     assert_eq!(view.connectivity, default.connectivity);
     assert_eq!(view.archive_days, default.archive_days);
 
@@ -1120,6 +1126,7 @@ fn a_dead_disk_does_not_stop_other_requests() {
     let pause = Arc::new(Barrier::new(2));
     registry.parts.places.pause = Some(pause.clone());
     let connectivity: Vec<_> = HAS
+        .connectivity
         .iter()
         .map(|id| serde_json::json!({ "id": id, "state": "default" }))
         .collect();
@@ -1254,4 +1261,67 @@ fn what_syncs_hears_of_every_change_to_the_name_and_the_switches() {
     let confirmed = rig.confirming(asked.unwrap_err().details.confirm);
     registry.apply_to_folders(direct, &confirmed).unwrap();
     assert_eq!(told().1, [(false, true)]);
+}
+
+/// Nothing is archived or held back while no file syncs, so a person is not
+/// asked to trust that it is.
+#[test]
+fn a_setting_that_does_nothing_yet_is_neither_shown_nor_taken() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    let photos = rig.add(&registry, &rig.ask("Photos", None)).unwrap();
+    let settings = registry.settings().unwrap();
+    assert_eq!(settings.archive_days, None);
+    let folder = registry.folder(photos).unwrap();
+    assert_eq!((&folder.brake, &folder.archive_days), (&None, &None));
+
+    let change = ChangeSettings {
+        revision: settings.revision,
+        connectivity: None,
+        device_name: Some("desk".to_owned()),
+        archive_days: Some(7),
+        advanced: None,
+    };
+    let refused = registry.apply_settings(&change).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::BadSetting);
+    assert_eq!(registry.settings().unwrap(), settings);
+    let none = ChangeFolder {
+        revision: folder.revision,
+        name: Some("Pictures".to_owned()),
+        switches: None,
+        brake: None,
+        archive_days: None,
+    };
+    let tor = Some(vec![SettingChange {
+        id: SettingId::Tor,
+        state: SettingState::At(SettingLevel::On),
+    }]);
+    let mut add = rig.ask("Music", None);
+    add.switches.clone_from(&tor);
+    let refused = rig.add(&registry, &add).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::BadSetting);
+    assert_eq!(refused.details.setting, Some(SettingId::Tor));
+    let brake = SetBrake {
+        on: true,
+        percent: 1,
+        files: 1,
+    };
+    for change in [
+        ChangeFolder {
+            brake: Some(brake),
+            ..none.clone()
+        },
+        ChangeFolder {
+            archive_days: Some(7),
+            ..none.clone()
+        },
+        ChangeFolder {
+            switches: tor.clone(),
+            ..none
+        },
+    ] {
+        let refused = registry.change_folder(photos, &change).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::BadSetting);
+    }
+    assert_eq!(registry.folder(photos).unwrap(), folder);
 }

@@ -75,8 +75,8 @@ pub trait Screen {
     fn revision(&self) -> u64;
     /// The device's or the folder's name.
     fn name(&self) -> &str;
-    /// How long the archive keeps files.
-    fn archive_days(&self) -> u32;
+    /// How long the archive keeps files, where there is one.
+    fn archive_days(&self) -> Option<u32>;
     /// The connectivity settings.
     fn switches(&self) -> &[ConnectivitySetting];
     /// What only this screen has.
@@ -92,8 +92,8 @@ impl Screen for Settings {
     fn name(&self) -> &str {
         &self.device_name.value
     }
-    fn archive_days(&self) -> u32 {
-        self.archive_days.value
+    fn archive_days(&self) -> Option<u32> {
+        self.archive_days.as_ref().map(|days| days.value)
     }
     fn switches(&self) -> &[ConnectivitySetting] {
         &self.connectivity
@@ -103,22 +103,22 @@ impl Screen for Settings {
     }
 }
 
-/// A folder, whose own is the change brake.
+/// A folder, whose own is the change brake, where there is one.
 impl Screen for FolderDetail {
-    type Own = Brake;
+    type Own = Option<Brake>;
     fn revision(&self) -> u64 {
         self.revision
     }
     fn name(&self) -> &str {
         &self.folder.name
     }
-    fn archive_days(&self) -> u32 {
-        self.archive_days.value
+    fn archive_days(&self) -> Option<u32> {
+        self.archive_days.as_ref().map(|days| days.value)
     }
     fn switches(&self) -> &[ConnectivitySetting] {
         &self.switches
     }
-    fn own(&self) -> &Brake {
+    fn own(&self) -> &Option<Brake> {
         &self.brake
     }
 }
@@ -140,7 +140,7 @@ pub struct Draft<O> {
 /// Staged changes to the device's settings.
 pub type SettingsDraft = Draft<bool>;
 /// Staged changes to a folder.
-pub type FolderDraft = Draft<Brake>;
+pub type FolderDraft = Draft<Option<Brake>>;
 
 impl<O> Default for Draft<O> {
     fn default() -> Self {
@@ -202,7 +202,7 @@ impl<O: Clone + PartialEq> Draft<O> {
         self.switches.tidy(now.switches());
         self.name.take_if(|name| *name == now.name());
         self.archive_days
-            .take_if(|days| *days == now.archive_days());
+            .take_if(|days| Some(*days) == now.archive_days());
         self.own.take_if(|own| own == now.own());
     }
 
@@ -226,10 +226,10 @@ impl<O: Clone + PartialEq> Draft<O> {
         self.name.as_deref().unwrap_or(now.name()).to_owned()
     }
 
-    /// The archive's days on the screen.
+    /// The archive's days on the screen, where there is an archive.
     #[must_use]
-    pub fn archive_days(&self, now: &impl Screen<Own = O>) -> u32 {
-        self.archive_days.unwrap_or(now.archive_days())
+    pub fn archive_days(&self, now: &impl Screen<Own = O>) -> Option<u32> {
+        self.archive_days.or(now.archive_days())
     }
 
     /// What only this screen has, as it is on it.
@@ -301,11 +301,11 @@ impl SettingsDraft {
         draft
     }
 
-    /// Stages the default for every setting the setup asks about, beside what
-    /// is staged already.
+    /// Stages the default for every setting the setup asks about, but where
+    /// the person has staged something already.
     pub fn answer_setup(&mut self, settings: &Settings) {
         for now in &settings.connectivity {
-            if settings.setup.ask.contains(&now.id) {
+            if settings.setup.ask.contains(&now.id) && !self.switches.has(now.id) {
                 self.switch(settings, now, SettingState::Default);
             }
         }
@@ -339,11 +339,15 @@ impl FolderDraft {
             revision: self.revision?,
             name: self.name.clone(),
             switches: self.switches.changes(),
-            brake: self.own.as_ref().map(|brake| SetBrake {
-                on: brake.on,
-                percent: brake.percent,
-                files: brake.files,
-            }),
+            brake: self
+                .own
+                .as_ref()
+                .and_then(Option::as_ref)
+                .map(|brake| SetBrake {
+                    on: brake.on,
+                    percent: brake.percent,
+                    files: brake.files,
+                }),
             archive_days: self.archive_days,
         })
     }
@@ -389,10 +393,10 @@ mod tests {
                 value: "Desk".into(),
                 default: "desk".into(),
             },
-            archive_days: NumberSetting {
+            archive_days: Some(NumberSetting {
                 value: 30,
                 default: 30,
-            },
+            }),
             advanced: SwitchSetting {
                 value: false,
                 default: false,
@@ -515,7 +519,7 @@ mod tests {
         assert_eq!(request.advanced, None);
         let sent = draft.clone();
         now.device_name.value = "Attic".into();
-        now.archive_days.value = 7;
+        now.archive_days.as_mut().unwrap().value = 7;
         draft.settle(&sent, &now);
         assert_eq!(draft, SettingsDraft::default());
     }
@@ -544,7 +548,7 @@ mod tests {
         let mut now = settings(on);
         now.revision = 5;
         now.device_name.value = "Den".into();
-        now.archive_days.value = 7;
+        now.archive_days.as_mut().unwrap().value = 7;
         now.advanced.value = true;
         // The page may hear of the change before it has the answer.
         assert_eq!(draft.switches().state(&now.connectivity[0]), off);
@@ -578,6 +582,18 @@ mod tests {
         assert_eq!(draft, SettingsDraft::default());
     }
 
+    #[test]
+    fn the_setups_no_keeps_what_was_chosen_before_it() {
+        let now = settings(SettingState::Unconfirmed);
+        let mut draft = SettingsDraft::default();
+        let off = SettingState::At(SettingLevel::Off);
+        draft.switch(&now, &now.connectivity[0], off);
+        draft.answer_setup(&now);
+        assert_eq!(draft.switches().state(&now.connectivity[0]), off);
+        let default = SettingState::Default;
+        assert_eq!(draft.switches().state(&now.connectivity[1]), default);
+    }
+
     fn folder() -> FolderDetail {
         serde_json::from_value(serde_json::json!({
             "folder": {
@@ -603,15 +619,12 @@ mod tests {
         draft.edit(&now, Edit::Name("Pictures".into()));
         draft.edit(
             &now,
-            Edit::Own(Brake {
-                files: 50,
-                ..now.brake.clone()
-            }),
+            Edit::Own(now.brake.clone().map(|brake| Brake { files: 50, ..brake })),
         );
         let switch = &now.switches[0];
         draft.switch(&now, switch, SettingState::At(SettingLevel::Off));
         assert_eq!(draft.count(), 3);
-        assert_eq!(draft.own(&now).files, 50);
+        assert_eq!(draft.own(&now).unwrap().files, 50);
         assert_eq!(draft.name(&now), "Pictures");
         assert!(draft.restarts(&now));
         let request = draft.request().unwrap();

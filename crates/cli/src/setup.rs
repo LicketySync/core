@@ -11,7 +11,9 @@ use licketysync_api::settings::{
     ChangeSettings, ConnectivitySetting, SettingChange, SettingId, SettingLevel, SettingState,
     Settings,
 };
-use licketysync_api::texts::{ADVANCED_NAME, ARCHIVE_NAME, SETUP_PROMISE, SETUP_QUESTION};
+use licketysync_api::texts::{
+    ADVANCED_NAME, ARCHIVE_NAME, DEVICE_NAME, SETUP_PROMISE, SETUP_QUESTION,
+};
 
 use crate::app::App;
 use crate::args::levels;
@@ -177,28 +179,30 @@ impl<D: Dial, C: Console> App<D, C> {
         self.show_settings(&answer.value, |_| true)?;
         self.say("")?;
         let settings = &answer.value;
-        let rows = [
+        let mut rows = vec![
             vec![
                 "OTHER SETTINGS".to_owned(),
                 "NAME".to_owned(),
                 "VALUE".to_owned(),
             ],
             vec![
-                "This device's name".to_owned(),
+                DEVICE_NAME.to_owned(),
                 "device-name".to_owned(),
                 settings.device_name.value.clone(),
             ],
-            vec![
+        ];
+        if let Some(days) = &settings.archive_days {
+            rows.push(vec![
                 ARCHIVE_NAME.to_owned(),
                 "archive-days".to_owned(),
-                count(u64::from(settings.archive_days.value), "day", "days"),
-            ],
-            vec![
-                ADVANCED_NAME.to_owned(),
-                "advanced".to_owned(),
-                if settings.advanced.value { "on" } else { "off" }.to_owned(),
-            ],
-        ];
+                count(u64::from(days.value), "day", "days"),
+            ]);
+        }
+        rows.push(vec![
+            ADVANCED_NAME.to_owned(),
+            "advanced".to_owned(),
+            if settings.advanced.value { "on" } else { "off" }.to_owned(),
+        ]);
         self.show_table(&rows)?;
         self.show_unanswered(settings)
     }
@@ -206,6 +210,12 @@ impl<D: Dial, C: Console> App<D, C> {
     /// `settings set`.
     pub(crate) async fn settings_set(&mut self, mut change: ChangeSettings) -> Result<(), Failure> {
         let before = self.client.call::<GetSettings>(&[], &()).await?;
+        if change.archive_days.is_some() && before.value.archive_days.is_none() {
+            return Err(Failure::said(
+                "This version keeps no replaced or deleted files yet, so it has no archive-days. \
+                 Nothing was changed.",
+            ));
+        }
         change.revision = before.value.revision;
         let answer = self.client.call::<ApplySettings>(&[], &change).await?;
         if self.json {
@@ -217,6 +227,20 @@ impl<D: Dial, C: Console> App<D, C> {
         }
         self.say("Your settings are saved.")?;
         self.show_unanswered(&answer.value)
+    }
+
+    /// `settings reset`: every connectivity setting at its default, which
+    /// answers the setup too (TM-25).
+    pub(crate) async fn settings_reset(&mut self) -> Result<(), Failure> {
+        let now = self.client.call::<GetSettings>(&[], &()).await?.value;
+        let ids = now.connectivity.iter().map(|setting| setting.id);
+        let changes = ids.map(|id| change(id, SettingState::Default)).collect();
+        let answer = self.apply(now.revision, changes).await?;
+        if self.json {
+            return self.print_json(&answer.raw);
+        }
+        self.show_settings(&answer.value, |_| true)?;
+        self.say("Your settings are saved.")
     }
 
     /// `settings apply`.

@@ -20,6 +20,9 @@ pub const SETUP_PROMISE: &str = "Nothing here shows anyone your files, their nam
     keys. With the recommended settings, your device never carries strangers' files. Until you \
     answer, none of these is used.";
 
+/// The setting `device_name`.
+pub const DEVICE_NAME: &str = "This device's name";
+
 /// The setting `archive_days`, of the device and of a folder; a number of days
 /// follows.
 pub const ARCHIVE_NAME: &str = "Keep replaced and deleted files for";
@@ -31,10 +34,10 @@ pub const ADVANCED_NAME: &str = "Show advanced details";
 pub const BRAKE_NAME: &str = "Ask me before sending many changes at once";
 
 /// What happens to the versions that [`Action::Keep`] leaves out, in a folder
-/// that keeps replaced files for `archive_days`.
+/// that keeps replaced files for `archive_days`, or has no archive.
 #[must_use]
-pub const fn keep_note(archive_days: u32) -> &'static str {
-    if archive_days == 0 {
+pub const fn keep_note(archive_days: Option<u32>) -> &'static str {
+    if matches!(archive_days, None | Some(0)) {
         "This folder keeps no replaced files, so the versions you do not keep are deleted and \
          cannot be brought back."
     } else {

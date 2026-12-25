@@ -5,6 +5,21 @@ changed and why.
 
 ## Unreleased
 
+- Daemon, command line, web GUI: the settings and the first-run setup show only what works in this
+  version (`local-api.md` §7.2; TM-25).
+  - How long replaced and deleted files are kept, and asking before many changes are sent, are left out
+    of the API's answers, and a change to them is refused, until files sync. Shown, they promised a
+    copy of a deleted file that nobody kept. What was set before is kept.
+  - A folder's switch for a kind of connection this version does not have, such as Tor, was taken and
+    kept where nobody could see it, and a later version would have turned it on without asking. It is
+    refused now.
+  - The settings page could show no choice at all after a setting went back to the recommended one:
+    its radio buttons were renamed one by one, and turned each other off.
+  - The page opens a new device with the setup, once, and shows it in place of the forms for adding and
+    joining a folder until it is answered: those were filled in first and then refused.
+  - `licketysync settings reset` puts every connection back at the recommended setting, as the page's
+    button does, and prints what each now does.
+  - The page no longer says that the setup's answer interrupts syncing, as nothing syncs before it.
 - Daemon: devices that share a folder find each other on the local network and show as connected
   (`protocol.md` §3; TM-25, TM-31), on the command line and in the web GUI. No files sync yet, and
   those in the folders are not touched.

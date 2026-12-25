@@ -324,7 +324,9 @@ setting (TM-25 lists them; a release returns only those it has) is
 where `state` is `on`, `off`, `default` or `unconfirmed`, `default` and `effective` are `on` or
 `off`, and `restarts` says that applying it interrupts connections. The hole-punch level and
 coordinating have their levels in place of `on`. Other settings (device name, archive days, whether
-advanced views show, …) have `value` and `default`.
+advanced views show, …) have `value` and `default`. Here and in a folder (§7.3), what does nothing
+yet in a release is left out, and a change to it is refused with `bad-setting`: today the archive
+days and the change brake, and each connectivity setting but LAN discovery and direct connections.
 
 - **Apply** is `PATCH /settings` with every staged change at once. **Discard** is the client's
   alone: the service never sees a staged change. `unconfirmed` cannot be set.
@@ -333,9 +335,12 @@ advanced views show, …) have `value` and `default`.
   The service then stores `answered` and never clears it, so that a later new setting is not taken
   for a setup half done. "Yes" sends `default` for every shown setting. "No" opens the settings
   screen and sends nothing until the person applies it, which sends every shown setting. Closing
-  either sends nothing. `ask` lists the settings still to ask about: every shown one at first, and
-  after an update only those the release added or made unconfirmed.
+  either sends nothing. The page opens a new device with it, and shows it in place of the forms that
+  make or join a folder until it is answered. `ask` lists the settings still to ask about: every
+  shown one at first, and after an update only those the release added or made unconfirmed.
 - Until `answered` is true, every route that makes or joins a folder answers `setup-unanswered`.
+- **Reset.** Every connectivity setting at `default`: the page stages it, the command line's
+  `settings reset` applies it.
 - **To every folder.** `POST /settings/{setting}/apply-to-folders` † sets that switch to default in
   every folder; the consequences list each folder where it turns on.
 

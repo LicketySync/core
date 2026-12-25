@@ -11,8 +11,10 @@ use leptos::ev;
 use leptos::html;
 use leptos::prelude::*;
 use licketysync_api::folders::{Folder, FolderState, Tier};
+use licketysync_api::limits::MAX_ARCHIVE_DAYS;
 use licketysync_api::peers::PeerName;
 use licketysync_api::settings::{ConnectivitySetting, SettingState};
+use licketysync_api::texts::ARCHIVE_NAME;
 use licketysync_api::{ApiError, ErrorCode};
 
 use crate::app::{App, Doing};
@@ -434,6 +436,10 @@ pub fn ActionButton(
 /// One choice out of a few, all in sight.
 #[component]
 pub fn Choice<T>(
+    /// The group's name, no other's on the page. It stays the same when the
+    /// choice is drawn again: renamed one by one, the browser's radio buttons
+    /// would turn each other off.
+    name: &'static str,
     /// What is chosen, for those who cannot see where it stands.
     #[prop(into)]
     legend: String,
@@ -444,7 +450,6 @@ pub fn Choice<T>(
 where
     T: Copy + PartialEq + Send + Sync + 'static,
 {
-    let name = new_id("choice");
     let class = if options.len() > 3 {
         "choice choice-tall"
     } else {
@@ -455,7 +460,7 @@ where
             <label class="choice-option">
                 <input
                     type="radio"
-                    name=name.clone()
+                    name=name
                     prop:checked=move || value.get() == Some(option)
                     on:change=move |_| on_pick.run(option)
                 />
@@ -506,6 +511,7 @@ pub fn Setting(
                 <p>{text.shows}</p>
             </details>
             <Choice
+                name=setting.id.as_str()
                 legend=text.name
                 options
                 value=Signal::derive(move || Some(state.get()))
@@ -757,6 +763,31 @@ pub fn ApplyBar(
                 />
                 <FailureNote failure=Signal::derive(move || doing.failure())/>
             </section>
+        </Show>
+    }
+}
+
+/// How long replaced and deleted files are kept, where they are.
+#[component]
+pub fn ArchiveField(
+    /// `None` where nothing is kept.
+    #[prop(into)]
+    days: Signal<Option<u32>>,
+    numbers: Numbers,
+    #[prop(into)] on_input: Callback<Option<u32>>,
+) -> impl IntoView {
+    let kept = Memo::new(move |_| days.get().is_some());
+    view! {
+        <Show when=move || kept.get()>
+            <NumberField
+                label=ARCHIVE_NAME
+                hint="They go to an archive on this device, so that you can get them back. 0 keeps none."
+                unit="days"
+                max=MAX_ARCHIVE_DAYS
+                numbers
+                value=Signal::derive(move || days.get().unwrap_or_default())
+                on_input
+            />
         </Show>
     }
 }

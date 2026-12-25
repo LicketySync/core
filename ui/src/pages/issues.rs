@@ -283,7 +283,7 @@ fn Kept(folder: FolderRef) -> impl IntoView {
     });
     view! {
         <FailureNote failure=Signal::derive(move || detail.failure())/>
-        <p class="hint kept">{move || detail.with(|d| keep_note(d.archive_days.value))}</p>
+        <p class="hint kept">{move || detail.with(|d| keep_note(d.archive_days.as_ref().map(|days| days.value)))}</p>
     }
 }
 

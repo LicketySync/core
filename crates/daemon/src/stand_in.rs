@@ -33,7 +33,7 @@ use licketysync_api::{Page, Secret};
 use crate::api::Changes;
 use crate::clock::Clock;
 use crate::service::{Answer, Backend, Caller, Confirming, check_room, page};
-use crate::settings::{Book, FolderBook, turns_on, unlinks};
+use crate::settings::{Book, FolderBook, Has, turns_on, unlinks};
 use crate::sharing::files_there;
 
 /// What the stand-in starts with.
@@ -117,16 +117,20 @@ const DEVICES: [(&str, &str, Option<Connection>, u64); 4] = [
 ];
 
 /// Every connectivity setting but Tor and the browser's, which come later.
-const HAS: &[SettingId] = &[
-    SettingId::LanDiscovery,
-    SettingId::DirectConnections,
-    SettingId::HolePunching,
-    SettingId::InternetDiscovery,
-    SettingId::PublicRelays,
-    SettingId::PortMapping,
-    SettingId::Coordinating,
-    SettingId::Relaying,
-];
+const HAS: Has = Has {
+    connectivity: &[
+        SettingId::LanDiscovery,
+        SettingId::DirectConnections,
+        SettingId::HolePunching,
+        SettingId::InternetDiscovery,
+        SettingId::PublicRelays,
+        SettingId::PortMapping,
+        SettingId::Coordinating,
+        SettingId::Relaying,
+    ],
+    archive: true,
+    brake: true,
+};
 
 /// The directories there are to choose from, below [`HOME`].
 const PLACES: [&str; 9] = [
@@ -187,7 +191,8 @@ fn setup_answered() -> Book {
     let change = ChangeSettings {
         revision: 1,
         connectivity: Some(
-            HAS.iter()
+            HAS.connectivity
+                .iter()
                 .map(|id| SettingChange {
                     id: *id,
                     state: SettingState::Default,
@@ -198,7 +203,7 @@ fn setup_answered() -> Book {
         archive_days: None,
         advanced: None,
     };
-    book.changed(&change, HAS).unwrap_or(book)
+    book.changed(&change, &HAS).unwrap_or(book)
 }
 
 impl StandIn {
@@ -527,7 +532,7 @@ impl State {
             made.path.clone(),
             format!("made-up-folder-{number}"),
             &self.book,
-            HAS,
+            &HAS,
         ))
     }
 
@@ -637,13 +642,13 @@ impl Backend for StandIn {
     }
 
     fn settings(&self) -> Answer<Settings> {
-        Ok(self.state().book.view(HAS, COMPUTER))
+        Ok(self.state().book.view(&HAS, COMPUTER))
     }
 
     fn apply_settings(&self, request: &ChangeSettings) -> Answer<Settings> {
         let mut state = self.state();
-        state.book = state.book.changed(request, HAS)?;
-        let view = state.book.view(HAS, COMPUTER);
+        state.book = state.book.changed(request, &HAS)?;
+        let view = state.book.view(&HAS, COMPUTER);
         let folders: Vec<_> = state.folders.keys().copied().collect();
         drop(state);
         self.changes.mark(Changed::Settings, None);
@@ -655,7 +660,7 @@ impl Backend for StandIn {
     }
 
     fn apply_to_folders(&self, id: SettingId, confirming: &Confirming) -> Answer<Done> {
-        if !(HAS.contains(&id) && id.is_folder_switch()) {
+        if !(HAS.connectivity.contains(&id) && id.is_folder_switch()) {
             return Err(ErrorCode::NotFound.into());
         }
         let mut state = self.state();
@@ -717,7 +722,7 @@ impl Backend for StandIn {
         }
         let default_name = path.rsplit('/').next().unwrap_or(path);
         let name = request.name.as_deref().unwrap_or(default_name);
-        let book = FolderBook::new(name, request.switches.as_ref())?;
+        let book = FolderBook::new(name, request.switches.as_ref(), &HAS)?;
         // Some of the made-up directories have files in them.
         let files = if exists && there != Some("Desktop") {
             37
@@ -744,7 +749,7 @@ impl Backend for StandIn {
 
     fn change_folder(&self, folder: FolderRef, request: &ChangeFolder) -> Answer<FolderDetail> {
         self.change(folder, |made| {
-            made.book = made.book.changed(request)?;
+            made.book = made.book.changed(request, &HAS)?;
             Ok(())
         })?;
         if request.name.is_some() {

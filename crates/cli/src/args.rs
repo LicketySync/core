@@ -118,6 +118,8 @@ pub(crate) enum Task {
     SettingsSet(ChangeSettings),
     /// Set a switch to default in every folder.
     SettingsApply(SettingId),
+    /// Set every connectivity setting to default.
+    SettingsReset,
 }
 
 /// A folder to add.
@@ -264,6 +266,7 @@ fn task(name: &str, found: &mut ArgMatches) -> Result<Task, clap::Error> {
             recommended: flag(found, "recommended"),
         },
         "settings list" => Task::SettingsList,
+        "settings reset" => Task::SettingsReset,
         "settings set" => Task::SettingsSet(settings(found)?),
         "settings apply" => Task::SettingsApply(SettingId::from_word(&text(found, "setting")?)),
         _ => return Err(misread()),
@@ -478,7 +481,7 @@ fn command() -> Command {
                 .long("set")
                 .value_name("SETTING=VALUE")
                 .action(ArgAction::Append)
-                .help("A connection setting for this folder only, such as public-relays=off"),
+                .help("A connection setting for this folder only, such as lan-discovery=off"),
             yes(),
         ])
     };
@@ -642,6 +645,10 @@ fn command() -> Command {
                             .action(ArgAction::Append)
                             .help("Such as lan-discovery=on; \"default\" follows the default"),
                     ),
+                Command::new("reset").about(
+                    "Back to the recommended settings: turns each connection on or off at once, \
+                     and answers the setup",
+                ),
                 Command::new("apply")
                     .about("Make every folder follow this device's setting")
                     .args([
@@ -732,6 +739,7 @@ mod tests {
         assert_eq!(task_of(&["key", "passphrase"]), Task::KeyPassphrase);
         assert_eq!(task_of(&["setup"]), Task::Setup { recommended: false });
         assert_eq!(task_of(&["settings", "list"]), Task::SettingsList);
+        assert_eq!(task_of(&["settings", "reset"]), Task::SettingsReset);
         assert_eq!(
             task_of(&["settings", "apply", "tor"]),
             Task::SettingsApply(SettingId::Tor)

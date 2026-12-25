@@ -140,6 +140,7 @@ fn Keys(folder: FolderRef, held: Tier) -> impl IntoView {
             .collect();
         view! {
             <Choice
+                name="way"
                 legend="How to hand it over"
                 options
                 value=Signal::derive(move || Some(way.get()))

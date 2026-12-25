@@ -27,6 +27,44 @@ const ARCHIVE_DAYS: u32 = 30;
 /// The longest name of a device or a folder, in characters.
 pub(crate) const MAX_NAME: usize = 64;
 
+/// The settings a release has. It shows no other, and refuses to change one.
+#[derive(Clone, Copy, Debug)]
+pub struct Has {
+    /// The connectivity settings (TM-25).
+    pub connectivity: &'static [SettingId],
+    /// Whether replaced and deleted files are kept.
+    pub archive: bool,
+    /// Whether the change brake holds anything back.
+    pub brake: bool,
+}
+
+impl Has {
+    /// Checks that a change is to connectivity settings this release has.
+    fn check(&self, changes: Option<&Vec<SettingChange>>) -> Answer<()> {
+        let mut changes = changes.into_iter().flatten();
+        match changes.find(|change| !self.connectivity.contains(&change.id)) {
+            Some(unknown) => {
+                let mut error = ApiError::new(ErrorCode::BadSetting);
+                error.details.setting = Some(unknown.id);
+                Err(error)
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// The number of days to keep replaced and deleted files that a change
+    /// asks for.
+    ///
+    /// # Errors
+    /// `bad-setting` above ten years, or where nothing is kept.
+    fn archive_days(&self, days: u32) -> Answer<u32> {
+        if !self.archive || days > MAX_ARCHIVE_DAYS {
+            return Err(ErrorCode::BadSetting.into());
+        }
+        Ok(days)
+    }
+}
+
 /// The settings as they are kept. What an older release did not write yet is
 /// at its default.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,21 +95,22 @@ impl Default for Book {
 }
 
 impl Book {
-    /// The settings as the API shows them, with the connectivity settings
-    /// this release has.
+    /// The settings as the API shows them, those this release has.
     #[must_use]
-    pub fn view(&self, has: &[SettingId], computer: &str) -> Settings {
+    pub fn view(&self, has: &Has, computer: &str) -> Settings {
         Settings {
             revision: self.revision,
             setup: Setup {
                 answered: self.answered,
                 ask: has
+                    .connectivity
                     .iter()
                     .copied()
                     .filter(|id| self.state(*id) == SettingState::Unconfirmed)
                     .collect(),
             },
             connectivity: has
+                .connectivity
                 .iter()
                 .map(|id| ConnectivitySetting {
                     id: *id,
@@ -85,10 +124,10 @@ impl Book {
                 value: self.device_name(computer).to_owned(),
                 default: computer.to_owned(),
             },
-            archive_days: NumberSetting {
+            archive_days: has.archive.then_some(NumberSetting {
                 value: self.archive_days,
                 default: ARCHIVE_DAYS,
-            },
+            }),
             advanced: SwitchSetting {
                 value: self.advanced,
                 default: false,
@@ -100,30 +139,25 @@ impl Book {
     ///
     /// # Errors
     /// `changed-elsewhere` or `bad-setting`.
-    pub fn changed(&self, change: &ChangeSettings, has: &[SettingId]) -> Answer<Self> {
+    pub fn changed(&self, change: &ChangeSettings, has: &Has) -> Answer<Self> {
         check_revision(change.revision, self.revision)?;
         let mut new = self.clone();
         change.check_values()?;
-        if let Some(changes) = &change.connectivity {
-            for change in changes {
-                if !has.contains(&change.id) {
-                    let mut error = ApiError::new(ErrorCode::BadSetting);
-                    error.details.setting = Some(change.id);
-                    return Err(error);
-                }
-                new.connectivity.insert(change.id, change.state);
-            }
+        has.check(change.connectivity.as_ref())?;
+        for change in change.connectivity.iter().flatten() {
+            new.connectivity.insert(change.id, change.state);
         }
         if let Some(name) = &change.device_name {
             new.device_name = Some(checked_name(name)?);
         }
         if let Some(days) = change.archive_days {
-            new.archive_days = checked_archive_days(days)?;
+            new.archive_days = has.archive_days(days)?;
         }
         if let Some(advanced) = change.advanced {
             new.advanced = advanced;
         }
         new.answered |= has
+            .connectivity
             .iter()
             .all(|id| new.state(*id) != SettingState::Unconfirmed);
         new.revision += 1;
@@ -219,7 +253,8 @@ impl FolderBook {
     ///
     /// # Errors
     /// `bad-setting`.
-    pub fn new(name: &str, switches: Option<&Vec<SettingChange>>) -> Answer<Self> {
+    pub fn new(name: &str, switches: Option<&Vec<SettingChange>>, has: &Has) -> Answer<Self> {
+        has.check(switches)?;
         let mut book = Self {
             name: checked_name(name)?,
             ..Self::default()
@@ -244,15 +279,19 @@ impl FolderBook {
     ///
     /// # Errors
     /// `changed-elsewhere` or `bad-setting`.
-    pub fn changed(&self, change: &ChangeFolder) -> Answer<Self> {
+    pub fn changed(&self, change: &ChangeFolder, has: &Has) -> Answer<Self> {
         check_revision(change.revision, self.revision)?;
         change.check_values()?;
+        has.check(change.switches.as_ref())?;
         let mut new = self.clone();
         if let Some(name) = &change.name {
             new.name = checked_name(name)?;
         }
         new.set_switches(change.switches.as_deref().unwrap_or_default());
         if let Some(brake) = &change.brake {
+            if !has.brake {
+                return Err(ErrorCode::BadSetting.into());
+            }
             new.brake = Brake {
                 on: brake.on,
                 percent: brake.percent,
@@ -260,7 +299,7 @@ impl FolderBook {
             };
         }
         if let Some(days) = change.archive_days {
-            new.archive_days = Some(checked_archive_days(days)?);
+            new.archive_days = Some(has.archive_days(days)?);
         }
         new.revision += 1;
         Ok(new)
@@ -275,7 +314,7 @@ impl FolderBook {
         path: String,
         folder_id: String,
         device: &Book,
-        has: &[SettingId],
+        has: &Has,
     ) -> FolderDetail {
         FolderDetail {
             folder,
@@ -283,18 +322,19 @@ impl FolderBook {
             path,
             folder_id,
             switches: self.switches(device, has),
-            brake: self.brake.clone(),
-            archive_days: NumberSetting {
+            brake: has.brake.then(|| self.brake.clone()),
+            archive_days: has.archive.then(|| NumberSetting {
                 value: self.archive_days.unwrap_or(device.archive_days),
                 default: device.archive_days,
-            },
+            }),
         }
     }
 
     /// The switches as the API shows them: a folder's default is the device's
     /// setting.
-    fn switches(&self, device: &Book, has: &[SettingId]) -> Vec<ConnectivitySetting> {
-        has.iter()
+    fn switches(&self, device: &Book, has: &Has) -> Vec<ConnectivitySetting> {
+        has.connectivity
+            .iter()
             .filter(|id| id.is_folder_switch())
             .map(|id| {
                 let state = self.switches.get(id).copied();
@@ -387,17 +427,6 @@ fn checked_name(name: &str) -> Answer<String> {
     Ok(name.to_owned())
 }
 
-/// A number of days to keep replaced and deleted files.
-///
-/// # Errors
-/// `bad-setting` above ten years.
-fn checked_archive_days(days: u32) -> Answer<u32> {
-    if days > MAX_ARCHIVE_DAYS {
-        return Err(ErrorCode::BadSetting.into());
-    }
-    Ok(days)
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, reason = "test code")]
@@ -406,6 +435,12 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    const ALL: Has = Has {
+        connectivity: SettingId::ALL,
+        archive: true,
+        brake: true,
+    };
 
     fn change(change: &serde_json::Value) -> ChangeFolder {
         // As a request comes: from text.
@@ -427,12 +462,12 @@ mod tests {
 
     #[test]
     fn a_folders_change_applies_wholly_or_not_at_all() {
-        let book = FolderBook::new("Photos", None).unwrap();
+        let book = FolderBook::new("Photos", None, &ALL).unwrap();
         let brake = |percent| json!({ "on": false, "percent": percent, "files": 5 });
         let good = change(&json!({
             "revision": 1, "name": "Pictures", "brake": brake(100), "archive_days": 3650,
         }));
-        let new = book.changed(&good).unwrap();
+        let new = book.changed(&good, &ALL).unwrap();
         assert_eq!((new.name.as_str(), new.revision), ("Pictures", 2));
         assert_eq!(new.archive_days, Some(3650));
         assert_eq!(
@@ -443,13 +478,16 @@ mod tests {
                 files: 5
             }
         );
-        assert_eq!(code(new.changed(&good)), ErrorCode::ChangedElsewhere);
+        assert_eq!(code(new.changed(&good, &ALL)), ErrorCode::ChangedElsewhere);
         for bad in [
             json!({ "revision": 1, "brake": brake(101) }),
             json!({ "revision": 1, "archive_days": 3651 }),
             json!({ "revision": 1, "name": "" }),
         ] {
-            assert_eq!(code(book.changed(&change(&bad))), ErrorCode::BadSetting);
+            assert_eq!(
+                code(book.changed(&change(&bad), &ALL)),
+                ErrorCode::BadSetting
+            );
         }
     }
 
@@ -467,7 +505,7 @@ mod tests {
         let folder = |level: &str| {
             let switch = json!([{ "id": "hole-punching", "state": level }]);
             let switch = serde_json::from_str(&switch.to_string()).unwrap();
-            FolderBook::new(level, Some(&switch)).unwrap()
+            FolderBook::new(level, Some(&switch), &ALL).unwrap()
         };
         let folders = ["off", "folder-peers", "known-devices"].map(folder);
         let turned_on = |device: &str| {
