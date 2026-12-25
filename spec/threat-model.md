@@ -583,15 +583,11 @@ limit stays at its default (TM-22), or through the DHT (TM-24). A panic on malfo
 unlikely and caught before merge rather than made impossible: every decoder is fuzzed, `unwrap`,
 `expect` and `panic` are denied, and indexing on untrusted data warns and the gate treats warnings
 as errors (TM-3, TM-23, rust-libp2p 2026 QUIC panic). What it can still do to the transport as
-built, each a phase 1 item required before 1.0 (TM-22's residuals (a) to (c), (h) and (i)): cost the
-device a QUIC connection and a TLS server handshake per Initial it sends, whatever the limits, at
-its own send rate, so that memory and CPU follow that rate and connections are refused while they
-last; from two sources, which one host on the LAN or one IPv6 host with its usual /56 or /48 has
-on its own (on QUIC, forged ones), hold the pending slots of an address class on a transport with
+built, each a phase 1 item required before 1.0 (TM-22's residuals (b), (c), (h) and (i)): from two
+sources, which one host on the LAN or one IPv6 host with its usual /56 or /48 has on its own, hold
+the pending slots of an address class on a transport with
 connections that never finish their handshake, locking that class's inbound peers on that
-transport out for the handshake timeout (5 s) at a time, and, over QUIC, from the link or from
-beyond it wherever its forged packets reach the device, lock one chosen LAN peer out by forging 4
-Initials from its address every 5 s, until QUIC Retry ((a)); from eight sources, as cheap, hold every
+transport out for the handshake timeout (5 s) at a time; from eight sources, as cheap, hold every
 inbound established slot with connections from fresh identities that never send a Hello, so that
 other peers' dials to the device are refused while it keeps them open (the device's own dials keep
 16 slots); as one TCP peer that
@@ -1157,52 +1153,56 @@ read for 10 ms after 64 datagrams within 10 ms, so whoever can reach UDP `BEACON
 Windows 5353, from off the link and by unicast too, can fill their queues with junk (about 6 400
 datagrams a second), before any check of the source, and beacons are lost while it lasts: again LAN
 discovery alone. libp2p's connection, stream and transient connection limits are set, and tested
-under a flood on TCP (`net`'s TCP flood test; QUIC's is residual (a) below); QUIC's
+under a flood on TCP and QUIC (`net`'s flood tests; (a) below); QUIC's
 three-to-one anti-amplification limit stays at its default; and the advisory feed in CI
-(cargo-audit, daily) catches the next such advisory in a dependency. Nine residuals of the transport
-as built (`net` on `libp2p-quic` 0.14, yamux 0.14 and `libp2p-memory-connection-limits`
-0.6), each required before 1.0: (a) to (c), (h) and (i), phase 1 items; (d), a phase 4 item; and (e)
-to (g), of the WebTransport listener, phase 6 items. The stream counts below (4 a connection, 4
-negotiating) are those of the one protocol `net` runs, and are derived again when phase 2 adds
-identify, DCUtR and relays, each of which needs streams of its own (on yamux the limit counts both
-directions, and a stream past it ends the connection). (a) **QUIC Initials cost per Initial, not per
-limit.** `libp2p-quic` accepts every Initial quinn hands it before the swarm's limits are asked, so
-each one, from an attacker who never answers, costs a QUIC connection and a TLS server handshake
-(the X25519MLKEM768 encapsulation and the certificate's signature) whatever `max_pending_incoming`
-is, until it is refused and drained or times out; 10 000 Initials cost about 412 MB of memory
-(measured, about 41 KB each) and seconds of CPU, and connections refused while they lasted. The cost therefore
-scales with the attacker's send rate; quinn's Retry (address validation before any state) or its
-incoming-connection cap would bound it, and `libp2p-quic` exposes neither. **Required before 1.0**;
-phase 1 item "QUIC Initial limit": Retry under load or a lower incoming cap, through `net`'s own
-QUIC transport, which TM-33's channel binding also needs, and a QUIC Initial flood test with the
-bound it then
-states. (b) **Pending slots shared by
-source, not yet validated on QUIC.** `max_pending_incoming` (32) connections may be in their
-handshake, each ended at the handshake timeout (5 s, on QUIC and TCP), and `net`'s admission
-behaviour shares them out by source and class. The LAN class is what is on-link as `protocol.md`
-§3.7 defines it, inside the prefix (at most /16 or /64) of an address one of the beacon
-interfaces holds, as the node reads them (`follow_interfaces`, at most 256 prefixes), and
-loopback, the private ranges and link-local in any case; everything else is the public class. A
-source is the remote address exactly (an IPv4-mapped IPv6 address as the IPv4 address it carries),
-but a public IPv6 address by its /64. At most 4 pending from one source and at most 8 from one class
-over one transport (QUIC or TCP), one past either refused at once (tested on TCP: one host's 32
-connections that never speak hold 4 slots while another host connects at once, and 8 LAN hosts fill
-the LAN's TCP budget while a LAN QUIC dial connects; and, by unit test, two hosts in one on-link
-global /64 are two LAN sources). So connections from the internet cannot take the slots of peers on
-the device's own links, nor a QUIC flood TCP's. What remains: two sources fill a budget, and sources
-are cheap: one host on the LAN can claim any number of IPv4, ULA or link-local addresses (nothing
-authenticates ARP or neighbour discovery), and an IPv6 host on the internet holds a /56 or a /48,
-256 or 65 536 sources; so one host can lock a class out of a transport for the handshake timeout,
-renewably. On QUIC the sources need not be real, since `libp2p-quic` sends no Retry ((a)): forged
-addresses fill QUIC's budgets, the LAN's too wherever packets with forged LAN sources reach the
-device, among them addresses in the device's own on-link global prefixes, which any host on the
-internet can forge (8 of them fill the LAN's QUIC budget); and a host on the link, or one beyond it
-whose forged packets reach the device, that forges 4 Initials every 5 s from one chosen LAN peer's
-address (its on-link global IPv6 address, say) locks that peer, and only it, out of QUIC at this
-device (TCP's handshake proves its source). Both close with QUIC Retry ((a)). Unlike
+(cargo-audit, daily) catches the next such advisory in a dependency. The transport as built (`net`
+on quinn 0.11, yamux 0.14 and `libp2p-memory-connection-limits` 0.6) bounds what an attempt costs,
+(a), and has eight residuals, each required before 1.0: (b), (c), (h) and (i), phase 1 items; (d), a
+phase 4 item; and (e) to (g), of the WebTransport listener, phase 6 items. The stream counts below
+(4 a connection, 4 negotiating) are those of the one protocol `net` runs, and are derived again when
+phase 2 adds identify, DCUtR and relays, each of which needs streams of its own (on yamux the limit
+counts both directions, and a stream past it ends the connection). (a) **A QUIC attempt is checked
+before it costs anything.** `net`'s own QUIC transport answers an attempt whose source has not
+proved that it receives there with a Retry a packet, stateless and under 200 bytes, and forgets it;
+the Retry's token counts for its address and port for 15 s, and no other token is given out or
+taken; an expired one, or another address's, is answered with one closing packet. A validated
+attempt is put to the swarm's limits before any TLS work. A refused one costs a packet for each of
+the first packets its hello takes, two today, since quinn forgets it with the first. At most 64
+attempts a listener wait for either, with at most 64 KiB of further packets each and 1 MiB in all;
+one more is dropped unanswered, and its dialer sends it again. Tested: 1 000 attempts from addresses
+that never answer get a Retry each, reach neither the swarm nor TLS and leave under 16 MiB behind; a
+peer connects while such attempts arrive as fast as they are answered; and a host's fifth pending
+dial is refused by QUIC's own refusal, before TLS. Stated residuals: an IPv6 link-local source is
+always refused, since quinn's token leaves out the interface it is then compared with, which must be
+fixed before anything dials one (`protocol.md` §3.7); a flood still costs reading each packet and
+sending its Retry, and it competes with honest packets for the socket's queue, so that at tens of
+thousands of attempts a second a dial waits for its packets to be sent again, usually 1 to 3 s and
+at times past the handshake timeout (measured on loopback); and an attacker at a real address costs
+a handshake an attempt, as on TCP, at most 4 at a time from one source (b) but as many in a row as
+it finishes or gives up. The WebTransport listener has none of this yet ((e)). (b) **Pending slots
+shared by source.**
+`max_pending_incoming` (32) connections may be in their handshake, each ended at the handshake
+timeout (5 s, on QUIC and TCP), and `net`'s admission behaviour shares them out by source and class.
+The LAN class is what is on-link as `protocol.md` §3.7 defines it, inside the prefix (at most /16 or
+/64) of an address one of the beacon interfaces holds, as the node reads them (`follow_interfaces`,
+at most 256 prefixes), and loopback, the private ranges and link-local in any case; everything else
+is the public class. A source is the remote address exactly (an IPv4-mapped IPv6 address as the IPv4
+address it carries), but a public IPv6 address by its /64. At most 4 pending from one source and at
+most 8 from one class over one transport (QUIC or TCP), one past either refused at once (tested on
+QUIC: one host's 4 stalled handshakes, and a fifth refused while another host connects; on TCP: one
+host's 32 connections that never speak hold 4 slots while another host connects at once, and 8 LAN
+hosts fill the LAN's TCP budget while a LAN QUIC dial connects; and, by unit test, two hosts in one
+on-link global /64 are two LAN sources). So connections from the internet cannot take the slots of
+peers on the device's own links, nor a QUIC flood TCP's. What remains: two sources fill a budget,
+and sources are cheap: one host on the LAN can claim any number of IPv4, ULA or link-local addresses
+(nothing authenticates ARP or neighbour discovery), and an IPv6 host on the internet holds a /56 or
+a /48, 256 or 65 536 sources; so one host can lock a class out of a transport for the handshake
+timeout, renewably. The sources are real: TCP's handshake proves a source, and on QUIC the Retry
+does ((a)), so forged packets take no slot, but for a forger who can read a peer's packets: the
+token in them works again for 15 s, so it can fill that peer's 4 slots. Unlike
 `protocol.md` §3.7's on-link rule, admission excludes nothing inside a prefix (the device's own
-addresses, multicast, a prefix's network or broadcast address): such a source, which only a forged packet carries, is
-counted like any other. Until the
+addresses, multicast, a prefix's network or broadcast address): such a source is counted like any
+other. Until the
 first reading of the interfaces, a home network's global IPv6 addresses are public and its devices share their
 /64's 4 slots. What is on-link is what the link's router and DHCP server say, so a hostile one can
 make any prefix the LAN. An established connection keeps the class and source it was admitted with
@@ -1226,23 +1226,21 @@ again, by its count, or not at all if that was never read or on Windows, which h
 Windows link that bounces with the check for duplicates turned off is seen only if its report is
 looked at while it is down; and where a standby counts as no sleep, one shorter than 10 s is not
 seen as one. No other system has this yet, nor sends beacons, which wait for it.
-**Required before 1.0**; phase 1 item "pending lockout": what remains is a QUIC
-connection refused before TLS and its source validated, once `net`'s own QUIC transport accepts
-lazily and sends Retry ((a)), a lockout test on QUIC, and the daemon reading the interfaces at
-start and whenever they may have changed. (c) **yamux's frames on TCP.** yamux runs through an adapter of `net`'s own
-(`net::muxer`, on yamux 0.14) that fixes a connection's receive window at 256 KiB a stream (1 MiB
-for its 4 streams). yamux grows a stream's window, when its updates come within twice the round
-trip it measures with its pings, only out of what that window has left beyond 256 KiB a stream,
-which is nothing, so a remote that answers pings late no longer grows what it may send unread
-(tested: a raw yamux peer that answers the node's ping only after 8 MiB is granted at most
-256 KiB of credit over 32 MiB). What remains is the memory behind those bytes: yamux keeps each
-frame as an allocation of its own, 64 to 73 bytes for a one-byte frame (measured), so unread
-one-byte frames hold about 64 times their bytes, 16 MiB a stream and 64 MiB a connection (tested:
-a peer that first has the node read 16 MiB with its ping answered late, then sends one-byte frames
-on the stream the node stops reading, sends at most 256 KiB of them and adds less than 24 MiB).
-On top of that count, yamux reads each data frame's body, up to 1 MiB, into a buffer before it
-checks the window, so an authenticated peer holds about 1 MiB a connection in a part-read frame,
-bounded by the connection limits.
+**Required before 1.0**; phase 1 item "pending lockout": what remains is the daemon reading the
+interfaces at start and whenever they may have changed. (c) **yamux's frames on TCP.** yamux runs
+through an adapter of `net`'s own (`net::muxer`, on yamux 0.14) that fixes a connection's receive
+window at 256 KiB a stream (1 MiB for its 4 streams). yamux grows a stream's window, when its
+updates come within twice the round trip it measures with its pings, only out of what that window
+has left beyond 256 KiB a stream, which is nothing, so a remote that answers pings late no longer
+grows what it may send unread (tested: a raw yamux peer that answers the node's ping only after 8
+MiB is granted at most 256 KiB of credit over 32 MiB). What remains is the memory behind those
+bytes: yamux keeps each frame as an allocation of its own, 64 to 73 bytes for a one-byte frame
+(measured), so unread one-byte frames hold about 64 times their bytes, 16 MiB a stream and 64 MiB a
+connection (tested: a peer that first has the node read 16 MiB with its ping answered late, then
+sends one-byte frames on the stream the node stops reading, sends at most 256 KiB of them and adds
+less than 24 MiB). On top of that count, yamux reads each data frame's body, up to 1 MiB, into a
+buffer before it checks the window, so an authenticated peer holds about 1 MiB a connection in a
+part-read frame, bounded by the connection limits.
 With 4 streams a connection and 4 negotiating, no stream waits unaccepted, but a stream holds such
 frames while it is not read: a sync stream, this side's own included, for as long as the engine
 leaves it unread; and a stream in negotiation whose dialer sends requests (multistream-select's
@@ -1291,48 +1289,50 @@ about 128 MiB a connection for its datagrams (2 049 × 65 536 bytes), 128 MiB a 
 swarm's QUIC. GRO coalesces datagrams that arrive back to back, so the sender needs no GSO. Neither
 set is measured on the listener.) But the listener takes every connection quinn hands it, with
 no count of sessions per listener or per address and outside the swarm's connection and memory
-limits, so the total grows with the number of dialers at their own rate, and an Initial costs what
-residual (a) says. Phase 6 item "WebTransport limits": sessions counted with the swarm's limits (or
-a transport the swarm's limits govern), per-address limits, the memory limit, and quinn's Retry
-(`IncomingSession::retry`) under load; the memory a connection keeps alive bounded, not only its
-unread bytes: datagrams, which `net` does not use, read and dropped or copied as they arrive, or
-their buffer made small, and stream receive buffers that share a read counted or copied, upstream in
-quinn or in `net`, with a test that measures a connection's memory against one-byte frames sent in
-large UDP datagrams and in datagrams sent back to back, which the listener's GRO coalesces; and,
-since a step that fails before Noise (the session request's deadline, a wrong path, a failed accept)
-drops the session without closing its QUIC connection (and so do a panic in the contained handshake
-task, TM-23, and an aborted handshake future), which the tasks `wtransport` spawns for the dialer's
-streams then keep open while the dialer keeps it from idling, that connection closed explicitly on
-every failure path, and QUIC connections counted, not sessions. (f) **No certificate rotation.** The
-listener's certificate is made when it binds and is valid for at most 14 days, the longest a browser
-accepts for a hash; once it expires no browser can dial until the listener binds again with a new
-certificate whose hash is handed out again, and an invite carrying the old hash (`keys.md`'s `c`)
-goes stale. Phase 6 item "WebTransport certificate rotation": a new certificate before expiry, Noise
-reporting the current and the next hash, the certificate swapped in without dropping sessions, and
-`not_before` back-dated for clock skew. (g) **The handshake facts are per process, and spike A's
-transports keep none.** The outer key-exchange group a WebTransport handshake chose is recorded
-process-wide, the last handshake's, so with handshakes at the same time it can name another
-session's; QUIC and TCP record no such facts. Phase 6 item "handshake facts": per-connection facts
-shared by the three transports, as TM-33's evidence. (h) **QUIC's windows bound bytes, not memory.**
-QUIC's windows are set (`net`'s limits, 4 MiB a connection, for the swarm's QUIC and for the
-WebTransport listener alike), and they bound bytes, not memory: residual (e)'s stream effect applies
-to the swarm's QUIC too (`libp2p-quic` 0.14: datagrams off, 4 bidirectional streams). Measured with
-a raw quinn peer, which needs no folder key, one-byte frames that each end a 64 KiB read (one large
-datagram with a junk packet coalesced in front, or the last of 64 GSO segments that GRO reads at
-once) keep about 125 MiB alive a stream before quinn compacts it: 498 MiB for a connection's 4
-streams. By reading quinn-proto, the connection's CRYPTO stream can hold one more buffer of 2 049
-reads, so about 625 MiB a connection at 64 KiB reads, and up to about 0.9 GiB
-(5 × 2 049 × 94 208 bytes) on an interface whose GRO reads fill quinn's 94 208-byte buffer; and
-every pending connection's CRYPTO stream can hold one such buffer, about 125 MiB, before any
-identity is proved (residual (a)). So two connections pass the 1 GiB process limit, which only
-refuses new connections. A stream in negotiation holds its reads until the 5 s negotiation timeout
-and the peer renews it at once with another, so the hold is continuous; a sync stream, this side's
-own included, holds them for as long as the engine leaves it unread. It concerns the native program,
-whose QUIC connections, those it accepts and those it dials, run on quinn, not the browser client,
-whose QUIC is the browser's own. **Required before 1.0**; phase 1 item "QUIC stream memory", beside
-residuals (a) to (c): what remains is `net`'s own QUIC transport ((a)), whose socket hands quinn one
-datagram a buffer and drops those above the 1 472 bytes quinn advertises, so that a frame keeps at
-most about 1.65 KiB alive (12.4 MiB measured for a connection's 4 streams; with its CRYPTO stream
+limits, so the total grows with the number of dialers at their own rate, and each attempt, from a
+forged address too, costs a QUIC connection and a TLS server handshake before anything is asked: 10
+000 cost about 412 MB (measured on `libp2p-quic` 0.14, which did the same). Phase 6 item
+"WebTransport limits": sessions counted with the swarm's limits (or a transport the swarm's limits
+govern), per-address limits, the memory limit, and quinn's Retry (`IncomingSession::retry`) under
+load; the memory a connection keeps alive bounded, not only its unread bytes: datagrams, which `net`
+does not use, read and dropped or copied as they arrive, or their buffer made small, and stream
+receive buffers that share a read counted or copied, upstream in quinn or in `net`, with a test that
+measures a connection's memory against one-byte frames sent in large UDP datagrams and in datagrams
+sent back to back, which the listener's GRO coalesces; and, since a step that fails before Noise
+(the session request's deadline, a wrong path, a failed accept) drops the session without closing
+its QUIC connection (and so do a panic in the contained handshake task, TM-23, and an aborted
+handshake future), which the tasks `wtransport` spawns for the dialer's streams then keep open while
+the dialer keeps it from idling, that connection closed explicitly on every failure path, and QUIC
+connections counted, not sessions. (f) **No certificate rotation.** The listener's certificate is
+made when it binds and is valid for at most 14 days, the longest a browser accepts for a hash; once
+it expires no browser can dial until the listener binds again with a new certificate whose hash is
+handed out again, and an invite carrying the old hash (`keys.md`'s `c`) goes stale. Phase 6 item
+"WebTransport certificate rotation": a new certificate before expiry, Noise reporting the current
+and the next hash, the certificate swapped in without dropping sessions, and `not_before` back-dated
+for clock skew. (g) **The handshake facts are per process, and spike A's transports keep none.** The
+outer key-exchange group a WebTransport handshake chose is recorded process-wide, the last
+handshake's, so with handshakes at the same time it can name another session's; QUIC and TCP record
+no such facts. Phase 6 item "handshake facts": per-connection facts shared by the three transports,
+as TM-33's evidence. (h) **QUIC's windows bound bytes, not memory.** QUIC's windows are set (`net`'s
+limits, 4 MiB a connection, for the swarm's QUIC and for the WebTransport listener alike), and they
+bound bytes, not memory: residual (e)'s stream effect applies to the swarm's QUIC too (`net`'s own
+transport: datagrams off, 4 bidirectional streams). Measured with a raw quinn peer, which needs no
+folder key, one-byte frames that each end a 64 KiB read (one large datagram with a junk packet
+coalesced in front, or the last of 64 GSO segments that GRO reads at once) keep about 125 MiB alive
+a stream before quinn compacts it: 498 MiB for a connection's 4 streams. By reading quinn-proto, the
+connection's CRYPTO stream can hold one more buffer of 2 049 reads, so about 625 MiB a connection at
+64 KiB reads, and up to about 0.9 GiB (5 × 2 049 × 94 208 bytes) on an interface whose GRO reads
+fill quinn's 94 208-byte buffer; and every pending connection's CRYPTO stream can hold one such
+buffer, about 125 MiB, before any identity is proved, and an attempt that waits ((a)) the reads its
+packets came in. So two connections pass the 1 GiB process limit, which only refuses new
+connections. A stream in negotiation holds its reads until the 5 s negotiation timeout and the peer
+renews it at once with another, so the hold is continuous; a sync stream, this side's own included,
+holds them for as long as the engine leaves it unread. It concerns the native program, whose QUIC
+connections, those it accepts and those it dials, run on quinn, not the browser client, whose QUIC
+is the browser's own. **Required before 1.0**; phase 1 item "QUIC stream memory", beside residuals
+(b) and (c): what remains is a socket of `net`'s own beneath its QUIC transport, which hands quinn
+one datagram a buffer and drops those above the 1 472 bytes quinn advertises, so that a frame keeps
+at most about 1.65 KiB alive (12.4 MiB measured for a connection's 4 streams; with its CRYPTO stream
 about 16.5 MiB, 5 × 2 049 × 1.65 KiB, and about 20 MiB with its other buffers, by estimate, so 48
 connections about 960 MiB, too close to the 1 GiB limit to rest on); a QUIC memory test that states
 the bound, from which the established-connection limit or the process limit is set; and quinn
@@ -2109,7 +2109,7 @@ system's route to it, looked up at the moment of the dial with the dial socket's
 the beacon interface's own prefix with no gateway (on Windows a VPN that redirects connections in a
 filter driver does not show in the routing table, so the check passes and the dial may leave through
 the VPN; the peer's identity is still checked before any stream opens, TM-32); phase 1's transports
-cannot bind one dial to one interface, which comes with `net`'s own QUIC transport and TCP dial.
+cannot bind one dial to one interface, which comes with dial sockets of `net`'s own.
 Port mapping (TM-26) contacts the default gateway, whose address the system reports and no string
 holds, and SSDP's multicast address, 239.255.255.250, which the list will carry once phase 2 adds
 port mapping, and on IPv6 ff02::c, noted here rather than listed, since the list holds only
@@ -2175,9 +2175,9 @@ passes their Hellos, DeviceProofs and FolderProofs through unchanged.
 - **Where the channel is bound** (`protocol.md` §3.3), this fails: the transcript covers a TLS
   exporter value, the forger's two sessions have two values, and neither DeviceProof verifies on the
   other side. **Required before 1.0** on every TCP, QUIC and native-circuit connection: TCP and
-  circuits through a wrapper in `net`, QUIC through `net`'s own transport (TM-22 (a)). Until then
-  their binding is empty, and they are as exposed as the Noise paths below, and also to a forger
-  that dials both devices or that both dial.
+  circuits through a wrapper in `net`, QUIC through `net`'s own transport, which does not read it
+  yet. Until then their binding is empty, and they are as exposed as the Noise paths below, and also
+  to a forger that dials both devices or that both dial.
 - **On the Noise paths** (WebSocket, WebTransport, WebRTC and circuits with a browser client at one
   end) no session value is reachable or used. The transcript covers the kind of path and the
   dialer's libp2p identity, as each side's own transport reports them, so this fails when the

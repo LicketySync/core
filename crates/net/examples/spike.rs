@@ -215,7 +215,7 @@ async fn dial(text: &str) -> Result<(), String> {
     let (address, expected) = loopback_address(text)?;
     let mut swarm = build(0xb0)?;
     if is_quic(&address) {
-        // libp2p-quic dials from a QUIC listener's endpoint when the swarm
+        // The transport dials from a QUIC listener's endpoint when the swarm
         // has one, and otherwise binds a socket of its own on every address
         // (0.0.0.0, port 0); listening on loopback first keeps this tool on
         // 127.0.0.1 (TM-31).

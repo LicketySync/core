@@ -66,7 +66,7 @@ record layer has no public-key encryption at all: no key is ever wrapped to anyo
 | Hash and key derivation | BLAKE3: hash, keyed hash, derive_key | `blake3` 1 | output 32, key 32 |
 | Chunk boundaries | A pair of tabulated Toeplitz hashes, then AES-128 (section 2.7) | `aes` 0.9 | window 64, digest 16, key 16, 20 bits read |
 | Passphrase | Argon2id v1.3, m = 64 MiB, t = 3, p = 4 | `argon2` 0.6 | salt 16, output 32 |
-| Transport | TLS 1.3 with X25519MLKEM768 over QUIC and TCP (only that group on every QUIC and TCP connection and native circuit before 1.0); Noise XX inside WebSocket, WebTransport and WebRTC (the WebSocket path is classical end to end as `libp2p-websocket` ships; its outer TLS is made post-quantum, or WebSocket left out, before 1.0; no WebSocket is plain, section 2.6) | `rustls` 0.23 on `aws-lc-rs` 1; `libp2p-tls`, `libp2p-quic`, `libp2p-noise`, `libp2p-websocket`, `libp2p-identity` | as the transports specify |
+| Transport | TLS 1.3 with X25519MLKEM768 over QUIC and TCP (only that group on every QUIC and TCP connection and native circuit before 1.0); Noise XX inside WebSocket, WebTransport and WebRTC (the WebSocket path is classical end to end as `libp2p-websocket` ships; its outer TLS is made post-quantum, or WebSocket left out, before 1.0; no WebSocket is plain, section 2.6) | `rustls` 0.23 on `aws-lc-rs` 1; `libp2p-tls`, `quinn` 0.11, `libp2p-noise`, `libp2p-websocket`, `libp2p-identity` | as the transports specify |
 
 ### 2.1 Key encapsulation (removed)
 
@@ -486,33 +486,33 @@ hash; two concurrent dials, one through such a device, each checked against its 
 a dialer reaching a listener through a reverse proxy over TLS when the listener is given the proxy's
 certificate, and refused when it is not.
 
-- **TLS 1.3 only**, through `libp2p-tls` and `libp2p-quic`, which build their rustls 0.23
-  configurations on the `aws-lc-rs` provider. Its default groups, from rustls 0.23.48, are
-  X25519MLKEM768 (the hybrid the plan names, pre-standard but deployed by Chrome and Cloudflare)
-  first, then secp384r1, X25519 and secp256r1 for peers that lack it. A dialer's first handshake
-  sends key shares for X25519MLKEM768 and secp384r1; later ones send only the group the last
-  completed handshake on that transport used, whichever peer it was with, and still list the hybrid.
-  A listener takes X25519MLKEM768 whenever the dialer lists it, whatever the dialer's order and
-  shares, after a HelloRetryRequest if no share for it came (rustls 0.23.49 ranks post-quantum
-  groups first, then secp384r1, then X25519 and secp256r1, and follows the dialer's order only
-  within a rank); `net`'s tests against `libp2p-tls`'s listener configuration, over TLS records and
-  rustls's QUIC interface, show this, and that a dialer offering only X25519 gets X25519. Checked
-  2026-10-14: `libp2p-tls` 0.7.0 depends on rustls with the `aws-lc-rs` and `prefer-post-quantum`
-  features (the second does nothing in 0.23.49), builds on `aws_lc_rs::default_provider()`, and
-  carries a test that X25519MLKEM768 is preferred; the phase 2 gate's packet capture confirms the
-  group in the ClientHello. **Required before 1.0: post-quantum only on QUIC, TCP and native
-  circuits.** Every
+- **TLS 1.3 only**, through `libp2p-tls`, which builds the rustls 0.23
+  configurations of TCP and of `net`'s own QUIC transport on the `aws-lc-rs` provider. Its default
+  groups, from rustls 0.23.48, are X25519MLKEM768 (the hybrid the plan names, pre-standard but
+  deployed by Chrome and Cloudflare) first, then secp384r1, X25519 and secp256r1 for peers that lack
+  it. A dialer's first handshake sends key shares for X25519MLKEM768 and secp384r1; later ones send
+  only the group the last completed handshake on that transport used, whichever peer it was with,
+  and still list the hybrid. A listener takes X25519MLKEM768 whenever the dialer lists it, whatever
+  the dialer's order and shares, after a HelloRetryRequest if no share for it came (rustls 0.23.49
+  ranks post-quantum groups first, then secp384r1, then X25519 and secp256r1, and follows the
+  dialer's order only within a rank); `net`'s tests against `libp2p-tls`'s listener configuration,
+  over TLS records and rustls's QUIC interface, show this, and that a dialer offering only X25519
+  gets X25519. Checked 2026-10-14: `libp2p-tls` 0.7.0 depends on rustls with the `aws-lc-rs` and
+  `prefer-post-quantum` features (the second does nothing in 0.23.49), builds on
+  `aws_lc_rs::default_provider()`, and carries a test that X25519MLKEM768 is preferred; the phase 2
+  gate's packet capture confirms the group in the ClientHello. **Required before 1.0: post-quantum
+  only on QUIC, TCP and native circuits.** Every
   QUIC and TCP connection, inbound and outbound, the hops to relays and coordinators included, and
   the TLS inside every circuit between two native ends, offers and accepts X25519MLKEM768 alone,
-  with no classical fallback, through `require_post_quantum(true)` on `libp2p_tls::Config` and
-  `libp2p_quic::Config` (rust-libp2p pull request 6854, expected in `libp2p-tls` 0.8 and
-  `libp2p-quic` 0.15, the libp2p 0.58 series), taken once those releases qualify under the
-  dependency rules. A node cannot tell a LicketySync peer from a foreign libp2p peer before the
-  handshake, so any peer that does not support the hybrid fails it; one that sends an X25519 share
-  first but lists the hybrid gets a HelloRetryRequest and then the hybrid (TM-1, TM-33). `net`'s
-  tests must show a classical-only client and a classical-only listener refused on TCP, QUIC and a
-  circuit, and an X25519-first client given the hybrid; the phase 2 gate's packet capture must show
-  X25519MLKEM768 as the only group offered. Cipher suites: `libp2p-tls`'s list is
+  with no classical fallback, through `require_post_quantum(true)` on `libp2p_tls::Config` and the
+  same limit on the configurations `libp2p-tls` builds for `net`'s QUIC (rust-libp2p pull request
+  6854, expected in `libp2p-tls` 0.8, the libp2p 0.58 series), taken once those releases qualify
+  under the dependency rules. A node cannot tell a LicketySync peer from a foreign libp2p peer
+  before the handshake, so any peer that does not support the hybrid fails it; one that sends an
+  X25519 share first but lists the hybrid gets a HelloRetryRequest and then the hybrid (TM-1,
+  TM-33). `net`'s tests must show a classical-only client and a classical-only listener refused on
+  TCP, QUIC and a circuit, and an X25519-first client given the hybrid; the phase 2 gate's packet
+  capture must show X25519MLKEM768 as the only group offered. Cipher suites: `libp2p-tls`'s list is
   `TLS13_CHACHA20_POLY1305_SHA256`, `TLS13_AES_256_GCM_SHA384` and `TLS13_AES_128_GCM_SHA256`, in
   that order of preference, and suite 1 accepts that list as it ships **(deviation from the plan's
   "256-bit symmetric everywhere")**: two LicketySync peers share the list, so the suite chosen
@@ -535,11 +535,11 @@ certificate, and refused when it is not.
   extension verifies, so `net` refuses a peer whose identity key is not canonical or is of small
   order before any stream is opened or accepted (the keys crate's check of a received Ed25519 key;
   the Hello's own check of the libp2p identity key is phase 1). `ring`'s other roles are listed under
-  section 3.1. **Providers are passed explicitly.** `libp2p-tls` and `libp2p-quic` build on
-  `aws_lc_rs::default_provider()` and `libp2p-websocket` on `ring`, each passing its provider rather
-  than using a process default. First-party code builds every rustls configuration with
-  `builder_with_provider` and `rustls::crypto::aws_lc_rs::default_provider()` and never calls the
-  default builders (`ClientConfig::builder()`, `ServerConfig::builder()`), which, with both
+  section 3.1. **Providers are passed explicitly.** `libp2p-tls` builds on
+  `aws_lc_rs::default_provider()`, for QUIC too, and `libp2p-websocket` on `ring`, each passing its
+  provider rather than using a process default. First-party code builds every rustls configuration
+  with `builder_with_provider` and `rustls::crypto::aws_lc_rs::default_provider()` and never calls
+  the default builders (`ClientConfig::builder()`, `ServerConfig::builder()`), which, with both
   providers compiled in, panic unless a process default is installed. `net` also installs
   `aws_lc_rs::default_provider()` as the process default at startup, so a dependency that uses the
   default builders gets it; an `Err` from `install_default` (a default already installed) is a
@@ -550,13 +550,18 @@ certificate, and refused when it is not.
   session does not verify over another, whatever Ed25519 identities were forged. **Required before
   1.0 on QUIC, TCP and native circuits.** On TCP and circuits, `libp2p-tls`'s upgrade returns its
   `TlsStream`, so a small wrapper in `net` reads rustls's `export_keying_material` as the upgrade
-  completes. `libp2p-quic` keeps its quinn connection private, so QUIC gets it with `net`'s own QUIC
-  transport (TM-22), through quinn's `export_keying_material`. The certificates are not used: a
-  forger makes its own. On the Noise paths (WebSocket, WebTransport, WebRTC, browser-end
-  circuits), native devices on WebSocket included, no session value is reachable or used: each has a
-  kind of its own and binds only the dialer's libp2p identity, a stated residual (TM-33).
-- **QUIC** through `libp2p-quic` (quinn) with the same rustls configuration; QUIC's three-to-one
-  anti-amplification limit stays at its default (TM-22).
+  completes. On QUIC, `net`'s own transport will read it through quinn's `export_keying_material`; it
+  does not yet. The certificates are not used: a forger makes its own. On the Noise paths
+  (WebSocket, WebTransport, WebRTC, browser-end circuits), native devices on WebSocket included, no
+  session value is reachable or used: each has a kind of its own and binds only the dialer's libp2p
+  identity, a stated residual (TM-33).
+- **QUIC** version 1 through `net`'s own transport on quinn, with the same rustls configuration. A
+  dialer's address is validated by a Retry, and the swarm's limits asked, before its handshake;
+  QUIC's three-to-one anti-amplification limit stays at its default (TM-22). The stateless-reset key
+  is random and each socket's own (a dialing socket gives out the reset token of any connection ID it
+  does not know, so with a shared key it would give out a listener's), and the key of the Retry
+  tokens is random and the transport's; none is stored, so no reset outlives a restart: after a
+  crash a peer notices by its idle timeout (30 s).
 - **TCP** through `libp2p-tls` with the same configuration.
 - **Noise** `Noise_XX_25519_ChaChaPoly_SHA256` through `libp2p-noise` (the `snow` crate underneath,
   whose cipher and hash come from `ring` on native targets and from the RustCrypto crates on
@@ -598,9 +603,9 @@ certificate, and refused when it is not.
   native end that offered only X25519 would get X25519. Limits found: the certificate must be
   valid for at most 14 days (a 15-day one is refused; `net` binds from 1 to 14) and is ECDSA
   P-256 (other key types not tested); the listener has a UDP port of its own (sharing
-  libp2p-quic's port is not tried); the certificate's `not_before` is the moment it is made, with
-  no allowance for clock skew; a page on a public origin dialing a private address meets Chrome's
-  local-network permission prompt, which a loopback test cannot show; headless Chrome's own
+  the QUIC transport's port is not tried); the certificate's `not_before` is the moment it is made,
+  with no allowance for clock skew; a page on a public origin dialing a private address meets
+  Chrome's local-network permission prompt, which a loopback test cannot show; headless Chrome's own
   background requests are kept off the network by the test's flags and checked from its net log.
   Inside the outer layer, Noise is classical as for every browser path (above). `wtransport` and
   the browser-only crates are in section 3.1 (proposed).
@@ -633,14 +638,8 @@ Ed25519 key. It is not the device key, which signs only the DeviceProof, because
 protocols (TM-11), and is ML-DSA-65. libp2p has no post-quantum identity key, so the identity stays
 Ed25519. It is derived under `licketysync/v1/key/libp2p-identity` from the device seed, used for
 nothing but what the libp2p TLS and Noise specifications require
-(signing the libp2p extension in the certificate; signing the Noise static key) and one derivation
-inside `libp2p-quic` **(deviation)**: `libp2p-quic` 0.14 derives QUIC's
-stateless-reset key from the identity's secret key with HKDF-SHA256 (`libp2p-identity`'s
-`derive_secret`, info `libp2p quic stateless reset key`) and keys an HMAC on `ring` with it, so that
-a device's reset tokens survive restarts. The key gains a second purpose, separated by HKDF's label,
-which first-party code never calls; ending it comes with `net`'s own QUIC transport (required before
-1.0, with the Retry and incoming-limit items of the threat model's TM-22). The identity is bound to
-the device key by the DeviceProof: the device key's ML-DSA-65 signature over the handshake
+(signing the libp2p extension in the certificate; signing the Noise static key). The identity is
+bound to the device key by the DeviceProof: the device key's ML-DSA-65 signature over the handshake
 transcript, which includes both libp2p identity public keys (32 bytes each, as the Hellos carry
 them) and the channel binding (above). A verifier therefore knows that the device whose identity the
 transport authenticated is the device whose key signed the proof. `keys.md` defines the derivation
@@ -754,18 +753,19 @@ better crate is chosen, or the threat model accepts it anew. Both crates must pa
 | --- | --- | --- | --- | --- | --- |
 | `ed25519-dalek` | `3` | 3.0.0, 2026-07-06 | none named | The device's libp2p identity key and, from phase 2, its BEP 44 DHT signing key, which signs only BEP 44 mutable items (section 2.6): `SigningKey::from_bytes` on a derived seed; the canonical-encoding and small-order checks on a received libp2p identity key; `verify_strict` for BEP 44 items; inside `libp2p-identity` only, the non-strict `verify` of the libp2p TLS extension's signature, which `libp2p-identity` 0.3.1 calls (deviation; section 2.6: `net` refuses a peer whose identity key is not canonical or of small order) | Any signature on a record or a DeviceProof; `verify` (non-strict) in first-party code; `hazmat`, `legacy_compatibility`, `pkcs8` |
 | `ml-dsa` | `0.1` (0.1.3 or later; default features off, `alloc` and `zeroize` on, and `rand_core` in the browser build) | 0.1.3, 2026-12-09 | never audited, says its README | ML-DSA-65 in the browser build, hedged (`sign_randomized`, on the runtime's randomness) and verified (`verify_with_context`, empty context); the deterministic variant (`sign_deterministic`) in tests and the simulator, behind the keys crate's `deterministic-signing` feature | Signing or verifying in a native production build; `sign_internal`, the `mu` functions, `MultipartSigner`; `pkcs8`; ML-DSA-44 and ML-DSA-87 |
-| `libp2p-identity` | `0.3` (`net` depends on it directly, beside `libp2p-core` `0.44`) | 0.3.1, 2026-10-27 (0.3.0 is dated 2026-07-28 on crates.io, not 2026-09-11) | none named; its Ed25519 is `ed25519-dalek` | The libp2p identity key of section 2.6 with the `ed25519` and `peerid` features only (`peerid` is the `PeerId` type): an `ed25519::SecretKey` from the derived 32-byte seed, its `Keypair` and `PeerId`; inside `libp2p-quic`, `Keypair::derive_secret`, HKDF-SHA256 (`hkdf`, `hmac`, `sha2`) over the identity's secret key under the label `libp2p quic stateless reset key`, once per transport, for QUIC's stateless-reset HMAC key (read 2026-11-03; a use the libp2p QUIC transport adds beyond the TLS and Noise specifications, section 2.6); its non-strict verification of the TLS extension's Ed25519 signature, which accepts small-order keys (deviation: `net` refuses such a peer, section 2.6; the Hello's check of the libp2p identity key is phase 1) | Its `secp256k1`, `ecdsa`, `rsa` and `rand` features; generating an identity from randomness instead of the derived seed; signing anything the libp2p TLS and Noise specifications do not; `derive_secret` in first-party code |
+| `libp2p-identity` | `0.3` (`net` depends on it directly, beside `libp2p-core` `0.44`) | 0.3.1, 2026-10-27 (0.3.0 is dated 2026-07-28 on crates.io, not 2026-09-11) | none named; its Ed25519 is `ed25519-dalek` | The libp2p identity key of section 2.6 with the `ed25519` and `peerid` features only (`peerid` is the `PeerId` type): an `ed25519::SecretKey` from the derived 32-byte seed, its `Keypair` and `PeerId`; its non-strict verification of the TLS extension's Ed25519 signature, which accepts small-order keys (deviation: `net` refuses such a peer, section 2.6; the Hello's check of the libp2p identity key is phase 1) | Its `secp256k1`, `ecdsa`, `rsa` and `rand` features; generating an identity from randomness instead of the derived seed; signing anything the libp2p TLS and Noise specifications do not; `derive_secret` |
 | `chacha20poly1305` | `0.11` | 0.11.0, 2026-06-28 | NCC Group 2020, no significant findings | `XChaCha20Poly1305` as section 2.3 | `ChaCha20Poly1305` (96-bit nonce) directly; the stream cipher without the MAC |
 | `aes` | `0.9` (0.9.4 or later, `zeroize` feature) | 0.9.4, 2026-11-02 | NCC Group 2020 (an earlier version), no significant findings | `Aes128Enc` block encryption, batched, as the chunker's PRF (section 2.7), under the first 16 bytes of the chunk cut key and no other key; its runtime choice of AES-NI, VAES, the ARMv8 AES instructions or the constant-time bitsliced software backend. `cpufeatures` finds the ARMv8 instructions on Linux, Android and Apple platforms but not on Windows, so a Windows-on-ARM build passes `-C target-feature=+aes` (every such processor has them) or runs the bitsliced code | Decryption; any mode of operation; any other key; the `hazmat` feature; the `aes_backend` and `aes_backend_soft` cfg flags in a shipped build |
 | `blake3` | `1` | 1.8.9, 2026-12-01 | none named; the designers' reference implementation | The labelled hash `H`, `keyed_hash`, `derive_key` under a registered label; `Hasher` for streaming; `rayon` feature for large files | Extendable output; as a password hash; as a MAC without the keyed mode; plain `hash` without a label |
 | `argon2` | `0.6` | 0.6.0, 2026-08-27 | none named | Argon2id with the parameters of section 2.5, default features off and `zeroize` on, in memory the caller allocates and wipes; `blake2` beneath it | Argon2i or Argon2d; the crate's defaults; the `password-hash` PHC API as a verifier |
 | `zeroize` | `1` | 1.9.2, 2026-11-17 (clears with a fill and an inline-asm barrier on x86, x86_64, arm, aarch64, arm64ec, riscv, loongarch64 and s390x; with volatile writes elsewhere, wasm32 included) | none named; small, widely reviewed | Every secret type: `Zeroize`, `ZeroizeOnDrop`, `Zeroizing<T>`, the `derive` feature | — |
 | `subtle` | `2` | 2.6.1, 2024-06-24 | none named; small, widely reviewed | Constant-time comparison of secrets and tags: `ConstantTimeEq`, `Choice`, `CtOption` | — |
-| `rustls` | `0.23` | 0.23.49, 2026-12-11 (its server takes a post-quantum group whenever the dialer lists one; a QUIC server's provider must include `TLS13_AES_128_GCM_SHA256`, which the suite list keeps) | Cure53 2020 | TLS 1.3 for QUIC and TCP, and from phase 2 inside circuits between native ends, as section 2.6, through `libp2p-tls` and `libp2p-quic`: `aws-lc-rs` provider, X25519MLKEM768 first, and before 1.0 the post-quantum-only option (section 2.6); first-party configurations only through `builder_with_provider` with `aws_lc_rs::default_provider()`; `net` installs that provider as the process default at startup; `export_keying_material` for the channel binding (section 2.6; on QUIC through quinn, whose row comes with `net`'s own QUIC transport); the `ring` provider only as `libp2p-websocket` ships it | TLS 1.2; the default builders in first-party code; the `ring` provider in first-party code or as the installed default; its HPKE module |
-| `aws-lc-rs` | `1` (1.20.0 in `Cargo.lock`) | 1.20.0, 2026-12-12 (AWS-LC 5.16.0) | AWS-LC's FIPS build is FIPS 140-3 validated (not the build used here); none named for its ML-DSA | In the `keys` crate, ML-DSA-65 on native targets (section 2.2): `PqdsaKeyPair::from_seed`, `sign` and `public_key`, and verification with `ML_DSA_65`, all in its `signature` module (stable; 1.18.0 or later; AWS-LC takes its ML-DSA from mldsa-native). Beneath rustls, its crypto provider, so the TLS 1.3 handshake on both transports and QUIC's packet protection, Initial keys included, which `quinn-proto` takes from rustls's QUIC API on the configuration's provider; beneath it, `rustls-webpki`'s signature verification. `quinn-proto` links it too, through the `rustls-aws-lc-rs` feature `libp2p-quic` turns on, but calls none of it: `libp2p-quic` also turns on `quinn-proto`'s `ring` feature, which takes precedence, so `quinn-proto`'s own primitives run on `ring` (read 2026-11-03 in `quinn-proto` 0.11.19; the link is why `deny.toml` lists `quinn-proto` as a wrapper). On Windows, AWS-LC's assembly comes as the prebuilt NASM objects that `aws-lc-sys` ships (rustls's `aws_lc_rs` feature turns on `prebuilt-nasm`), assembled by AWS, not here (recorded 2026-11-03; an item before any Windows release: build them with a pinned NASM instead) | Direct calls to any other primitive in first-party code; its `unstable` feature outside tests; `PqdsaKeyPair::generate`, `from_pkcs8`, `from_raw_private_key` and every export of a private key |
-| `libp2p-tls`, `libp2p-quic`, `libp2p-noise` | `0.7`, `0.14`, `0.47` (`net` depends on `libp2p-tls` and `libp2p-quic` directly, not through the `libp2p` facade, whose weak `tokio` feature would put DNS, mDNS and UPnP crates in `Cargo.lock`; `libp2p-noise` directly only under the `webtransport` feature, proposed; for review, from phase 6 for circuits with a browser end, and with the WebSocket transport for its certificate binding) | 0.7.0, 0.14.0, 0.47.0, 2026-09-11 | none named | The transports of section 2.6: `make_client_config` and `make_server_config` as `libp2p-tls` builds them (its `Config` on TCP and, from phase 2, inside circuits between native ends; `libp2p-quic`'s `Config::new` on QUIC), and before 1.0 with the post-quantum-only option (section 2.6); `libp2p-quic` on quinn, with its stateless-reset HMAC key on `ring` from the identity's derived secret; from phase 6, `libp2p-noise` XX inside a circuit with a browser client at one end, a native listener accepting it there beside TLS ("Circuits"); `libp2p-noise` XX inside a WebSocket, configured per connection with the outer certificate's hashes (section 2.6) | Noise patterns other than XX; Noise on QUIC or TCP; Noise inside a circuit between two native ends, or offered by a native dialer to a native peer anywhere but inside a WebSocket, and inside any circuit before phase 6; TLS inside WebSocket, WebTransport or WebRTC; building a node while `SSLKEYLOGFILE` is set (both configurations carry rustls's `KeyLogFile`, which writes session secrets to that file; `net` refuses, TM-6); a 1.0 release whose QUIC, TCP or native-circuit TLS accepts a classical group (without `require_post_quantum(true)`) |
+| `rustls` | `0.23` | 0.23.49, 2026-12-11 (its server takes a post-quantum group whenever the dialer lists one; a QUIC server's provider must include `TLS13_AES_128_GCM_SHA256`, which the suite list keeps) | Cure53 2020 | TLS 1.3 for QUIC and TCP, and from phase 2 inside circuits between native ends, as section 2.6, through `libp2p-tls`: `aws-lc-rs` provider, X25519MLKEM768 first, and before 1.0 the post-quantum-only option (section 2.6); first-party configurations only through `builder_with_provider` with `aws_lc_rs::default_provider()`; `net` installs that provider as the process default at startup; `export_keying_material` for the channel binding (section 2.6; on QUIC through quinn); the `ring` provider only as `libp2p-websocket` ships it | TLS 1.2; the default builders in first-party code; the `ring` provider in first-party code or as the installed default; its HPKE module |
+| `aws-lc-rs` | `1` (1.20.0 in `Cargo.lock`) | 1.20.0, 2026-12-12 (AWS-LC 5.16.0) | AWS-LC's FIPS build is FIPS 140-3 validated (not the build used here); none named for its ML-DSA | In the `keys` crate, ML-DSA-65 on native targets (section 2.2): `PqdsaKeyPair::from_seed`, `sign` and `public_key`, and verification with `ML_DSA_65`, all in its `signature` module (stable; 1.18.0 or later; AWS-LC takes its ML-DSA from mldsa-native). Beneath rustls, its crypto provider, so the TLS 1.3 handshake on both transports and QUIC's packet protection, Initial keys included, which `quinn-proto` takes from rustls's QUIC API on the configuration's provider; beneath it, `rustls-webpki`'s signature verification. `quinn-proto`'s own primitives run on it too, through quinn's `rustls-aws-lc-rs` feature with `ring`'s off (`quinn-proto` 0.11.19): the stateless-reset HMAC-SHA256, the address-validation token keys (HKDF-SHA256, then AES-256-GCM) and the AES-128-GCM integrity tag of Retry packets. On Windows, AWS-LC's assembly comes as the prebuilt NASM objects that `aws-lc-sys` ships (rustls's `aws_lc_rs` feature turns on `prebuilt-nasm`), assembled by AWS, not here (recorded 2026-11-03; an item before any Windows release: build them with a pinned NASM instead) | Direct calls to any other primitive in first-party code; its `unstable` feature outside tests; `PqdsaKeyPair::generate`, `from_pkcs8`, `from_raw_private_key` and every export of a private key |
+| `libp2p-tls`, `libp2p-noise` | `0.7`, `0.47` (`net` depends on `libp2p-tls` directly, not through the `libp2p` facade, whose weak `tokio` feature would put DNS, mDNS and UPnP crates in `Cargo.lock`; `libp2p-noise` directly only under the `webtransport` feature, proposed; for review, from phase 6 for circuits with a browser end, and with the WebSocket transport for its certificate binding) | 0.7.0, 0.47.0, 2026-09-11 | none named | The transports of section 2.6: `make_client_config` and `make_server_config` as `libp2p-tls` builds them (its `Config` on TCP and, from phase 2, inside circuits between native ends; the two functions themselves on QUIC), and before 1.0 with the post-quantum-only option (section 2.6); from phase 6, `libp2p-noise` XX inside a circuit with a browser client at one end, a native listener accepting it there beside TLS ("Circuits"); `libp2p-noise` XX inside a WebSocket, configured per connection with the outer certificate's hashes (section 2.6) | Noise patterns other than XX; Noise on QUIC or TCP; Noise inside a circuit between two native ends, or offered by a native dialer to a native peer anywhere but inside a WebSocket, and inside any circuit before phase 6; TLS inside WebSocket, WebTransport or WebRTC; building a node while `SSLKEYLOGFILE` is set (both configurations carry rustls's `KeyLogFile`, which writes session secrets to that file; `net` refuses, TM-6); a 1.0 release whose QUIC, TCP or native-circuit TLS accepts a classical group (without `require_post_quantum(true)`) |
 | `libp2p-websocket` | with `libp2p` `0.57` | 0.46.0, read 2026-10-17 | none named | The WebSocket transport of section 2.6, its outer TLS classical as shipped (rustls on `ring`); after the change section 2.6 requires before 1.0, its outer TLS on `aws-lc-rs`, a dialer verifier that skips the chain and name checks and verifies the TLS 1.3 CertificateVerify signature, a listener's self-signed certificate through `rcgen` on `aws-lc-rs`, and the outer certificate's hash bound into the Noise handshake through `libp2p-noise`'s certhash extension (section 2.6) | Any claim that its outer TLS is post-quantum until the change section 2.6 requires before 1.0 lands; the linked-device channel; a 1.0 release with this transport while its outer TLS is classical; a plain WebSocket (`/ws` or `/x-parity-ws`) dialed, listened on, accepted or advertised (section 2.6); that verifier anywhere but a WebSocket's outer TLS, or without the Noise binding |
-| `wtransport` (proposed; for review) | `0.7` (`default-features = false`, features `aws-lc-rs`, `self-signed` and `quinn`, the last only exposing quinn's transport configuration; optional, `net`'s feature `webtransport`, off by default) | 0.7.2, 2026-08-11 | none named; a small project, so TM-8's active-upstream check applies | The device-side WebTransport listener of section 2.6 (spike B): its server endpoint on quinn with `net`'s QUIC windows and stream limit and a rustls `ServerConfig` that `net` builds itself through `builder_with_provider` on `aws_lc_rs::default_provider()` with its groups and suites replaced (TLS 1.3 only, X25519MLKEM768 and X25519 permitted, X25519MLKEM768 chosen whenever the dialer offers it, `libp2p-tls`'s suite order winning, 0-RTT off). In that configuration two pieces of first-party code: a key-exchange group that delegates every call to `aws-lc-rs`'s X25519MLKEM768 or X25519 and records which one rustls chose, computing nothing itself, and a resolver that serves the one certificate and records the groups the `ClientHello` offered. Its `self-signed` builder, `rcgen` 0.14 on `aws-lc-rs`, for the ECDSA P-256 certificate valid at most 14 days; `Certificate::hash`, SHA-256 of the DER through `sha2`, for the certhash; its client and `ServerHashVerification` in tests only. Beneath it `quinn-proto` runs its stateless-reset, token and Retry cryptography on `ring`, `ring`'s role (3) below, since `libp2p-quic`'s `ring` feature unifies with it | Its `ring` and `dangerous-configuration` features; its default TLS configurations (`with_identity` and the client's defaults, which use its own provider choice); `with_no_cert_validation`; `with_native_certs` and its DNS resolver; a certificate valid more than 14 days; first-party key-exchange code that computes anything |
+| `quinn` | `0.11` (`default-features = false`, features `futures-io`, `runtime-tokio` and `rustls-aws-lc-rs`) | 0.11.12, with `quinn-proto` 0.11.19 | none named | `net`'s own QUIC transport (section 2.6), with rustls configurations that `libp2p-tls` builds; its Retry; its random stateless-reset and token keys | Its `ring`, `rustls-ring`, `bloom` and `platform-verifier` features; 0-RTT; tokens for later connections; a stateless-reset or token key derived from any LicketySync key |
+| `wtransport` (proposed; for review) | `0.7` (`default-features = false`, features `aws-lc-rs`, `self-signed` and `quinn`, the last only exposing quinn's transport configuration; optional, `net`'s feature `webtransport`, off by default) | 0.7.2, 2026-08-11 | none named; a small project, so TM-8's active-upstream check applies | The device-side WebTransport listener of section 2.6 (spike B): its server endpoint on quinn with `net`'s QUIC windows and stream limit and a rustls `ServerConfig` that `net` builds itself through `builder_with_provider` on `aws_lc_rs::default_provider()` with its groups and suites replaced (TLS 1.3 only, X25519MLKEM768 and X25519 permitted, X25519MLKEM768 chosen whenever the dialer offers it, `libp2p-tls`'s suite order winning, 0-RTT off). In that configuration two pieces of first-party code: a key-exchange group that delegates every call to `aws-lc-rs`'s X25519MLKEM768 or X25519 and records which one rustls chose, computing nothing itself, and a resolver that serves the one certificate and records the groups the `ClientHello` offered. Its `self-signed` builder, `rcgen` 0.14 on `aws-lc-rs`, for the ECDSA P-256 certificate valid at most 14 days; `Certificate::hash`, SHA-256 of the DER through `sha2`, for the certhash; its client and `ServerHashVerification` in tests only. Beneath it `quinn-proto` runs on `aws-lc-rs`, as for `net`'s QUIC | Its `ring` and `dangerous-configuration` features; its default TLS configurations (`with_identity` and the client's defaults, which use its own provider choice); `with_no_cert_validation`; `with_native_certs` and its DNS resolver; a certificate valid more than 14 days; first-party key-exchange code that computes anything |
 | `libp2p-webtransport-websys` (browser only; proposed; for review) | `0.6` (wasm32 only, in `browser-tests/webtransport`, a workspace of its own; the published 0.6.0 source vendored with only `wasm-bindgen-futures = "=0.4.58"` relaxed to `0.4.79` until a release without the pin has been out 7 days; `ci/check-vendored.sh` holds the copy to its `SHA256SUMS`) | 0.6.0, 2026-09-11 | none named | The browser half of spike B's test, and phase 6's browser client: the browser's own WebTransport with `serverCertificateHashes` (Chrome's TLS, which this file does not govern) and `libp2p-noise` as initiator with the dialed certhashes. `libp2p-noise` 0.47 does all of Noise's Diffie-Hellman, ephemeral and static, with its own keypair on `x25519-dalek` 3.0.0 (`curve25519-dalek` 5.1.0), there and on native targets; on wasm32 `snow` 0.10.3's RustCrypto resolver supplies ChaChaPoly (`chacha20poly1305` 0.11) and SHA-256 (`sha2` 0.11), and its own X25519, BLAKE2 and AES-GCM (on `curve25519-dalek` 5.1.0, `blake2`, and `aes-gcm` with `ctr` and `aes`) are built into it there only and never selected; `curve25519-dalek` and `aes` themselves also build natively, beneath `keys` and `x25519-dalek`; all `deny.toml`-wrapped. `wasm-bindgen` 0.2.129, `js-sys` and `web-sys` 0.3.106 beneath it | Native builds; changes to the vendored source beyond that one requirement |
 | `tauri` (the app's phone shell only; with it `tauri-utils` 2.10.2 and its `aes-gcm` 0.10.3, and `tauri-codegen` 2.7.4's and `wry` 0.57.1's `sha2` 0.10.9; not suite 1; re-read at each Tauri bump) | `2.12` (app's `mobile/`, Android and iOS only; features `wry`, `isolation` and `custom-protocol`) | 2.12.5, 2026-10-21 | none named | Tauri's protection of IPC inside the app's own process, never the network or the disk: the isolation pattern's AES-256-GCM over a message's arguments from the isolation frame to the shell, which the frame's WebCrypto encrypts with random 96-bit nonces and `aes-gcm` only decrypts, under a key `tauri-utils` draws when the app starts; SHA-256 of the scripts and styles the content security policy lists by hash, the isolation frame's script and style among them, in `tauri-codegen` at build time and in `wry` on Android. Tauri draws that key, its invoke key and the policy's nonces with `getrandom` 0.3.4, not the approved 0.4 line (section 4.3), and panics if it fails. It authenticates the arguments, not the command name: the capability's command list is the boundary (TM-27) | Any first-party use of these primitives or of `getrandom` 0.3; Tauri's `rustls-tls`, `native-tls` and `native-tls-vendored` features (its HTTP client's TLS); anything that protects a folder's data, a key or a connection to a peer |
 
@@ -785,20 +785,14 @@ includes dev-dependencies, an entry for a crate that test tooling also reaches l
 its wrappers (`proptest` for `chacha20`), and a second configuration, `deny-production.toml`, with
 `[graph] exclude-dev = true` and the same entry without the tool, which `gate.sh` and CI also run,
 keeps the test-only path out of production builds, as the `cargo tree` check does.
-`ring` has six roles, all beneath listed crates, four of them in the graph today: (1) in
+`ring` has four roles, all beneath listed crates, two of them in the graph by default: (1) in
 `libp2p-tls`, verifying the certificate's self-signature and the TLS 1.3 CertificateVerify
 signature; (2) in `rcgen`, generating the certificate's P-256 key and its self-signature; (3) in
-`quinn-proto`, through the `ring` feature `libp2p-quic` turns on, all of `quinn-proto`'s own
-cryptography: the stateless-reset HMAC-SHA256, the address-validation token keys (HKDF-SHA256, then
-AES-256-GCM) and the AES-128-GCM integrity tag of Retry packets (QUIC's packet protection is
-rustls's, on `aws-lc-rs`); (4) in `libp2p-quic` itself, building that HMAC key from the identity's
-HKDF-derived secret (section 2.6); (5) in `snow` via `libp2p-noise`, the Noise cipher and hash on
-native targets, in the graph only under `net`'s `webtransport` feature (proposed; for review; `snow`
-added to `ring`'s wrappers); and, not in the graph yet, (6) in `libp2p-websocket`, the whole outer TLS
-(rustls's `ring` provider, which also turns on `webpki`'s `ring` feature). `ring`'s `deny.toml`
-wrappers
-are what `cargo tree -e no-dev -i ring` showed when `net` was added (2026-11-03): `libp2p-tls`,
-`rcgen`, `quinn-proto` and `libp2p-quic` **(`deny.toml` bans `openssl`, `openssl-sys`,
+`snow` via `libp2p-noise`, the Noise cipher and hash on native targets, in the graph only under
+`net`'s `webtransport` feature (proposed; for review; `snow` added to `ring`'s wrappers); and, not
+in the graph yet, (4) in `libp2p-websocket`, the whole outer TLS (rustls's `ring` provider, which
+also turns on `webpki`'s `ring` feature). `ring`'s `deny.toml` wrappers are what `cargo tree -e
+no-dev -i ring` shows on native targets **(`deny.toml` bans `openssl`, `openssl-sys`,
 `md5`, `sha1`, `rust-crypto`, `pkcs8`, `der` and `spki` outright, restricts the crates `keys` and
 `net` use, and the primitives beneath them, to listed wrappers, and confines `rand` beneath the
 libp2p crates and `quinn-proto` and, with `rand_xorshift`, beneath `proptest`; `deny-production.toml`
@@ -883,9 +877,8 @@ passphrase that it composes in a buffer of its own.
 `net` hands the identity's 32-byte seed to `libp2p-identity` 0.3.1 from the keys crate's
 zeroizing buffer, which `ed25519::SecretKey::try_from_bytes` wipes, but beyond that point the rules
 above do not hold: its `ed25519::SecretKey` is a plain array that is `Clone` and is not wiped on drop,
-`Keypair::secret` and `derive_secret` (which `libp2p-quic` calls for the stateless-reset key, section
-2.6) leave copies of the secret and of the derived key, and `libp2p-tls` and `libp2p-quic` keep clones
-of the `Keypair` in their configurations. Copies of the identity's secret key may therefore stay in
+`Keypair::secret` leaves copies of the secret, and `libp2p-tls` keeps clones of the `Keypair` in its
+configurations. Copies of the identity's secret key may therefore stay in
 memory after use. The key authenticates the transport only (no folder key or device key passes
 through these crates), so what a memory read could take is the device's transport identity. Raising
 it upstream (an issue or a change to `libp2p-identity`) needs the owner's approval to post; until
@@ -1008,14 +1001,13 @@ with the `aws-lc-rs` and `prefer-post-quantum` features, configurations built on
 `aws_lc_rs::default_provider()`, a test that X25519MLKEM768 is preferred, the cipher-suite list
 ChaCha20-Poly1305 then AES-256-GCM then AES-128-GCM, `ring` used to verify the certificate
 self-signature) from its manifest and source; `ring`'s other roles (snow's resolver in
-`libp2p-noise` on native targets, the stateless-reset HMAC and token key in `libp2p-quic`'s
-`quinn-proto`, and `libp2p-websocket` enabling rustls's `ring` provider feature) from those crates'
-manifests and source; that `libp2p-websocket` 0.46.0 builds its outer TLS on the `ring` provider with
-no way to pass another, that `libp2p-tls` passes `aws-lc-rs` explicitly, and that `ring` also
-verifies the CertificateVerify signature in `libp2p-tls`, as of 2026-10-17; `bech32`
-0.12.0 (its changelog: the release adds the error-correction API this file bars) and `base64` 0.23.1
-(its release notes: SIMD engines behind the default `simd-unsafe` feature, which stays off) from the
-crates as published, read on 2026-10-22.
+`libp2p-noise` on native targets, and `libp2p-websocket` enabling rustls's `ring` provider feature)
+from those crates' manifests and source; that `libp2p-websocket` 0.46.0 builds its outer TLS on the
+`ring` provider with no way to pass another, that `libp2p-tls` passes `aws-lc-rs` explicitly, and
+that `ring` also verifies the CertificateVerify signature in `libp2p-tls`, as of 2026-10-17;
+`bech32` 0.12.0 (its changelog: the release adds the error-correction API this file bars) and
+`base64` 0.23.1 (its release notes: SIMD engines behind the default `simd-unsafe` feature, which
+stays off) from the crates as published, read on 2026-10-22.
 The ML-DSA facts were read on 2026-12-23: `aws-lc-rs` 1.20.0's and `ml-dsa` 0.1.3's source,
 changelog and README, and the OSV database for the advisories.
 The crate pins are to be confirmed against `cargo search` when the first of these dependencies is

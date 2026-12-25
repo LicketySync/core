@@ -33,7 +33,7 @@ use licketysync_net::webtransport::{KxPolicy, Listener, ListenerConfig, SHA2_256
 use libp2p_memory_connection_limits as _;
 use {
     futures as _, hex as _, idna_adapter as _, libp2p_connection_limits as _, libp2p_noise as _,
-    libp2p_quic as _, libp2p_swarm as _, libp2p_tcp as _, libp2p_tls as _, licketysync_engine as _,
+    libp2p_swarm as _, libp2p_tcp as _, libp2p_tls as _, licketysync_engine as _,
     licketysync_keys as _, licketysync_protocol as _, memory_stats as _, multistream_select as _,
     rustls as _, serde_json as _, wtransport as _, yamux as _,
 };

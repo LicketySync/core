@@ -43,6 +43,7 @@ use licketysync_keys::secret::DeviceSeed;
 use licketysync_net::identity;
 use licketysync_net::limits::Limits;
 use licketysync_net::node::{self, Swarm};
+use licketysync_net::quic;
 
 /// Every wait's bound: generous for a loaded CI runner, and a deadline, not a
 /// sleep.
@@ -108,9 +109,9 @@ async fn listener(quic: bool, limits: &Limits) -> Multiaddr {
 /// which must outlive it: dropping the transport closes the endpoint and the
 /// connection with it. The transport listens on 127.0.0.1 first, so that the
 /// dial leaves from there (TM-31).
-async fn raw_quic(addr: Multiaddr) -> (libp2p_quic::tokio::Transport, StreamMuxerBox) {
+async fn raw_quic(addr: Multiaddr) -> (quic::Transport, StreamMuxerBox) {
     let key = identity::keypair(&identity_of(0xb0)).unwrap();
-    let mut transport = libp2p_quic::tokio::Transport::new(libp2p_quic::Config::new(&key));
+    let mut transport = quic::Transport::new(quic::Config::new(&key, &Limits::default()).unwrap());
     let loopback = Multiaddr::empty()
         .with(Protocol::Ip4(Ipv4Addr::LOCALHOST))
         .with(Protocol::Udp(0))

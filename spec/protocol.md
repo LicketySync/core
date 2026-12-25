@@ -375,9 +375,9 @@ who dialled, which stops less.
 
 | `channel_kind` | Paths | `binding` |
 | --- | --- | --- |
-| `tls-exporter` | TCP, circuits between two native ends, and QUIC through `net`'s own transport | 32 bytes from the connection's TLS 1.3 exporter |
+| `tls-exporter` | TCP, circuits between two native ends, and QUIC | 32 bytes from the connection's TLS 1.3 exporter |
 | `tls-unbound` | TCP and those circuits until `net` reads the exporter; not in 1.0 | empty |
-| `quic-unbound` | QUIC through `libp2p-quic`, which hides the exporter; not in 1.0 | empty |
+| `quic-unbound` | QUIC until `net` reads the exporter; not in 1.0 | empty |
 | `noise-websocket` | WebSocket | the dialer's 32-byte libp2p identity |
 | `noise-webtransport` | WebTransport | the same |
 | `noise-webrtc` | WebRTC | the same |
@@ -741,25 +741,26 @@ So each beacon past step 6 costs at most `C + 1 + 11 × F` hashes, for `C` peers
 folders with LAN discovery on (`threat-model.md` TM-22).
 
 **Dials.** A candidate is dialed only at addresses on-link for the interface the beacon came on: its
-source; or, where that is an IPv6 link-local address, which phase 1 cannot dial (`libp2p-quic`
-refuses an address with a zone and `libp2p-tcp` drops the zone), its dial addresses (step 3). An
+source; or, where that is an IPv6 link-local address, which phase 1 cannot dial (`net`'s QUIC
+takes no address with a zone and `libp2p-tcp` drops the zone), its dial addresses (step 3). An
 address is dialed only when the system's route to it is that interface's own prefix, with no
 gateway, looked up at the moment of the dial with the dial socket's own selectors (its source
 address and, where the platform has them, its mark or user), so that policy routing, a VPN's rules
 say, counts. Phase 1's transports cannot bind one dial to one interface (`libp2p-tcp` makes its dial
-socket itself, and `libp2p-quic` dials from the listener's shared endpoint), so phase 1 relies on
+socket itself, and `net`'s QUIC dials from the listener's shared endpoint), so phase 1 relies on
 that check; binding each dial to its interface (`SO_BINDTODEVICE` or `IP_UNICAST_IF` on Linux,
-`IP_BOUND_IF` on macOS, `IP_UNICAST_IF` on Windows) comes with `net`'s own QUIC transport and TCP
-dial. Since AAAA records carry only temporary addresses, an IPv6-only link whose devices have
-link-local addresses alone, or have temporary addresses turned off, finds no one in phase 1, until
-`net` dials with a zone. Candidates, dials and backoffs are keyed by IP address. A candidate keeps
-the salt, peer tag, ports and folders of at most 4 beacons, the oldest dropped; at most 16
-candidates wait, the oldest dropped for a new one; at most 4 discovery dials run at once, one per
-address, and at most 16 start in any minute, each after a random 0 to 1 s, which spreads the dials
-of many listeners and hides how many folders the listener checked. A dial goes to the ports of the
-candidate's newest beacon, QUIC first, then TCP, skipping a port of 0, each for at most 10 s, and
-names no peer ID. As soon as the transport has authenticated the peer's identity `p`, before any
-stream opens on the connection (identify's and this protocol's alike), the dialer computes
+`IP_BOUND_IF` on macOS, `IP_UNICAST_IF` on Windows) comes with dial sockets of `net`'s own. Since
+AAAA records carry only temporary addresses, an IPv6-only link whose devices have link-local
+addresses alone, or have temporary addresses turned off, finds no one in phase 1, until `net` dials
+with a zone, for which its QUIC listener must first take link-local sources (`threat-model.md`
+TM-22 (a)). Candidates, dials and backoffs are keyed by IP address. A candidate keeps the salt,
+peer tag, ports and folders of at most 4 beacons, the oldest dropped; at most 16 candidates wait,
+the oldest dropped for a new one; at most 4 discovery dials run at once, one per address, and at
+most 16 start in any minute, each after a random 0 to 1 s, which spreads the dials of many listeners
+and hides how many folders the listener checked. A dial goes to the ports of the candidate's newest
+beacon, QUIC first, then TCP, skipping a port of 0, each for at most 10 s, and names no peer ID. As
+soon as the transport has authenticated the peer's identity `p`, before any stream opens on the
+connection (identify's and this protocol's alike), the dialer computes
 `H("licketysync/v1/hash/discovery-peer", salt || p)[0..16]` for each beacon the candidate keeps; it
 proves the folders of every beacon whose tag matches (3.5), and if none does it closes the
 connection, sending nothing of its own but the transport's close: a replayed beacon cannot steer the

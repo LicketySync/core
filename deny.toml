@@ -20,7 +20,7 @@ unsound = "all"
 ignore = [
   # paste is archived ("no longer maintained"), not vulnerable: a build-time
   # proc macro beneath netlink-packet-core 0.8, beneath if-watch 3.2.2, which
-  # libp2p-tcp and libp2p-quic use on Linux to watch interfaces. No if-watch
+  # libp2p-tcp and licketysync-net use on Linux to watch interfaces. No if-watch
   # release moves to netlink-packet-core 0.9; dropped from this
   # list when one does (TM-8).
   { id = "RUSTSEC-2024-0436", reason = "paste: unmaintained build-time proc macro beneath if-watch's netlink crates and, in ui/, Leptos; no maintained path yet" },
@@ -114,9 +114,9 @@ deny = [
   # wtransport's certificate hash (the WebTransport certhash).
   { crate = "sha2", wrappers = ["ed25519-dalek", "libp2p-identity", "snow", "wasm_split_macros", "wtransport"], reason = "Ed25519's SHA-512 through ed25519-dalek; SHA-256 inside libp2p-identity, snow (Noise) and wtransport (the certificate hash), and inside the build-time macro wasm_split_macros beneath Leptos (ui/), which names functions with it" },
   # libp2p-identity's `Keypair::derive_secret`, HKDF-SHA256 over the
-  # identity's secret key, which libp2p-quic calls once for QUIC's stateless
-  # reset key (suites.md 2.6, the transport).
-  { crate = "hkdf", wrappers = ["libp2p-identity"], reason = "QUIC's stateless-reset key, derived inside libp2p-identity only" },
+  # identity's secret key, which its `ed25519` feature brings and nothing
+  # calls (suites.md 3.1).
+  { crate = "hkdf", wrappers = ["libp2p-identity"], reason = "inside libp2p-identity only, in a function nothing calls" },
   { crate = "hmac", wrappers = ["hkdf"], reason = "reached only through hkdf in libp2p-identity" },
   # proptest uses ChaCha20 as its test generator, a dev-dependency only;
   # deny-production.toml removes it from the wrappers for the shipped graph.
@@ -149,7 +149,7 @@ deny = [
   # rand is the libp2p crates' and quinn-proto's own (suites.md 3.1), as
   # `cargo tree -e no-dev -i rand` shows it; deny-production.toml
   # gives it the same wrappers without proptest.
-  { crate = "rand", wrappers = ["proptest", "libp2p-core", "libp2p-quic", "libp2p-swarm", "quinn-proto", "libp2p-noise"], reason = "a test tool's generator, and the libp2p crates' and quinn's; first-party randomness is getrandom (suites.md 4.3)" },
+  { crate = "rand", wrappers = ["proptest", "libp2p-core", "libp2p-swarm", "quinn-proto", "libp2p-noise"], reason = "a test tool's generator, and the libp2p crates' and quinn's; first-party randomness is getrandom (suites.md 4.3)" },
   # quinn-proto's statistical generator (packet-number skipping, its
   # internal choices), never a key.
   { crate = "rand_pcg", wrappers = ["quinn-proto"], reason = "quinn-proto's own generator" },
@@ -165,35 +165,32 @@ deny = [
   # `cargo tree -e no-dev -i ring` shows: in libp2p-tls
   # verifying the certificate's self-signature and the CertificateVerify
   # signature; in rcgen generating the certificate's key and self-signature;
-  # in quinn-proto (its `ring` feature, which libp2p-quic turns on and which
-  # takes precedence over its aws-lc-rs) all of quinn-proto's own crypto: the
-  # stateless-reset HMAC-SHA256, the token keys (HKDF-SHA256, AES-256-GCM) and
-  # the Retry integrity tag (AES-128-GCM); and in libp2p-quic itself building
-  # that HMAC key from the identity's derived reset secret. QUIC's packet
-  # protection is rustls's, on aws-lc-rs; rustls-webpki reaches aws-lc-rs, not
-  # ring. snow is in the graph only under net's webtransport feature (below);
-  # libp2p-websocket, the sixth role, is not.
+  # snow only under net's webtransport feature (below); libp2p-websocket, the
+  # fourth role, is not in the graph. rustls-webpki and quinn-proto are on
+  # aws-lc-rs; quinn-proto is a wrapper only because the graph counts wasm32,
+  # where it would take ring and for which nothing here builds it.
   # WebTransport listener (feature `webtransport`, proposed; for review): snow's ring resolver, the
   # Noise role suites.md 2.6 names (cipher and hash from ring on native).
-  { crate = "ring", wrappers = ["libp2p-tls", "rcgen", "quinn-proto", "libp2p-quic", "snow"], reason = "the libp2p TLS certificate and quinn-proto's own reset, token and Retry crypto, inside the transport crates only; Noise's cipher and hash in snow (webtransport feature)" },
+  { crate = "ring", wrappers = ["libp2p-tls", "rcgen", "quinn-proto", "snow"], reason = "the libp2p TLS certificate, inside the transport crates only; Noise's cipher and hash in snow (webtransport feature)" },
   # The TLS stack and its provider (suites.md 2.6 and 3.1): rustls on
   # aws-lc-rs, used by the transport crates; licketysync-net only installs
   # the provider as the process default and checks it.
   # WebTransport listener (feature `webtransport`, proposed; for review): wtransport's TLS; net builds
   # the listener's ServerConfig itself with builder_with_provider.
-  { crate = "rustls", wrappers = ["libp2p-tls", "futures-rustls", "quinn", "quinn-proto", "licketysync-net", "wtransport"], reason = "TLS 1.3 for QUIC and TCP through libp2p-tls and libp2p-quic; net installs the provider; the WebTransport listener's TLS (webtransport feature)" },
-  # quinn-proto links aws-lc-rs through its rustls-aws-lc-rs feature but,
-  # with ring on as well, calls ring for all of its own crypto (above).
+  { crate = "rustls", wrappers = ["libp2p-tls", "futures-rustls", "quinn", "quinn-proto", "licketysync-net", "wtransport"], reason = "TLS 1.3 for QUIC and TCP through libp2p-tls; net installs the provider; the WebTransport listener's TLS (webtransport feature)" },
+  # quinn-proto's own crypto is aws-lc-rs's: the stateless-reset HMAC-SHA256,
+  # the token keys (HKDF-SHA256, AES-256-GCM) and the Retry integrity tag
+  # (AES-128-GCM).
   # WebTransport listener (feature `webtransport`, proposed; for review): rcgen 0.14's aws_lc_rs
   # feature generates the WebTransport certificate's P-256 key.
   # licketysync-keys calls it for ML-DSA-65 alone (suites.md 2.2).
-  { crate = "aws-lc-rs", wrappers = ["rustls", "rustls-webpki", "quinn-proto", "rcgen", "licketysync-keys"], reason = "ML-DSA-65 in licketysync-keys; rustls's crypto provider and rustls-webpki's verification; linked, not called, beneath quinn-proto" },
+  { crate = "aws-lc-rs", wrappers = ["rustls", "rustls-webpki", "quinn-proto", "rcgen", "licketysync-keys"], reason = "ML-DSA-65 in licketysync-keys; rustls's crypto provider and rustls-webpki's verification; quinn-proto's reset, token and Retry crypto" },
   { crate = "aws-lc-sys", wrappers = ["aws-lc-rs"], reason = "reached only through aws-lc-rs" },
   { crate = "rustls-webpki", wrappers = ["rustls", "libp2p-tls"], reason = "certificate parsing beneath rustls and libp2p-tls" },
   # WebTransport listener (feature `webtransport`, proposed; for review): rcgen 0.14 beneath
   # wtransport's self-signed builder (the listener's certificate).
   { crate = "rcgen", wrappers = ["libp2p-tls", "wtransport"], reason = "the libp2p TLS certificate, generated inside libp2p-tls only; the WebTransport certificate inside wtransport (webtransport feature)" },
-  { crate = "libp2p-tls", wrappers = ["licketysync-net", "libp2p-quic"], reason = "the transport's TLS, used by net and libp2p-quic only" },
+  { crate = "libp2p-tls", wrappers = ["licketysync-net"], reason = "the transport's TLS, used by net only" },
   # WebTransport listener (feature `webtransport`, proposed; for review): the crates the
   # entries above admit as wrappers, closed in turn, so that no other crate
   # (a first-party one above all) can depend on them directly, and so on the
@@ -213,8 +210,8 @@ deny = [
   { crate = "polyval", wrappers = ["ghash"], reason = "beneath snow's unselected AES-GCM only" },
   { crate = "argon2", wrappers = ["licketysync-keys"], reason = "the key store's passphrase, in licketysync-keys only" },
   { crate = "blake2", wrappers = ["argon2", "snow"], reason = "Argon2's own hash, inside argon2 only; snow's, compiled on wasm32 only and never selected (SHA-256 only)" },
-  { crate = "quinn", wrappers = ["libp2p-quic", "wtransport"], reason = "QUIC beneath libp2p-quic, and beneath wtransport (webtransport feature)" },
-  { crate = "quinn-proto", wrappers = ["quinn", "libp2p-quic"], reason = "QUIC beneath libp2p-quic only" },
+  { crate = "quinn", wrappers = ["licketysync-net", "wtransport"], reason = "net's QUIC transport, and beneath wtransport (webtransport feature)" },
+  { crate = "quinn-proto", wrappers = ["quinn"], reason = "QUIC beneath quinn only" },
   # idna (url, beneath multiaddr) on its ASCII-only back end, idna_adapter's
   # 1.0 line, which licketysync-net requires as `~1.0`: an exception to the
   # stay-current rule (1.0.* releases are still taken). Nothing here resolves or compares a Unicode host name,

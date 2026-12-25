@@ -18,6 +18,22 @@ changed and why.
     service therefore gives out no IPv6 address.
   - A read or sealed key joined without the folder's verification key cannot be proven, so such a
     folder is not announced and connects to nobody until it has that key.
+- Net: a QUIC transport of its own (`net::quic`, on quinn), in place of `libp2p-quic` (TM-22 (a) and
+  (b)). `libp2p-quic` began a TLS handshake for every first packet, before any limit was asked: 10 000
+  of them, their sources forged, cost about 412 MB and seconds of CPU.
+  - An attempt now has to bring back a Retry's token first, which only a real address can, and costs
+    one small packet until it does. Then the connection limits are asked, and only then does TLS
+    begin. So forged packets no longer take the pending slots of other devices, or of one chosen
+    device. Every inbound connection takes one round trip more, and one from an IPv6 link-local
+    source, which nothing dials from yet, is refused: quinn's token cannot match it.
+  - Attempts that wait are few and small: 64 a listener, 1 MiB beside their first packets.
+  - QUIC's stateless-reset key is random and each socket's own, no longer derived from the identity's
+    key, which so serves TLS and Noise alone. With the one key of all its sockets, a device's
+    dialing socket told anyone who could see a connection of its listener how to end it. After a
+    crash a peer notices by its idle timeout of 30 s.
+  - quinn's own cryptography moves from `ring` to `aws-lc-rs`; five crates leave the lockfile.
+  - Hole punching is left out until phase 2, which needs it. Still open before 1.0: the memory behind
+    small frames (TM-22 (h)) and the channel binding on QUIC (TM-33), for which this is the base.
 - Net: LAN discovery by multicast DNS, beside the broadcast beacons, on Linux and Windows
   (`spec/protocol.md` 3.7; TM-22, TM-25, TM-31). It finds devices over IPv6 as well as IPv4, where a
   network drops broadcasts, and it is what phones will use. Both carriers feed one listener, so

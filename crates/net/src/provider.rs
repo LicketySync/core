@@ -5,7 +5,7 @@
 //! The process-default rustls provider (`suites.md` 2.6, "Providers are
 //! passed explicitly").
 //!
-//! `libp2p-tls` and `libp2p-quic` build their rustls configurations on
+//! `libp2p-tls` and `net`'s QUIC build their rustls configurations on
 //! `aws_lc_rs::default_provider()` themselves and never read the process
 //! default. This crate still installs that provider as the default before it
 //! builds a transport, so that a dependency calling rustls's default

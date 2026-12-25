@@ -16,8 +16,14 @@ libp2p-core = "0.44.0"
 libp2p-identity = { version = "0.3.1", features = ["ed25519", "peerid"] }
 libp2p-swarm = { version = "0.48.0", features = ["tokio"] }
 libp2p-tcp = { version = "0.45.0", features = ["tokio"] }
-libp2p-quic = { version = "0.14.0", features = ["tokio"] }
 libp2p-tls = "0.7.0"
+# `net`'s own QUIC transport (`quic`), as libp2p-quic neither validates a
+# source nor asks the swarm before its handshake (TM-22 (a)).
+# quinn's own cryptography is aws-lc-rs's; if-watch and socket2 are already
+# beneath libp2p-tcp, at these versions.
+quinn = { version = "0.11.12", default-features = false, features = ["futures-io", "runtime-tokio", "rustls-aws-lc-rs"] }
+if-watch = { version = "3.2.2", features = ["tokio"] }
+socket2 = "0.6.7"
 # TCP's muxer, configured by `net`'s own adapter (`muxer`), whose window
 # libp2p-yamux does not let us set (TM-22's residual (c)).
 yamux = "0.14.1"
@@ -65,11 +71,9 @@ socket2 = { version = "0.6.7", features = ["all"] }
 rtnetlink = { version = "0.20.0", default-features = false, features = ["tokio_socket"] }
 
 # LAN discovery on Windows (`lan`, `interfaces`): the calls no crate has a safe
-# form of, and a socket with address reuse. socket2 is already beneath tokio,
-# at this version.
+# form of.
 [target.'cfg(windows)'.dependencies]
 licketysync-net-windows = { path = "../net-windows" }
-socket2 = "0.6.7"
 
 [features]
 default = []

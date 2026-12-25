@@ -8,7 +8,7 @@
 //! built.
 //!
 //! What these bound, and what they do not. TM-22 is the list of what the
-//! transports as built leave open: its lettered residuals (a) to (i), each
+//! transports as built leave open: its lettered residuals (b) to (i), each
 //! with the phase that closes it, all required before 1.0. A new one is added
 //! there, not here. The bullets below are the ones that bear on these bounds,
 //! those of the swarm's QUIC and TCP, each with TM-22's letter where it has
@@ -30,10 +30,12 @@
 //!   and [`Limits::max_pending_incoming_per_budget`] from one address class
 //!   (LAN or not) over one transport ([`crate::admission`]). On TCP a
 //!   connection one past is refused at once and costs only its socket (the
-//!   TCP flood and pending lockout tests). Sources enough to fill a class's
-//!   budget, which on QUIC may be forged since `libp2p-quic` sends no Retry
-//!   (residual (a)), lock that class out of that transport for the handshake
+//!   TCP flood and pending lockout tests); on QUIC it is refused with one
+//!   packet, before any TLS work ([`crate::quic`]). Sources enough to fill a
+//!   class's budget lock that class out of that transport for the handshake
 //!   timeout, renewably (TM-22's residual (b)).
+//! - At most [`QUIC_MAX_WAITING_ATTEMPTS`] attempts a QUIC listener wait to be
+//!   put to those limits; one whose source is not validated never is.
 //! - No new connection while the process's resident memory is above
 //!   [`Limits::max_process_memory_bytes`] (`libp2p-memory-connection-limits`,
 //!   read at most every 100 ms). A node is built only on an operating system
@@ -47,13 +49,6 @@
 //!   macOS), so `net` is built there without it and refuses to start until
 //!   phase 4 brings one (an iOS memory check of `net`'s own, or an upstream
 //!   release on a sysinfo that builds for iOS), required before 1.0.
-//! - Not bounded by any of these: QUIC Initials (TM-22's residual (a)).
-//!   `libp2p-quic` 0.14 accepts every Initial quinn hands it before the
-//!   swarm's limits are asked, so each costs a QUIC connection and a TLS
-//!   server handshake until it is refused and drained or times out, at
-//!   whatever rate an attacker sends (measured: 10 000 Initials at about
-//!   412 MB, about 41 KB each, and seconds of CPU). quinn's Retry or its
-//!   incoming cap would bound this; `libp2p-quic` exposes neither.
 //! - On TCP, at most 256 KiB a stream that a peer sent and this side has not
 //!   read: yamux's connection window is fixed at
 //!   [`Limits::max_streams_per_connection`] times 256 KiB ([`crate::muxer`]),
@@ -86,6 +81,18 @@ use core::time::Duration;
 /// at 256 KiB a stream ([`crate::muxer`]), is then at most 1 GiB, yamux's
 /// default ceiling.
 pub const YAMUX_MAX_STREAMS: u32 = 4096;
+
+/// QUIC: the most connection attempts of one listener that wait, for their
+/// source's validation or for the swarm's answer. A packet that would start one
+/// more is dropped unanswered, and an honest dialer sends it again.
+pub const QUIC_MAX_WAITING_ATTEMPTS: usize = 64;
+
+/// QUIC: the bytes one waiting attempt may add to its first packet. A TLS
+/// client hello with a post-quantum key share takes two packets.
+pub const QUIC_WAITING_ATTEMPT_BYTES: u64 = 64 << 10;
+
+/// QUIC: the bytes one listener's waiting attempts may add in all.
+pub const QUIC_WAITING_ATTEMPTS_BYTES: u64 = 1 << 20;
 
 /// Whether `net` has its process-memory limit on the operating system `os`,
 /// named as [`std::env::consts::OS`] names it. [`crate::node::build`] asks

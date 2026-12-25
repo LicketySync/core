@@ -339,11 +339,6 @@ version = "1.19.0"
 criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-keys): build-time only, a dependency of itertools; bluss. Not covered by the imported audits at this version."
 
-[[exemptions.fastbloom]]
-version = "0.17.0"
-criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): the bloom filter beneath quinn-proto (bloom feature, which libp2p-quic turns on). Not covered by the imported audits at this version."
-
 [[exemptions.find-msvc-tools]]
 version = "0.1.18"
 criteria = "safe-to-deploy"
@@ -437,7 +432,7 @@ notes = "Phase 0 exemption (licketysync-keys): hex helper beneath bitcoin_hashes
 [[exemptions.hkdf]]
 version = "0.13.0"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): HKDF-SHA256 inside libp2p-identity's derive_secret only, QUIC's stateless-reset key (deny.toml wrapper); RustCrypto. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): HKDF-SHA256 inside libp2p-identity's derive_secret only, which nothing calls (deny.toml wrapper); RustCrypto. Not covered by the imported audits at this version."
 
 [[exemptions.hmac]]
 version = "0.13.0"
@@ -502,7 +497,7 @@ notes = "Phase 1 exemption (licketysync-net): the device's interfaces and their 
 [[exemptions.if-watch]]
 version = "3.2.2"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): interface address watching beneath libp2p-tcp and libp2p-quic (listening on loopback only in phase 0); libp2p. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): interface address watching beneath libp2p-tcp, and used directly by licketysync-net's QUIC transport; libp2p. Not covered by the imported audits at this version."
 
 [[exemptions.inout]]
 version = "0.2.6"
@@ -549,11 +544,6 @@ version = "0.2.191"
 criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-keys): platform bindings beneath cpufeatures and getrandom; rust-lang; 0.2.191 read in the weekly refresh of 2026-11-02 (its diff from 0.2.190: constants and types for Apple, FreeBSD, Haiku, Hurd, NuttX, OpenBSD, QuRT, WASI and Emscripten, and build-script cfgs for Emscripten versions; Android's prop_info made an opaque extern type; AIX's statvfs.f_fsid back to c_ulong; FreeBSD aarch64's gpregs and fpregs fixed; nothing for Linux on x86_64). Not covered by the imported audits at this version."
 
-[[exemptions.libm]]
-version = "0.2.16"
-criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): pure-Rust math beneath fastbloom; rust-lang. Not covered by the imported audits at this version."
-
 [[exemptions.libp2p-connection-limits]]
 version = "0.7.0"
 criteria = "safe-to-deploy"
@@ -579,11 +569,6 @@ version = "0.47.0"
 criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-net, spike B, feature webtransport; for review): Noise XX inside WebTransport (suites.md 2.6 and 3.1, already approved), with the certhash extension; rust-libp2p. Not covered by the imported audits at this version."
 
-[[exemptions.libp2p-quic]]
-version = "0.14.0"
-criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): the QUIC transport (suites.md 2.6 and 3.1) on quinn, deny.toml-wrapped to net; rust-libp2p. Not covered by the imported audits at this version."
-
 [[exemptions.libp2p-swarm]]
 version = "0.48.0"
 criteria = "safe-to-deploy"
@@ -597,7 +582,7 @@ notes = "Phase 0 exemption (licketysync-net, spike A): the libp2p transport stac
 [[exemptions.libp2p-tls]]
 version = "0.7.0"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): TLS 1.3 for QUIC and TCP on aws-lc-rs (suites.md 2.6 and 3.1), deny.toml-wrapped to net and libp2p-quic; rust-libp2p. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): TLS 1.3 for QUIC and TCP on aws-lc-rs (suites.md 2.6 and 3.1), deny.toml-wrapped to net; rust-libp2p. Not covered by the imported audits at this version."
 
 [[exemptions.libsqlite3-sys]]
 version = "0.41.0"
@@ -804,11 +789,6 @@ version = "0.7.3"
 criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-net, spike B, feature webtransport; for review): POLYVAL beneath ghash in snow's unused AES-GCM, on wasm32 only, where it builds its portable software backend (deny.toml-wrapped to ghash); its unsafe code is the x86 and ARMv8 backends' intrinsics and a zeroize call behind its zeroize feature; RustCrypto. Not covered by the imported audits at this version."
 
-[[exemptions.portable-atomic]]
-version = "1.15.0"
-criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): atomics beneath fastbloom; taiki-e. Not covered by the imported audits at this version."
-
 [[exemptions.powerfmt]]
 version = "0.2.1"
 criteria = "safe-to-deploy"
@@ -837,12 +817,12 @@ notes = "Phase 0 exemption (licketysync-keys): derive macro of prost; tokio-rs; 
 [[exemptions.quinn]]
 version = "0.11.12"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): QUIC beneath libp2p-quic only (deny.toml wrapper); quinn-rs. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): net's own QUIC transport is built on it (deny.toml wrappers); quinn-rs. Not covered by the imported audits at this version."
 
 [[exemptions.quinn-proto]]
 version = "0.11.19"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): the QUIC state machine beneath quinn and libp2p-quic (deny.toml wrapper; its anti-amplification limit at its default, TM-22); quinn-rs. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): the QUIC state machine beneath quinn (deny.toml wrapper; its anti-amplification limit at its default, TM-22); quinn-rs. Not covered by the imported audits at this version."
 
 [[exemptions.r-efi]]
 version = "5.3.0"
@@ -882,7 +862,7 @@ notes = "Phase 0 exemption (licketysync-keys): dev-only via proptest; BurntSushi
 [[exemptions.ring]]
 version = "0.17.11"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): beneath libp2p-tls, rcgen, quinn-proto and libp2p-quic only, the four of the six roles of suites.md 3.1 in the graph (deny.toml wrappers); briansmith/ring, ctz, whom the Mozilla set trusts. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): beneath libp2p-tls, rcgen and snow only, three of the four roles of suites.md 3.1 (deny.toml wrappers); briansmith/ring, ctz, whom the Mozilla set trusts. Not covered by the imported audits at this version."
 
 [[exemptions.rtnetlink]]
 version = "0.20.0"
@@ -994,11 +974,6 @@ version = "3.0.0"
 criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-keys): signature traits beneath ed25519 (deny.toml wrapper); RustCrypto. Not covered by the imported audits at this version."
 
-[[exemptions.siphasher]]
-version = "1.0.5"
-criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): SipHash beneath fastbloom (quinn-proto's bloom filter, its retry-token replay check); jedisct1; 1.0.5 read in the weekly refresh of 2026-12-24 (its diff from 1.0.4: documents and packaging only). Not covered by the imported audits at this version."
-
 [[exemptions.slab]]
 version = "0.4.12"
 criteria = "safe-to-deploy"
@@ -1017,7 +992,7 @@ notes = "Phase 0 exemption (licketysync-net, spike B, feature webtransport; for 
 [[exemptions.socket2]]
 version = "0.6.7"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): socket options beneath tokio, libp2p-tcp, libp2p-quic and quinn, and used directly by licketysync-net and the tests of licketysync-net-windows on Windows; rust-lang; 0.6.7 read in the weekly refresh of 2026-12-24 (its diff from 0.6.5: a msg_name pointer now derived from a mutable one, Unix path length fixes, IUCV addresses, minimum-TTL options, exclusive address use on Windows, QNX cfgs). Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): socket options beneath tokio, libp2p-tcp and quinn, and used directly by licketysync-net and the tests of licketysync-net-windows on Windows; rust-lang; 0.6.7 read in the weekly refresh of 2026-12-24 (its diff from 0.6.5: a msg_name pointer now derived from a mutable one, Unix path length fixes, IUCV addresses, minimum-TTL options, exclusive address use on Windows, QNX cfgs). Not covered by the imported audits at this version."
 
 [[exemptions.spki]]
 version = "0.8.1"
@@ -1207,47 +1182,47 @@ notes = "Phase 0 exemption (licketysync-net, spike A): Windows import libraries 
 [[exemptions.windows]]
 version = "0.62.2"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath if-watch (in libp2p-tcp and libp2p-quic) and sysinfo (in libp2p-memory-connection-limits) (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath if-watch (in libp2p-tcp and licketysync-net) and sysinfo (in libp2p-memory-connection-limits) (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
 
 [[exemptions.windows-collections]]
 version = "0.3.2"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath if-watch (in libp2p-tcp and libp2p-quic) and sysinfo (in libp2p-memory-connection-limits) (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath if-watch (in libp2p-tcp and licketysync-net) and sysinfo (in libp2p-memory-connection-limits) (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
 
 [[exemptions.windows-core]]
 version = "0.62.2"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath if-watch (in libp2p-tcp and libp2p-quic) and sysinfo (in libp2p-memory-connection-limits) (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath if-watch (in libp2p-tcp and licketysync-net) and sysinfo (in libp2p-memory-connection-limits) (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
 
 [[exemptions.windows-future]]
 version = "0.3.2"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath if-watch (in libp2p-tcp and libp2p-quic) and sysinfo (in libp2p-memory-connection-limits) (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath if-watch (in libp2p-tcp and licketysync-net) and sysinfo (in libp2p-memory-connection-limits) (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
 
 [[exemptions.windows-implement]]
 version = "0.60.2"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath if-watch (in libp2p-tcp and libp2p-quic) and sysinfo (in libp2p-memory-connection-limits) (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath if-watch (in libp2p-tcp and licketysync-net) and sysinfo (in libp2p-memory-connection-limits) (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
 
 [[exemptions.windows-interface]]
 version = "0.59.3"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath if-watch (in libp2p-tcp and libp2p-quic) and sysinfo (in libp2p-memory-connection-limits) (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath if-watch (in libp2p-tcp and licketysync-net) and sysinfo (in libp2p-memory-connection-limits) (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
 
 [[exemptions.windows-numerics]]
 version = "0.3.1"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath if-watch (in libp2p-tcp and libp2p-quic) and sysinfo (in libp2p-memory-connection-limits) (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath if-watch (in libp2p-tcp and licketysync-net) and sysinfo (in libp2p-memory-connection-limits) (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
 
 [[exemptions.windows-result]]
 version = "0.4.1"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath if-watch (in libp2p-tcp and libp2p-quic) and sysinfo (in libp2p-memory-connection-limits) (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath if-watch (in libp2p-tcp and licketysync-net) and sysinfo (in libp2p-memory-connection-limits) (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
 
 [[exemptions.windows-strings]]
 version = "0.5.1"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath if-watch (in libp2p-tcp and libp2p-quic) and sysinfo (in libp2p-memory-connection-limits) (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath if-watch (in libp2p-tcp and licketysync-net) and sysinfo (in libp2p-memory-connection-limits) (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
 
 [[exemptions.windows-sys]]
 version = "0.52.0"
@@ -1272,7 +1247,7 @@ notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microso
 [[exemptions.windows-threading]]
 version = "0.2.1"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath if-watch (in libp2p-tcp and libp2p-quic) and sysinfo (in libp2p-memory-connection-limits) (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath if-watch (in libp2p-tcp and licketysync-net) and sysinfo (in libp2p-memory-connection-limits) (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
 
 [[exemptions.windows_aarch64_gnullvm]]
 version = "0.52.6"

@@ -18,12 +18,12 @@ pub const BINDING_LEN: usize = 32;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Channel {
-    /// TCP, a circuit between two native ends, and QUIC through `net`'s own
-    /// transport: the 32 bytes of the session's TLS 1.3 exporter.
+    /// TCP, a circuit between two native ends, and QUIC: the 32 bytes of the
+    /// session's TLS 1.3 exporter.
     TlsExporter([u8; BINDING_LEN]),
     /// TCP and those circuits until `net` reads the exporter; not in 1.0.
     TlsUnbound,
-    /// QUIC through `libp2p-quic`, which hides the exporter; not in 1.0.
+    /// QUIC until `net` reads the exporter; not in 1.0.
     QuicUnbound,
     /// WebSocket, with the dialer's libp2p identity key.
     NoiseWebSocket([u8; BINDING_LEN]),

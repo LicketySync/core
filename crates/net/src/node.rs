@@ -5,8 +5,10 @@
 //! The swarm: a device's two transports, its limits and the sync behaviour
 //! (`suites.md` 2.6; TM-1, TM-22).
 //!
-//! - **QUIC** (`libp2p-quic` on quinn): TLS 1.3 is part of QUIC, with
-//!   `libp2p-tls`'s configurations on `aws-lc-rs`, X25519MLKEM768 first.
+//! - **QUIC** ([`quic`], on quinn): TLS 1.3 is part of QUIC, with
+//!   `libp2p-tls`'s configurations on `aws-lc-rs`, X25519MLKEM768 first. A
+//!   dialer's address is validated, and these limits asked, before its
+//!   handshake.
 //! - **TCP** (`libp2p-tcp`): multistream-select offers exactly one security
 //!   protocol, `/tls/1.0.0` (`libp2p-tls`, the same configurations), then
 //!   exactly one muxer, `/yamux/1.0.0` ([`muxer`]: yamux with a fixed
@@ -26,7 +28,7 @@
 //!
 //! A QUIC dial leaves from the endpoint of a QUIC listener of the same
 //! address family (one on loopback, for a loopback address) when the swarm
-//! has one; with none, `libp2p-quic` binds a dialing socket of its own on
+//! has one; with none, the transport binds a dialing socket of its own on
 //! every address (`0.0.0.0` or `[::]`, port 0). The tests and
 //! `examples/spike.rs` therefore listen on 127.0.0.1 before they dial
 //! (TM-31). Beneath either, quinn-udp's checks for GSO and GRO bind a socket
@@ -64,7 +66,7 @@ use licketysync_keys::device::Libp2pIdentity;
 
 use crate::limits::{Limits, LimitsError, has_memory_limit};
 use crate::provider::{self, ProviderError};
-use crate::{admission, identity, interfaces, lan, muxer, sync};
+use crate::{admission, identity, interfaces, lan, muxer, quic, sync};
 
 pub use libp2p_swarm::dial_opts;
 
@@ -412,6 +414,8 @@ pub enum BuildError {
     Identity(DecodingError),
     /// The TLS certificate could not be generated.
     Certificate(libp2p_tls::certificate::GenError),
+    /// QUIC could not be configured.
+    Quic(quic::ConfigError),
 }
 
 impl fmt::Display for BuildError {
@@ -429,6 +433,7 @@ impl fmt::Display for BuildError {
             Self::Limits(e) => write!(f, "{e}"),
             Self::Identity(e) => write!(f, "the libp2p identity was refused: {e}"),
             Self::Certificate(e) => write!(f, "the TLS certificate was not generated: {e}"),
+            Self::Quic(e) => write!(f, "QUIC was not configured: {e}"),
         }
     }
 }
@@ -446,8 +451,8 @@ impl std::error::Error for BuildError {}
 ///
 /// [`BuildError`]: there is no memory limit on this platform, the key-log
 /// variable is set, the process default is another provider, a limit is out
-/// of range, the identity's key is refused, or the certificate could not be
-/// generated.
+/// of range, the identity's key is refused, or TLS or QUIC could not be
+/// configured.
 pub fn build(identity: &Libp2pIdentity, limits: &Limits) -> Result<Swarm, BuildError> {
     build_on(std::env::consts::OS, identity, limits)
 }
@@ -502,10 +507,6 @@ fn transport(
     keypair: &libp2p_identity::Keypair,
     limits: &Limits,
 ) -> Result<Boxed<(PeerId, StreamMuxerBox)>, BuildError> {
-    // Built first: `libp2p_quic::Config::new` (in `quic_config`) makes the
-    // same two rustls configurations from the same key and unwraps them, so
-    // if they can be made here they can be made there, and that unwrap is
-    // never reached.
     let tls = libp2p_tls::Config::new(keypair).map_err(BuildError::Certificate)?;
     let yamux = muxer::Config::new(to_usize(limits.max_streams_per_connection)).ok_or(
         BuildError::Limits(LimitsError {
@@ -518,7 +519,7 @@ fn transport(
         .authenticate(tls)
         .multiplex(yamux)
         .timeout(limits.handshake_timeout);
-    let quic = libp2p_quic::tokio::Transport::new(quic_config(keypair, limits));
+    let quic = quic::Transport::new(quic::Config::new(keypair, limits).map_err(BuildError::Quic)?);
 
     Ok(quic
         .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection)))
@@ -527,18 +528,6 @@ fn transport(
             Either::Left(output) | Either::Right(output) => output,
         })
         .boxed())
-}
-
-/// QUIC's configuration: every bound QUIC takes from `limits`. Its
-/// keep-alive (5 s) stays `libp2p-quic`'s.
-fn quic_config(keypair: &libp2p_identity::Keypair, limits: &Limits) -> libp2p_quic::Config {
-    let mut config = libp2p_quic::Config::new(keypair);
-    config.handshake_timeout = limits.handshake_timeout;
-    config.max_idle_timeout = limits.idle_timeout_millis();
-    config.max_concurrent_stream_limit = limits.max_streams_per_connection;
-    config.max_connection_data = limits.connection_receive_window;
-    config.max_stream_data = limits.stream_receive_window;
-    config
 }
 
 fn to_usize(n: u32) -> usize {
@@ -563,41 +552,6 @@ mod tests {
             [byte; 32],
         )))
         .unwrap()
-    }
-
-    #[test]
-    fn each_quic_bound_comes_from_limits() {
-        // A public test seed, never a real key (TM-6).
-        let seed = DeviceSeed::from_bytes([0xa0; 32]);
-        let keypair = identity::keypair(&Libp2pIdentity::from_device_seed(&seed)).unwrap();
-        // Values that are neither the defaults of `Limits` nor `libp2p-quic`'s.
-        let limits = Limits {
-            handshake_timeout: Duration::from_millis(1_234),
-            idle_timeout: Duration::from_millis(5_678),
-            max_streams_per_connection: 7,
-            connection_receive_window: 3 << 20,
-            stream_receive_window: 1 << 20,
-            ..Limits::default()
-        };
-        assert_eq!(limits.check(), Ok(()));
-        let config = quic_config(&keypair, &limits);
-        assert_eq!(config.handshake_timeout, Duration::from_millis(1_234));
-        assert_eq!(config.max_idle_timeout, 5_678);
-        assert_eq!(config.max_concurrent_stream_limit, 7);
-        assert_eq!(config.max_connection_data, 3 << 20);
-        assert_eq!(config.max_stream_data, 1 << 20);
-    }
-
-    /// The defaults QUIC is built with: TM-22's 5 s handshake (residual (b))
-    /// and 4 streams a connection (residual (h)).
-    #[test]
-    fn default_quic_config_has_the_5_s_handshake_and_4_streams() {
-        // A public test seed, never a real key (TM-6).
-        let seed = DeviceSeed::from_bytes([0xa2; 32]);
-        let keypair = identity::keypair(&Libp2pIdentity::from_device_seed(&seed)).unwrap();
-        let config = quic_config(&keypair, &Limits::default());
-        assert_eq!(config.handshake_timeout, Duration::from_secs(5));
-        assert_eq!(config.max_concurrent_stream_limit, 4);
     }
 
     /// A connection's one handler is the sync behaviour's, so every stream,

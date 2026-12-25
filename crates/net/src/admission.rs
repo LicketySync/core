@@ -13,8 +13,7 @@
 //! - [`Limits::max_pending_incoming_per_budget`] in their handshake from one
 //!   address class ([`Class`]: the LAN or the rest) over one transport
 //!   ([`Carrier`]: QUIC or TCP), so that connections from the internet cannot
-//!   take the LAN's slots, nor QUIC's (whose sources are not yet validated,
-//!   residual (a)) TCP's;
+//!   take the LAN's slots, nor QUIC's TCP's;
 //! - [`Limits::max_established_incoming_per_source`] established inbound
 //!   connections from one source.
 //!

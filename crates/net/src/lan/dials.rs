@@ -378,8 +378,8 @@ fn first(
 }
 
 /// The addresses the socket of a dial to `address` may be bound to: a QUIC
-/// dial leaves from one of the listeners of its family, which one `libp2p-quic`
-/// does not say, and any other from a socket of its own on every address.
+/// dial leaves from one of the listeners of its family, which one
+/// [`crate::quic`] does not say, and any other from a socket of its own on every address.
 fn sources(bound: &[IpAddr], transport: Transport, address: IpAddr) -> Vec<Option<IpAddr>> {
     let mut sources: Vec<Option<IpAddr>> = Vec::new();
     if transport == Transport::Quic {

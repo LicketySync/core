@@ -133,7 +133,7 @@ async fn listening(swarm: &mut Swarm, kind: Kind) -> Multiaddr {
 }
 
 /// A node that dials over `kind`. On QUIC it listens on loopback first:
-/// `libp2p-quic` dials from a QUIC listener's endpoint when the swarm has one,
+/// the transport dials from a QUIC listener's endpoint when the swarm has one,
 /// and otherwise binds a socket of its own on every address (`0.0.0.0`, port
 /// 0), so this keeps the tests' dialers on 127.0.0.1 (TM-31).
 async fn dialer_of(start: u8, limits: &Limits, kind: Kind) -> Swarm {
