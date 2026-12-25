@@ -412,9 +412,9 @@ fn a_blob_forgotten_after_a_read_error_is_read_again_and_served() {
     // it again before a restart, so its only holder could not serve it. It is
     // read again, hash-checked, on the free tick.
     let mut net = pair();
-    net.nodes[0].cx.storage.get_fails = true;
+    net.nodes[0].cx.storage.get_fail_prefix = Some(b"e/c/".to_vec());
     let r = write(&mut net, 0, "a.bin", &[7u8; 2000]).unwrap();
-    net.nodes[0].cx.storage.get_fails = false;
+    net.nodes[0].cx.storage.get_fail_prefix = None;
     net.advance(Duration::from_secs(1));
     let read = |net: &Net| {
         let n = &net.nodes[1];

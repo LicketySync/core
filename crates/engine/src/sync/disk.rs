@@ -70,6 +70,7 @@ use licketysync_protocol::limits::{MAX_NAME_BYTES, MAX_PATH_BYTES};
 use licketysync_protocol::record::Kind;
 
 use crate::chunks::ChunkBook;
+use crate::entries::{Moves, Overtaken, Sight, Trust};
 use crate::issues::{Counters, bump};
 use crate::write::same_hashes;
 
@@ -257,6 +258,30 @@ pub(crate) struct OnDisk {
     /// device's own, which goes to its copy name for that
     /// (`Engine::set_aside`).
     pub(crate) aside: BTreeSet<String>,
+    /// Files whose bases say they are here and that nothing was seen of since
+    /// something hid them, or ever (`crate::entries`). Bounded by the bases.
+    pub(crate) unseen: BTreeSet<String>,
+    /// Those that wait to be put back until the directories above them were
+    /// looked at (`Engine::directories_first`).
+    pub(crate) waits_above: BTreeSet<String>,
+    /// What the answer being taken cannot show.
+    pub(crate) overtaken: Option<Overtaken>,
+    /// The directory that a file is being written down in place of.
+    pub(crate) replaced: Option<String>,
+    /// What was seen of files since their entries were saved, and what the
+    /// engine put there while no base says so. Bounded by the paths held.
+    pub(crate) sights: BTreeMap<String, Sight>,
+    /// Files whose entries may have to be written. Bounded by the paths held.
+    pub(crate) unsaved: BTreeSet<String>,
+    /// Those of them that the store could not read.
+    pub(crate) unread: BTreeSet<String>,
+    /// The next commit writes them, and `trust` if it is not saved.
+    pub(crate) save_now: bool,
+    /// Which entries' stamps are believed.
+    pub(crate) trust: Trust,
+    pub(crate) trust_saved: bool,
+    /// The disk has shown the folder since the start, or since it was gone.
+    pub(crate) used: bool,
 }
 
 /// The slots of `path` (module documentation), and the number of its conflict
@@ -274,7 +299,7 @@ pub(crate) fn slots(
                 record: b.hash,
                 state: State::of(b.deleted, b.kind, b.plain_hashes),
                 size: b.size,
-                mtime_ns: 0,
+                mtime_ns: b.mtime_ns,
             };
             bases.insert(place, version);
         }
@@ -387,6 +412,7 @@ fn apply_path(
     book: &ChunkBook,
     disk: &mut OnDisk,
     path: &str,
+    moves: &mut Moves,
     counters: &mut Counters,
 ) {
     #[cfg(test)]
@@ -409,7 +435,9 @@ fn apply_path(
         let same = state(slot.base.as_ref()).is(state(slot.now.as_ref()));
         let file = slot.file();
         if same && !disk.left.contains_key(file) && !disk.unsure.contains(file) {
-            let record = slot.now.map(|v| v.record);
+            let was = slot.base.as_ref().map(|v| v.record);
+            let record = slot.now.as_ref().map(|v| v.record);
+            moves.same(file, was, record);
             if txn.set_base(path, slot.place, record).is_err() {
                 counters.bug();
             }
@@ -446,10 +474,11 @@ pub(crate) fn apply(
     book: &ChunkBook,
     disk: &mut OnDisk,
     paths: &BTreeSet<String>,
+    moves: &mut Moves,
     counters: &mut Counters,
 ) {
     for path in paths {
-        apply_path(txn, book, disk, path, counters);
+        apply_path(txn, book, disk, path, moves, counters);
     }
 }
 

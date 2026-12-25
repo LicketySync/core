@@ -12,7 +12,8 @@
 //! watermark (last, so that it sees every record the commit holds, and only
 //! in a transaction that signed no other cleanup; `crate::watermark`), then
 //! the bases of every path whose content is now on the disk
-//! (`super::disk`). Each transaction's
+//! (`super::disk`), with the entries of the files whose bases moved
+//! (`crate::entries`). Each transaction's
 //! change set is staged, with the chunks it left unnamed onto the
 //! pending-free list, beside the chunk blobs phase A staged and the blobs
 //! found changed at rest whose deletion was pending; then one commit. On
@@ -35,6 +36,7 @@ use super::{Judged, Op, Placed, SyncWork};
 use crate::chunks::ChunkBook;
 use crate::conn::Conn;
 use crate::engine::{Engine, tick};
+use crate::entries::{Moves, Saved, copied, save};
 use crate::folder::Folder;
 use crate::issues::{Counters, Issue, IssueKind, Issues, Subject, bump};
 use crate::runtime::{Context, PeerId, StorageError};
@@ -56,6 +58,8 @@ struct Done<'a> {
     took_open: bool,
     /// What its watermark check did.
     check: Check,
+    /// The entries it wrote (`crate::entries`).
+    saved: Saved,
     /// It raised the greatest watermark held and expired a record, or
     /// lowered it: rounds are owed once it commits.
     moved: bool,
@@ -179,7 +183,8 @@ impl Engine {
         let mut staged = work.staged;
         for (id, f) in folders.iter_mut() {
             let ops = shared.sync.ops.remove(id).unwrap_or_default();
-            if ops.is_empty() && !f.free_due && f.open_changes.is_none() && !f.check_due {
+            let owes = f.free_due || f.open_changes.is_some() || f.check_due || f.disk.save_now;
+            if ops.is_empty() && !owes {
                 continue;
             }
             if f.held_paused() || !f.credentialed() {
@@ -235,10 +240,12 @@ impl Engine {
                 d.took_frees,
                 d.took_open,
                 d.check,
+                d.saved,
             ));
         }
-        for (id, freed, deleted, took, took_open, check) in after {
+        for (id, freed, deleted, took, took_open, check, saved) in after {
             if let Some(f) = folders.get_mut(&id) {
+                f.disk.saved(saved);
                 if check != Check::NotMade {
                     f.check_due = false;
                 }
@@ -325,6 +332,7 @@ fn run_folder<'f>(
     }
     let mut txn = index.begin();
     let mut paths: BTreeSet<String> = BTreeSet::new();
+    let mut bases = Moves::default();
     let mut do_free = *free_due;
     for op in ops {
         match op {
@@ -332,9 +340,12 @@ fn run_folder<'f>(
                 changes,
                 blobs,
                 target,
+                stamp,
             } => {
                 // A copy that a person deleted is seen to be gone.
                 disk.due.extend(promoted(&changes));
+                bases.before(txn.index(), &changes);
+                let copied = copied(txn.index(), &changes);
                 match write(
                     &mut txn,
                     &changes,
@@ -348,19 +359,12 @@ fn run_folder<'f>(
                     Ok(written_paths) => {
                         staged = true;
                         paths.extend(written_paths);
+                        bases.written(txn.index(), &changes, copied, target.as_deref(), stamp);
                     }
                     Err(Stop::Store(e)) => return Err(e),
                     // The index signs a batch whole before it stages anything
                     // of it (`Txn::write`), so the transaction goes on.
-                    Err(Stop::Refused(why)) => {
-                        if why == WriteFailure::CounterExhausted {
-                            counter_exhausted(folder, shared);
-                        }
-                        if why == WriteFailure::Signing {
-                            bump(&mut shared.counters.signing_failures);
-                        }
-                        shared.sync.written = Some(Err(why));
-                    }
+                    Err(Stop::Refused(why)) => refused(why, folder, shared),
                 }
             }
             Op::Records {
@@ -391,7 +395,7 @@ fn run_folder<'f>(
                 epoch,
                 through,
             } => txn.cursor_advanced(device, epoch, through),
-            Op::Placed(files) => placed(&mut txn, disk, files, &mut paths),
+            Op::Placed(files) => placed(&mut txn, disk, files, &mut paths, &mut bases),
             Op::Redraw => txn.redraw_epoch(&mut |b: &mut [u8]| cx.fill_random(b)),
         }
     }
@@ -404,8 +408,11 @@ fn run_folder<'f>(
         check_watermark(&mut txn, folder, at, shared, cx, &mut paths)
     });
     let moved = txn.watermark_moved();
+    let mut saved = Saved::default();
     if record_keys.is_some() {
-        super::disk::apply(&mut txn, book, disk, &paths, shared.counters);
+        super::disk::apply(&mut txn, book, disk, &paths, &mut bases, shared.counters);
+        saved = save(txn.index(), disk, &bases, &folder, cx.storage())?;
+        staged |= saved.staged;
         shared.sync.touched.insert(folder, paths);
     }
     let (changes, pending): (ChangeSet, Pending<'f>) = txn.finish();
@@ -422,6 +429,7 @@ fn run_folder<'f>(
             took_frees: do_free,
             took_open,
             check,
+            saved,
             moved,
         },
         staged,
@@ -507,7 +515,13 @@ fn promoted(changes: &[Change]) -> impl Iterator<Item = String> + '_ {
 
 /// The bases of `files`, which are in place, follow. A base that moved
 /// meanwhile, or a record gone since, leaves its file to be looked at again.
-fn placed(txn: &mut Txn<'_>, disk: &mut OnDisk, files: Vec<Placed>, paths: &mut BTreeSet<String>) {
+fn placed(
+    txn: &mut Txn<'_>,
+    disk: &mut OnDisk,
+    files: Vec<Placed>,
+    paths: &mut BTreeSet<String>,
+    moves: &mut Moves,
+) {
     for p in files {
         let bases = txn.index().bases(&p.path);
         let is = bases.iter().find(|(place, _)| *place == p.place);
@@ -518,6 +532,7 @@ fn placed(txn: &mut Txn<'_>, disk: &mut OnDisk, files: Vec<Placed>, paths: &mut 
             disk.due.insert(file);
         } else {
             disk.left.remove(&file);
+            moves.moved(&file);
             if copy_gone {
                 disk.forget_copy(&file);
             }
@@ -589,6 +604,17 @@ enum Stop {
     Store(StorageError),
     /// The index refused the write; nothing of it was staged.
     Refused(WriteFailure),
+}
+
+/// The index refused the write of `folder`, for `why`.
+fn refused(why: WriteFailure, folder: FolderId, shared: &mut Shared<'_>) {
+    if why == WriteFailure::CounterExhausted {
+        counter_exhausted(folder, shared);
+    }
+    if why == WriteFailure::Signing {
+        bump(&mut shared.counters.signing_failures);
+    }
+    shared.sync.written = Some(Err(why));
 }
 
 /// A local write in the transaction: the records signed, the new chunks'

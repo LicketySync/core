@@ -1696,7 +1696,18 @@ fn disk_random(seed: u64) -> Run {
     random_edits("engine-disk-random", seed, false)
 }
 
-/// [`disk_random`], where an edit may also put a link at a path.
+/// The file of each peer that a link hides for a while in
+/// [`disk_random_links`].
+const KEPT: &str = "kept/f";
+
+/// What is in peer `n`'s [`KEPT`].
+fn kept(n: u64) -> Vec<u8> {
+    format!("nobody deletes the file {n}").into_bytes()
+}
+
+/// [`disk_random`], where an edit may also put a link at a path. Each peer has
+/// a file besides that a link hides, which goes again once it is told of: that
+/// file has to come back.
 fn disk_random_links(seed: u64) -> Run {
     random_edits("engine-disk-random-links", seed, true)
 }
@@ -1704,7 +1715,11 @@ fn disk_random_links(seed: u64) -> Run {
 fn random_edits(name: &'static str, seed: u64, links: bool) -> Run {
     const NAMES: [&str; 7] = ["a", "a/x", "a/y", "a/x/q", "b", "b/x", "c"];
     const SIZES: [usize; 4] = [0, 50, 50, 5000];
-    let mut plan = Plan::quiet(3).with_extra(random_edits_expect);
+    let mut plan = Plan::quiet(3).with_extra(if links {
+        random_links_expect
+    } else {
+        random_edits_expect
+    });
     plan.expect.files = &[IssueKind::DiskRefused];
     let folder = plan.world.folder_id(MAIN).unwrap_or(FolderId([0; 32]));
     // Apart from the run's own draws from the seed.
@@ -1747,6 +1762,45 @@ fn random_edits(name: &'static str, seed: u64, links: bool) -> Run {
             });
         }
         let cut = 6500 + pick(2000);
+        // Saved again as the power goes, which may leave neither version.
+        for (at, step) in [(50, 60), (cut - 1, 61)] {
+            s = s.fault(Fault::Edit {
+                peer: p(2),
+                at: ms(at),
+                folder,
+                edit: Edit::Write {
+                    path: "p2/torn".to_owned(),
+                    content: content(2, step, 50),
+                },
+            });
+        }
+        for n in (0..3).filter(|_| links) {
+            // A link hides it, is told of, and goes: nobody deleted it.
+            let path = if pick(2) == 0 { "kept" } else { KEPT };
+            let path = format!("p{n}/{path}");
+            let file = format!("p{n}/{KEPT}");
+            let content = kept(n);
+            let gone = 11_000 + pick(2000);
+            for (at, edit) in [
+                (
+                    50,
+                    Edit::Write {
+                        path: file,
+                        content,
+                    },
+                ),
+                (3000, Edit::Link { path: path.clone() }),
+                (3001, Edit::Sync),
+                (gone, Edit::Delete { path }),
+            ] {
+                s = s.fault(Fault::Edit {
+                    peer: p(n),
+                    at: ms(at),
+                    folder,
+                    edit,
+                });
+            }
+        }
         s.fault(Fault::Crash {
             peer: p(0),
             at: ms(3000 + pick(4000)),
@@ -1767,21 +1821,53 @@ fn random_edits(name: &'static str, seed: u64, links: bool) -> Run {
 }
 
 /// Every file and directory on a peer's own files is, byte for byte, what
-/// every peer's engine holds at that path, and the engines hold nothing else
-/// but what a link hides.
+/// every peer's engine holds at that path, and the engines hold nothing else.
 fn random_edits_expect(run: &Run) -> Result<(), String> {
+    let want = on_disks(run)?;
+    for peer in run.world.ids() {
+        same_files(peer, &held(run, peer)?, &want)?;
+    }
+    Ok(())
+}
+
+/// As [`random_edits_expect`], but for what a link hides, and a directory that
+/// is there only for what is in it.
+fn random_links_expect(run: &Run) -> Result<(), String> {
     let hidden = |path: &String| {
         let at = (run.folder(), path.clone());
         let disks = run.world.ids().into_iter();
         let mut disks = disks.filter_map(|id| run.sim.disk(id));
         disks.any(|d| matches!(d.look(&at), Seen::Foreign | Seen::Unseen))
     };
-    let mut want = on_disks(run)?;
-    want.retain(|path, _| !hidden(path));
+    let mut have = Vec::new();
     for peer in run.world.ids() {
-        let mut have = held(run, peer)?;
-        have.retain(|path, _| !hidden(path));
-        same_files(peer, &have, &want)?;
+        have.push((peer, held(run, peer)?));
+    }
+    // What a link hid is put back, or waits to be, in directories that no
+    // record may name: the person replaced one before it was written down, or
+    // deleted it.
+    let made = |path: &String| {
+        let dir = format!("{path}/");
+        let beneath = |held: &Files| held.keys().any(|p| p.starts_with(&dir));
+        let at = (run.folder(), path.clone());
+        let disks = run.world.ids().into_iter();
+        let mut disks = disks.filter_map(|id| run.sim.disk(id));
+        disks.any(|d| d.was_linked(&at))
+            && have
+                .iter()
+                .all(|(_, held)| !held.contains_key(path) && beneath(held))
+    };
+    let mut want = on_disks(run)?;
+    for n in 0..3 {
+        let path = format!("p{n}/{KEPT}");
+        if want.get(&path) != Some(&Some(kept(n))) {
+            return Err(format!("nobody deleted {path}, and it is gone"));
+        }
+    }
+    want.retain(|path, content| !hidden(path) && (content.is_some() || !made(path)));
+    for (peer, held) in &mut have {
+        held.retain(|path, _| !hidden(path));
+        same_files(*peer, held, &want)?;
     }
     Ok(())
 }

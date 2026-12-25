@@ -256,6 +256,14 @@ impl fmt::Display for SendError {
 
 impl std::error::Error for SendError {}
 
+/// The bytes of a [`BootId`].
+pub const BOOT_LEN: usize = 16;
+
+/// Names one boot of the system: another one after each start of it, the same
+/// one until then ([`Clock::boot`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootId(pub [u8; BOOT_LEN]);
+
 /// The two clocks. The engine reads time only here.
 pub trait Clock {
     /// The current instant on this runtime's monotonic clock: for timeouts,
@@ -291,6 +299,17 @@ pub trait Clock {
     /// seconds, which the counters' `hw + 1` floor keeps strictly rising.
     fn wall_time_us(&self) -> u64 {
         self.wall_time().saturating_mul(1_000_000)
+    }
+
+    /// Which boot of the system this is (`/proc/sys/kernel/random/boot_id` on
+    /// Linux), the same at every call. After a program that ended without
+    /// stopping, a start in the same boot knows that no power cut came
+    /// between, and reads no file again for that. `None`, the default, says
+    /// that it cannot be told: each such start reads every file once. It must
+    /// never give one boot the ID of another, as a virtual machine put back to
+    /// an earlier state can: there it is `None`.
+    fn boot(&self) -> Option<BootId> {
+        None
     }
 }
 

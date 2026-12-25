@@ -25,6 +25,8 @@ use crate::sync::disk::{OnDisk, State};
 use crate::testkit::{Content, Files, Hold, Net, Upset, config, folder_key, noise};
 use crate::tests::{folder, write};
 
+mod entries;
+
 /// The paths and bytes of some files.
 type Bytes = Vec<(String, Vec<u8>)>;
 
@@ -860,6 +862,53 @@ fn a_crash_while_a_directory_is_deleted_leaves_none_of_it() {
     }
 }
 
+#[test]
+fn a_crash_while_a_file_replaces_a_directory_makes_no_conflict() {
+    // The bug: the directory outlived the last file the engine kept in it, and
+    // after a crash nothing said that the engine had made it.
+    for done in 0..16 {
+        let mut net = pair(1);
+        send(&mut net, "x/y/b", b"one");
+        files(&mut net).by_hand = true;
+        net.with(0, |e, cx| e.delete(cx, folder(), "x/y/b", 1))
+            .unwrap();
+        write(&mut net, 0, "x", b"two").unwrap();
+        net.advance(LOCAL_RETRY);
+        for _ in 0..done {
+            step(&mut net);
+        }
+        start(&mut net, 1);
+        net.advance(LOCAL_RETRY);
+        let case = format!("after {done} answers");
+        assert_eq!(versions(&net, 0), [("x".to_owned(), 1)], "{case}");
+        assert_eq!(on_disk(&net, "x"), file(b"two"), "{case}");
+        settled(&net);
+    }
+}
+
+#[test]
+fn a_file_goes_where_a_directory_was_once_what_kept_it_is_gone() {
+    // The bug: a file waited for a directory in its place to go; the last
+    // things in that went without a commit, and the file waited on.
+    let mut net = pair(1);
+    send(&mut net, "x/y/a", b"one");
+    send(&mut net, "x/y/b", b"");
+    // The disk keeps the directories for a while.
+    let busy = Outcome::Later(Delay::Busy);
+    files(&mut net).refuse_removals = Some(busy);
+    for path in ["x/y/a", "x/y/b"] {
+        delete(&mut net, path);
+    }
+    send(&mut net, "x", b"two");
+    assert_eq!(on_disk(&net, "x"), DIRECTORY);
+    files(&mut net).refuse_removals = None;
+    for _ in 0..4 {
+        net.advance(LOCAL_RETRY);
+    }
+    assert_eq!(on_disk(&net, "x"), file(b"two"));
+    settled(&net);
+}
+
 /// Node 1's disk answers its oldest request, and nothing more.
 fn step(net: &mut Net) {
     let f = files(net);
@@ -1478,9 +1527,13 @@ fn a_file_that_a_directory_replaces_is_in_the_archive() {
 }
 
 #[test]
-fn a_file_that_goes_leaves_nothing_in_memory() {
+fn a_file_that_goes_leaves_no_entry() {
     let mut net = pair(1);
-    let known = |net: &mut Net| net.nodes[1].engine.local.pending(folder()).known.len();
+    let known = |net: &mut Net| {
+        let kept = net.nodes[1].cx.storage.committed.keys();
+        let entries = kept.filter(|k| k.starts_with(b"e/l/")).count();
+        entries + of(net).sights.len() + of(net).unsaved.len()
+    };
     send(&mut net, "a", b"one");
     assert_eq!(known(&mut net), 1);
     delete(&mut net, "a");
@@ -1538,4 +1591,59 @@ fn a_path_whose_version_is_in_place_has_none_set_aside_any_more() {
     send(&mut net, "a", b"one");
     assert!(of(&net).aside.is_empty());
     settled(&net);
+}
+
+/// Regression: a file refused at a directory that was not empty yet was not
+/// tried again once the last directory in it went without a commit, its
+/// deletion written down before.
+#[test]
+fn a_file_goes_where_a_directory_was_once_that_is_emptied() {
+    let mut net = pair(1);
+    for dir in ["d", "d/q"] {
+        net.with(0, |e, cx| e.mkdir(cx, folder(), dir, 1)).unwrap();
+    }
+    send(&mut net, "d/q/x", b"one");
+    net.disconnect(0, 1);
+    net.with(0, |e, cx| e.delete(cx, folder(), "d", 2)).unwrap();
+    write(&mut net, 0, "d", b"two").unwrap();
+    says(&mut net, "archive", Outcome::Later(Delay::Io));
+    net.connect(0, 1);
+    // Its deletion is written down while `d/q/x` keeps it.
+    let event = DiskEvent::Report {
+        folder: folder(),
+        path: "d/q".to_owned(),
+        seen: files(&mut net).seen(&(folder(), "d/q".to_owned())),
+        named: false,
+    };
+    net.with(1, |e, cx| e.disk_event(cx, event));
+    net.settle();
+    says(&mut net, "remove", Outcome::Later(Delay::Io));
+    for _ in 0..4 {
+        net.advance(LOCAL_RETRY);
+    }
+    assert_eq!(on_disk(&net, "d"), file(b"two"));
+    settled(&net);
+}
+
+/// Regression: a directory made for one file stayed, empty, after a person
+/// deleted that file. One that a person made stays.
+#[test]
+fn a_directory_made_for_a_file_goes_once_a_person_deletes_the_file() {
+    for theirs in [false, true] {
+        let mut net = pair(1);
+        if theirs {
+            edit(&mut net, "d", DIRECTORY);
+            edit(&mut net, "d/e", DIRECTORY);
+            report(&mut net, "d");
+            report(&mut net, "d/e");
+        }
+        send(&mut net, "d/e/a", b"one");
+        edit(&mut net, "d/e/a", None);
+        report(&mut net, "d/e/a");
+        let there = if theirs { DIRECTORY } else { None };
+        for dir in ["d/e", "d"] {
+            assert_eq!(on_disk(&net, dir), there, "{dir}, {theirs}");
+        }
+        settled(&net);
+    }
 }

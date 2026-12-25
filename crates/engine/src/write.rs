@@ -29,7 +29,7 @@
 //!    the old path's base content, then a tombstone at the old path; deleting
 //!    a directory is one tree delete of it, or, when that would cover a
 //!    version whose content is not on the disk
-//!    (`Index::tree_delete_takes_unseen`; 4.4, "Why it is safe" 8a), a
+//!    (`Folder::tree_delete_takes_unseen`; 4.4, "Why it is safe" 8a), a
 //!    tombstone of the directory alone. What had a base beneath it is then
 //!    looked at (`crate::local`), and each path that is gone is deleted by
 //!    itself, in the same way. The version outlives them all, and its file
@@ -70,6 +70,7 @@ use licketysync_keys::{CipherHash, FolderId, RecordHash};
 use licketysync_protocol::limits::MAX_CHUNKS;
 use licketysync_protocol::record::{Chunk, DraftError, Kind, PathError, check_path};
 
+use crate::disk::Stamp;
 use crate::engine::Engine;
 use crate::issues::{Issue, IssueKind, StoreFailureCause, Subject, bump};
 use crate::runtime::Context;
@@ -189,6 +190,8 @@ pub(crate) enum Edit<'a> {
         content: &'a [u8],
         /// Write nothing when the path's base holds this content already.
         unless_same: bool,
+        /// The stamp the file had when `content` was read from the disk.
+        stamp: Option<Stamp>,
     },
     Delete {
         path: &'a str,
@@ -311,6 +314,7 @@ impl Engine {
             path,
             content,
             unless_same: false,
+            stamp: None,
         };
         self.write(cx, folder, edit, mtime_ns)
     }
@@ -419,6 +423,10 @@ impl Engine {
         mtime_ns: i64,
     ) -> Result<bool, WriteFailure> {
         self.refuse_up_front(folder, &op)?;
+        let stamp = match op {
+            Edit::File { stamp, .. } => stamp,
+            _ => None,
+        };
         let pieces = match op {
             Edit::File { content, .. } => self.pieces(folder, content)?,
             _ => Vec::new(),
@@ -440,6 +448,7 @@ impl Engine {
             blobs,
             target,
         } = self.changes(cx, folder, op, &pieces, mtime_ns)?;
+        changes.extend(self.replaced_beneath(folder, mtime_ns));
         promotes
             .into_iter()
             .rev()
@@ -451,6 +460,7 @@ impl Engine {
                 changes,
                 blobs,
                 target,
+                stamp,
             },
         );
         Ok(true)
@@ -522,7 +532,7 @@ impl Engine {
                     .filter(|c| !c.deleted)
                     .ok_or(WriteFailure::NoSuchPath)?;
                 let directory = base.kind == Kind::Directory;
-                let whole = directory && !f.index.tree_delete_takes_unseen(path);
+                let whole = directory && !f.tree_delete_takes_unseen(path);
                 // In the second case `promotions` found the same, for a file
                 // too, and a tree delete's dot goes into no later write at the
                 // path, as a tombstone's would.
@@ -585,6 +595,26 @@ impl Engine {
         }
     }
 
+    /// The deletions of what the bases say is beneath the directory whose place
+    /// a file took, if that is what is being written: one for each path, which
+    /// covers what was on this disk there and nothing that never came. A path
+    /// where a version this device wrote is not on its disk is left to its own
+    /// look, since a tombstone would cover that too.
+    fn replaced_beneath(&self, folder: FolderId, mtime_ns: i64) -> Vec<Change> {
+        let f = self.folders.get(&folder);
+        let Some((f, dir)) = f.and_then(|f| Some((f, f.disk.replaced.as_deref()?))) else {
+            return Vec::new();
+        };
+        let beneath = f.index.live_bases_beneath(dir);
+        let paths = beneath.filter(|(path, place)| *path != dir && **place == Place::Path);
+        let there = paths.filter(|(path, _)| !own_off_disk(&f.index, path));
+        let gone = there.filter_map(|(path, _)| {
+            let kind = f.index.current(path)?.kind;
+            Some(Change::Put(Put::tombstone(path.to_owned(), kind, mtime_ns)))
+        });
+        gone.collect()
+    }
+
     /// The conflict copies on the disk at the paths `op` writes, each written
     /// as a version at its own path first (4.4, "What becomes of a conflict
     /// copy").
@@ -609,8 +639,7 @@ impl Engine {
         for path in paths {
             let view = f.index.path(path);
             let bases = f.index.bases(path);
-            let by_tree =
-                || matches!(op, Edit::Delete { .. }) && !f.index.tree_delete_takes_unseen(path);
+            let by_tree = || matches!(op, Edit::Delete { .. }) && !f.tree_delete_takes_unseen(path);
             if own_off_disk(&f.index, path) && !by_tree() {
                 return Err(WriteFailure::OwnVersionNotOnDisk);
             }

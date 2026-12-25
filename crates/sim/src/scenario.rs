@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 
 use licketysync_engine::disk::{DiskEvent, Request, Seen, Ticket};
 use licketysync_engine::runtime::{
-    Clock, Context, Disk, Entry, Instant, MAX_CHUNK, Peer, PeerChannel, PeerId, Randomness,
-    SendError, Storage, StorageError, TimerId, Timers, Transport,
+    BOOT_LEN, BootId, Clock, Context, Disk, Entry, Instant, MAX_CHUNK, Peer, PeerChannel, PeerId,
+    Randomness, SendError, Storage, StorageError, TimerId, Timers, Transport,
 };
 use licketysync_keys::FolderId;
 
@@ -467,6 +467,7 @@ impl<P: Peer> Scenario<P> {
                     origin: Instant::ZERO,
                     disk: SimDisk::new(),
                     instance: 0,
+                    boots: 0,
                     stepping: BTreeSet::new(),
                     watch: None,
                     missed: BTreeSet::new(),
@@ -517,6 +518,8 @@ struct Node<P> {
     /// Counts the starts, so that what was on its way to an instance that
     /// ended is dropped.
     instance: u64,
+    /// Counts the power cuts: another one is another boot of its system.
+    boots: u64,
     /// The folders whose files' next step is scheduled.
     stepping: BTreeSet<FolderId>,
     /// How its watcher fails, if it does, and the paths whose events it lost.
@@ -824,6 +827,7 @@ impl Storage for Effects<'_> {
 struct SimContext<'a> {
     now: Instant,
     wall: u64,
+    boot: BootId,
     local: PeerId,
     connected: BTreeSet<PeerId>,
     /// Bytes written and not yet handed to the network, per connected peer,
@@ -840,6 +844,10 @@ impl Clock for SimContext<'_> {
 
     fn wall_time(&self) -> u64 {
         self.wall
+    }
+
+    fn boot(&self) -> Option<BootId> {
+        Some(self.boot)
     }
 }
 
@@ -1448,11 +1456,16 @@ impl<P: Peer> Sim<P> {
         let local = Instant::ZERO
             .saturating_add(now.saturating_duration_since(node.origin))
             .saturating_add(node.skew);
+        let mut boot = [0; BOOT_LEN];
+        for (to, from) in boot.iter_mut().zip(node.boots.to_be_bytes()) {
+            *to = from;
+        }
         let mut cx = SimContext {
             now: local,
             wall: wall_epoch
                 .saturating_add(now.saturating_add(node.skew).as_secs())
                 .saturating_add(node.stepped),
+            boot: BootId(boot),
             local: id,
             connected,
             unsent,
@@ -2106,6 +2119,7 @@ impl<P: Peer> Sim<P> {
             FaultEvent::PowerCut(p) => {
                 self.take_down(p, false);
                 if let Some(node) = self.nodes.get_mut(&p) {
+                    node.boots += 1;
                     node.disk.cut_power(&mut self.rng);
                     self.record(Some(p), EventKind::PowerCut);
                 }

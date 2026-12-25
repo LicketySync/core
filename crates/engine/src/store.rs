@@ -24,6 +24,8 @@
 //! | `e/c/<f>/<cipher hash>` | a stored chunk blob (`nonce \|\| ciphertext`) |
 //! | `e/h/<f>/<cipher hash>` | empty: marks a stored chunk, so a start scans these keys and not the blobs |
 //! | `e/f/<f>/<cipher hash>` | empty: a chunk no held record named when its record went, freed at the end of the next round |
+//! | `e/l/<f>/<path>` | the entry of a file on this device's disk, by its path there in plain: 1 (the format), a byte for whether it is unseen and whether it has a stamp, the record hash of the version it held; with a stamp, then the generation (8 bytes) and the stamp (48 bytes) (`crate::entries`) |
+//! | `e/v/<f>` | which entries' stamps are believed: the generation (8 bytes), then a byte for stopped in order or running and, if running and where it can be told, the boot of the system it runs in (16 bytes) |
 //! | `e/probe` | the resume probe's last write (empty) |
 //! | `w/…` | the harness's, never the engine's |
 //!
@@ -67,6 +69,10 @@ const CHUNKS: &[u8] = b"e/c/";
 const HELD: &[u8] = b"e/h/";
 /// The prefix of every pending free.
 const FREES: &[u8] = b"e/f/";
+/// The prefix of every entry of a file on the disk.
+const ENTRIES: &[u8] = b"e/l/";
+/// The prefix of every folder's trust in its stamps.
+const TRUST: &[u8] = b"e/v/";
 /// The resume probe's key.
 pub(crate) const PROBE: &[u8] = b"e/probe";
 
@@ -119,6 +125,18 @@ fn slot_key(folder: &FolderId, tag: &PathTag, place: &Place) -> Vec<u8> {
 /// `e/m/<f>`.
 pub(crate) fn meta_key(folder: &FolderId) -> Vec<u8> {
     let mut key = META.to_vec();
+    key.extend_from_slice(folder.as_bytes());
+    key
+}
+
+/// `e/l/<f>/<path>`.
+pub(crate) fn entry_key(folder: &FolderId, path: &str) -> Vec<u8> {
+    key_of(ENTRIES, folder, path.as_bytes())
+}
+
+/// `e/v/<f>`.
+pub(crate) fn trust_key(folder: &FolderId) -> Vec<u8> {
+    let mut key = TRUST.to_vec();
     key.extend_from_slice(folder.as_bytes());
     key
 }

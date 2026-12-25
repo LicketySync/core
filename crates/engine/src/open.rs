@@ -40,6 +40,7 @@ use licketysync_protocol::proof::FolderCredential;
 
 use crate::chunks::ChunkBook;
 use crate::engine::Engine;
+use crate::entries::{self, Kept};
 use crate::folder::{Folder, FolderState, Health, OpenCounts, Transitions};
 use crate::issues::{Issue, IssueKind, Subject, open_subject};
 use crate::runtime::Context;
@@ -80,11 +81,18 @@ impl Engine {
         transitions.record(cx.now(), FolderState::Checking);
         let clock_us = cx.wall_time_us();
         let storage = cx.storage();
-        let read = load(storage, &id).and_then(|l| Ok((l, load_stored_chunks(storage, &id)?)));
+        let read = load(storage, &id).and_then(|l| {
+            let chunks = load_stored_chunks(storage, &id)?;
+            Ok((l, chunks, entries::load(storage, &id)?))
+        });
         let mut health = Health::Usable;
-        let (loaded, stored_chunks) = read.unwrap_or_else(|_| {
+        let (loaded, stored_chunks, kept) = read.unwrap_or_else(|_| {
             health = Health::Unreadable;
-            (Loaded::default(), std::collections::BTreeSet::default())
+            (
+                Loaded::default(),
+                std::collections::BTreeSet::default(),
+                Kept::default(),
+            )
         });
         let returned =
             loaded.stored.records.len() + loaded.stored.base_only.len() + loaded.stored.undecodable;
@@ -161,6 +169,10 @@ impl Engine {
         );
         self.look_at_all(id, "");
         self.made_before(id);
+        let generation = entries::draw(cx);
+        if let Some(f) = self.folders.get_mut(&id) {
+            f.take_entries(kept, cx.boot(), generation);
+        }
     }
 
     fn raise_error(&mut self, folder: licketysync_keys::FolderId, kind: IssueKind) {

@@ -25,12 +25,16 @@
 //! - what it still does wrong, each by a name of its own, only where it happened
 //!   (`Gap`).
 //!
-//! Two things more it still does wrong, which no script here does: a conflict
-//! copy that a person deletes stays on the other devices, and a link taken away
-//! again deletes the file it hid. And a file that moves can be at neither name
-//! for a moment on another device, which no script looks for. For each of these
-//! and each `Gap` a test below (`..._still_...`) holds that it is wrong: it
-//! fails once that is mended, and then the excuse goes, or the scripts do it.
+//! One thing more it still does wrong, which no script here does: a conflict
+//! copy that a person deletes stays on the other devices. And a file that moves
+//! can be at neither name for a moment on another device, which no script looks
+//! for. For each of these and each `Gap` a test below (`..._still_...`) holds
+//! that it is wrong: it fails once that is mended, and then the excuse goes, or
+//! the scripts do it.
+//!
+//! No script takes a link away again: before the disk told of the link, that is
+//! a deletion of the file it hid (TM-35), and a script does not know when it
+//! did.
 //!
 //! On a device with a read key people edit nothing here: its files are then no
 //! longer what its engine says, which the common oracle cannot tell from a
@@ -1452,7 +1456,7 @@ mod tests {
             ]
         };
         let why = "hold different records";
-        is_gap(Gap::SealedKeepsNested, Tier::Sealed, &acts("d"), why);
+        is_gap_at(2, Gap::SealedKeepsNested, Tier::Sealed, &acts("d"), why);
         let run = just(Tier::Sealed, &acts("d/e"));
         assert_eq!(failure(run), None, "a directory in no other");
     }
@@ -1519,7 +1523,7 @@ mod tests {
     }
 
     #[test]
-    fn a_link_taken_away_again_still_deletes_the_file_it_hid() {
+    fn a_link_taken_away_again_deletes_nothing() {
         let link = What::Do(Edit::Link { path: "f".into() });
         let run = just(
             Tier::Write,
@@ -1529,7 +1533,7 @@ mod tests {
                 (4000, 0, delete("f")),
             ],
         );
-        fails_with(run, ONLY_ARCHIVED);
+        assert_eq!(failure(run), None);
     }
 
     #[test]
@@ -1976,10 +1980,10 @@ mod tests {
             (0, 0, save("g", 1)),
             (100, 0, save("d/f", 2)),
             (6000, 0, rename("g", "f")),
-            (1500, 0, rename("d/f", "f")),
+            (1200, 0, rename("d/f", "f")),
             (0, 1, rename("g", "f")),
         ];
-        let mut run = excusing(&[], 1, Tier::Write, &acts);
+        let mut run = excusing(&[], 10, Tier::Write, &acts);
         assert_eq!(run.check().outcome.failure, None);
         // Had nobody taken it from there, it would be missed.
         let person = run.person.as_mut().unwrap();
@@ -2076,7 +2080,7 @@ mod tests {
     }
 
     #[test]
-    fn a_file_behind_a_link_that_vanishes_with_it_is_missed() {
+    fn a_file_that_vanishes_after_a_link_hid_it_is_missed() {
         for later in [0, 6000] {
             let acts = [
                 (0, 0, save("f", 1)),
@@ -2086,6 +2090,9 @@ mod tests {
             ];
             let mut run = excusing(GAPS, 0, Tier::Write, &acts);
             assert_eq!(run.check().outcome.failure, None);
+            // The link goes, and the file is back.
+            vanishes(&mut run, 0, "f");
+            assert!(run.person.as_ref().unwrap().check(&run).is_ok());
             vanishes(&mut run, 0, "f");
             assert!(missed(&run).contains(ONLY_ARCHIVED), "{}", missed(&run));
         }
@@ -2182,15 +2189,16 @@ mod tests {
 
     #[test]
     fn a_failing_script_is_cut_down_to_the_acts_that_fail() {
-        let link = What::Do(Edit::Link { path: "f".into() });
-        let mut run = just(
-            Tier::Write,
+        let mut run = seeded(
+            2,
+            Tier::Sealed,
             &[
                 (0, 1, save("d/f", 7)),
-                (900, 0, save("f", 1)),
-                (100, 1, mkdir("i")),
-                (4000, 0, link),
-                (4000, 0, delete("f")),
+                (900, 0, mkdir("i/e")),
+                (100, 0, save("i/e/f", 1)),
+                (100, 1, mkdir("j")),
+                (6000, 2, What::Apart),
+                (1000, 0, delete("i")),
                 (100, 1, save("g", 8)),
             ],
         );
@@ -2198,7 +2206,10 @@ mod tests {
         let failed = failure(run).unwrap();
         let least = failed.split_once("another way (3): ").unwrap().1;
         let acts: Vec<&str> = least.lines().skip(1).collect();
-        assert!(least.starts_with("#1") && acts.len() == 3, "{failed}");
+        assert!(
+            least.contains("different records") && acts.len() == 3,
+            "{failed}"
+        );
     }
 
     /// How many milliseconds after a file is saved, at 1 s, device 0 writes it

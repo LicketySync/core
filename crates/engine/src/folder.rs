@@ -224,6 +224,14 @@ impl Folder {
         self.paused.is_some()
     }
 
+    /// Whether a tree delete of `dir` would take a version that no person
+    /// deleted: one that is not on this device's disk
+    /// ([`Index::tree_delete_takes_unseen`]), or one whose file was hidden and
+    /// not seen since (`crate::entries`).
+    pub(crate) fn tree_delete_takes_unseen(&self, dir: &str) -> bool {
+        self.disk.hides_beneath(dir) || self.index.tree_delete_takes_unseen(dir)
+    }
+
     /// Whether this device signs watermarks in the folder: a write holder
     /// whose folder is usable.
     pub(crate) fn signs(&self) -> bool {

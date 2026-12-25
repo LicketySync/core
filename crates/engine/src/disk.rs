@@ -18,8 +18,8 @@
 //! All of it but [`Action::List`] and what a report says of its cause
 //! ([`DiskEvent::Report`]): a change a person makes on the disk becomes a record
 //! (`crate::local`), and the versions that arrive from peers are put in place
-//! (`crate::place`). It keeps no stamp over a restart, compares no [`FileId`]
-//! and always says [`Displaced::Archive`]. Nothing may run it on a person's
+//! (`crate::place`). It keeps the stamps it saw over a restart
+//! (`crate::entries`), compares no [`FileId`] and always says [`Displaced::Archive`]. Nothing may run it on a person's
 //! folder yet: a peer's deletions pass no brake (TM-35).
 //!
 //! # States of a path

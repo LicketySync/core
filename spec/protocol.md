@@ -3208,6 +3208,21 @@ not the only way to build it.
      Before the engine applies a record from a peer to a path, it compares the disk with that path's
      base and, if the person changed the file meanwhile, writes that change first; the record from
      the peer and the new write are then concurrent, a conflict, never one over the other.
+   - *What was seen of each file.* Beside each base whose version is live, the engine keeps, in the
+     same commit, an entry of the file it is for: the stamp by which the disk names the state the
+     file was in when it was known to hold that version, and whether something hid it since. While
+     the disk gives that stamp the file is not read again, after a restart either. A path that a
+     symbolic link or another thing no record can hold took, or that is beneath one, is hidden until
+     the disk shows a file or directory there again. If it shows nothing there instead, nobody is
+     known to have deleted it: the version is put back, for its owner alone (file mode 0600,
+     directory 0700; not yet on Windows, TM-35) since the permissions it had are not known, no
+     tombstone is written for it, and no tree delete that would cover it. A file put where a hidden
+     directory was replaces it, with what was beneath. An entry that is missing or cannot be read
+     counts as hidden. No stamp is believed after a start that finds another boot of the system than
+     the one the engine last ran in, if it did not stop in order, or that cannot tell; nor after the
+     folder's drive went away while in use: a file being saved as the power failed can have new
+     content under its old stamp, so each is read once more. The entries are the device's own and
+     never sent.
    - *The current version.* The engine does not build vectors: it hands the index a change found on
      the disk and the index builds the vector from `S`, the path's bases, their twins (the heads
      of a base's content, concurrent with it and, at the path, after it in display order, never the

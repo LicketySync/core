@@ -216,9 +216,9 @@ fn a_storage_read_error_during_a_rewrite_raises_no_issue() {
     let mut net = Net::new(vec![key_config(0)]);
     let content = vec![9u8; 1500];
     let first = write(&mut net, 0, "a.bin", &content).unwrap();
-    net.nodes[0].cx.storage.get_fails = true;
+    net.nodes[0].cx.storage.get_fail_prefix = Some(b"e/c/".to_vec());
     let second = write(&mut net, 0, "b.bin", &content).unwrap();
-    net.nodes[0].cx.storage.get_fails = false;
+    net.nodes[0].cx.storage.get_fail_prefix = None;
     // Two for the write's chunks, and the refresh after it reads them too.
     assert!(net.nodes[0].engine.counters().read_errors >= 2);
     assert!(net.nodes[0].engine.issues().list().is_empty());
@@ -2227,6 +2227,37 @@ fn a_version_of_this_devices_shown_first_and_off_its_disk_is_never_replaced_unse
     assert_eq!(
         write(&mut net, 0, "u.txt", b"x"),
         Err(WriteFailure::OwnVersionNotOnDisk)
+    );
+}
+
+#[test]
+fn a_file_that_replaces_a_directory_takes_no_version_that_is_not_on_the_disk() {
+    // As above, beneath a directory whose place a file takes: no tombstone goes
+    // with the file's record to a path where this device's own version is on no
+    // disk here (`protocol.md` 4.4, "A tree delete").
+    let (other, a) = crafted_file("d/u.txt", DeviceId([0x55; 32]), PLANTED + 1, 0, b"other");
+    let (own, _) = crafted_file("d/u.txt", device_of(0), PLANTED + 2, 1 << 30, b"one");
+    let mut net = Net::new(vec![key_config(0)]);
+    plant_files(&mut net, 0, &[other], &[a]);
+    net.advance(Duration::from_secs(5));
+    plant_files(&mut net, 0, &[own], &[]);
+    write(&mut net, 0, "d/v.txt", b"on the disk").unwrap();
+    net.advance(Duration::from_secs(5));
+    let u = file(&net, 0, "d/u.txt").unwrap();
+    let before = heads(&u);
+    assert_eq!(before.len(), 2);
+    assert!(u.bases.iter().any(|(place, _)| *place == Place::Path));
+    let f = net.nodes[0].engine.folders.get_mut(&folder()).unwrap();
+    f.disk.replaced = Some("d".to_owned());
+    f.disk.unseen.insert("d/u.txt".to_owned());
+    write(&mut net, 0, "d", b"file").unwrap();
+    assert!(file(&net, 0, "d/v.txt").unwrap().deleted);
+    assert_eq!(heads(&file(&net, 0, "d/u.txt").unwrap()), before);
+    // It is not wanted back beneath the file.
+    assert!(
+        !net.nodes[0].engine.folders[&folder()]
+            .disk
+            .is_unseen("d/u.txt")
     );
 }
 

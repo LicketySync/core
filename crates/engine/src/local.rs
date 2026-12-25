@@ -59,9 +59,13 @@
 //! hold, a folder whose key cannot write or that is not usable or has no
 //! counter left, and a failure of the engine's own.
 //!
-//! Not here yet: the change brake, renames, ignored files and the stamps of
-//! what was last recorded, which come with the scanner; without those stamps
-//! every file is read once after each start.
+//! **What need not be read again** is kept with the bases (`crate::entries`):
+//! a file whose stamp says that it holds what its base says is not read, after
+//! a restart either, and one that is gone and was hidden before, by a link in
+//! its place say, was not deleted: it is put back.
+//!
+//! Not here yet: the change brake, renames and ignored files, which come with
+//! the scanner.
 
 use core::fmt;
 use core::ops::Bound;
@@ -72,13 +76,12 @@ use licketysync_keys::{FolderId, RecordHash};
 use licketysync_protocol::limits::{MAX_CHUNK_PLAINTEXT, MAX_CHUNKS};
 use licketysync_protocol::record::Kind;
 
-use crate::disk::{
-    Action, DiskEvent, Found, MAX_READ, Outcome, Request, Seen, Stamp, Ticket, Trouble,
-};
+use crate::disk::{Action, DiskEvent, Found, MAX_READ, Outcome, Request, Seen, Ticket, Trouble};
 use crate::engine::Engine;
+use crate::entries::Overtaken;
 use crate::issues::{Issue, IssueKind, Subject, bump};
 use crate::place::made::Made;
-use crate::place::{Change, FULL_RETRY, Filling, Temp, Tidying};
+use crate::place::{Change, FULL_RETRY, Filling, Temp, Tidying, parent};
 use crate::runtime::{Context, Instant};
 use crate::timers::Purpose;
 use crate::work::Work;
@@ -138,10 +141,6 @@ pub(crate) struct Pending {
     due_next: bool,
     /// The path of `due` last asked for: the turn goes to the one after it.
     last_due: String,
-    /// The state each file had when it was last found to hold a version, made
-    /// it, or was put in place, and that version: it need not be read again.
-    /// Bounded by the bases.
-    pub(crate) known: BTreeMap<String, (Stamp, RecordHash)>,
     /// The temporary file there is, not yet in place.
     pub(crate) temp: Option<Temp>,
     /// The path whose file is half written: it goes on before another starts.
@@ -174,6 +173,8 @@ pub(crate) struct Pending {
     rescan_later: bool,
     /// What the disk says is wrong with the folder.
     pub(crate) trouble: Option<Trouble>,
+    /// What was found hidden while the request asked is out.
+    overtaken: Option<Overtaken>,
 }
 
 /// The one request outstanding for a folder.
@@ -204,6 +205,17 @@ pub(crate) enum What {
     Tidy(Box<Tidying>),
 }
 
+impl What {
+    /// The path its answer tells of, if that may show what is there.
+    fn path(&self) -> Option<&str> {
+        match self {
+            Self::Look(path) | Self::Read(path, ..) | Self::GivenUp(path) => Some(path),
+            Self::Change(change) => Some(change.path()),
+            Self::Fill(_) | Self::Tidy(_) | Self::Rescan(_) | Self::Drop(_) => None,
+        }
+    }
+}
+
 impl Pending {
     fn gone(&self) -> bool {
         self.trouble == Some(Trouble::Gone)
@@ -224,7 +236,7 @@ impl Pending {
 
     /// Something changed at `path`: what is stuck there, above or beneath it
     /// may go on.
-    fn unstick(&mut self, path: &str) {
+    pub(crate) fn unstick(&mut self, path: &str) {
         if self.stuck.is_empty() {
             return;
         }
@@ -268,6 +280,21 @@ impl Pending {
         {
             least(&mut self.blocked_from, last);
         }
+    }
+
+    /// `path` was found hidden: the answer that is out may tell of what was so
+    /// before.
+    pub(crate) fn hides(&mut self, path: &str) {
+        let asked = self.asked.as_ref().and_then(|a| a.what.path());
+        if let Some(asked) = asked {
+            let new = || Overtaken::new(asked);
+            self.overtaken.get_or_insert_with(new).hides(path);
+        }
+    }
+
+    /// Whether the change of `path` waits for a commit.
+    pub(crate) fn is_blocked(&self, path: &str) -> bool {
+        self.blocked.contains_key(path) || self.blocked_from.as_deref().is_some_and(|f| f <= path)
     }
 
     /// A commit touched `path`: whether its write may have been waiting for
@@ -318,19 +345,6 @@ impl Pending {
     /// The next path in turn of those reported.
     fn next_waiting(&mut self) -> Option<String> {
         after(&mut self.waiting, &mut self.last)
-    }
-
-    /// No directory is at `path`: what was known of the files beneath it says
-    /// nothing of one that comes back there, which may be a person's by then.
-    pub(crate) fn nothing_beneath(&mut self, path: &str) {
-        let dir = format!("{path}/");
-        let beneath = |p: &&String| p.starts_with(&dir);
-        let files = self.known.range::<String, _>(&dir..).map(|(p, _)| p);
-        let files: Vec<String> = files.take_while(beneath).cloned().collect();
-        for file in &files {
-            self.known.remove(file);
-        }
-        self.made.gone(path);
     }
 
     /// Whether the temporary file is of no use: nothing is left to be done.
@@ -398,6 +412,11 @@ impl Local {
         self.folders.values().filter(|p| p.on_time()).count() < MAX_ASKED
     }
 
+    /// Whether something is asked of `folder`'s disk.
+    pub(crate) fn asks(&self, folder: &FolderId) -> bool {
+        self.folders.get(folder).is_some_and(|p| p.asked.is_some())
+    }
+
     /// Whether a long file is being read.
     fn holds_long(&self) -> bool {
         let asked = self.folders.values().filter_map(|p| p.asked.as_ref());
@@ -439,17 +458,32 @@ impl Engine {
             DiskEvent::Answer { ticket, outcome } => {
                 let asked = self.local.folders.iter_mut().find_map(|(id, p)| {
                     let asked = p.asked.take_if(|a| a.ticket == ticket)?;
-                    Some((*id, asked.what))
+                    Some((*id, asked.what, p.overtaken.take()))
                 });
-                let Some((folder, what)) = asked else {
+                let Some((folder, what, overtaken)) = asked else {
                     // The disk answers each request once.
                     self.counters.bug();
                     return None;
                 };
-                self.local_answer(cx, folder, what, outcome)
+                if let Some(f) = self.folders.get_mut(&folder) {
+                    f.disk.overtaken = overtaken;
+                }
+                let change = self.local_answer(cx, folder, what, outcome);
+                if let Some(f) = self.folders.get_mut(&folder)
+                    && let Some(again) = f.disk.overtaken.take().and_then(Overtaken::again)
+                {
+                    self.local.pending(folder).due.insert(again);
+                }
+                change
             }
             DiskEvent::Folder { folder, trouble } => {
-                if self.folders.contains_key(&folder) {
+                if let Some(f) = self.folders.get_mut(&folder) {
+                    if trouble != Some(Trouble::Gone) {
+                        // The drive is there, and may be in use.
+                        f.disk.used = true;
+                    } else if core::mem::take(&mut f.disk.used) {
+                        self.doubt_entries(cx, folder);
+                    }
                     let pending = self.local.pending(folder);
                     let was_gone = pending.gone();
                     pending.trouble = trouble;
@@ -468,6 +502,7 @@ impl Engine {
             }
         };
         self.next_local(cx);
+        self.save_entries(cx);
         change
     }
 
@@ -484,6 +519,8 @@ impl Engine {
             return Some(self.local_refused(at, WriteFailure::UnknownFolder, false));
         };
         let paused = f.held_paused();
+        // At once: by its turn what hides it may be gone again.
+        self.hidden_by(&at, seen);
         let room = self.local.has_room();
         let pending = self.local.pending(at.0);
         let directory = matches!(seen, Seen::Here(f) if f.kind == Kind::Directory);
@@ -549,11 +586,22 @@ impl Engine {
             if let Some(pending) = self.local.folders.get_mut(folder) {
                 let f = self.folders.get(folder);
                 let current = |path: &str| f.and_then(|f| f.index.current(path));
+                let gone = |path: &str| current(path).is_none_or(|b| b.deleted);
                 for path in paths {
                     pending.unstick(path);
-                    // Only what is beneath it keeps it from now on.
-                    if pending.made.contains(path) && current(path).is_none_or(|b| b.deleted) {
+                    if !gone(path) {
+                        continue;
+                    }
+                    // Only what is beneath it keeps it from now on, and
+                    // likewise the directory it was in.
+                    if pending.made.contains(path) {
                         pending.due.insert(path.clone());
+                    }
+                    if let Some(dir) = parent(path)
+                        && pending.is_ours(dir)
+                        && gone(dir)
+                    {
+                        pending.due.insert(dir.to_owned());
                     }
                 }
             }
@@ -706,6 +754,12 @@ impl Engine {
         outcome: Outcome,
     ) -> Option<LocalChange> {
         let has_room = self.local.has_room();
+        if let What::Look(path) | What::Read(path, ..) | What::GivenUp(path) = &what
+            && let Outcome::Seen(seen) | Outcome::Changed(seen) = &outcome
+        {
+            // Whatever becomes of the answer.
+            self.hidden_by(&(folder, path.clone()), *seen);
+        }
         let path = match (what, outcome) {
             // It was overdue, and others have taken its place.
             (What::Look(path), _) if !has_room => {
@@ -854,6 +908,7 @@ pub(crate) const fn file<'a>(path: &'a str, content: &'a [u8]) -> Edit<'a> {
         path,
         content,
         unless_same: true,
+        stamp: None,
     }
 }
 
@@ -883,6 +938,16 @@ mod tests {
         assert_eq!(p.blocked_from.as_deref(), Some("c/d"));
         // A deletion waits for the timer, at its path or above it; a write is
         // looked at now, and so is any path past those kept.
+        for (path, blocked) in [
+            ("a", true),
+            ("a/x", false),
+            ("b", true),
+            ("c", false),
+            ("c/d", true),
+        ] {
+            assert_eq!(p.is_blocked(path), blocked, "{path}");
+        }
+        assert!(p.is_blocked("z"), "past those kept");
         assert!(!p.unblock("a/x") && p.later.contains("a"));
         assert!(p.unblock("b") && p.unblock("c/d") && p.unblock("z"));
         assert!(!p.unblock("b"));
@@ -1026,7 +1091,9 @@ mod tests {
         assert!(idle(&net));
         // Another content of the same length is a change, and so is the old
         // content once the path was deleted.
-        assert!(save(&mut net, "a", b"two", 3).unwrap().result.is_ok());
+        assert_eq!(there(&mut net, "a", file_of(b"two", 3)), None);
+        let two = answer(&mut net, Outcome::Bytes(b"two".to_vec()));
+        assert!(two.unwrap().result.is_ok());
         assert!(there(&mut net, "a", Seen::Absent).unwrap().result.is_ok());
         assert_eq!(content(&net, "a"), None);
         assert_eq!(report(&mut net, "a", Seen::Absent), None, "deleted once");
@@ -1417,9 +1484,8 @@ mod tests {
         assert_eq!(net.nodes[0].cx.files.asked[0].1.action, look("a"));
         let gone = answer(&mut net, Outcome::Seen(Seen::Absent)).unwrap();
         assert!(gone.path == "a" && gone.result.is_ok());
-        // Unchanged: read, and a report of it is not read again.
+        // Unchanged: not read.
         assert_eq!(answer(&mut net, Outcome::Seen(file_of(b"two", 1))), None);
-        assert_eq!(answer(&mut net, Outcome::Bytes(b"two".to_vec())), None);
         assert_eq!(net.nodes[0].cx.files.asked[0].1.action, look("c"));
         assert_eq!(report(&mut net, "b", file_of(b"two", 1)), None);
         assert_eq!(answer(&mut net, Outcome::Seen(file_of(b"new", 2))), None);

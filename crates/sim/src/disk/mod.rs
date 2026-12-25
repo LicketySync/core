@@ -71,6 +71,11 @@ pub mod conformance;
 /// The chance that a power cut empties a file whose bytes were not synced.
 const TORN: Probability = Probability::from_per_million(500_000);
 
+/// The chance that such a file holds zeros instead, with the stamp it had before
+/// it was last written: the disk had the new bytes' place by then, and neither
+/// the bytes nor the new stamp.
+const OLD_STAMP: Probability = Probability::from_per_million(500_000);
+
 /// The most bytes a file takes here.
 const MAX_FILE: usize = 1 << 30;
 
@@ -348,6 +353,8 @@ pub struct SimDisk {
     folders: BTreeSet<FolderId>,
     /// Every path touched or asked for since the start, there or gone.
     known: BTreeSet<At>,
+    /// Where links were before the last edit.
+    linked: BTreeSet<At>,
     /// The paths refused for want of permission.
     refused: BTreeSet<At>,
     news: Vec<News>,
@@ -660,6 +667,18 @@ impl SimDisk {
         made
     }
 
+    /// Whether a link ever was at `at`, above it or beneath it.
+    #[must_use]
+    pub fn was_linked(&self, at: &At) -> bool {
+        let near = |link: &At| {
+            let (link, path) = (&link.1, &at.1);
+            link == path || beneath(link, path) || beneath(path, link)
+        };
+        let links = self.foreign();
+        let mut links = self.linked.iter().chain(&links);
+        links.any(|link| link.0 == at.0 && near(link))
+    }
+
     /// Removes what is at and beneath `at`; the paths removed.
     fn clear(&mut self, at: &At) -> Vec<At> {
         let gone: Vec<At> = self
@@ -680,6 +699,7 @@ impl SimDisk {
     pub fn edit(&mut self, folder: FolderId, edit: Edit, now_ns: i64) -> Vec<At> {
         self.now_ns = now_ns;
         let links = self.foreign();
+        self.linked.extend(links.iter().cloned());
         let at = |path: String| (folder, path);
         let touched = match edit {
             Edit::Sync => {
@@ -785,7 +805,9 @@ impl SimDisk {
     pub fn cut_power(&mut self, rng: &mut SimRng) {
         self.crash();
         let mut states = core::mem::take(&mut self.unsynced);
-        states.insert(0, core::mem::take(&mut self.durable));
+        let durable = core::mem::take(&mut self.durable);
+        let before = durable.files.clone();
+        states.insert(0, durable);
         let keep = usize::try_from(rng.below(states.len() as u64)).unwrap_or(0);
         self.live = states.into_iter().nth(keep).unwrap_or_default();
         let mut next = self.next;
@@ -795,12 +817,22 @@ impl SimDisk {
             archive,
             ..
         } = &mut self.live;
-        let archived = archive.iter_mut().map(|(_, n)| n);
-        for node in files.values_mut().chain(held.values_mut()).chain(archived) {
+        let files = files.iter_mut().map(|(at, n)| (before.get(at), n));
+        let held = held.values_mut().map(|n| (None, n));
+        let archived = archive.iter_mut().map(|(_, n)| (None, n));
+        for (old, node) in files.chain(held).chain(archived) {
             if !node.synced && !node.content.is_empty() && rng.chance(TORN) {
+                let len = node.content.len();
                 node.content = Rc::default();
                 next += 1;
                 node.version = next;
+                if let Some(old) = old
+                    && old.id == node.id
+                    && rng.chance(OLD_STAMP)
+                {
+                    (node.version, node.mtime_ns) = (old.version, old.mtime_ns);
+                    node.content = shared(Rc::new(vec![0; len]));
+                }
             }
             node.synced = true;
         }

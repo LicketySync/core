@@ -24,6 +24,10 @@
 //!   are kept. A device whose key cannot write puts the new version there, and
 //!   the person's file is in the archive.
 //!
+//! Where there is nothing, a person deleted what was there, unless it was
+//! hidden before, by a link in its place or above it, and not seen since: then
+//! it is put back (`crate::entries`).
+//!
 //! **The base moves only after [`Outcome::Done`]**, in a commit of its own,
 //! and each request names the state the engine saw, so a change made at any
 //! moment before is found by the disk ([`Outcome::Changed`]) and the path is
@@ -33,7 +37,8 @@
 //! at the path is remembered until its base says so
 //! ([`OnDisk::left`](crate::sync::disk::OnDisk::left)), so that it is not
 //! taken for a person's. After a start or a failed commit no path is believed
-//! to hold its base before it was looked at.
+//! to hold its base before it was looked at; whether its file is the one last
+//! seen there, its stamp tells.
 //!
 //! A long file gives way to a person's changes after each chunk and goes on
 //! where it was. After a full disk the folder writes no file for a minute, and
@@ -64,8 +69,19 @@
 //!   no flush between files;
 //! - an empty directory a person made goes with another device's file that was
 //!   put in it, if the disk had not reported it by then;
+//! - a directory the engine made goes as soon as its last file was deleted, so a
+//!   program that deletes a file and then makes it again can find it gone;
+//! - a file beneath a link that the disk told of late, by another file beneath
+//!   it, is deleted if the link is gone again before the engine looked at it;
+//! - a link told of by each file beneath it, and not itself, while the disk has
+//!   not answered takes a commit for each: what is hidden is saved at once;
+//! - a file put where a directory was that held something hidden or still to
+//!   come takes one commit with a deletion for each file beneath: about 3.5 kB
+//!   each in memory and, in a test build, 2.5 ms, in which the engine does
+//!   nothing else;
 //! - a file of more than [`MAX_LOCAL_FILE`](crate::local) bytes cannot be
-//!   compared: one that is to be replaced after a restart stays, with an issue;
+//!   compared: one that is to be replaced stays, with an issue, once its stamp
+//!   is not believed (`crate::entries`);
 //! - what the engine left and which directories it made are kept by no store. If
 //!   the program ends between a change and its commit, and a later record
 //!   replaces that version before the file is looked at, the file is taken for
@@ -83,6 +99,7 @@ use licketysync_protocol::record::{Chunk, Kind};
 
 use crate::disk::{Action, Delay, Displaced, Found, New, Old, Outcome, Refusal, Seen};
 use crate::engine::Engine;
+use crate::entries::Sight;
 use crate::folder::Folder;
 use crate::issues::{IssueKind, bump};
 use crate::local::{At, LocalChange, MAX_LOCAL_FILE, What, file};
@@ -97,9 +114,12 @@ pub(crate) mod made;
 /// How long a folder writes no file after its disk was full.
 pub(crate) const FULL_RETRY: Duration = Duration::from_secs(60);
 
-/// The permission bits of a copy of a file of this device's whose own are not
-/// known.
+/// The permission bits of a file that is put back, or of a copy of one of this
+/// device's, whose own are not known.
 const PRIVATE: u32 = 0o600;
+
+/// As [`PRIVATE`], of a directory that is put back.
+const PRIVATE_DIR: u32 = 0o700;
 
 /// What the file at one path is to hold, by every base slot it is the file
 /// of: the path's own, and that of a conflict copy with this name.
@@ -226,14 +246,25 @@ pub(crate) struct Tidying {
     change: Change,
 }
 
+impl Change {
+    pub(crate) fn path(&self) -> &str {
+        &self.path
+    }
+}
+
 /// The directory `path` is in, unless that is the root.
-fn parent(path: &str) -> Option<&str> {
+pub(crate) fn parent(path: &str) -> Option<&str> {
     path.rfind('/').and_then(|i| path.get(..i))
+}
+
+/// The directories `path` is in, from its own up.
+fn above(path: &str) -> impl Iterator<Item = &str> {
+    core::iter::successors(parent(path), |dir| parent(dir))
 }
 
 /// The first directory up from `path` that no live record names.
 fn unnamed<'p>(f: &Folder, path: &'p str) -> Option<&'p str> {
-    let mut dirs = core::iter::successors(parent(path), |dir| parent(dir));
+    let mut dirs = above(path);
     dirs.find(|dir| f.index.current(dir).is_none_or(|b| b.deleted))
 }
 
@@ -360,18 +391,37 @@ impl Engine {
         looked: bool,
     ) -> Option<LocalChange> {
         let target = self.target(&at)?;
-        if let Some(f) = self.folders.get_mut(&at.0)
-            && target.slots.iter().all(|s| s.place == Place::Path)
-        {
+        let f = self.folders.get_mut(&at.0)?;
+        f.disk.used = true;
+        if target.slots.iter().all(|s| s.place == Place::Path) {
             f.disk.forget_copy(&at.1);
         }
+        let mut beneath = seen == Seen::Absent;
+        if !beneath {
+            f.disk.waits_above.remove(&at.1);
+        }
+        let hidden = matches!(seen, Seen::Foreign | Seen::Unseen);
+        if !hidden && f.disk.is_unseen(&at.1) {
+            // Only a look tells whether it is back or gone, not what was so
+            // before it was hidden.
+            if !looked {
+                self.ask(cx, at.0, What::Look(at.1));
+                return None;
+            }
+            if seen != Seen::Absent {
+                f.disk.sees(&at.1);
+            }
+            beneath = true;
+        }
+        if beneath && self.hides_beneath(&at) {
+            self.look_beneath(&at);
+        }
         if looked && !matches!(seen, Seen::Here(f) if f.kind == Kind::Directory) {
-            self.local.pending(at.0).nothing_beneath(&at.1);
+            // No directory of the engine's is there any more.
+            self.local.pending(at.0).made.gone(&at.1);
         }
         if looked && seen == Seen::Absent {
-            let pending = self.local.pending(at.0);
-            pending.known.remove(&at.1);
-            pending.reported.remove(&at.1);
+            self.local.pending(at.0).reported.remove(&at.1);
         }
         let is = match seen {
             Seen::Foreign | Seen::Unseen => {
@@ -396,7 +446,7 @@ impl Engine {
         found: Found,
         target: Target,
     ) -> Option<LocalChange> {
-        if let Some(record) = self.put_there(&at, &found) {
+        if let Some(record) = self.held_with(cx, at.0, &at.1, found.stamp) {
             let now = target.now.as_ref();
             if now.is_some_and(|v| v.record == record) {
                 if target.settled() {
@@ -452,13 +502,6 @@ impl Engine {
         }
     }
 
-    /// The version whose content the file at `at` is known to hold, if it is in
-    /// the state it had then: no person has changed it since.
-    fn put_there(&mut self, at: &At, found: &Found) -> Option<RecordHash> {
-        let known = self.local.pending(at.0).known.get(&at.1)?;
-        (known.0 == found.stamp).then_some(known.1)
-    }
-
     /// What is at `at` the engine left there, and no person has changed it: it
     /// is replaced, whatever its base says by now, or stays while the next
     /// one arrives.
@@ -507,8 +550,11 @@ impl Engine {
     ) -> Option<LocalChange> {
         let directory = matches!(is, State::Directory);
         let absent = matches!(is, State::Nothing);
-        let mut own =
-            matches!(seen, Seen::Here(f) if !directory && self.put_there(&at, &f).is_some());
+        let held = match seen {
+            Seen::Here(f) if !directory => self.held_with(cx, at.0, &at.1, f.stamp),
+            _ => None,
+        };
+        let mut own = held.is_some();
         if looked && let Some(f) = self.folders.get_mut(&at.0) {
             // Not before its content is known: a read may still be refused.
             f.disk.unsure.remove(&at.1);
@@ -524,9 +570,12 @@ impl Engine {
         }
         if is.is(state(target.now.as_ref())) {
             let record = target.now.as_ref().map(|v| v.record);
-            if let (Seen::Here(f), Some(record), false) = (seen, record, directory) {
-                let known = &mut self.local.pending(at.0).known;
-                known.insert(at.1.clone(), (f.stamp, record));
+            if let (Seen::Here(found), Some(record), false) = (seen, record, directory)
+                && held != Some(record)
+                && let Some(f) = self.folders.get_mut(&at.0)
+            {
+                let stamp = Some(found.stamp);
+                f.disk.holds(&at.1, Sight { record, stamp });
             }
             if directory {
                 // A record names it now.
@@ -542,6 +591,10 @@ impl Engine {
             return self.placed(cx, at.0, change(&at.1, record, target));
         }
         if own {
+            self.replace_own(cx, at, seen, target);
+            return None;
+        }
+        if absent && self.not_deleted(&at) {
             self.replace_own(cx, at, seen, target);
             return None;
         }
@@ -595,7 +648,15 @@ impl Engine {
     ) -> Option<LocalChange> {
         let (edit, found) = match seen {
             Seen::Here(d) if d.kind == Kind::Directory => (Edit::Mkdir { path: &at.1 }, Some(d)),
-            Seen::Here(f) => (file(&at.1, bytes.unwrap_or_default()), Some(f)),
+            Seen::Here(f) => {
+                let edit = Edit::File {
+                    path: &at.1,
+                    content: bytes.unwrap_or_default(),
+                    unless_same: true,
+                    stamp: Some(f.stamp),
+                };
+                (edit, Some(f))
+            }
             _ => (Edit::Delete { path: &at.1 }, None),
         };
         let deletion = matches!(edit, Edit::Delete { .. });
@@ -614,28 +675,101 @@ impl Engine {
             self.ask(cx, at.0, What::Look(at.1));
             return None;
         }
+        if found.is_some() && self.file_above_first(&at) {
+            return None;
+        }
         let now_ns =
             i64::try_from(cx.wall_time_us()).map_or(i64::MAX, |us| us.saturating_mul(1_000));
         let mtime_ns = found.map_or(now_ns, |f| f.mtime_ns);
         // Where a file is there is nothing beneath any more.
         let emptied = matches!(edit, Edit::File { .. }) && self.keeps_beneath(at.0, &at.1, &at.1);
-        if emptied && matches!(target.own(), State::Directory) {
+        let f = self.folders.get(&at.0);
+        if emptied && f.is_some_and(|f| f.disk.hidden_beneath_since()) {
+            self.local.pending(at.0).due.insert(at.1);
+            return None;
+        }
+        let whole = f.is_some_and(|f| !f.tree_delete_takes_unseen(&at.1));
+        if emptied && whole && matches!(target.own(), State::Directory) {
             let gone = Edit::Delete { path: &at.1 };
             if let Err(why) = self.write_unless_same(cx, at.0, gone, now_ns) {
                 return Some(self.local_refused(at, why, true));
             }
-        } else if emptied {
+        }
+        if emptied && self.keeps_beneath(at.0, &at.1, &at.1) {
+            // It cannot be back beneath a file, whatever hid it before: its
+            // deletion goes with the file's record, or a failure between the
+            // two would leave one without the other. What is left is looked at.
             self.look_beneath(&at);
+            if let Some(f) = self.folders.get_mut(&at.0) {
+                f.disk.replaced = Some(at.1.clone());
+            }
         }
         let written = self.write_unless_same(cx, at.0, edit, mtime_ns);
+        if let Some(f) = self.folders.get_mut(&at.0) {
+            f.disk.replaced = None;
+        }
         if written.is_ok() {
             self.local.pending(at.0).reported.remove(&at.1);
         }
-        if let (Ok(Some(record)), Some(f)) = (&written, found) {
-            let known = &mut self.local.pending(at.0).known;
-            known.insert(at.1.clone(), (f.stamp, *record));
-        }
         self.local_written(at, written, deletion)
+    }
+
+    /// Whether a base says that a file is where `at`, which is there, needs a
+    /// directory. That path is looked at first: a link that takes it before its
+    /// change is written down would leave records of a file and of things in it,
+    /// which no other device can have.
+    fn file_above_first(&mut self, at: &At) -> bool {
+        let f = self.folders.get(&at.0);
+        let above = above(&at.1).find(|dir| {
+            let base = f.and_then(|f| f.index.current(dir));
+            base.is_some_and(|b| !b.deleted && b.kind == Kind::File)
+        });
+        above.is_some_and(|above| self.comes_first(at, above))
+    }
+
+    /// Whether a directory above `at`, which is put back, has a base of its own
+    /// and was not seen since `at` was found gone: it goes first, since the disk
+    /// would make it for `at` with the system's default permissions.
+    fn directories_first(&mut self, at: &At) -> bool {
+        let Some(f) = self.folders.get_mut(&at.0) else {
+            return false;
+        };
+        let dirs = || above(&at.1);
+        if f.disk.waits_above.insert(at.1.clone()) {
+            let there = |dir: &&str| f.index.base(dir, Place::Path).is_some_and(|b| !b.deleted);
+            for dir in dirs().filter(there) {
+                f.disk.unseen.insert(dir.to_owned());
+                f.disk.unsaved.insert(dir.to_owned());
+            }
+        }
+        let above = dirs().find(|dir| f.disk.is_unseen(dir));
+        if above.is_some_and(|above| self.comes_first(at, above)) {
+            return true;
+        }
+        if let Some(f) = self.folders.get_mut(&at.0) {
+            f.disk.waits_above.remove(&at.1);
+        }
+        false
+    }
+
+    /// `at` waits until `above` had its turn, unless that is blocked.
+    fn comes_first(&mut self, at: &At, above: &str) -> bool {
+        let pending = self.local.pending(at.0);
+        if pending.is_blocked(above) {
+            return false;
+        }
+        if pending.stuck.contains(above) {
+            // The two go on together (`Pending::unstick`).
+            pending.stuck.insert(at.1.clone());
+            return true;
+        }
+        // This one waits longer: what is due beneath a directory keeps it from
+        // being written down.
+        if !pending.later.contains(above) {
+            pending.due.insert(above.to_owned());
+        }
+        pending.later.insert(at.1.clone());
+        true
     }
 
     /// Asks for what makes `at`, which holds `seen`, hold what it is to.
@@ -646,6 +780,9 @@ impl Engine {
             return;
         }
         if self.leaves_first(&at, seen, &target) {
+            return;
+        }
+        if seen == Seen::Absent && self.not_deleted(&at) && self.directories_first(&at) {
             return;
         }
         let old = match seen {
@@ -663,9 +800,11 @@ impl Engine {
                 return;
             }
             (Some(_), _) => Action::Place {
+                new: New::Directory {
+                    mode: self.not_deleted(&at).then_some(PRIVATE_DIR),
+                },
                 path: at.1,
                 old,
-                new: New::Directory { mode: None },
                 displaced: Displaced::Archive,
             },
             (_, Old::Is(old)) if matches!(seen, Seen::Here(f) if f.kind == Kind::Directory) => {
@@ -762,14 +901,21 @@ impl Engine {
             }
             pending.full = None;
         }
-        let content = self
-            .folders
-            .get(&at.0)
-            .and_then(|f| f.index.file(&version.record));
-        let Some(content) = content else {
+        let f = self.folders.get(&at.0);
+        let Some((f, content)) = f.and_then(|f| Some((f, f.index.file(&version.record)?))) else {
             self.counters.bug();
             return;
         };
+        if !content
+            .chunks
+            .iter()
+            .all(|c| f.book.is_stored(&c.cipher_hash))
+        {
+            // One that is put back, with a chunk lost: nothing of it is written
+            // until that is here again.
+            pending.later.insert(at.1);
+            return;
+        }
         let mut filling = Filling {
             path: at.1,
             old,
@@ -823,12 +969,15 @@ impl Engine {
                 self.drop_temp(cx, folder, Some(at.1));
                 return;
             };
+            // Nobody knows which it had before it was hidden.
+            let put_back = matches!(filling.old, Old::Absent) && self.not_deleted(&at);
             let made = change(&at.1, Some(record), target);
             let f = self.folders.get(&folder);
             let bits = f.and_then(|f| f.disk.modes.get(&at.1));
             let bits = bits
                 .filter(|b| b.0 == record)
-                .map(|b| b.1.unwrap_or(PRIVATE));
+                .map(|b| b.1.filter(|_| !put_back).unwrap_or(PRIVATE));
+            let bits = bits.or(put_back.then_some(PRIVATE));
             let action = Action::Place {
                 path: at.1,
                 old: filling.old,
@@ -855,13 +1004,14 @@ impl Engine {
                         // It is ready again once the chunk is. Asked first, for
                         // the commit gives a folder that asks nothing its next
                         // turn.
-                        let again = match lost {
-                            // Not at once: nothing would change.
-                            Lost::Bug => {
-                                self.local.pending(folder).later.insert(filling.path);
-                                None
-                            }
-                            _ => Some(filling.path),
+                        let at = (folder, filling.path);
+                        let again = if matches!(lost, Lost::Bug) || !self.unsettled(&at) {
+                            // Not at once: nothing would change. A version put
+                            // back is its path's whether or not it is ready.
+                            self.local.pending(folder).later.insert(at.1);
+                            None
+                        } else {
+                            Some(at.1)
                         };
                         self.drop_temp(cx, folder, again);
                         self.lost(cx, folder, chunk.cipher_hash, &lost);
@@ -981,13 +1131,23 @@ impl Engine {
         let pending = self.local.pending(folder);
         match outcome {
             Outcome::Done(stamp) => {
-                pending.known.remove(&change.path);
-                if let (Some(stamp), Some(record)) = (stamp, change.record) {
+                if stamp.is_some() && change.record.is_some() {
                     pending.temp = None;
-                    pending.known.insert(change.path.clone(), (stamp, record));
+                }
+                if let Some(f) = self.folders.get_mut(&folder) {
+                    if let (Some(_), Some(record)) = (stamp, change.record) {
+                        f.disk.holds(&change.path, Sight { record, stamp });
+                    }
+                    if !change.removes {
+                        f.disk.sees(&change.path);
+                    }
                 }
                 if change.removes {
+                    let pending = self.local.pending(folder);
                     pending.made.gone(&change.path);
+                    // A file may have waited for this, and no commit follows if
+                    // the deletion was written down before.
+                    pending.unstick(&change.path);
                 } else {
                     self.made_above(folder, &change.path);
                 }
@@ -1045,7 +1205,7 @@ impl Engine {
     /// Nothing was changed at `at`, for the reason `outcome` gives.
     fn not_placed(&mut self, cx: &mut dyn Context, at: At, outcome: &Outcome) {
         match outcome {
-            Outcome::Changed(_) => {}
+            Outcome::Changed(seen) => self.hidden_by(&at, *seen),
             Outcome::Later(delay) => {
                 if *delay == Delay::Full {
                     self.raise_local(at.0, IssueKind::DiskFull);
@@ -1062,6 +1222,34 @@ impl Engine {
             _ => self.counters.bug(),
         }
         self.local.pending(at.0).later.insert(at.1);
+    }
+
+    /// `at` was found to be `seen`, which may hide it.
+    pub(crate) fn hidden_by(&mut self, at: &At, seen: Seen) {
+        if !matches!(seen, Seen::Foreign | Seen::Unseen) {
+            return;
+        }
+        let new = self.hide(at.0, &at.1);
+        let pending = self.local.pending(at.0);
+        pending.hides(&at.1);
+        if new && seen == Seen::Unseen {
+            // By something above it, which hides more than this.
+            let above = above(&at.1);
+            pending.due.extend(above.map(str::to_owned));
+        }
+    }
+
+    /// Whether nobody is known to have deleted what is gone from `at`:
+    /// something hid it, or what is beneath it, and that was not seen since.
+    /// It is put back, a directory for what goes back beneath it.
+    fn not_deleted(&self, at: &At) -> bool {
+        let f = self.folders.get(&at.0);
+        f.is_some_and(|f| f.disk.is_unseen(&at.1)) || self.hides_beneath(at)
+    }
+
+    fn hides_beneath(&self, at: &At) -> bool {
+        let f = self.folders.get(&at.0);
+        f.is_some_and(|f| f.disk.hides_beneath(&at.1))
     }
 
     /// `at` waits for something to change (module documentation).
@@ -1105,7 +1293,12 @@ impl Engine {
         let slots = self.target(&(folder, dir.to_owned())).map(|t| t.slots);
         let slots = slots.unwrap_or_default();
         let live = |v: &Option<Version>| !matches!(state(v.as_ref()), State::Nothing);
-        if slots.iter().any(|s| live(&s.now)) {
+        // One that a file is to replace goes too: nothing would say after a
+        // crash that the engine made it.
+        if slots
+            .iter()
+            .any(|s| matches!(state(s.now.as_ref()), State::Directory))
+        {
             return false;
         }
         let has_room = self.local.has_room();
@@ -1147,7 +1340,10 @@ impl Engine {
                 self.request(cx, folder, what, action);
             }
             Outcome::Done(_) | Outcome::Seen(Seen::Absent) => {
-                self.local.pending(folder).made.gone(&dir);
+                let pending = self.local.pending(folder);
+                pending.made.gone(&dir);
+                // A file that is to be there may have waited for this.
+                pending.unstick(&dir);
                 match parent(&dir) {
                     Some(above) => self.tidy(cx, folder, above.to_owned(), change),
                     None => self.commit_placed(cx, folder, change),

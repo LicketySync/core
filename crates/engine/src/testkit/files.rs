@@ -8,7 +8,7 @@
 //! each base the engine made of its own at once ([`Files::follow`]), unless a
 //! person edits them ([`Files::edit`]).
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use licketysync_keys::{FolderId, RecordHash};
 use licketysync_protocol::record::Kind;
@@ -54,11 +54,15 @@ pub(crate) struct Files {
     pub(crate) edited: bool,
     /// What goes otherwise with the next request of this name.
     pub(crate) upset: Option<(&'static str, Upset)>,
+    /// The answer to every removal of a directory, which is not carried out.
+    pub(crate) refuse_removals: Option<Outcome>,
     /// The names of the requests answered.
     pub(crate) log: Vec<&'static str>,
     /// The files archived, and where each was.
     pub(crate) archive: Vec<(String, Vec<u8>)>,
     held: BTreeMap<(FolderId, String), File>,
+    /// Paths where a person put a link.
+    links: BTreeSet<(FolderId, String)>,
     pub(crate) temps: BTreeMap<(FolderId, RecordHash), Vec<u8>>,
     last: u64,
 }
@@ -126,6 +130,7 @@ impl Files {
     pub(crate) fn edit(&mut self, folder: FolderId, path: &str, content: Option<Content>) {
         self.edited = true;
         let at = (folder, path.to_owned());
+        self.links.remove(&at);
         if let Some(content) = content {
             self.put(at.clone(), content, None);
             self.above(&at);
@@ -134,7 +139,21 @@ impl Files {
             let gone =
                 |(f, p): &(FolderId, String)| *f == folder && (p == path || p.starts_with(&dir));
             self.held.retain(|at, _| !gone(at));
+            self.links.retain(|at| !gone(at));
         }
+    }
+
+    /// A person puts a link at `path`, in place of what is at and beneath it.
+    pub(crate) fn link(&mut self, folder: FolderId, path: &str) {
+        self.edit(folder, path, None);
+        self.links.insert((folder, path.to_owned()));
+    }
+
+    /// The bytes at `path` become `bytes`, and its stamp stays: what a power
+    /// cut can leave of a file that was being saved.
+    pub(crate) fn tear(&mut self, folder: FolderId, path: &str, bytes: &[u8]) {
+        let file = self.held.get_mut(&(folder, path.to_owned())).unwrap();
+        file.content = Some(bytes.to_vec());
     }
 
     /// The permission bits of what is at `path`.
@@ -166,6 +185,13 @@ impl Files {
     }
 
     pub(crate) fn seen(&self, at: &(FolderId, String)) -> Seen {
+        if self.links.contains(at) {
+            return Seen::Foreign;
+        }
+        let mut above = at.1.match_indices('/').map(|(i, _)| &at.1[..i]);
+        if above.any(|dir| self.links.contains(&(at.0, dir.to_owned()))) {
+            return Seen::Unseen;
+        }
         self.held.get(at).map_or(Seen::Absent, |f| {
             Seen::Here(Found {
                 kind: match f.content {
@@ -236,6 +262,11 @@ impl Files {
             }
             None => None,
         };
+        let refused = self.refuse_removals.clone();
+        let refused = refused.filter(|_| matches!(request.action, Action::Remove { .. }));
+        if let Some(outcome) = refused {
+            return Some((ticket, outcome));
+        }
         let outcome = self.carry_out(request).unwrap_or_else(|o| o);
         (!self.by_hand).then(|| (ticket, says.unwrap_or(outcome)))
     }
@@ -285,7 +316,10 @@ impl Files {
                 let over_dir = matches!(self.held.get(&at), Some(f) if f.content.is_none());
                 match new {
                     New::Directory { .. } if over_dir => {}
-                    New::Directory { .. } => self.put(at.clone(), None, None),
+                    New::Directory { mode } => {
+                        self.put(at.clone(), None, None);
+                        *self.mode(folder, &at.1) = mode;
+                    }
                     New::File { .. } if self.has_beneath(&at) => {
                         return Err(Outcome::Cannot(Refusal::Occupied));
                     }

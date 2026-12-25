@@ -82,6 +82,7 @@ use licketysync_protocol::connection::{Judgement, Page, ReconcileServe};
 use licketysync_protocol::exchange::Prefix;
 use licketysync_protocol::record::Record;
 
+use crate::disk::Stamp;
 use crate::runtime::PeerId;
 
 /// One piece of index work for phase B, in the order queued.
@@ -95,6 +96,9 @@ pub(crate) enum Op {
         /// The path whose version the write returns, or `None` for the first
         /// record of the batch (a tree delete's).
         target: Option<String>,
+        /// The stamp of the file at `target`, if its content was read from
+        /// the disk.
+        stamp: Option<Stamp>,
     },
     /// A page of records from a peer, judged record by record.
     Records {

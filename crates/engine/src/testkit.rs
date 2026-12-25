@@ -37,8 +37,8 @@ use crate::config::EngineConfig;
 use crate::disk::{Disk, DiskEvent, Request, Ticket};
 use crate::engine::Engine;
 use crate::runtime::{
-    Clock, Context, Entry, Instant, Peer, PeerChannel, PeerId, Randomness, SendError, Storage,
-    StorageError, TimerId, Timers, Transport,
+    BOOT_LEN, BootId, Clock, Context, Entry, Instant, Peer, PeerChannel, PeerId, Randomness,
+    SendError, Storage, StorageError, TimerId, Timers, Transport,
 };
 
 mod files;
@@ -164,6 +164,8 @@ pub(crate) fn with_signature(r: &SignedRecord, signature: &[u8; ML_DSA_65_SIG]) 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FakeStorage {
     pub(crate) committed: BTreeMap<Vec<u8>, Vec<u8>>,
+    /// If some: `committed` after each commit.
+    pub(crate) history: Option<Vec<BTreeMap<Vec<u8>, Vec<u8>>>>,
     pub(crate) staged: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
     /// Every put and commit fails with `Full`.
     pub(crate) full: bool,
@@ -172,6 +174,8 @@ pub(crate) struct FakeStorage {
     pub(crate) fail_prefix: Option<(Vec<u8>, u64)>,
     /// Every put succeeds and every commit fails.
     pub(crate) commit_fails: bool,
+    /// The commit of this number from now on fails, the first being 1.
+    pub(crate) nth_fails: Option<u32>,
     /// Every scan fails.
     pub(crate) scan_fails: bool,
     /// Every get fails.
@@ -253,6 +257,13 @@ impl Storage for FakeStorage {
         if self.commit_fails {
             return Err(StorageError::Io("commit".into()));
         }
+        if let Some(left) = &mut self.nth_fails {
+            *left = left.saturating_sub(1);
+            if *left == 0 {
+                self.nth_fails = None;
+                return Err(StorageError::Io("commit".into()));
+            }
+        }
         self.commit_log.push(self.staged.keys().cloned().collect());
         for (k, v) in std::mem::take(&mut self.staged) {
             match v {
@@ -261,6 +272,9 @@ impl Storage for FakeStorage {
             };
         }
         self.commits += 1;
+        if let Some(history) = &mut self.history {
+            history.push(self.committed.clone());
+        }
         Ok(())
     }
     fn rollback(&mut self) {
@@ -284,6 +298,8 @@ pub(crate) struct FakeCx {
     pub(crate) id: u64,
     pub(crate) now: u64,
     pub(crate) wall: u64,
+    /// The boot of its system; `None` when it cannot tell.
+    pub(crate) boot: Option<u8>,
     pub(crate) storage: FakeStorage,
     pub(crate) connected: BTreeSet<PeerId>,
     /// Bytes sent this call and not yet taken by the net, per peer.
@@ -326,6 +342,9 @@ impl Clock for FakeCx {
     }
     fn wall_time(&self) -> u64 {
         self.wall + self.now / 1_000_000_000
+    }
+    fn boot(&self) -> Option<BootId> {
+        self.boot.map(|n| BootId([n; BOOT_LEN]))
     }
 }
 
@@ -547,6 +566,7 @@ impl Net {
                 cx: FakeCx {
                     id: i as u64,
                     wall: 1_767_225_600,
+                    boot: Some(0),
                     rng: i as u64,
                     ..FakeCx::default()
                 },
@@ -696,6 +716,9 @@ impl Net {
                 moved |= self.nodes[i].use_files();
             }
             if !moved {
+                for n in &self.nodes {
+                    crate::entries::check(&n.engine, &n.cx.storage);
+                }
                 return;
             }
         }

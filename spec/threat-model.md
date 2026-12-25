@@ -679,7 +679,11 @@ These are stated so that nobody mistakes silence for a promise.
   device sign a watermark early, so that deletions are forgotten early and files come back, never
   lost, and a changed last signing lets it sign once more per open, sooner than
   `WATERMARK_INTERVAL` after the last, still only a candidate that conditions (1) and (2) allow
-  (`protocol.md` §4.4, "Expiry by the watermark"). No stored record keeps a folder closed for its
+  (`protocol.md` §4.4, "Expiry by the watermark"). Nor does a signature cover what it keeps of the
+  files last seen on this disk (`protocol.md` §4.7 item 6): changed, it can make a write holder write
+  a deletion of a file that is gone but that nobody deleted, and any device miss a person's change to
+  a file until the next one, or replace that file, which then goes to the archive. These entries name
+  the folder's files in plain, in a store only this user can open. No stored record keeps a folder closed for its
   counter. The device fetches the records again from its peers, with these stated residuals: a
   record that no peer holds stays missing; a record that a missing
   one covered may be live here again until the missing one returns; withholding this device's own
@@ -2305,29 +2309,36 @@ at a path of more than 128 levels, which scans could not bear (TM-22); a scan th
 the threshold of the folder's files deleted, or files unchanged for an hour rewritten, within an
 hour puts those changes on the folder's brake list: it announces none of them, and places nothing at
 those paths, until the person confirms or undoes them, and the rest of the folder keeps syncing (the
-change brake, `protocol.md` §4.7 item 9). No timeout, restart or peer ends a brake list. The brake
-does not stop up to the threshold each hour, deletions of files the device made within the hour,
-changes in a folder of fewer than 10 files, a threshold raised by junk files added first, or a fresh
-count after a restart; the other devices' archives keep those. Changes that arrive from peers are
-applied without a brake, however many: the archive is what keeps them. This is what limits a write
-holder's power to destroy (section 3.2): the archive keeps every file a remote change replaced or
-deleted, on each device whose versioning is on, and the brake keeps a device from announcing a mass
-deletion or rewrite of its own that it did not mean, such as ransomware's or a runaway script's;
-neither stops a write holder who deletes on purpose, and what they limit is how much is lost for
-good. Unlinking a folder keeps its archive as ordinary files (`keys.md` §7.3), so what a removed
-person destroyed can still be restored after the others share again (TM-42). Stops partial files
-appearing as complete and limits what a hostile or mistaken writer can destroy. A rename into place
-may use a `renameat2` flag only with a fallback that keeps the same guarantee. ZFS before 2.2 and
-NFS answer `RENAME_NOREPLACE` and `RENAME_EXCHANGE` with `EINVAL`, many FUSE file systems and some
-SMB ones refuse at least `RENAME_EXCHANGE`, and some sandboxes answer `ENOSYS` or `EPERM`. The
-fallback for a no-replace rename keeps its no-overwrite guarantee: a hard link, then an unlink of
-the temporary name, as the daemon's store does (two steps, so a crash can leave both names). It runs
-beneath the folder's root through the TM-4 directory handle (`linkat` and `unlinkat`, never
-`AT_SYMLINK_FOLLOW`), after the temporary file's identity is checked again. Where a hard link fails
-too (FAT and exFAT, some SMB and FUSE mounts), placement fails with a plain notice and never falls
-back to a replace. Two moves use a plain rename instead, since a link and an unlink there could
-remove a file saved between the two, or cannot be made: a file moved out of its path to a name
-within `.licketysync` that was just seen free, where only this program names anything; and a
+change brake, `protocol.md` §4.7 item 9). A file that a link hid, itself or a directory above it,
+and that is gone once the link is, was not deleted: it is put back, readable by its owner alone, or
+another account that may write to the directory could make a private file readable (`protocol.md`
+§4.7 item 6). A directory that no record names is made again with the system's default permissions,
+which show the names in it and what peers send there later. On Windows what is put back still gets
+the access list its directory passes on; it gets this user's own before the daemon opens a folder
+there. That needs the disk to have shown the link while it was there, and a file that a person puts
+where a hidden directory was replaces it with what was in it. No timeout, restart or peer ends a
+brake list. The brake does not stop up to the threshold each hour, deletions of files the device
+made within the hour, changes in a folder of fewer than 10 files, a threshold raised by junk files
+added first, or a fresh count after a restart; the other devices' archives keep those. Changes that
+arrive from peers are applied without a brake, however many: the archive is what keeps them. This is
+what limits a write holder's power to destroy (section 3.2): the archive keeps every file a remote
+change replaced or deleted, on each device whose versioning is on, and the brake keeps a device from
+announcing a mass deletion or rewrite of its own that it did not mean, such as ransomware's or a
+runaway script's; neither stops a write holder who deletes on purpose, and what they limit is how
+much is lost for good. Unlinking a folder keeps its archive as ordinary files (`keys.md` §7.3), so
+what a removed person destroyed can still be restored after the others share again (TM-42). Stops
+partial files appearing as complete and limits what a hostile or mistaken writer can destroy. A
+rename into place may use a `renameat2` flag only with a fallback that keeps the same guarantee. ZFS
+before 2.2 and NFS answer `RENAME_NOREPLACE` and `RENAME_EXCHANGE` with `EINVAL`, many FUSE file
+systems and some SMB ones refuse at least `RENAME_EXCHANGE`, and some sandboxes answer `ENOSYS` or
+`EPERM`. The fallback for a no-replace rename keeps its no-overwrite guarantee: a hard link, then an
+unlink of the temporary name, as the daemon's store does (two steps, so a crash can leave both
+names). It runs beneath the folder's root through the TM-4 directory handle (`linkat` and
+`unlinkat`, never `AT_SYMLINK_FOLLOW`), after the temporary file's identity is checked again. Where
+a hard link fails too (FAT and exFAT, some SMB and FUSE mounts), placement fails with a plain notice
+and never falls back to a replace. Two moves use a plain rename instead, since a link and an unlink
+there could remove a file saved between the two, or cannot be made: a file moved out of its path to
+a name within `.licketysync` that was just seen free, where only this program names anything; and a
 directory, whose rename replaces nothing but an empty directory. An exchange has no atomic fallback,
 so placement must not depend on one.
 

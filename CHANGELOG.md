@@ -36,6 +36,35 @@ changed and why.
 - Specs: the threat model says that synced files carry no Mark of the Web on Windows and no
   quarantine mark on macOS, so neither warns before opening them as it does for a download, and that
   some Windows files act when Explorer only shows the folder (section 3.6).
+- Engine: a file that a link had hidden is no longer deleted on every device when the link goes
+  (`protocol.md` 4.7 item 6, TM-35). The disk then shows nothing where the file was, which looked like
+  a person's deletion.
+  - The engine now keeps, for every file on the disk, whether it was seen since something hid it, over
+    restarts too. A hidden file that is gone is put back. So is a file whose entry is missing or damaged:
+    a file that comes back can be deleted again, one deleted everywhere is only in the archives.
+  - It comes back readable by its owner alone. The permissions it had are not kept, and the system's
+    default could show a private file to other accounts on the computer.
+  - With it is kept the state the file was in when its content was last known, so files that did not
+    change are no longer read at every start, and one too large to be read can be replaced after a
+    restart.
+  - After a power cut every file is read once, since one that was being saved can have new content under
+    its old times. So it is after a folder's drive went away in use. The runtime tells one boot from
+    another (`Clock::boot`); without that, every stop out of order counts as a power cut.
+  - The entries name files in plain text. Hiding the names there would protect little: the files are on
+    the same disk, and the store is open to this user only.
+- Engine: a directory that a file replaces is removed before the last file in it is recorded as gone. A
+  crash between the two left the directory to be taken for a person's, and the file and the directory
+  became a conflict.
+- Engine: a change beneath a path that was a file is written down after that path's own change. A link
+  that took the place in between left records of the file and of things in it, which no other device
+  could put on its disk.
+- Engine: a file refused where a directory was not empty yet is tried again once that is empty. It could
+  wait for ever if the last thing in the directory was one whose deletion had been written down before.
+- Engine: a directory made for a file that arrived goes when a person deletes that file. It stayed, empty,
+  until the disk reported it again.
+- Engine: a conflict copy that is put back has its own time, not 1970.
+- Sim: a random run with links fails if a file that a link hid is deleted, and a power cut can leave other
+  bytes under the stamp a file had.
 - Net: a dial shows who makes it only to the peer it means to reach (the threat model's 3.1;
   `protocol.md` 3.7). On QUIC and TCP a dialer sent its certificate, which carries its lasting
   network identity, to whoever answered at the address, and compared identities only afterwards. A
@@ -305,9 +334,8 @@ changed and why.
     deleted, if the store failed or the program stopped just as that one came; a sealed device can
     keep the files of a nested directory deleted while it was away, or an old version of a file
     replaced while a store failed or changed on two devices within seconds; and an empty directory
-    can stay behind. Three that the scripts leave out have such tests too: a conflict copy deleted
-    by a person stays on the other devices, a link taken away again deletes the file it hid, and a
-    file being moved can have neither name for a moment.
+    can stay behind. Two that the scripts leave out have such tests too: a conflict copy deleted by a
+    person stays on the other devices, and a file being moved can have neither name for a moment.
   - Ignored files, a folder that comes back empty, older disks and databases, joining again, and the
     brake are not covered: the engine or the simulated disk has none of them yet.
 - Daemon: devices that share a folder find each other on the local network and show as connected

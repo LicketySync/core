@@ -79,6 +79,7 @@ pub mod config;
 mod conn;
 pub mod disk;
 mod engine;
+mod entries;
 mod folder;
 pub mod ignore;
 mod inflight;

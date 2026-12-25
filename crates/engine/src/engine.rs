@@ -803,6 +803,7 @@ impl Engine {
     }
 
     fn stop(&mut self, cx: &mut dyn Context, work: &mut Work) {
+        self.stop_entries();
         let peers: Vec<PeerId> = self.conns.keys().copied().collect();
         for peer in peers {
             let t = tick(cx, peer);
@@ -872,8 +873,9 @@ impl Peer for Engine {
         self.disk_event(cx, event);
     }
 
-    /// Closes every connection with `SHUTDOWN`. Every handler committed as it
-    /// went, so nothing is left to commit.
+    /// Closes every connection with `SHUTDOWN`, and commits what was seen of
+    /// the files and not yet saved, and that the engine stopped in order
+    /// (`crate::entries`); every handler committed all else as it went.
     fn on_stop(&mut self, cx: &mut dyn Context) {
         self.run(cx, Self::stop);
     }
