@@ -22,8 +22,10 @@
 //!   this side's own dials keep the rest, and at most
 //!   [`Limits::max_established_incoming_per_source`] from one source
 //!   ([`crate::admission`]). Anyone can finish a handshake with a fresh
-//!   identity, so strangers with enough sources can still hold every inbound
-//!   slot (TM-22's residual (i)).
+//!   identity, so of one address class at most
+//!   [`Limits::max_unproved_incoming_per_class`] are held for peers that have
+//!   proved no key, and a peer that opens no sync stream within
+//!   [`Limits::first_stream_timeout`] is closed.
 //! - At most [`Limits::max_pending_incoming`] connections in their handshake
 //!   as the swarm counts them, each ended by [`Limits::handshake_timeout`]; of
 //!   them at most [`Limits::max_pending_incoming_per_source`] from one source
@@ -57,15 +59,11 @@
 //!   [`Limits::max_streams_per_connection`] times 256 KiB ([`crate::muxer`]),
 //!   so no stream's window grows, however a remote answers yamux's pings.
 //!   The cost: one TCP stream carries at most about 256 KiB a round trip.
-//!   Not bounded: the memory behind those bytes (TM-22's residual (c)). yamux
-//!   keeps each frame as an allocation of its own, so one-byte frames hold
-//!   about 64 times their bytes, 16 MiB in a stream's window, held while the
-//!   stream is not read: a sync stream for as long as the engine leaves it
-//!   unread, and a stream in negotiation whose dialer never reads the answers
-//!   until [`Limits::negotiation_timeout`]. On top of that count, yamux reads
-//!   each data frame's body, up to 1 MiB, into a buffer before it checks the
-//!   window, so an authenticated peer holds about 1 MiB a connection in a
-//!   part-read frame, bounded by the connection limits.
+//!   yamux keeps each frame as an allocation of its own, so a stream may have
+//!   at most [`MAX_UNREAD_FRAMES`](crate::muxer::MAX_UNREAD_FRAMES) unread,
+//!   and none longer than its window. With a frame of which the last byte
+//!   is unread, kept whole: under 850 KiB a stream, and one part-read frame of
+//!   up to 256 KiB a connection.
 //! - And not bounded: the memory behind a QUIC connection's unread bytes.
 //!   [`Limits::connection_receive_window`] counts bytes, not memory. The
 //!   socket beneath quinn hands it one datagram a buffer ([`crate::quic`]), so
@@ -75,6 +73,8 @@
 
 use core::fmt;
 use core::time::Duration;
+
+use licketysync_protocol::limits::HELLO_TIMEOUT;
 
 /// The most streams a connection may have: yamux's connection window, fixed
 /// at 256 KiB a stream ([`crate::muxer`]), is then at most 1 GiB, yamux's
@@ -135,6 +135,12 @@ pub struct Limits {
     /// Established inbound connections from one source, as
     /// [`Limits::max_pending_incoming_per_source`] counts sources.
     pub max_established_incoming_per_source: u32,
+    /// Established inbound connections from one address class (the LAN, or the
+    /// rest) whose peers have not proved a key to a folder
+    /// ([`crate::node::Behaviour::proved`]). One past it is refused. At most
+    /// [`Limits::max_established_incoming`]; the two classes' are fewer in all
+    /// by default, so that strangers never hold every inbound slot.
+    pub max_unproved_incoming_per_class: u32,
     /// Established outbound connections.
     pub max_established_outgoing: u32,
     /// Established connections with one peer, both directions.
@@ -150,6 +156,10 @@ pub struct Limits {
     pub handshake_timeout: Duration,
     /// A connection with no open stream is closed after this long.
     pub idle_timeout: Duration,
+    /// An inbound connection whose peer has opened no sync stream after this
+    /// long is closed, whatever other streams it has open. From then on the
+    /// conversation has deadlines of its own (`protocol.md` 3.3).
+    pub first_stream_timeout: Duration,
     /// TCP: closing a connection ends with an error after this long, sent or
     /// not, and its slot is free; a remote that does not read would otherwise
     /// hold it ([`crate::muxer`]). QUIC's close waits for nobody. On
@@ -195,12 +205,14 @@ impl Default for Limits {
             max_pending_outgoing: 32,
             max_established_incoming: 20,
             max_established_incoming_per_source: 4,
+            max_unproved_incoming_per_class: 6,
             max_established_outgoing: 32,
             max_established_per_peer: 2,
             max_established_total: 32,
             max_process_memory_bytes: 1 << 30,
             handshake_timeout: Duration::from_secs(5),
             idle_timeout: Duration::from_secs(30),
+            first_stream_timeout: HELLO_TIMEOUT,
             close_timeout: Duration::from_secs(2),
             max_streams_per_connection: 4,
             max_negotiating_inbound_streams: 4,
@@ -255,6 +267,14 @@ impl Limits {
         if self.max_established_incoming_per_source == 0 {
             return fail("max_established_incoming_per_source", "must be at least 1");
         }
+        if self.max_unproved_incoming_per_class == 0
+            || self.max_unproved_incoming_per_class > self.max_established_incoming
+        {
+            return fail(
+                "max_unproved_incoming_per_class",
+                "must be between 1 and max_established_incoming",
+            );
+        }
         // QUIC lets the remote have half of them.
         if self.max_streams_per_connection < 2
             || self.max_streams_per_connection > YAMUX_MAX_STREAMS
@@ -272,6 +292,9 @@ impl Limits {
         }
         if self.handshake_timeout.is_zero() {
             return fail("handshake_timeout", "must be longer than zero");
+        }
+        if self.first_stream_timeout.is_zero() {
+            return fail("first_stream_timeout", "must be longer than zero");
         }
         if self.idle_timeout.is_zero() {
             return fail("idle_timeout", "must be longer than zero");
@@ -365,11 +388,11 @@ mod tests {
 
     /// The defaults as TM-22 and the threat model's 3.10 quote them (32
     /// pending, 4 a source and 8 a class and transport, 20 established
-    /// inbound of 32 and 4 a source, the 5 s handshake timeout, the 2 s close
-    /// timeout, 4 streams and 4 negotiating with the 5 s negotiation timeout, QUIC's
-    /// 4 MiB connection window) and the rest, and yamux's stream ceiling as
-    /// this module derives it: changing one changes this test and those texts
-    /// together.
+    /// inbound of 32, 4 a source and 6 a class unproved, the 10 s to a first
+    /// stream, the 5 s handshake timeout, the 2 s close timeout, 4 streams and
+    /// 4 negotiating with the 5 s negotiation timeout, QUIC's 4 MiB connection
+    /// window) and the rest, and yamux's stream ceiling as this module derives
+    /// it: changing one changes this test and those texts together.
     #[test]
     fn defaults_are_the_values_the_threat_model_quotes() {
         let quoted = Limits {
@@ -379,12 +402,14 @@ mod tests {
             max_pending_outgoing: 32,
             max_established_incoming: 20,
             max_established_incoming_per_source: 4,
+            max_unproved_incoming_per_class: 6,
             max_established_outgoing: 32,
             max_established_per_peer: 2,
             max_established_total: 32,
             max_process_memory_bytes: 1 << 30,
             handshake_timeout: Duration::from_secs(5),
             idle_timeout: Duration::from_secs(30),
+            first_stream_timeout: Duration::from_secs(10),
             close_timeout: Duration::from_secs(2),
             max_streams_per_connection: 4,
             max_negotiating_inbound_streams: 4,
@@ -412,7 +437,19 @@ mod tests {
 
     #[test]
     fn each_rule_names_its_field() {
-        let cases: [Case; 18] = [
+        let cases: [Case; 21] = [
+            (
+                |l| l.max_unproved_incoming_per_class = 0,
+                "max_unproved_incoming_per_class",
+            ),
+            (
+                |l| l.max_unproved_incoming_per_class = l.max_established_incoming + 1,
+                "max_unproved_incoming_per_class",
+            ),
+            (
+                |l| l.first_stream_timeout = Duration::ZERO,
+                "first_stream_timeout",
+            ),
             (
                 |l| l.max_pending_incoming_per_source = 0,
                 "max_pending_incoming_per_source",

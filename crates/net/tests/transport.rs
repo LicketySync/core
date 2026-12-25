@@ -786,6 +786,7 @@ async fn tcp_dial_expecting_another_identity_is_refused() {
 async fn connection_past_the_established_limit_is_refused(kind: Kind) {
     let limits = Limits {
         max_established_incoming: 2,
+        max_unproved_incoming_per_class: 2,
         ..Limits::default()
     };
     let mut listener = node_of(0xa0, &limits);
@@ -865,17 +866,90 @@ fn stay_connected(mut swarm: Swarm, peer: PeerId) -> tokio::task::JoinHandle<()>
     })
 }
 
-/// TM-22's residual (i): with the default totals, 20 strangers fill every
+/// TM-22 (i): a peer that opens no sync stream in time is closed, though this
+/// side opened one to it, and a peer that did, which connected before it, is
+/// not.
+async fn a_connection_without_a_sync_stream_ends_in_time(kind: Kind) {
+    let limits = Limits {
+        first_stream_timeout: Duration::from_secs(4),
+        ..Limits::default()
+    };
+    let mut node = node_of(0xa0, &limits);
+    let addr = listening(&mut node, kind).await;
+    let dial = || {
+        let dial = DialOpts::peer_id(peer_of(0xa0)).addresses(vec![addr.clone()]);
+        dial.build()
+    };
+    let mut talker = dialer_of(0xb0, &Limits::default(), kind).await;
+    talker.dial(dial()).unwrap();
+    let talker = stay_connected(talker, peer_of(0xa0));
+    let _stream = within("the stream", async {
+        loop {
+            if let SwarmEvent::Behaviour(Event::Sync(sync::Event::Accepted { stream, .. })) =
+                node.select_next_some().await
+            {
+                return stream;
+            }
+        }
+    })
+    .await;
+    let mut silent = dialer_of(0xc0, &Limits::default(), kind).await;
+    silent.dial(dial()).unwrap();
+    let silent = drive(silent);
+    let (mut begun, mut own) = (None, None);
+    let (closed, took) = within("a close", async {
+        loop {
+            match node.select_next_some().await {
+                SwarmEvent::ConnectionEstablished {
+                    peer_id,
+                    connection_id,
+                    ..
+                } => {
+                    begun = Some(Instant::now());
+                    node.behaviour_mut().sync().open(peer_id, connection_id);
+                }
+                SwarmEvent::Behaviour(Event::Sync(sync::Event::Opened { stream, .. })) => {
+                    own = Some(stream);
+                }
+                SwarmEvent::ConnectionClosed { peer_id, .. } => {
+                    return (peer_id, begun.unwrap().elapsed());
+                }
+                _ => {}
+            }
+        }
+    })
+    .await;
+    assert_eq!(closed, peer_of(0xc0));
+    assert!(own.is_some(), "this side's stream was open");
+    // Not at the 30 s of an idle connection.
+    assert!(took < Duration::from_secs(20), "{took:?}");
+    assert!(node.is_connected(&peer_of(0xb0)));
+    talker.abort();
+    silent.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn quic_a_connection_without_a_sync_stream_ends_in_time() {
+    a_connection_without_a_sync_stream_ends_in_time(Kind::Quic).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tcp_a_connection_without_a_sync_stream_ends_in_time() {
+    a_connection_without_a_sync_stream_ends_in_time(Kind::Tcp).await;
+}
+
+/// TM-22's residual (i): with the default totals, 20 peers fill every
 /// inbound slot and a 21st is refused, but the node's own dial out still
 /// connects, to one of the 12 slots only its dials can use. Each stranger
 /// holds a stream open, so that no connection closes at the 30 s idle
 /// timeout however slowly the test runs. The strangers all dial from
-/// 127.0.0.1, so the share of one source is raised to the total here
-/// (`tests/admission.rs` tests that share).
+/// 127.0.0.1, so the share of one source is raised to the total here, and that
+/// of peers without a key with it (`tests/admission.rs` tests those shares).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn tcp_a_dial_out_succeeds_while_strangers_hold_every_inbound_slot() {
     let limits = Limits {
         max_established_incoming_per_source: 20,
+        max_unproved_incoming_per_class: 20,
         ..Limits::default()
     };
     let mut node = node_of(0xa0, &limits);

@@ -145,6 +145,14 @@ impl Behaviour {
         &mut self.sync
     }
 
+    /// The peer of `connection` proved a key to a folder that is open on it
+    /// now. Until this is called an inbound connection holds one of its class's
+    /// places for strangers ([`Limits::max_unproved_incoming_per_class`]).
+    /// Answers whether it did until now.
+    pub fn proved(&mut self, connection: ConnectionId) -> bool {
+        self.admission.proved(connection)
+    }
+
     /// Adds LAN discovery, once: a node that has it keeps it and answers
     /// `false`. Its folders and ports change through [`Self::lan`]. While it
     /// runs, it alone calls [`Self::set_link_prefixes`], with its own readings
@@ -167,9 +175,9 @@ impl Behaviour {
         self.lan.as_mut()
     }
 
-    /// The prefixes admission counts as the LAN's.
-    #[cfg(test)]
-    pub(crate) fn link_prefixes(&self) -> &[admission::Prefix] {
+    /// The prefixes admission counts as the LAN's, beside the fixed ranges.
+    #[must_use]
+    pub fn link_prefixes(&self) -> &[admission::Prefix] {
         self.admission.link_prefixes()
     }
 
@@ -519,7 +527,11 @@ fn behaviour(limits: &Limits) -> Behaviour {
         ),
         admission: admission::Behaviour::new(limits),
         memory_limit: memory_limit(limits),
-        sync: sync::Behaviour::new(limits.max_inbound_sync_streams, limits.negotiation_timeout),
+        sync: sync::Behaviour::new(
+            limits.max_inbound_sync_streams,
+            limits.negotiation_timeout,
+            limits.first_stream_timeout,
+        ),
         lan: None,
         expectations: Expectations::default(),
     }
@@ -728,7 +740,7 @@ mod tests {
     }
 
     /// The node's own behaviour, as `build` makes it, holds 20 established
-    /// inbound connections and 32 in all, so that strangers who fill every
+    /// inbound connections and 32 in all, so that peers who fill every
     /// inbound slot leave 12 for this side's dials (TM-22's residual (i)), and
     /// 32 outbound; each limit is named by its own refusal.
     #[test]
@@ -751,6 +763,7 @@ mod tests {
                 node.handle_established_inbound_connection(connection, peer(n), &addr, &remote);
             if handler.is_ok() {
                 established(node, connection, peer(n), &listener);
+                assert!(node.proved(connection));
             }
             handler.err()
         };
@@ -811,6 +824,25 @@ mod tests {
             Some(BuildError::NoMemoryLimitOnThisPlatform)
         ));
         assert_ne!(BuildError::NoMemoryLimitOnThisPlatform.to_string(), "");
+    }
+
+    /// TM-22 (i): with every place for strangers held, from both classes, 8
+    /// inbound slots are left to peers that prove a key.
+    #[test]
+    fn strangers_hold_at_most_12_of_the_20_inbound_slots() {
+        let mut node = behaviour(&Limits::default());
+        let local = Multiaddr::empty();
+        let mut held = 0;
+        for n in 1..=20 {
+            for remote in ["/ip4/127.0.0.", "/ip4/203.0.113."] {
+                held += 1;
+                let id = ConnectionId::new_unchecked(held);
+                let remote: Multiaddr = format!("{remote}{n}/tcp/1").parse().unwrap();
+                let handler =
+                    node.handle_established_inbound_connection(id, peer(n), &local, &remote);
+                assert_eq!(handler.is_ok(), n <= 6, "{remote}");
+            }
+        }
     }
 
     /// A connection admission counted and the memory limit, consulted after

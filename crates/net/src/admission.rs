@@ -15,7 +15,11 @@
 //!   ([`Carrier`]: QUIC or TCP), so that connections from the internet cannot
 //!   take the LAN's slots, nor QUIC's TCP's;
 //! - [`Limits::max_established_incoming_per_source`] established inbound
-//!   connections from one source.
+//!   connections from one source;
+//! - [`Limits::max_unproved_incoming_per_class`] established inbound
+//!   connections of one class whose peers have proved no key to a folder yet,
+//!   which the service tells ([`Behaviour::proved`]), so that strangers hold
+//!   neither every slot nor, from the internet, any of the LAN's.
 //!
 //! A source is the remote IP address (an IPv4-mapped IPv6 address counting as
 //! the IPv4 address it carries), exactly, except that an IPv6 address beyond
@@ -43,7 +47,7 @@
 use core::convert::Infallible;
 use core::fmt;
 use core::task::{Context, Poll};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use libp2p_core::multiaddr::Protocol;
@@ -58,7 +62,7 @@ use libp2p_swarm::{
 
 use crate::limits::Limits;
 
-/// Where an address lies, for the pending budgets.
+/// Where an address lies, for the pending budgets and that of strangers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Class {
     /// Loopback, private or link-local.
@@ -241,6 +245,13 @@ pub enum Refused {
         /// The limit.
         limit: u32,
     },
+    /// [`Limits::max_unproved_incoming_per_class`] from this class.
+    UnprovedPerClass {
+        /// The class.
+        class: Class,
+        /// The limit.
+        limit: u32,
+    },
 }
 
 impl fmt::Display for Refused {
@@ -264,6 +275,10 @@ impl fmt::Display for Refused {
                     "at most {limit} established inbound connections a source"
                 )
             }
+            Self::UnprovedPerClass { class, limit } => write!(
+                f,
+                "at most {limit} inbound connections from {class} whose peers proved no key"
+            ),
         }
     }
 }
@@ -277,9 +292,12 @@ pub struct Behaviour {
     per_source: u32,
     per_budget: u32,
     established_per_source: u32,
+    unproved_per_class: u32,
     link: Vec<Prefix>,
     pending: HashMap<ConnectionId, Source>,
     established: HashMap<ConnectionId, Source>,
+    /// Those of `established` whose peers proved a key.
+    proved: HashSet<ConnectionId>,
 }
 
 impl Behaviour {
@@ -290,10 +308,19 @@ impl Behaviour {
             per_source: limits.max_pending_incoming_per_source,
             per_budget: limits.max_pending_incoming_per_budget,
             established_per_source: limits.max_established_incoming_per_source,
+            unproved_per_class: limits.max_unproved_incoming_per_class,
             link: Vec::new(),
             pending: HashMap::new(),
             established: HashMap::new(),
+            proved: HashSet::new(),
         }
+    }
+
+    /// The peer of `connection` proved a key to a folder that is open on it
+    /// now, so it counts no more as a stranger's. Answers whether it did until
+    /// now: not an outbound connection, nor one that is gone.
+    pub fn proved(&mut self, connection: ConnectionId) -> bool {
+        self.established.contains_key(&connection) && self.proved.insert(connection)
     }
 
     /// Sets the prefixes of the addresses this device's beacon interfaces
@@ -307,7 +334,7 @@ impl Behaviour {
         self.link = prefixes;
     }
 
-    #[cfg(test)]
+    /// The prefixes [`Self::set_link_prefixes`] set last.
     pub(crate) fn link_prefixes(&self) -> &[Prefix] {
         &self.link
     }
@@ -315,6 +342,7 @@ impl Behaviour {
     fn release(&mut self, connection: ConnectionId) {
         self.pending.remove(&connection);
         self.established.remove(&connection);
+        self.proved.remove(&connection);
     }
 }
 
@@ -387,6 +415,15 @@ impl NetworkBehaviour for Behaviour {
         ) {
             return Err(ConnectionDenied::new(Refused::EstablishedPerSource {
                 limit: self.established_per_source,
+            }));
+        }
+        let unproved = self.established.iter().filter(|(connection, held)| {
+            held.class == source.class && !self.proved.contains(connection)
+        });
+        if at(self.unproved_per_class, unproved.count()) {
+            return Err(ConnectionDenied::new(Refused::UnprovedPerClass {
+                class: source.class,
+                limit: self.unproved_per_class,
             }));
         }
         self.established.insert(connection_id, source);
@@ -776,6 +813,49 @@ mod tests {
         node.establish(full, remote).unwrap_err();
     }
 
+    /// TM-22 (i): strangers of one class hold at most 6 connections, over both
+    /// transports, and the other class still gets in; one whose peer proves a
+    /// key makes room, once, and one that closes does too.
+    #[test]
+    fn a_class_holds_at_most_6_connections_that_proved_no_key() {
+        let mut node = Node::new();
+        let held = |node: &mut Node, remote: String| {
+            let id = node.pend(&remote).unwrap();
+            node.establish(id, &remote).map(|()| id)
+        };
+        let lan = |n: u8| format!("/ip4/127.0.0.{n}/tcp/1");
+        let first = held(&mut node, lan(1)).unwrap();
+        for n in 2..=3 {
+            held(&mut node, lan(n)).unwrap();
+        }
+        for n in 1..=3 {
+            held(&mut node, format!("/ip4/127.0.0.{n}/udp/1/quic-v1")).unwrap();
+        }
+        let full = Err(Refused::UnprovedPerClass {
+            class: Class::Lan,
+            limit: 6,
+        });
+        assert_eq!(held(&mut node, lan(9)), full);
+        for n in 1..=6 {
+            held(&mut node, format!("/ip4/203.0.113.{n}/tcp/1")).unwrap();
+        }
+        held(&mut node, "/ip4/203.0.113.9/tcp/1".to_owned()).unwrap_err();
+
+        assert!(node.behaviour.proved(first));
+        assert!(!node.behaviour.proved(first));
+        // Not a connection that is held: it makes no room.
+        assert!(!node.behaviour.proved(ConnectionId::new_unchecked(1_000)));
+        let seventh = held(&mut node, lan(9)).unwrap();
+        assert_eq!(held(&mut node, lan(10)), full);
+        node.close(seventh);
+        held(&mut node, lan(10)).unwrap();
+        assert_eq!(held(&mut node, lan(11)), full);
+        // The proved one held no stranger's place, and leaves none.
+        node.close(first);
+        assert_eq!(held(&mut node, lan(11)), full);
+        assert!(node.behaviour.proved.is_empty());
+    }
+
     /// Outbound connections are this side's own, never counted or refused.
     #[test]
     fn outbound_connections_are_not_counted() {
@@ -964,6 +1044,13 @@ mod tests {
             (
                 Refused::EstablishedPerSource { limit: 4 },
                 "at most 4 established inbound connections a source",
+            ),
+            (
+                Refused::UnprovedPerClass {
+                    class: Class::Public,
+                    limit: 6,
+                },
+                "at most 6 inbound connections from beyond the LAN whose peers proved no key",
             ),
         ] {
             assert_eq!(refused.to_string(), said);

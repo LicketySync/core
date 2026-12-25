@@ -31,9 +31,15 @@
 //! and the stream is dropped. Requests to open a stream are this side's own
 //! and are answered, one event each, when the stream opens, fails or its
 //! connection closes.
+//!
+//! An inbound connection on which the peer has opened no stream of the protocol
+//! within [`Limits::first_stream_timeout`](crate::limits::Limits::first_stream_timeout)
+//! is closed, however busy its other streams: a stream stalled in negotiation
+//! every few seconds would otherwise keep it for ever (TM-22's residual (i)).
 
 use core::convert::Infallible;
 use core::fmt;
+use core::pin::Pin;
 use core::task::{Context, Poll};
 use core::time::Duration;
 use std::collections::{HashMap, VecDeque};
@@ -51,6 +57,7 @@ use libp2p_swarm::{
     SubstreamProtocol, THandler, THandlerInEvent, THandlerOutEvent, ToSwarm,
 };
 use licketysync_protocol::channel::Channel;
+use tokio::time::Sleep;
 
 use crate::{PROTOCOL_ID, binding, identity};
 
@@ -144,6 +151,7 @@ pub struct Behaviour {
     protocols: Arc<[StreamProtocol]>,
     max_inbound: u32,
     negotiation_timeout: Duration,
+    first_stream_timeout: Duration,
     next_id: u64,
     /// Requests not yet answered, by connection, so that a connection that
     /// closes answers its own.
@@ -168,13 +176,19 @@ impl fmt::Debug for Behaviour {
 impl Behaviour {
     /// A behaviour that speaks [`PROTOCOLS`], accepts at most `max_inbound`
     /// streams over each connection's life, and ends a stream's negotiation,
-    /// inbound or outbound, after `negotiation_timeout`.
+    /// inbound or outbound, after `negotiation_timeout`, and an inbound
+    /// connection without one after `first_stream_timeout`.
     #[must_use]
-    pub fn new(max_inbound: u32, negotiation_timeout: Duration) -> Self {
+    pub fn new(
+        max_inbound: u32,
+        negotiation_timeout: Duration,
+        first_stream_timeout: Duration,
+    ) -> Self {
         Self {
             protocols: PROTOCOLS.into(),
             max_inbound,
             negotiation_timeout,
+            first_stream_timeout,
             next_id: 0,
             pending: HashMap::new(),
             connections: HashMap::new(),
@@ -228,6 +242,7 @@ impl Behaviour {
             accepted: 0,
             max_inbound: self.max_inbound,
             negotiation_timeout: self.negotiation_timeout,
+            first_stream: None,
             to_open: VecDeque::new(),
             events: VecDeque::new(),
         }
@@ -246,7 +261,9 @@ impl NetworkBehaviour for Behaviour {
         _remote_addr: &Multiaddr,
     ) -> Result<THandler<Self>, ConnectionDenied> {
         identity::check_peer(&peer).map_err(ConnectionDenied::new)?;
-        Ok(self.handler())
+        let mut handler = self.handler();
+        handler.first_stream = Some(FirstStream::Within(self.first_stream_timeout));
+        Ok(handler)
     }
 
     fn handle_established_outbound_connection(
@@ -291,7 +308,7 @@ impl NetworkBehaviour for Behaviour {
         event: THandlerOutEvent<Self>,
     ) {
         let event = match event {
-            HandlerEvent::NoChannel => {
+            HandlerEvent::NoChannel | HandlerEvent::NoStream => {
                 self.events.push_back(ToSwarm::CloseConnection {
                     peer_id: peer,
                     connection: CloseConnection::One(connection),
@@ -362,6 +379,8 @@ pub enum HandlerEvent {
     /// several (not expected): it is closed ([`OpenError::NoChannel`] is the
     /// other side of it).
     NoChannel,
+    /// The peer opened no stream in time: the connection is closed.
+    NoStream,
     /// See [`Event::Opened`].
     Opened {
         /// The request.
@@ -382,12 +401,22 @@ pub enum HandlerEvent {
     },
 }
 
+/// The wait for an inbound connection's first stream.
+enum FirstStream {
+    /// Not begun: a timer needs the runtime the connection runs on.
+    Within(Duration),
+    Waiting(Pin<Box<Sleep>>),
+}
+
 /// The handler of one connection.
 pub struct Handler {
     protocols: Arc<[StreamProtocol]>,
     accepted: u32,
     max_inbound: u32,
     negotiation_timeout: Duration,
+    /// `None` once the peer opened a stream, and for an outbound connection,
+    /// whose stream this side opens.
+    first_stream: Option<FirstStream>,
     /// Requests from the behaviour not yet handed to the connection. Only
     /// this side's own requests are queued here.
     to_open: VecDeque<OpenId>,
@@ -427,7 +456,7 @@ impl ConnectionHandler for Handler {
 
     fn poll(
         &mut self,
-        _cx: &mut Context<'_>,
+        cx: &mut Context<'_>,
     ) -> Poll<ConnectionHandlerEvent<Upgrade, OpenId, HandlerEvent>> {
         if let Some(event) = self.events.pop_front() {
             return Poll::Ready(ConnectionHandlerEvent::NotifyBehaviour(event));
@@ -442,6 +471,17 @@ impl ConnectionHandler for Handler {
                 )
                 .with_timeout(self.negotiation_timeout),
             });
+        }
+        if let Some(FirstStream::Within(time)) = self.first_stream {
+            let timer = Box::pin(tokio::time::sleep(time));
+            self.first_stream = Some(FirstStream::Waiting(timer));
+        }
+        if let Some(FirstStream::Waiting(timer)) = &mut self.first_stream
+            && timer.as_mut().poll(cx).is_ready()
+        {
+            self.first_stream = None;
+            let event = HandlerEvent::NoStream;
+            return Poll::Ready(ConnectionHandlerEvent::NotifyBehaviour(event));
         }
         Poll::Pending
     }
@@ -460,6 +500,7 @@ impl ConnectionHandler for Handler {
                 // the backstop: a stream past it is dropped, which resets it.
                 if self.accepted < self.max_inbound {
                     self.accepted += 1;
+                    self.first_stream = None;
                     self.events.push_back(match binding::current() {
                         Some(channel) => HandlerEvent::Accepted {
                             protocol,
@@ -546,6 +587,8 @@ mod tests {
 
     /// A negotiation timeout neither `Limits`'s default nor libp2p's.
     const TIMEOUT: Duration = Duration::from_millis(1_234);
+    /// As much for a first stream.
+    const FIRST: Duration = Duration::from_millis(4_321);
 
     #[test]
     fn speaks_sync_1_only() {
@@ -570,7 +613,7 @@ mod tests {
 
     #[test]
     fn offers_nothing_once_the_streams_are_used_up() {
-        let behaviour = Behaviour::new(1, TIMEOUT);
+        let behaviour = Behaviour::new(1, TIMEOUT, FIRST);
         let mut handler = behaviour.handler();
         let offered = |h: &Handler| h.listen_protocol().upgrade().protocol_info().count();
         assert_eq!(offered(&handler), 1);
@@ -582,7 +625,7 @@ mod tests {
     /// was built with, not at `libp2p-swarm`'s 10 s default.
     #[test]
     fn negotiation_ends_at_the_timeout_it_is_built_with_both_ways() {
-        let behaviour = Behaviour::new(1, TIMEOUT);
+        let behaviour = Behaviour::new(1, TIMEOUT, FIRST);
         let mut handler = behaviour.handler();
         assert_eq!(*handler.listen_protocol().timeout(), TIMEOUT);
         handler.accepted = 1;
@@ -604,7 +647,7 @@ mod tests {
 
     #[test]
     fn open_on_a_connection_not_established_answers_at_once() {
-        let mut behaviour = Behaviour::new(1, TIMEOUT);
+        let mut behaviour = Behaviour::new(1, TIMEOUT, FIRST);
         let unknown = ConnectionId::new_unchecked(7);
         let id = behaviour.open(peer(1), unknown);
         assert!(behaviour.pending.is_empty(), "nothing waits for an answer");
@@ -638,18 +681,57 @@ mod tests {
     }
 
     #[test]
-    fn a_connection_without_a_channel_is_closed_when_its_peer_opens_a_stream() {
-        let mut behaviour = Behaviour::new(1, TIMEOUT);
-        let on = ConnectionId::new_unchecked(7);
-        behaviour.on_connection_handler_event(peer(1), on, HandlerEvent::NoChannel);
-        match next_event(&mut behaviour) {
-            Some(ToSwarm::CloseConnection {
-                peer_id,
-                connection: CloseConnection::One(closed),
-            }) => assert_eq!((peer_id, closed), (peer(1), on)),
-            other => panic!("not closed: {:?}", other.is_some()),
+    fn a_connection_without_a_channel_or_a_first_stream_is_closed() {
+        for event in [HandlerEvent::NoChannel, HandlerEvent::NoStream] {
+            let mut behaviour = Behaviour::new(1, TIMEOUT, FIRST);
+            let on = ConnectionId::new_unchecked(7);
+            behaviour.on_connection_handler_event(peer(1), on, event);
+            match next_event(&mut behaviour) {
+                Some(ToSwarm::CloseConnection {
+                    peer_id,
+                    connection: CloseConnection::One(closed),
+                }) => assert_eq!((peer_id, closed), (peer(1), on)),
+                other => panic!("not closed: {:?}", other.is_some()),
+            }
+            assert!(next_event(&mut behaviour).is_none());
         }
-        assert!(next_event(&mut behaviour).is_none());
+    }
+
+    /// TM-22 (i): only the peer's own dial has to bring a stream in time.
+    #[tokio::test(start_paused = true)]
+    async fn an_inbound_connection_without_a_stream_ends_at_the_timeout() {
+        let mut behaviour = Behaviour::new(1, TIMEOUT, FIRST);
+        let (on, addr) = (ConnectionId::new_unchecked(7), Multiaddr::empty());
+        let mut inbound = behaviour
+            .handle_established_inbound_connection(on, peer(1), &addr, &addr)
+            .unwrap();
+        let mut outbound = behaviour
+            .handle_established_outbound_connection(
+                on,
+                peer(1),
+                &addr,
+                Endpoint::Dialer,
+                PortUse::New,
+            )
+            .unwrap();
+        let begun = tokio::time::Instant::now();
+        let event = tokio::select! {
+            biased;
+            _ = core::future::poll_fn(|cx| outbound.poll(cx)) => panic!("an own dial ended"),
+            event = core::future::poll_fn(|cx| inbound.poll(cx)) => event,
+        };
+        assert!(matches!(
+            event,
+            ConnectionHandlerEvent::NotifyBehaviour(HandlerEvent::NoStream)
+        ));
+        let took = begun.elapsed();
+        assert!(
+            took >= FIRST && took < FIRST + Duration::from_millis(5),
+            "{took:?}"
+        );
+        // Said once.
+        let again = core::future::poll_fn(|cx| inbound.poll(cx));
+        assert!(tokio::time::timeout(FIRST * 9, again).await.is_err());
     }
 
     #[test]
@@ -662,7 +744,7 @@ mod tests {
         .to_peer_id();
         let addr = Multiaddr::empty();
         let connection = ConnectionId::new_unchecked(1);
-        let mut behaviour = Behaviour::new(1, TIMEOUT);
+        let mut behaviour = Behaviour::new(1, TIMEOUT, FIRST);
         let inbound =
             behaviour.handle_established_inbound_connection(connection, weak, &addr, &addr);
         let outbound = behaviour.handle_established_outbound_connection(

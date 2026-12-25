@@ -9,17 +9,18 @@
 //!
 //! - `a_stream_window_stays_256_kib_however_late_the_pings_are`: the credit
 //!   the node grants never exceeds 256 KiB.
-//! - `unread_one_byte_frames_hold_at_most_the_stated_bound`: one-byte frames
-//!   on a stream the node stops reading hold at most [`MEMORY_BOUND`]. It
-//!   measures the whole process's resident memory, so it holds only in a
-//!   process of its own, as nextest runs each test; it is not one of
-//!   `ci/repeat-races.sh`'s tests, which share one process.
+//! - `a_window_of_small_frames_holds_at_most_the_stated_bound`: as many frames
+//!   as one stream may leave unread, filling its window, hold at most
+//!   [`MEMORY_BOUND`], also after a long frame that is only part-read
+//!   (`a_part_read_frame_and_small_ones_hold_at_most_the_stated_bound`). Both
+//!   measure the whole process's resident memory, so each starts a process of
+//!   its own ([`alone`]).
+//! - `one_unread_frame_too_many_ends_the_connection`, frames that are read, or
+//!   come for a stream the node dropped, are not counted, and
+//!   `a_fifth_stream_at_once_ends_the_connection`.
 //! - `a_close_*`: closing ends at the limit it was given when the remote stops
 //!   reading, or reads slowly, and at once when it reads. On tokio's paused
 //!   clock.
-//!
-//! Each runs as a process of its own under nextest, so the resident memory
-//! the second measures is its own.
 
 #![allow(
     unused_crate_dependencies,
@@ -38,7 +39,7 @@ use std::time::Duration;
 use futures::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use libp2p_core::muxing::StreamMuxerExt as _;
 use libp2p_core::upgrade::InboundConnectionUpgrade as _;
-use licketysync_net::muxer::{self, Muxer, STREAM_WINDOW};
+use licketysync_net::muxer::{self, MAX_UNREAD_FRAMES, Muxer, STREAM_WINDOW};
 
 /// Every wait's bound: a deadline, never a sleep.
 const DEADLINE: Duration = Duration::from_secs(90);
@@ -79,6 +80,16 @@ fn pipe() -> (End, End) {
         },
         End { read: b, write: a },
     )
+}
+
+impl Drop for End {
+    fn drop(&mut self) {
+        let mut d = self.write.lock().unwrap();
+        d.closed = true;
+        if let Some(w) = d.reader.take() {
+            w.wake();
+        }
+    }
 }
 
 impl AsyncRead for End {
@@ -204,13 +215,14 @@ impl Remote {
             .await
             .unwrap();
         let [_, kind, f0, f1, s0, s1, s2, s3, l0, l1, l2, l3] = h;
+        let length = u32::from_be_bytes([l0, l1, l2, l3]);
         let frame = Frame {
             kind,
             flags: u16::from_be_bytes([f0, f1]),
             stream: u32::from_be_bytes([s0, s1, s2, s3]),
-            length: u32::from_be_bytes([l0, l1, l2, l3]),
+            length,
         };
-        assert_ne!(frame.kind, DATA, "the node sends no data");
+        assert!(frame.kind != DATA || length == 0, "the node sends no data");
         if frame.kind == WINDOW_UPDATE && frame.stream == STREAM {
             self.credit += u64::from(frame.length);
             self.most_credit = self.most_credit.max(self.credit);
@@ -333,55 +345,169 @@ async fn a_stream_window_stays_256_kib_however_late_the_pings_are() {
 }
 
 /// The bound this test states for the node's resident memory: what one
-/// stream's unread one-byte frames may add. The window is 256 KiB, and yamux
-/// keeps each frame as an allocation of its own, about 64 bytes for one
-/// byte, so about 16 MiB (measured: TM-22's residual (c)); a window grown
-/// even to 512 KiB would pass it.
-const MEMORY_BOUND: usize = 24 << 20;
+/// stream's unread frames may add. The window is 256 KiB, yamux keeps about 64
+/// bytes beside each of at most 4 096 frames, and a frame of up to 256 KiB
+/// whose credit is mostly given back whole until its last byte is read, so
+/// under 850 KiB; the rest is for the allocator.
+const MEMORY_BOUND: usize = 2 << 20;
 
-/// One-byte frames the remote tries to send: four windows' worth, which it
-/// can send only if the node grows the window.
-const SMALL_FRAMES: u64 = 4 * 256 * 1024;
+/// Marks the child process that [`alone`] starts.
+const CHILD: &str = "LICKETYSYNC_NET_TEST_ALONE";
+
+/// Whether this process runs `test` and nothing else, so that the memory it
+/// measures is its own. Otherwise runs it in such a process and asserts that it
+/// passed there.
+fn alone(test: &str) -> bool {
+    if std::env::var_os(CHILD).is_some() {
+        return true;
+    }
+    // It only names this test's own binary, to start it again.
+    // nosemgrep: rust.lang.security.current-exe.current-exe
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture", "--test-threads=1"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let (said, error) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(out.status.success(), "{test}: {said}{error}");
+    assert!(said.contains("1 passed"), "{test} did not run: {said}");
+    false
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn unread_one_byte_frames_hold_at_most_the_stated_bound() {
+async fn a_window_of_small_frames_holds_at_most_the_stated_bound() {
+    if !alone("a_window_of_small_frames_holds_at_most_the_stated_bound") {
+        return;
+    }
     let (node_end, remote_end) = pipe();
-    // The node reads everything [`grow`] sends, then stops.
-    node(node_end, PONG_AFTER + (8 << 20));
+    node(node_end, 0);
     let mut remote = Remote::new(remote_end);
-    within("the transfer", grow(&mut remote, 8 << 20)).await;
     remote.sync().await;
     let before = memory_stats::memory_stats().unwrap().physical_mem;
-
-    // As many one-byte frames as the credit allows, up to SMALL_FRAMES.
-    let mut sent = 0;
-    within("the small frames", async {
-        while sent < SMALL_FRAMES {
-            if remote.credit == 0 {
-                // The node may still grant more: ask, and see.
-                remote.sync().await;
-                if remote.credit == 0 {
-                    break;
-                }
-            }
-            remote.send(1, 1).await;
-            sent += 1;
-        }
-    })
-    .await;
+    let (frames, size) = (MAX_UNREAD_FRAMES, STREAM_WINDOW / MAX_UNREAD_FRAMES);
+    remote
+        .send(frames.try_into().unwrap(), size.try_into().unwrap())
+        .await;
     remote.sync().await;
-    let grown = memory_stats::memory_stats()
-        .unwrap()
-        .physical_mem
-        .saturating_sub(before);
-    assert!(
-        sent <= u64::try_from(STREAM_WINDOW).unwrap(),
-        "the remote sent {sent} unread bytes, more than one stream window"
-    );
+    assert_eq!(remote.credit, 0, "the window is full");
+    let after = memory_stats::memory_stats().unwrap().physical_mem;
+    let grown = after.saturating_sub(before);
     assert!(
         grown < MEMORY_BOUND,
-        "{sent} unread one-byte frames added {grown} bytes, over the bound of {MEMORY_BOUND}"
+        "{frames} unread frames added {grown} bytes, over the bound of {MEMORY_BOUND}"
     );
+}
+
+/// The most a stream can hold: a first frame as long as the window, read far
+/// enough that its credit comes back, then that credit in small frames.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_part_read_frame_and_small_ones_hold_at_most_the_stated_bound() {
+    if !alone("a_part_read_frame_and_small_ones_hold_at_most_the_stated_bound") {
+        return;
+    }
+    let (node_end, remote_end) = pipe();
+    let window = u64::try_from(STREAM_WINDOW).unwrap();
+    node(node_end, window - 1);
+    let mut remote = Remote::new(remote_end);
+    remote.sync().await;
+    let before = memory_stats::memory_stats().unwrap().physical_mem;
+    remote.send(1, STREAM_WINDOW.try_into().unwrap()).await;
+    while remote.credit < window / 2 {
+        remote.read_frame().await;
+    }
+    let small = u32::try_from(remote.credit).unwrap() / 4096;
+    remote.send(4095, small).await;
+    remote.sync().await;
+    let after = memory_stats::memory_stats().unwrap().physical_mem;
+    let grown = after.saturating_sub(before);
+    assert!(
+        grown < MEMORY_BOUND,
+        "the frames added {grown} bytes, over the bound of {MEMORY_BOUND}"
+    );
+}
+
+/// A node's connection, its remote, and the stream the remote opened on it
+/// with a frame of one byte.
+async fn with_a_stream() -> (Muxer<End>, Remote, muxer::Stream) {
+    let (node_end, remote_end) = pipe();
+    let config = muxer::Config::new(4, Duration::from_secs(2)).unwrap();
+    let mut muxer = config
+        .upgrade_inbound(node_end, muxer::PROTOCOL)
+        .await
+        .unwrap();
+    let mut remote = Remote::new(remote_end);
+    remote.send(1, 1).await;
+    let stream = core::future::poll_fn(|cx| muxer.poll_inbound_unpin(cx));
+    let stream = within("the stream", stream).await.unwrap();
+    (muxer, remote, stream)
+}
+
+/// Runs `muxer` while the remote sends `frames` more frames of one byte and
+/// hears that all are taken in.
+async fn take_in(muxer: &mut Muxer<End>, remote: &mut Remote, frames: usize) {
+    let sent = async {
+        remote.send(frames.try_into().unwrap(), 1).await;
+        remote.sync().await;
+    };
+    tokio::select! {
+        () = sent => {}
+        ended = core::future::poll_fn(|cx| muxer.poll_unpin(cx)) => panic!("{ended:?}"),
+    }
+}
+
+#[tokio::test]
+async fn one_unread_frame_too_many_ends_the_connection() {
+    let (mut muxer, mut remote, mut stream) = with_a_stream().await;
+    let mut all = vec![0; MAX_UNREAD_FRAMES];
+    for _ in 0..3 {
+        take_in(&mut muxer, &mut remote, MAX_UNREAD_FRAMES - 1).await;
+        stream.read_exact(&mut all).await.unwrap();
+        take_in(&mut muxer, &mut remote, 1).await;
+    }
+    take_in(&mut muxer, &mut remote, MAX_UNREAD_FRAMES - 1).await;
+    remote.send(1, 1).await;
+    let ended = core::future::poll_fn(|cx| muxer.poll_unpin(cx));
+    let error = within("the end", ended).await.unwrap_err();
+    assert!(error.to_string().contains("small frames"), "{error}");
+}
+
+/// Reading a byte makes room for the frame it was in, not for all.
+#[tokio::test]
+async fn a_byte_read_makes_room_for_one_frame() {
+    let (mut muxer, mut remote, mut stream) = with_a_stream().await;
+    take_in(&mut muxer, &mut remote, MAX_UNREAD_FRAMES - 1).await;
+    stream.read_exact(&mut [0]).await.unwrap();
+    take_in(&mut muxer, &mut remote, 1).await;
+    remote.send(1, 1).await;
+    let ended = core::future::poll_fn(|cx| muxer.poll_unpin(cx));
+    let error = within("the end", ended).await.unwrap_err();
+    assert!(error.to_string().contains("small frames"), "{error}");
+}
+
+/// All 4 streams a connection may have are the peer's to use.
+#[tokio::test]
+async fn a_fifth_stream_at_once_ends_the_connection() {
+    let (mut muxer, mut remote, _stream) = with_a_stream().await;
+    for id in [3, 5, 7] {
+        let open = header(WINDOW_UPDATE, SYN, id, 0);
+        remote.io.write_all(&open).await.unwrap();
+    }
+    take_in(&mut muxer, &mut remote, 0).await;
+    let open = header(WINDOW_UPDATE, SYN, 9, 0);
+    remote.io.write_all(&open).await.unwrap();
+    let ended = core::future::poll_fn(|cx| muxer.poll_unpin(cx));
+    let error = within("the end", ended).await.unwrap_err();
+    assert!(error.to_string().contains("one stream too many"), "{error}");
+}
+
+#[tokio::test]
+async fn frames_for_a_dropped_stream_are_not_counted() {
+    let (mut muxer, mut remote, stream) = with_a_stream().await;
+    drop(stream);
+    take_in(&mut muxer, &mut remote, MAX_UNREAD_FRAMES * 2).await;
 }
 
 // Closing ---------------------------------------------------------------------

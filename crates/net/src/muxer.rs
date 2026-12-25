@@ -44,9 +44,9 @@
 //! [`crate::limits::Limits::close_timeout`], however much was sent meanwhile,
 //! and the swarm then drops the connection.
 //!
-//! What this does not bound: yamux keeps each data frame as an allocation of
-//! its own, so unread one-byte frames hold about 64 times their bytes, 16 MiB
-//! in a stream's 256 KiB window (TM-22's residual (c)).
+//! yamux keeps each data frame as an allocation of its own, so one-byte frames
+//! hold many times their bytes. The layer beneath yamux bounds how many of a
+//! stream wait to be read, [`MAX_UNREAD_FRAMES`], and how long one may be.
 
 use core::fmt;
 use core::future::Future as _;
@@ -54,13 +54,17 @@ use core::pin::Pin;
 use core::task::{Context, Poll, Waker};
 use core::time::Duration;
 use std::collections::VecDeque;
-use std::io::{self, IoSlice, IoSliceMut};
+use std::io::{self, IoSlice};
 use std::iter;
 
 use futures::{AsyncRead, AsyncWrite, future};
 use libp2p_core::muxing::{StreamMuxer, StreamMuxerEvent};
 use libp2p_core::upgrade::{InboundConnectionUpgrade, OutboundConnectionUpgrade, UpgradeInfo};
 use tokio::time::Sleep;
+
+use crate::frames::{Frames, Ledger};
+
+pub use crate::frames::MAX_UNREAD_FRAMES;
 
 /// The protocol name multistream-select negotiates.
 pub const PROTOCOL: &str = "/yamux/1.0.0";
@@ -82,6 +86,7 @@ pub fn window_for(streams: usize) -> Option<usize> {
 #[derive(Clone, Debug)]
 pub struct Config {
     yamux: yamux::Config,
+    streams: usize,
     close_timeout: Duration,
 }
 
@@ -108,6 +113,7 @@ impl Config {
         }
         Some(Self {
             yamux: config,
+            streams,
             close_timeout,
         })
     }
@@ -158,7 +164,8 @@ const MAX_WAITING_INBOUND: usize = 256;
 /// A yamux connection as a [`StreamMuxer`].
 #[derive(Debug)]
 pub struct Muxer<C> {
-    connection: yamux::Connection<C>,
+    connection: yamux::Connection<Frames<C>>,
+    ledger: Ledger,
     /// Inbound streams that arrived during [`StreamMuxer::poll`]: yamux makes
     /// progress only while asked for its next inbound stream.
     waiting: VecDeque<Stream>,
@@ -176,8 +183,11 @@ where
     C: AsyncRead + AsyncWrite + Unpin + 'static,
 {
     fn new(io: C, config: Config, mode: yamux::Mode) -> Self {
+        let ledger = Ledger::new(config.streams);
+        let io = Frames::new(io, ledger.clone());
         Self {
             connection: yamux::Connection::new(io, config.yamux, mode),
+            ledger,
             waiting: VecDeque::new(),
             inbound_waker: None,
             close_timeout: config.close_timeout,
@@ -190,7 +200,14 @@ where
             Poll::Pending => Poll::Pending,
             Poll::Ready(None) => Poll::Ready(Err(Error(yamux::ConnectionError::Closed))),
             Poll::Ready(Some(Err(e))) => Poll::Ready(Err(Error(e))),
-            Poll::Ready(Some(Ok(stream))) => Poll::Ready(Ok(Stream(stream))),
+            Poll::Ready(Some(Ok(stream))) => Poll::Ready(Ok(self.stream(stream))),
+        }
+    }
+
+    fn stream(&self, yamux: yamux::Stream) -> Stream {
+        Stream {
+            yamux,
+            ledger: self.ledger.clone(),
         }
     }
 }
@@ -221,10 +238,12 @@ where
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<Self::Substream, Self::Error>> {
-        self.get_mut()
-            .connection
-            .poll_new_outbound(cx)
-            .map(|opened| opened.map(Stream).map_err(Error))
+        let this = self.get_mut();
+        this.connection.poll_new_outbound(cx).map(|opened| {
+            let stream = opened.map_err(Error)?;
+            this.ledger.opened(stream.id().val());
+            Ok(this.stream(stream))
+        })
     }
 
     fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
@@ -268,7 +287,16 @@ where
 
 /// A yamux stream.
 #[derive(Debug)]
-pub struct Stream(yamux::Stream);
+pub struct Stream {
+    yamux: yamux::Stream,
+    ledger: Ledger,
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        self.ledger.dropped(self.yamux.id().val());
+    }
+}
 
 impl AsyncRead for Stream {
     fn poll_read(
@@ -276,15 +304,12 @@ impl AsyncRead for Stream {
         cx: &mut Context<'_>,
         buf: &mut [u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.get_mut().0).poll_read(cx, buf)
-    }
-
-    fn poll_read_vectored(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        bufs: &mut [IoSliceMut<'_>],
-    ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.get_mut().0).poll_read_vectored(cx, bufs)
+        let this = self.get_mut();
+        let read = Pin::new(&mut this.yamux).poll_read(cx, buf);
+        if let Poll::Ready(Ok(n)) = read {
+            this.ledger.read(this.yamux.id().val(), n);
+        }
+        read
     }
 }
 
@@ -294,7 +319,7 @@ impl AsyncWrite for Stream {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.get_mut().0).poll_write(cx, buf)
+        Pin::new(&mut self.get_mut().yamux).poll_write(cx, buf)
     }
 
     fn poll_write_vectored(
@@ -302,15 +327,15 @@ impl AsyncWrite for Stream {
         cx: &mut Context<'_>,
         bufs: &[IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.get_mut().0).poll_write_vectored(cx, bufs)
+        Pin::new(&mut self.get_mut().yamux).poll_write_vectored(cx, bufs)
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().0).poll_flush(cx)
+        Pin::new(&mut self.get_mut().yamux).poll_flush(cx)
     }
 
     fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().0).poll_close(cx)
+        Pin::new(&mut self.get_mut().yamux).poll_close(cx)
     }
 }
 

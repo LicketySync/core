@@ -5,6 +5,19 @@ changed and why.
 
 ## Unreleased
 
+- Net, daemon: strangers can no longer take every connection a device accepts, nor much of its
+  memory over TCP (TM-22 (b), (c) and (i)).
+  - Anyone can finish a handshake, and such a connection could be kept open for ever without a word
+    of the protocol. One whose peer opens no sync stream within 10 s is now closed. Of the 20
+    inbound connections, those from the local network and those from elsewhere may each have 6 whose
+    peers have not proved a key to a folder.
+  - yamux keeps every frame apart, so a peer that sent single bytes and was not read made the device
+    hold 64 times as much, 64 MiB a connection. `net` now reads each frame's header first and ends a
+    connection with more than 4 096 unread frames on a stream, or with a frame longer than the
+    window: at most about 3.6 MiB a connection. Joining small frames within yamux was the other
+    choice; it needs a changed copy of yamux.
+  - While LAN discovery is off, the daemon reads the network interfaces itself, so that devices on
+    the same network are still told from the internet's.
 - Specs: only a connection bound to its TLS session (`tls-exporter`) names the device at its other
   end (`protocol.md` §3.3; TM-33). A formal model of the handshake found that on a Noise path, where
   someone who forges both devices' libp2p identities can sit between them, the forger can answer

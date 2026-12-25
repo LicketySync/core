@@ -622,20 +622,14 @@ amplify through QUIC, whose three-to-one anti-amplification
 limit stays at its default (TM-22), or through the DHT (TM-24). A panic on malformed input is made
 unlikely and caught before merge rather than made impossible: every decoder is fuzzed, `unwrap`,
 `expect` and `panic` are denied, and indexing on untrusted data warns and the gate treats warnings
-as errors (TM-3, TM-23, rust-libp2p 2026 QUIC panic). What it can still do to the transport as
-built, each a phase 1 item required before 1.0 (TM-22's residuals (b), (c), (h) and (i)): from two
-sources, which one host on the LAN or one IPv6 host with its usual /56 or /48 has on its own, hold
-the pending slots of an address class on a transport with
-connections that never finish their handshake, locking that class's inbound peers on that
-transport out for the handshake timeout (5 s) at a time; from five sources, as cheap, hold every
-inbound established slot with connections from fresh identities that never send a Hello, so that
-other peers' dials to the device are refused while it keeps them open (the device's own dials keep
-12 slots); have the system keep, for a while, data it never read on TCP connections already closed;
-and, as one TCP peer that stalls its streams in negotiation, keep one-byte frames alive
-continuously, about 64 times their bytes, 64 MiB a connection at yamux's fixed 256 KiB a stream. On
-QUIC a small frame keeps one datagram, no longer a read of 64 KiB, but no total is stated for a
-connection yet (TM-22 (h)). On iOS it
-can do nothing to the transport, because there is none yet: `net` has no memory limit there and
+as errors (TM-3, TM-23, rust-libp2p 2026 QUIC panic). Among what it can still do to the transport as
+built (TM-22's residuals (b), (h) and (i)): from two sources, which one host on the LAN or one IPv6
+host with its usual /56 or /48 has on its own, hold the pending slots of an address class on a
+transport with connections that never finish their handshake, locking that class's inbound peers on
+that transport out for the handshake timeout (5 s) at a time; and have the system keep, for a while,
+data it never read on TCP connections already closed. On QUIC a small frame keeps one datagram, no
+longer a read of 64 KiB, but no total is stated for a connection yet (TM-22 (h)). On iOS it can do
+nothing to the transport, because there is none yet: `net` has no memory limit there and
 refuses to start until it has one (TM-22's residual (d): required before 1.0, fixed in phase 4).
 The watch budget (section 3.6) rests on an estimate from `/proc`, a stated residual: it misses
 watchers that hold no watch, processes that may not be dumped and processes in another PID
@@ -1200,8 +1194,9 @@ under a flood on TCP and QUIC (`net`'s flood tests; (a) below); QUIC's
 three-to-one anti-amplification limit stays at its default; and the advisory feed in CI
 (cargo-audit, daily) catches the next such advisory in a dependency. The transport as built (`net`
 on quinn 0.11, yamux 0.14 and `libp2p-memory-connection-limits` 0.6) bounds what an attempt costs,
-(a), and has eight residuals, each required before 1.0: (b), (c), (h) and (i), phase 1 items; (d), a
-phase 4 item; and (e) to (g), of the WebTransport listener, phase 6 items. The stream counts below
+(a), and leaves the residuals lettered below, of which these are required before 1.0: (h) and what
+is left of (i), phase 1 items; (d), a phase 4 item; and (e) to (g), of the WebTransport listener,
+phase 6 items. The stream counts below
 (4 a connection, of which QUIC lets the peer have 2, and 4
 negotiating) are those of the one protocol `net` runs, and are derived again when
 phase 2 adds identify, DCUtR and relays, each of which needs streams of its own (on yamux the limit
@@ -1250,10 +1245,12 @@ does ((a)), so forged packets take no slot, but for a forger who can read a peer
 token in them works again for 15 s, so it can fill that peer's 4 slots. Unlike
 `protocol.md` §3.7's on-link rule, admission excludes nothing inside a prefix (the device's own
 addresses, multicast, a prefix's network or broadcast address): such a source is counted like any
-other. Until the
-first reading of the interfaces, a home network's global IPv6 addresses are public and its devices share their
-/64's 4 slots. What is on-link is what the link's router and DHCP server say, so a hostile one can
-make any prefix the LAN. An established connection keeps the class and source it was admitted with
+other. Until the first reading of the interfaces, a home network's global IPv6 addresses are public
+and its devices share their /64's 4 slots; the daemon reads them as its node starts, before it takes
+a connection, and every 3 s while LAN discovery, which reads them itself, is off or has no carrier
+on the system (the readings are tested). What is on-link is what the link's router and DHCP server
+say, so a hostile one can make any prefix the LAN. An established connection keeps the class and
+source it was admitted with
 when the prefixes change, so for its lifetime a host can hold past the per-source count. A cellular
 link that can neither broadcast nor multicast (Android's `rmnet_data*`, Linux's raw-IP `wwan*`) is
 no beacon interface; on macOS, where LAN discovery does not run yet, whether a link can multicast is
@@ -1274,30 +1271,27 @@ again, by its count, or not at all if that was never read or on Windows, which h
 Windows link that bounces with the check for duplicates turned off is seen only if its report is
 looked at while it is down; and where a standby counts as no sleep, one shorter than 10 s is not
 seen as one. No other system has this yet, nor sends beacons, which wait for it.
-**Required before 1.0**; phase 1 item "pending lockout": what remains is the daemon reading the
-interfaces at start and whenever they may have changed. (c) **yamux's frames on TCP.** yamux runs
-through an adapter of `net`'s own (`net::muxer`, on yamux 0.14) that fixes a connection's receive
-window at 256 KiB a stream (1 MiB for its 4 streams). yamux grows a stream's window, when its
-updates come within twice the round trip it measures with its pings, only out of what that window
-has left beyond 256 KiB a stream, which is nothing, so a remote that answers pings late no longer
-grows what it may send unread (tested: a raw yamux peer that answers the node's ping only after 8
-MiB is granted at most 256 KiB of credit over 32 MiB). What remains is the memory behind those
-bytes: yamux keeps each frame as an allocation of its own, 64 to 73 bytes for a one-byte frame
-(measured), so unread one-byte frames hold about 64 times their bytes, 16 MiB a stream and 64 MiB a
-connection (tested: a peer that first has the node read 16 MiB with its ping answered late, then
-sends one-byte frames on the stream the node stops reading, sends at most 256 KiB of them and adds
-less than 24 MiB). On top of that count, yamux reads each data frame's body, up to 1 MiB, into a
-buffer before it checks the window, so an authenticated peer holds about 1 MiB a connection in a
-part-read frame, bounded by the connection limits.
-With 4 streams a connection and 4 negotiating, no stream waits unaccepted, but a stream holds such
-frames while it is not read: a sync stream, this side's own included, for as long as the engine
-leaves it unread; and a stream in negotiation whose dialer sends requests (multistream-select's
-`ls`) and never reads the answers, since once this side's send window is full multistream-select
-waits to flush and stops reading, until the 5 s negotiation timeout, renewed at once with a new
-stream, so continuously (measured before the window was fixed: 27.8 MiB for one connection in
-5 s). **Required before 1.0**; phase 1 item "yamux frames": the frames' memory bounded, by yamux
-merging small frames into a stream's buffer (upstream) or by a cap on the answers one negotiation
-may send.
+(c) **yamux's frames on TCP.** yamux runs through an adapter of `net`'s own (`net::muxer`, on yamux
+0.14) that fixes a connection's receive window at 256 KiB a stream (1 MiB for its 4 streams). yamux
+grows a stream's window, when its updates come within twice the round trip it measures with its
+pings, only out of what that window has left beyond 256 KiB a stream, which is nothing, so a remote
+that answers pings late no longer grows what it may send unread (tested: a raw yamux peer that
+answers the node's ping only after 8 MiB is granted at most 256 KiB of credit over 32 MiB). yamux
+keeps each frame as an allocation of its own, about 64 bytes beside its data, and makes room for a
+whole frame, up to 1 MiB, before it checks the window. So `net` reads each frame's header before
+yamux does and ends the connection at a frame longer than a stream's 256 KiB, and at one more than
+4 096 frames of a stream with data not read yet, which a window full of frames of 64 bytes or more
+never reaches. Frames with data for a stream this side has dropped are taken from the connection
+there and kept nowhere, since yamux would keep them until its own writes, which the peer can hold
+up, let it forget the stream. A frame is kept whole until its last byte is read, while most of its
+credit has gone back, so what unread frames hold is at most a frame of 256 KiB, a window and 4 096
+allocations: under 850 KiB a stream, and with a frame still arriving under 3.6 MiB a connection of 4
+streams, a stream stalled in negotiation included (tested, for one stream: 4 096 frames that fill
+the window, and a part-read frame of 256 KiB with small ones after it, each add less than 2 MiB to
+the node, and one frame more ends the connection). A stream's number used again ends the connection
+too, since yamux could still hold the frames of the first (tested). Stated residual: a peer that
+leaves 4 096 messages of a few bytes in one stream's window, each in a frame of its own, while this
+side does not read, loses the connection and dials again; the protocol's peers have no reason to.
 (d) **No process-memory limit on iOS, so no node on iOS.**
 `libp2p-memory-connection-limits` 0.6 requires sysinfo 0.38, which does not build for iOS on libc
 0.2.190 and later (libc keeps four of the items it uses for macOS only), so on iOS `net` builds
@@ -1375,12 +1369,17 @@ WebTransport listener has a quinn socket of its own ((e)). **Required before 1.0
 "QUIC stream memory": what remains is a stated and tested bound on all that one connection holds,
 and the connection totals or the process limit set from it, pending connections counted. (i)
 **Established slots held by strangers.** Anyone can finish a handshake with a fresh identity, so
-connections that never send a
-Hello, each kept open by a stream stalled in negotiation every few seconds, can hold inbound
-established slots, and other peers' dials to the device are refused while they last. `net`'s
-admission behaviour keeps at most 4 established inbound connections from one source, counted as in
-(b) (tested on QUIC: a fifth from one host is refused and another host connects), so holding every
-inbound slot (20) takes 5 sources, which (b) says how cheaply one host has;
+connections that never prove a key can hold inbound established slots, and other peers' dials to the
+device are refused while they last. Three limits hold them to a share. An inbound connection whose
+peer has opened no sync stream after `HELLO_TIMEOUT` (10 s) is closed, whatever other streams it
+keeps busy; from then on the conversation's own deadlines end it (`HELLO_TIMEOUT`, then
+`PROOF_TIMEOUT`), so a connection whose peer proves no key lasts about 50 s at most. Of each address
+class, counted as in (b), at most 6 inbound connections are held whose peer has proved no key to a
+folder; the service tells `net` of each peer that has. So strangers hold at most 12 of the 20
+inbound slots, those on the internet none of the LAN's 6, and a peer that has proved a key keeps its
+slot (tested, but for the 50 s). The limit of 6 bounds strangers, not peers that have proved a key.
+And `net`'s admission behaviour keeps at most 4 established inbound connections from one source,
+counted as in (b) (tested on QUIC: a fifth from one host is refused and another host connects);
 `max_established_incoming` (20) is below `max_established_total` (32), so the device's own dials
 keep 12 slots (tested). A connection counts until it is closed, so a close ends too: on TCP, where
 it first sends what waits, at most 2 s after it began (`close_timeout`), whether or not the peer
@@ -1396,10 +1395,9 @@ they get 4 slots and a stranger behind the same address can take them; and a por
 masquerades (some routers, a container's userland proxy) makes every internet source one LAN source. A
 source on another link whose address lies in a LAN interface's prefix, such as a VPN's, also counts as
 on-link: a folder with direct connections off may open with it, for a peer that proves its key.
-**Required before 1.0**; phase 1 item "established lockout": what remains is a budget for
-connections whose peer has not yet proved a key to a folder, which `net` closes when they open no
-sync stream within `HELLO_TIMEOUT` (10 s), and a bound on what the system keeps of a closed TCP
-connection for a peer that takes a little now and then, and on macOS and Windows. Stops resource
+**Required before 1.0**; phase 1 item "established lockout": what remains includes a bound on what
+the system keeps of a closed TCP connection for a peer that takes a little now and then, and on
+macOS and Windows. Stops resource
 exhaustion through unbounded streams, connections and
 registrations, and amplification through QUIC (go-libp2p and rust-libp2p 2022; rendezvous 2026). The
 stated costs: any Hello that passes its checks costs one ML-DSA-65 signature (the DeviceProof sent

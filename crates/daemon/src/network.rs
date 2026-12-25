@@ -26,6 +26,7 @@ mod wanted;
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
+use std::io;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -42,7 +43,7 @@ use licketysync_api::folders::FolderRef;
 use licketysync_api::peers::Connection;
 use licketysync_keys::FolderId;
 use licketysync_net::identity::peer_key;
-use licketysync_net::interfaces::{Interface, Interfaces, System, link_prefixes};
+use licketysync_net::interfaces::{Interface, Interfaces, System, Watch, link_prefixes};
 use licketysync_net::lan;
 use licketysync_net::limits::Limits;
 use licketysync_net::node::{self, Swarm};
@@ -263,6 +264,12 @@ struct Node<'a> {
     listeners: Listeners,
     /// Whether discovery ran and has not said that it stopped.
     finding: bool,
+    /// Whether this system has nothing to discover with.
+    no_carrier: bool,
+    /// The interfaces, and when they are to be read next, while discovery does
+    /// not read them.
+    watch: Watch,
+    read_at: Duration,
     links: HashMap<ConnectionId, Link>,
     /// Where the sessions report, and what they said.
     tell: mpsc::Sender<(ConnectionId, Report)>,
@@ -354,6 +361,9 @@ impl<'a> Node<'a> {
             now,
             listeners,
             finding: false,
+            no_carrier: false,
+            watch: Watch::new(),
+            read_at: Duration::ZERO,
             links: HashMap::new(),
             tell,
             told,
@@ -364,8 +374,20 @@ impl<'a> Node<'a> {
     /// Runs until no folder needs it any more, or until something fails.
     async fn run(&mut self) -> Result<(), String> {
         self.follow();
+        let clock = self.shared.parts.clock.clone();
         while self.is_needed() {
+            if !self.finding && clock.total() >= self.read_at {
+                self.read_interfaces(&mut System);
+            }
+            let read_at = (!self.finding).then_some(self.read_at);
+            let next_reading = async {
+                match read_at {
+                    Some(at) => clock.wait(at.saturating_sub(clock.total())).await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
+                () = next_reading => {}
                 event = self.swarm.select_next_some() => self.on_swarm(event)?,
                 Some((connection, report)) = self.told.recv() => {
                     self.on_report(connection, report);
@@ -378,6 +400,16 @@ impl<'a> Node<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Reads what networks this device is on, by which connections are let in
+    /// (TM-22 (b)). While discovery runs it does this itself, sooner.
+    fn read_interfaces(&mut self, source: &mut impl Interfaces) {
+        let node = self.swarm.behaviour_mut();
+        // Unreadable, they stay as they were until the next reading.
+        let _ = node.follow_interfaces(&mut self.watch, source);
+        let now = self.shared.parts.clock.total();
+        self.read_at = now.saturating_add(lan::INTERFACE_INTERVAL);
     }
 
     /// Shows every device as gone, since nothing more is heard of them, and
@@ -426,7 +458,7 @@ impl<'a> Node<'a> {
         self.now = self.wanted.borrow_and_update().clone();
         let announced = self.announced();
         if let Some(lan) = self.swarm.behaviour_mut().lan() {
-            self.finding |= !announced.is_empty();
+            self.finding |= !announced.is_empty() && !self.no_carrier;
             lan.set_folders(announced);
         }
         let peers: BTreeSet<PeerId> = self.links.values().map(|link| link.peer).collect();
@@ -540,9 +572,19 @@ impl<'a> Node<'a> {
             lan::Event::Prove { peer, folders } => self.prove(&peer, &folders),
             lan::Event::Trouble { what, error } => {
                 (self.shared.parts.log)(&format!("finding devices: {what:?}: {error}"));
+                // It never runs, so it neither reads the interfaces nor stops.
+                if what == lan::Trouble::Open && error.kind() == io::ErrorKind::Unsupported {
+                    self.no_carrier = true;
+                    self.finding = false;
+                }
             }
             // A folder may want it again by now.
-            lan::Event::Stopped => self.finding = !self.announced().is_empty(),
+            lan::Event::Stopped => {
+                self.finding = !self.announced().is_empty();
+                // It took its reading along.
+                self.watch = Watch::new();
+                self.read_at = Duration::ZERO;
+            }
             _ => {}
         }
     }
@@ -666,7 +708,10 @@ impl<'a> Node<'a> {
                     drop(devices);
                     shared.changed(&[number]);
                 }
-                if let Some(lan) = self.swarm.behaviour_mut().lan() {
+                let node = self.swarm.behaviour_mut();
+                // `false` from the second folder on, and for an own dial.
+                let _first = node.proved(connection);
+                if let Some(lan) = node.lan() {
                     lan.dial_ended(connection, DialEnd::Opened);
                 }
                 self.stand(&peer);

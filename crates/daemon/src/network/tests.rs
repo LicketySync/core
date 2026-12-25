@@ -9,10 +9,12 @@
 #![allow(
     clippy::unwrap_used,
     clippy::indexing_slicing,
+    clippy::panic,
     clippy::print_stderr,
     reason = "test code"
 )]
 
+use std::io;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::Command;
@@ -1109,4 +1111,151 @@ fn a_node_that_can_no_longer_listen_ends_to_start_again() {
             assert!(node.run().await.is_err());
         }
     });
+}
+
+/// Runs `node` until `done`.
+async fn run_until<T>(node: &mut Node<'_>, done: impl Future<Output = T>) -> T {
+    tokio::select! {
+        done = done => done,
+        ended = node.run() => panic!("the node ended: {ended:?}"),
+    }
+}
+
+/// TM-22 (b): a node that does not look for devices, for a folder with LAN
+/// discovery off is still open, reads the interfaces itself; at once, when
+/// discovery stops, and when time goes by.
+#[test]
+fn tm_22_the_interfaces_are_read_while_discovery_is_off() {
+    if !in_namespace("tm_22_the_interfaces_are_read_while_discovery_is_off") {
+        return;
+    }
+    on_this_thread(async {
+        ip("link add here type veth peer name there");
+        ip("link set there up");
+        ip("link set here up");
+        ip("addr add 192.0.2.1/24 dev here");
+        let clock = ManualClock::new();
+        let network = Network::start(Parts {
+            changes: Changes::new(),
+            clock: Arc::new(clock.clone()),
+            random: Arc::new(CountingRandom::default()),
+            log: Box::new(|_| ()),
+        });
+        let mut quiet = folder(1, Tier::Write);
+        quiet.lan = false;
+        let wanted = Wanted::new(open(1, "", vec![quiet]), &Wanted::default()).unwrap();
+        let device = wanted.device.clone().unwrap();
+        let (wants, wanted) = watch::channel(Arc::new(wanted));
+        let node = Node::start(&network.0, device, wanted, false);
+        let mut node = node.await.unwrap();
+        let there = Libp2pIdentity::from_device_seed(&DeviceSeed::from_bytes([2; 32]));
+        let (prove, _folders) = mpsc::channel(PROVE);
+        let session = Talking {
+            on_link: true,
+            prove,
+            proved: BTreeSet::new(),
+            open: [id(1)].into(),
+        };
+        let link = Link {
+            peer: licketysync_net::identity::peer_id(&there).unwrap(),
+            on_link: true,
+            dialed: false,
+            prove: None,
+            session: Some(session),
+        };
+        node.links.insert(ConnectionId::new_unchecked(1), link);
+        let (first, second) = ([192, 0, 2, 9], [198, 51, 100, 9]);
+        // By what admission counts as the LAN.
+        let on = |node: &Node<'_>, address: [u8; 4]| {
+            let prefixes = node.swarm.behaviour().link_prefixes().iter();
+            let address = IpAddr::from(address);
+            prefixes.filter(|prefix| prefix.contains(address)).count() == 1
+        };
+        // A wait for the next reading follows each.
+        let interval = lan::INTERFACE_INTERVAL;
+        run_until(&mut node, clock.until_waited_for(interval)).await;
+        assert!(on(&node, first) && !on(&node, second));
+
+        ip("addr add 198.51.100.1/24 dev here");
+        run_until(&mut node, async {
+            clock.advance(interval);
+            clock.until_waited_for(interval).await;
+        })
+        .await;
+        assert!(on(&node, first) && on(&node, second));
+
+        // Discovery took the prefixes with it: all are news again.
+        node.swarm.behaviour_mut().set_link_prefixes(Vec::new());
+        node.on_lan(lan::Event::Stopped);
+        clock.advance(Duration::from_millis(1));
+        run_until(&mut node, clock.until_waited_for(interval)).await;
+        assert!(on(&node, first));
+
+        // Discovery is there once both listeners have their ports.
+        while node.swarm.behaviour_mut().lan().is_none() {
+            let event = node.swarm.select_next_some().await;
+            node.on_swarm(event).unwrap();
+        }
+        // Where discovery has nothing to run on it is never waited for, only
+        // where opening it failed for now.
+        node.finding = true;
+        for (error, finding) in [
+            (io::ErrorKind::AddrInUse, true),
+            (io::ErrorKind::Unsupported, false),
+        ] {
+            node.on_lan(lan::Event::Trouble {
+                what: lan::Trouble::Open,
+                error: error.into(),
+            });
+            assert_eq!(node.finding, finding);
+        }
+        // Nor when the folders to announce change afterwards.
+        let announced = open(1, "", vec![folder(1, Tier::Write)]);
+        let announced = Wanted::new(announced, &node.now).unwrap();
+        wants.send_replace(Arc::new(announced));
+        node.follow();
+        assert!(!node.announced().is_empty() && !node.finding);
+    });
+}
+
+/// TM-22 (i): a device that proves a key gives its place among strangers back.
+#[test]
+fn tm_22_a_device_that_proves_a_key_counts_as_no_stranger() {
+    let here = |far: Other| async move {
+        let network = network("here", &Changes::new(), Failing::default());
+        let wanted = || {
+            let wanted = open(1, "", vec![folder(1, Tier::Write)]);
+            Wanted::new(wanted, &Wanted::default()).unwrap()
+        };
+        // Where a report looks for the folder; no node of its own starts.
+        let mut folders = wanted();
+        folders.device = None;
+        network.0.wanted.send_replace(Arc::new(folders));
+        let wanted = wanted();
+        let device = wanted.device.clone().unwrap();
+        let (_kept, wanted) = watch::channel(Arc::new(wanted));
+        let node = Node::start(&network.0, device, wanted, false);
+        let mut node = node.await.unwrap();
+        far.go();
+        run_until(&mut node, until(&network, is_connected)).await;
+        let [connection] = node.links.keys().copied().collect::<Vec<_>>()[..] else {
+            panic!("not one connection");
+        };
+        assert!(!node.links[&connection].dialed);
+        assert!(!node.swarm.behaviour_mut().proved(connection));
+        far.go();
+    };
+    let there = |mut far: Other| async move {
+        let (device, mut swarm) = raw(2);
+        far.went().await;
+        let _session = attempt(&device, &mut swarm).await.unwrap();
+        while far.told.is_empty() {
+            tokio::select! {
+                _ = swarm.select_next_some() => {}
+                () = SystemClock.wait(LOOK) => {}
+            }
+        }
+    };
+    let test = "tm_22_a_device_that_proves_a_key_counts_as_no_stranger";
+    on_a_cable(test, "192.0.2.2", here, there);
 }

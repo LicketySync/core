@@ -28,7 +28,7 @@ use libp2p_core::Multiaddr;
 use libp2p_core::multiaddr::Protocol;
 use libp2p_core::upgrade::{OutboundConnectionUpgrade as _, Version};
 use libp2p_identity::PeerId;
-use libp2p_swarm::{ConnectionError, ListenError, SwarmEvent};
+use libp2p_swarm::{ConnectionError, ConnectionId, ListenError, SwarmEvent};
 use licketysync_keys::device::Libp2pIdentity;
 use licketysync_keys::secret::DeviceSeed;
 use licketysync_net::admission::{Carrier, Class, Refused};
@@ -215,10 +215,11 @@ async fn connects_at_once(start: u8, listen: Option<Multiaddr>, addr: &Multiaddr
     dialer
 }
 
-/// Limits under which no handshake ends and no idle connection closes before
-/// the test's [`DEADLINE`], however slowly it runs.
+/// Limits under which no handshake ends and no idle or silent connection
+/// closes before the test's [`DEADLINE`], however slowly it runs.
 fn patient() -> Limits {
     Limits {
+        first_stream_timeout: DEADLINE * 2,
         handshake_timeout: DEADLINE * 2,
         idle_timeout: DEADLINE * 2,
         ..Limits::default()
@@ -392,12 +393,115 @@ async fn deaf<T: AsyncWrite + Unpin>(mut io: T) -> T {
     io
 }
 
+/// TM-22 (i): strangers from enough hosts hold 6 of the LAN's slots and no
+/// more, whatever the transport; once one of them proves a key, which the
+/// service tells, another peer gets in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn strangers_on_the_lan_hold_6_slots_until_one_proves_a_key() {
+    let mut listener = node_of(0xa0, &patient());
+    let addr = listening(&mut listener, tcp_on(Ipv4Addr::LOCALHOST)).await;
+    let port = tcp_port(&addr);
+    let mut held = Vec::new();
+    for n in 1..=6 {
+        held.push(let_in(&mut listener, port, n).await);
+    }
+    let refused = tokio::spawn(raw_yamux(host(20), port, 0x70));
+    let error = within("a refusal", async {
+        loop {
+            if let SwarmEvent::IncomingConnectionError { error, .. } =
+                listener.select_next_some().await
+            {
+                return error;
+            }
+        }
+    })
+    .await;
+    let ListenError::Denied { cause } = error else {
+        panic!("not refused by a limit: {error:?}");
+    };
+    assert_eq!(
+        cause.downcast_ref::<Refused>(),
+        Some(&Refused::UnprovedPerClass {
+            class: Class::Lan,
+            limit: 6
+        })
+    );
+    refused.abort();
+    let (first, _) = held.first().unwrap();
+    assert!(listener.behaviour_mut().proved(*first));
+    held.push(let_in(&mut listener, port, 7).await);
+}
+
+/// Has the peer with identity `n` connect from a host of its own.
+async fn let_in(
+    listener: &mut Swarm,
+    port: u16,
+    n: u8,
+) -> (
+    ConnectionId,
+    impl AsyncRead + AsyncWrite + Send + Unpin + use<>,
+) {
+    let peer = tokio::spawn(raw_yamux(host(1 + n), port, n));
+    let id = within("a peer", async {
+        loop {
+            match listener.select_next_some().await {
+                SwarmEvent::ConnectionEstablished { connection_id, .. } => return connection_id,
+                SwarmEvent::IncomingConnectionError { error, .. } => {
+                    panic!("{n} refused: {error:?}")
+                }
+                _ => {}
+            }
+        }
+    })
+    .await;
+    (id, peer.await.unwrap())
+}
+
+/// TM-22 (i): streams whose negotiation fails, or never ends, do not keep a
+/// connection past the time its peer has for a sync stream.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tcp_streams_that_agree_on_no_protocol_do_not_keep_a_connection() {
+    let limits = Limits {
+        first_stream_timeout: Duration::from_secs(2),
+        negotiation_timeout: DEADLINE * 2,
+        ..patient()
+    };
+    let mut listener = node_of(0xa0, &limits);
+    let addr = listening(&mut listener, tcp_on(Ipv4Addr::LOCALHOST)).await;
+    let (id, mut io) = let_in(&mut listener, tcp_port(&addr), 1).await;
+    let peer = tokio::spawn(async move {
+        // Data that opens stream 1 with a line that is no protocol, then
+        // stream 3 with nothing.
+        let fails = [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 3, 2, b'?', b'\n'];
+        let stalls = [0, 0, 0, 1, 0, 0, 0, 3, 0, 0, 0, 0];
+        io.write_all(&fails).await.unwrap();
+        io.write_all(&stalls).await.unwrap();
+        io.flush().await.unwrap();
+        io
+    });
+    within("the close", async {
+        loop {
+            if let SwarmEvent::ConnectionClosed { connection_id, .. } =
+                listener.select_next_some().await
+            {
+                return assert_eq!(connection_id, id);
+            }
+        }
+    })
+    .await;
+    peer.await.unwrap();
+}
+
 /// TM-22's residual (i): peers that do not read hold every inbound slot, and
 /// all of them are free soon after the listener closes the connections,
 /// though what it had to send was never taken.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn tcp_closing_frees_the_slots_of_peers_that_do_not_read() {
-    let limits = patient();
+    // Every slot, though no peer here proves a key.
+    let limits = Limits {
+        max_unproved_incoming_per_class: patient().max_established_incoming,
+        ..patient()
+    };
     let slots = u8::try_from(limits.max_established_incoming).unwrap();
     let per_source = u8::try_from(limits.max_established_incoming_per_source).unwrap();
     let mut listener = node_of(0xa0, &limits);
