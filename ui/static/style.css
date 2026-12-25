@@ -98,6 +98,7 @@ h2 { font-size: 1.2rem; font-weight: 800; }
 h3 { font-size: 1.05rem; font-weight: 700; }
 p, ul, ol, dl, dd { margin: 0; }
 ul, ol { padding: 0; }
+.points { padding-left: 1.2rem; }
 bdi { unicode-bidi: isolate; }
 
 a { color: var(--link); text-underline-offset: 0.18em; }
@@ -284,6 +285,9 @@ main.wrap > * { min-width: 0; }
 .note-keys { margin-bottom: 1.5rem; }
 .note-mint { background: var(--mint-soft); align-items: center; }
 .note .button { align-self: center; }
+.note-body { display: grid; gap: 0.5rem; }
+.notes { display: grid; gap: 1rem; }
+.notes:empty { display: none; }
 @media (max-width: 30rem) {
   .note:has(> .button) { flex-wrap: wrap; }
   .note:has(> .button) > :nth-child(2) { flex-basis: calc(100% - 2.25rem); }
@@ -428,6 +432,9 @@ input[type="checkbox"], input[type="radio"] { width: 1.25rem; height: 1.25rem; f
 .form-actions:empty { display: none; }
 
 fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.1rem; }
+fieldset:disabled label { cursor: default; }
+fieldset:disabled input, fieldset:disabled .choice-option span { color: var(--muted); background: var(--bg-alt); }
 .choice { display: flex; flex-wrap: wrap; gap: 0.4rem; }
 .choice-tall { flex-direction: column; align-items: flex-start; }
 .choice-option { cursor: pointer; }
@@ -448,7 +455,7 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 /* A filled ring beside the colour, so that the choice shows without it. */
 .choice-option span::before { content: ""; width: 0.8rem; height: 0.8rem; flex: none; border: 2px solid var(--edge); border-radius: 50%; background: var(--card); }
 .choice-option:hover span { background: var(--bg-alt); }
-.choice-option input:checked + span { border-color: var(--link); background: var(--mint-soft); }
+.choice-option input:checked + span, fieldset:disabled .choice-option input:checked + span { border-color: var(--link); background: var(--mint-soft); }
 .choice-option input:checked + span::before { border: 0.25rem solid var(--link); }
 .choice-option input:focus-visible + span { outline: 3px solid var(--focus); outline-offset: 2px; }
 

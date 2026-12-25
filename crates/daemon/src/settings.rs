@@ -141,6 +141,7 @@ impl Book {
                     default: id.recommended(),
                     effective: self.effective(*id),
                     restarts: restarts(*id),
+                    in_file: None,
                 })
                 .collect(),
             device_name: TextSetting {
@@ -155,7 +156,35 @@ impl Book {
                 value: self.advanced,
                 default: false,
             },
+            file: None,
         }
+    }
+
+    /// The book with every connectivity setting at default, which answers the
+    /// setup too (TM-25).
+    pub(crate) fn recommended(&self, has: &Has) -> Self {
+        let mut new = self.clone();
+        for id in has.connectivity {
+            new.choose(*id, SettingState::Default);
+        }
+        new.answered = true;
+        new.revision += 1;
+        new
+    }
+
+    /// What each setting that can be in the file is, by its name there; `None`
+    /// for a device's name that is the computer's.
+    fn values(&self, has: &Has) -> BTreeMap<&'static str, Option<String>> {
+        let states = has.connectivity.iter();
+        let mut values: BTreeMap<_, _> = states
+            .map(|id| (id.as_str(), Some(self.state(*id).as_str().to_owned())))
+            .collect();
+        values.insert(text::Which::DeviceName.as_str(), self.device_name.clone());
+        // The rest as the file has it.
+        for entry in self.entries(has) {
+            values.insert(entry.name.as_str(), Some(entry.value));
+        }
+        values
     }
 
     /// The book with a change applied, wholly or not at all.
@@ -256,6 +285,11 @@ impl Book {
         book
     }
 
+    /// The book under a new number, when clients show something else of it.
+    fn renumber(&mut self) {
+        self.revision += 1;
+    }
+
     /// What the file says of these settings: those a release has and the
     /// person has chosen.
     fn entries(&self, has: &Has) -> Vec<text::Entry> {
@@ -286,6 +320,11 @@ impl Book {
                 default,
             })
             .collect()
+    }
+
+    /// The number a change names.
+    pub(crate) const fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Whether the first-run setup is answered.
@@ -495,6 +534,7 @@ impl FolderBook {
                     default,
                     effective: level(state, default),
                     restarts: restarts(*id),
+                    in_file: None,
                 }
             })
             .collect()

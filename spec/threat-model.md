@@ -1650,13 +1650,14 @@ on a connection they do not allow the folder is treated as paused (`protocol.md`
   until the setup has an answer. On the command line (phase 1, whose command names these examples
   only suggest), every setting starts unconfirmed too, and the setup is answered once no shown
   setting is unconfirmed: after a "yes" (`licketysync setup --recommended`, say), which sets every
-  shown setting to default; after `licketysync settings confirm`, which confirms the shown defaults;
-  after a reset, which sets every setting to default; or once every setting has been set. A "no"
-  prints every setting with its default's value and the command that sets it on, off or default,
-  and sets nothing, so alone it is no answer, like a closed screen. Until the setup is answered, a
-  command that would make or join a folder makes or joins nothing: at a terminal it asks again, and
-  without one, as on a headless device, it names the command that answers. The command line reports
-  every setting still unconfirmed, with the command that sets it.
+  shown setting to default; after `licketysync settings confirm`, which confirms what the settings
+  file says of each now, and nothing if the file lacks one; after a reset, which sets every setting
+  to default; or once every setting has been set. A "no" prints every setting with its default's
+  value and the command that sets it on, off or default, and sets nothing, so alone it is no answer,
+  like a closed screen. Until the setup is answered, a command that would make or join a folder
+  makes or joins nothing: at a terminal it asks again, and without one, as on a headless device, it
+  names the command that answers. The command line reports every setting still unconfirmed, with the
+  command that sets it.
 - **What it suggests.** It explains each setting, what it gives and what it shows (section 5), and
   suggests the **recommended set**: LAN discovery; port mapping (TM-26); the DHT in client mode
   (the spec's one internet-wide discovery, TM-24); direct connections, hole punching among them;
@@ -1667,16 +1668,16 @@ on a connection they do not allow the folder is treated as paused (`protocol.md`
   the browser listeners stay off.
 - **"Yes" and "No".** "Yes" sets every setting the setup showed to default, so each follows its
   recommended default, and every new folder starts from them. "No" opens the settings screen with
-  every setting at default, each showing whether its default is on or off; nothing is active until
-  the person confirms the screen, every setting staying unconfirmed until then. Either way, one
-  rule holds, however a
-  setting was turned on: a service that contacts a host or listens (LAN discovery, port mapping, the
-  DHT, relays and coordinating, and the listeners they need) starts only when the first folder that
-  uses it starts to sync, and stops when the last such folder is paused or unlinked; and no folder
-  starts to sync until the setup has closed and the person has confirmed making or joining it.
-  Before a folder starts to sync, the person can turn any of them off: the six switches above for
-  the device or for one folder, and port mapping, coordinating, relaying, the DHT's server mode and
-  the browser listeners for the device, the only place they are set.
+  every setting at what the settings file says, or else at default, each showing whether its default
+  is on or off; nothing is active until the person confirms the screen, every setting staying
+  unconfirmed until then. Either way, one rule holds, however a setting was turned on: a service
+  that contacts a host or listens (LAN discovery, port mapping, the DHT, relays and coordinating,
+  and the listeners they need) starts only when the first folder that uses it starts to sync, and
+  stops when the last such folder is paused or unlinked; and no folder starts to sync until the
+  setup has closed and the person has confirmed making or joining it. Before a folder starts to
+  sync, the person can turn any of them off: the six switches above for the device or for one
+  folder, and port mapping, coordinating, relaying, the DHT's server mode and the browser listeners
+  for the device, the only place they are set.
 - **Settings a later release adds.** The setup shows only the settings its release has, and its
   answer covers only those. A setting that a later release adds starts unconfirmed, acting as off,
   on a device that has already answered. With a graphical app, the app asks once about it, explains
@@ -1689,15 +1690,17 @@ on a connection they do not allow the folder is treated as paused (`protocol.md`
   applies at once, and the release says so.
 - **The settings file** (`settings-file.md`). A person may change the settings in `settings.ini`.
   One that is there before the setup is answered, or is new to a data directory, may come from
-  another computer and answers nothing. A wrong one opens nothing, and a setting it does not clearly
-  leave on is off. One that other users or, in a synced folder, a write key can change is not taken
-  in, and its lines answer nothing after that is mended. Residuals: a program that may write the
-  person's files can turn a setting on there without the API's token; it could as well make itself
-  start at every sign-in. So can what the person has bring in later changes, such as an update of
-  their dotfiles: it counts as their edit. What others changed and then closed again between two
-  looks is not seen. And where the way to the file goes through a directory that is a link in a
-  place that others can change, a synced folder too once links sync, they can choose which of the
-  person's files is read.
+  another computer and answers nothing: the setup shows what it says, "No" starts from it, and only
+  the person confirms it. If the file says something else by then, the confirmation is refused. A
+  wrong one opens nothing, and a setting it does not clearly leave on is off. One that other users
+  or, in a synced folder, a write key can change is not taken in, and its lines answer nothing after
+  that is mended. Clients show a wrong line as the file's words, not as LicketySync's (TM-20), and
+  not at all if it may hold a key (TM-39). Residuals: a program that may write the person's files
+  can turn a setting on there without the API's token; it could as well make itself start at every
+  sign-in. So can what the person has bring in later changes, such as an update of their dotfiles:
+  it counts as their edit. What others changed and then closed again between two looks is not seen.
+  And where the way to the file goes through a directory that is a link in a place that others can
+  change, a synced folder too once links sync, they can choose which of the person's files is read.
 - **What it never does, and what it shows.** The recommended set never makes the device a relay, a
   DHT server, or a coordinator for anyone but the devices of its own folders, and on a phone it
   turns no coordinating on. What it shows is section 5's ("What the recommended set shows"): at the
@@ -2024,18 +2027,18 @@ requester through it as through any coordinator.
 The defaults of a relay's limits are fixed with the relay protocol, in phase 7. Stops a relay or a
 coordinator being used as free bandwidth beyond what its person allows, one requester, or many
 identities from one address, taking a relay's capacity, a relay or a coordinator learning contents
-or which folder a connection is for, a punch aimed at a third party or into a private network
-beyond the residuals stated, a stranger or a removed person reaching a device through a punch, a
+or which folder a connection is for, a punch aimed at a third party or into a private network beyond
+the residuals stated, a stranger or a removed person reaching a device through a punch, a
 coordinator for the devices of its own folders joining anyone else, and a device relaying or
 coordinating, a folder taking a punch its settings do not allow, a folder's traffic leaving through
 a relay, or anything turned on before the guided setup's answer, without its person's consent
 (Syncthing relay spec; libp2p circuit relay v2 and DCUtR). Enforced by `net`: hole-punch
-coordinators from phase 2, public relays in phase 7, with
-`protocol.md` §8 item 15's vectors; the settings' starting values and the guided setup by `daemon`
-and `cli` from phase 1, by `app`, and by `web` for the browser client, whose own setup is phase 6's
-design, with these tests: `tm_25_nothing_before_the_answer` (a fresh device has every setting
-unconfirmed, opens no listening socket but the local API's, joins no multicast group and sends no
-packet, until the answer and, after "No", until the screen is confirmed and a setting needs one),
+coordinators from phase 2, public relays in phase 7, with `protocol.md` §8 item 15's vectors; the
+settings' starting values and the guided setup by `daemon` and `cli` from phase 1, by `app`, and by
+`web` for the browser client, whose own setup is phase 6's design, with these tests:
+`tm_25_nothing_before_the_answer` (a fresh device has every setting unconfirmed, opens no listening
+socket but the local API's, joins no multicast group and sends no packet, until the answer and,
+after "No", until the screen is confirmed and a setting needs one),
 `tm_25_yes_sets_every_shown_setting_to_default`, `tm_25_services_follow_their_folders` (a service
 starts with the first folder that uses it and stops with the last, however it was turned on),
 `tm_25_no_shows_defaults_and_turns_on_nothing_until_confirmed`,
@@ -2049,8 +2052,8 @@ without a terminal, makes or joins nothing), `tm_25_a_later_setting_is_unconfirm
 allow more, off to on, a more open hole-punch level or a wider coordinating value, leaves a setting
 at default unconfirmed; one changed to allow less applies at once) and
 `tm_25_the_command_line_reports_unconfirmed_settings` (its "no" sets nothing and prints each
-setting's default and command; `settings confirm` and a reset set the shown settings to default and
-print each with its value).
+setting's default and command; a reset sets the shown settings to default, `settings confirm` to
+what the settings file says, and each prints them with their values).
 
 **TM-26. Port mapping is off until turned on, and maps one port for this device, with a bounded
 lease, removed at exit.** Asking the home router to forward a port is a setting of each device, not

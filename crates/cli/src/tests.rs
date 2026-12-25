@@ -28,10 +28,12 @@ use licketysync_api::folders::{
 };
 use licketysync_api::peers::Reason;
 use licketysync_api::settings::{
-    ConnectivitySetting, NumberSetting, SettingId, SettingLevel, SettingState, Settings, Setup,
-    SwitchSetting, TextSetting,
+    ChangedSetting, ConnectivitySetting, FileProblem, NumberSetting, PutBack, SettingId,
+    SettingLevel, SettingState, Settings, SettingsFile, Setup, SwitchSetting, TextSetting,
 };
-use licketysync_api::texts::{ADVANCED_NAME, ARCHIVE_NAME, BRAKE_NAME, DEVICE_NAME, keep_note};
+use licketysync_api::texts::{
+    ADVANCED_NAME, ARCHIVE_NAME, BRAKE_NAME, DEVICE_NAME, OPENS_AGAIN, keep_note,
+};
 use licketysync_api::{ApiError, ErrorCode, Secret, limits};
 use serde_json::{Value, json};
 use tokio::io::DuplexStream;
@@ -72,6 +74,12 @@ struct Fake(Arc<Mutex<Script>>);
 impl Fake {
     fn on(self, route: &str, reply: Value) -> Self {
         self.with(route, 200, reply)
+    }
+
+    /// The settings, whether they are asked for or read again.
+    fn with_settings(self, settings: Value) -> Self {
+        self.on("GET /settings", settings.clone())
+            .on("POST /settings/reload", settings)
     }
 
     fn fail(self, route: &str, code: ErrorCode) -> Self {
@@ -353,6 +361,7 @@ fn connectivity(id: SettingId, state: SettingState) -> ConnectivitySetting {
             SettingState::At(level) => level,
         },
         restarts: false,
+        in_file: None,
     }
 }
 
@@ -379,13 +388,14 @@ fn settings(state: SettingState) -> Settings {
             value: false,
             default: false,
         },
+        file: None,
     }
 }
 
 /// A new device: the setup is not answered, and answering works.
 fn new_device() -> Fake {
     Fake::default()
-        .on("GET /settings", json!(settings(SettingState::Unconfirmed)))
+        .with_settings(json!(settings(SettingState::Unconfirmed)))
         .on("PATCH /settings", json!(settings(SettingState::Default)))
 }
 
@@ -393,6 +403,77 @@ fn new_device() -> Fake {
 fn with_folder() -> Fake {
     Fake::default().on("GET /folders", json!({ "items": [folder(7, "Photos")] }))
 }
+
+/// The settings with a file that is right.
+fn filed(state: SettingState) -> Settings {
+    let mut settings = settings(state);
+    settings.file = Some(SettingsFile {
+        path: "/c/settings.ini".to_owned(),
+        managed: false,
+        problem: None,
+        changed: Vec::new(),
+    });
+    settings
+}
+
+/// The same, whose file has a wrong line.
+fn wrong_file(state: SettingState) -> Settings {
+    let mut settings = filed(state);
+    let file = settings.file.as_mut().unwrap();
+    file.problem = Some(FileProblem {
+        line: Some(7),
+        text: Some("lan-discovery = of".to_owned()),
+        message: "Line 7 of settings.ini is not right.".to_owned(),
+        fix: "Use off, on or default.".to_owned(),
+        off: vec![SettingId::LanDiscovery],
+        put_back: Some(PutBack::LastGood),
+    });
+    settings
+}
+
+/// The same, whose file somebody changed.
+fn changed_file() -> Settings {
+    let mut settings = filed(SettingState::Default);
+    let file = settings.file.as_mut().unwrap();
+    file.changed = vec![ChangedSetting {
+        name: "lan-discovery".to_owned(),
+        before: "off".to_owned(),
+        after: "default".to_owned(),
+    }];
+    settings
+}
+
+/// What nobody confirmed, with what the file says of each.
+fn unconfirmed(in_file: [Option<SettingState>; 2], managed: bool) -> Settings {
+    let mut settings = filed(SettingState::Unconfirmed);
+    for (setting, said) in settings.connectivity.iter_mut().zip(in_file) {
+        setting.in_file = said;
+    }
+    settings.file.as_mut().unwrap().managed = managed;
+    settings
+}
+
+/// Whether `out` has every part.
+fn has_all(out: &str, parts: &[&str]) {
+    for part in parts {
+        assert!(out.contains(part), "{part} in {out}");
+    }
+}
+
+/// What tells of [`wrong_file`].
+const WRONG: [&str; 7] = [
+    "Line 7 of settings.ini is not right.",
+    "  The line says: \"lan-discovery = of\"",
+    "Use off, on or default.",
+    "Until this is fixed, \"Find devices on my network\" is off",
+    "/c/settings.ini",
+    "settings reset --last-good",
+    OPENS_AGAIN,
+];
+const CHANGED: [&str; 2] = [
+    "changed outside LicketySync",
+    "Find devices on my network: was Off, now Recommended",
+];
 
 fn service(prompt: bool, key_store: &str) -> Value {
     json!({
@@ -431,7 +512,7 @@ fn confirm_needed(value: &str, message: &str) -> Value {
 
 #[tokio::test]
 async fn the_token_is_read_once_more_when_the_service_started_again() {
-    let fake = with_folder();
+    let fake = with_folder().with_settings(json!(settings(SettingState::Default)));
     fake.0.lock().unwrap().tokens = VecDeque::from([1, 2]);
     let fake = fake
         .fail("POST /checks", ErrorCode::SignedOut)
@@ -786,7 +867,7 @@ async fn tm_25_after_no_only_what_the_person_picked_is_sent() {
 
 #[tokio::test]
 async fn an_answered_setup_asks_nothing() {
-    let fake = Fake::default().on("GET /settings", json!(settings(SettingState::Default)));
+    let fake = Fake::default().with_settings(json!(settings(SettingState::Default)));
     let ran = run(&fake, Lines::typing(&[]), &["setup"]).await;
     assert_eq!(ran.code(), 0);
     assert_eq!(fake.seen().len(), 1);
@@ -849,13 +930,71 @@ async fn settings_are_listed_with_what_is_not_answered() {
 }
 
 #[tokio::test]
+async fn the_settings_are_listed_with_what_their_file_needs() {
+    let off = SettingState::At(SettingLevel::Off);
+    let mut aside = wrong_file(SettingState::Default);
+    let file = aside.file.as_mut().unwrap();
+    file.problem.as_mut().unwrap().put_back = Some(PutBack::Nothing);
+    let all = [
+        "Nobody confirmed these on this device",
+        "/c/settings.ini, says:\n  Find devices on my network: Off",
+        "settings confirm",
+    ];
+    for (settings, parts, not) in [
+        (
+            wrong_file(SettingState::Default),
+            &WRONG[..],
+            "Set it aside",
+        ),
+        (aside, &["Set it aside: "], OPENS_AGAIN),
+        (changed_file(), &CHANGED[..], "What to do"),
+        (
+            unconfirmed([Some(off), Some(SettingState::Default)], false),
+            &all[..],
+            "=VALUE",
+        ),
+        (
+            unconfirmed([Some(off), None], false),
+            &["=VALUE"][..],
+            "says:",
+        ),
+        // What the service would refuse is not suggested.
+        (
+            unconfirmed([Some(off), None], true),
+            &["not answered yet", "hole-punching = default"][..],
+            "=VALUE",
+        ),
+    ] {
+        let fake = Fake::default().with_settings(json!(settings));
+        let ran = run(&fake, Lines::default(), &["settings", "list"]).await;
+        let out = ran.console.out();
+        has_all(&out, parts);
+        has_all(&out, &["LicketySync's settings are "]);
+        assert!(!out.contains(not), "{not} in {out}");
+    }
+
+    // They are named after a reload and a reset too.
+    let open = json!(unconfirmed([None, None], false));
+    let fake = Fake::default()
+        .on("POST /settings/reload", open.clone())
+        .on("POST /settings/put-back", open);
+    for line in [
+        &["settings", "reload"][..],
+        &["settings", "reset", "--last-good"],
+    ] {
+        let ran = run(&fake, Lines::default(), line).await;
+        has_all(&ran.console.out(), &["Not answered yet", "=VALUE"]);
+    }
+}
+
+#[tokio::test]
 async fn what_the_service_does_not_have_yet_is_not_listed() {
     let mut now = settings(SettingState::Default);
     now.archive_days = None;
     let mut folder = detail(7, "/a/Photos");
     (folder.archive_days, folder.brake) = (None, None);
     let without = with_folder()
-        .on("GET /settings", json!(now))
+        .with_settings(json!(now))
         .on("GET /folders/7", json!(folder));
     let line = ["settings", "set", "archive-days=9", "advanced=on"];
     let ran = run(&without, Lines::default(), &line).await;
@@ -864,7 +1003,7 @@ async fn what_the_service_does_not_have_yet_is_not_listed() {
     assert!(said.contains("no archive-days"), "{said}");
     assert_eq!(without.bodies("PATCH /settings"), [] as [Value; 0]);
     let with = with_folder()
-        .on("GET /settings", json!(settings(SettingState::Default)))
+        .with_settings(json!(settings(SettingState::Default)))
         .on("GET /folders/7", json!(detail(7, "/a/Photos")));
     for (fake, shown) in [(without, false), (with, true)] {
         let ran = run(&fake, Lines::default(), &["settings", "list"]).await;
@@ -880,26 +1019,332 @@ async fn what_the_service_does_not_have_yet_is_not_listed() {
 
 #[tokio::test]
 async fn tm_25_reset_sets_every_setting_to_default() {
-    // Not only what is unanswered.
-    let off = settings(SettingState::At(SettingLevel::Off));
-    let fake = Fake::default()
-        .on("GET /settings", json!(off))
-        .on("PATCH /settings", json!(settings(SettingState::Default)));
+    let fake = Fake::default().on(
+        "POST /settings/put-back",
+        json!(settings(SettingState::Default)),
+    );
     let ran = run(&fake, Lines::default(), &["settings", "reset"]).await;
     assert_eq!(ran.code(), 0);
-    let sent = json!({
-        "revision": 5,
-        "connectivity": [
-            { "id": "lan-discovery", "state": "default" },
-            { "id": "hole-punching", "state": "default" },
-        ],
-    });
-    assert_eq!(fake.bodies("PATCH /settings"), [sent]);
+    let sent = json!({ "defaults": true });
+    assert_eq!(fake.bodies("POST /settings/put-back"), [sent]);
     let out = ran.console.out();
     assert!(
         out.contains("lan-discovery") && out.contains("hole-punching"),
         "{out}"
     );
+    let line = ["settings", "reset", "--last-good"];
+    let ran = run(&fake, Lines::default(), &line).await;
+    assert_eq!(ran.code(), 0);
+    assert!(
+        ran.console
+            .out()
+            .contains("Nothing is wrong with your settings file now.")
+    );
+    // The file was right already, but for an edit.
+    let edited = Fake::default().on("POST /settings/put-back", json!(changed_file()));
+    let ran = run(&edited, Lines::default(), &line).await;
+    has_all(&ran.console.out(), &CHANGED);
+    let sent = &fake.bodies("POST /settings/put-back")[1];
+    assert_ne!(sent["defaults"], true);
+}
+
+#[tokio::test]
+async fn a_reload_says_what_is_wrong_and_what_was_changed() {
+    let reload = |settings: Settings| {
+        Fake::default()
+            .on("POST /settings/reload", json!(settings))
+            .on("POST /settings/seen", json!(filed(SettingState::Default)))
+    };
+    let line = ["settings", "reload"];
+    let fake = reload(wrong_file(SettingState::Default));
+    let ran = run(&fake, Lines::typing(&[]), &line).await;
+    assert_eq!(ran.code(), 1);
+    has_all(&ran.console.out(), &WRONG);
+    assert!(!ran.console.out().contains("Nothing is wrong"));
+    let ran = run(&fake, Lines::default(), &["settings", "reload", "--json"]).await;
+    assert_eq!(ran.code(), 1);
+    let answer: Value = serde_json::from_str(&ran.console.out()).unwrap();
+    assert_eq!(answer["file"]["problem"]["line"], 7);
+
+    // Only a person has seen what was changed.
+    let to_a_file = Lines {
+        shown: false,
+        ..Lines::typing(&[])
+    };
+    for (console, json, seen) in [
+        (to_a_file, false, 0),
+        (Lines::typing(&[]), false, 1),
+        (Lines::default(), false, 0),
+        (Lines::typing(&[]), true, 0),
+    ] {
+        let fake = reload(changed_file());
+        let line = ["settings", "reload", "--json"];
+        let ran = run(&fake, console, &line[..if json { 3 } else { 2 }]).await;
+        assert_eq!(ran.code(), 0);
+        if !json {
+            has_all(&ran.console.out(), &CHANGED);
+        }
+        let sent = fake.bodies("POST /settings/seen");
+        assert_eq!(sent, vec![json!({ "revision": 5 }); seen]);
+    }
+    let fake = reload(filed(SettingState::Default));
+    let out = run(&fake, Lines::typing(&[]), &line).await.console.out();
+    assert_eq!(out, "Nothing is wrong with the settings file.");
+    assert_eq!(fake.bodies("POST /settings/seen").len(), 0);
+}
+
+#[tokio::test]
+async fn tm_25_confirm_accepts_only_what_the_file_says() {
+    let (off, default) = (SettingState::At(SettingLevel::Off), SettingState::Default);
+    let line = ["settings", "confirm"];
+    let device = |settings: Settings| {
+        Fake::default()
+            .with_settings(json!(settings))
+            .on("PATCH /settings", json!(filed(default)))
+    };
+    let fake = device(unconfirmed([Some(off), Some(default)], true));
+    let ran = run(&fake, Lines::default(), &line).await;
+    assert_eq!(ran.code(), 0);
+    let sent = json!({ "revision": 5, "connectivity": [
+        { "id": "lan-discovery", "state": "off" },
+        { "id": "hole-punching", "state": "default" },
+    ]});
+    assert_eq!(fake.bodies("PATCH /settings"), [sent]);
+
+    // An edit since the last look is what counts.
+    let fake = Fake::default()
+        .on(
+            "GET /settings",
+            json!(unconfirmed([Some(default), Some(default)], false)),
+        )
+        .on(
+            "POST /settings/reload",
+            json!(unconfirmed([Some(off), Some(off)], false)),
+        )
+        .on("PATCH /settings", json!(filed(default)));
+    assert_eq!(run(&fake, Lines::default(), &line).await.code(), 0);
+    let sent = &fake.bodies("PATCH /settings")[0]["connectivity"];
+    assert_eq!(
+        (&sent[0]["state"], &sent[1]["state"]),
+        (&json!("off"), &json!("off"))
+    );
+
+    // A missing line stands for nothing.
+    let fake = device(unconfirmed([Some(off), None], true));
+    let ran = run(&fake, Lines::default(), &line).await;
+    assert_eq!(ran.code(), 1);
+    let out = ran.console.out();
+    has_all(&out, &["hole-punching = default", "settings reload"]);
+    assert!(!out.contains("lan-discovery ="), "{out}");
+    assert_eq!(fake.bodies("PATCH /settings").len(), 0);
+    // The setup asks only where the file can be changed.
+    for managed in [true, false] {
+        let fake = device(unconfirmed([Some(off), None], managed));
+        let said = format!("{:?}", run(&fake, Lines::default(), &line).await.result);
+        assert_eq!(said.contains("licketysync setup"), !managed, "{said}");
+    }
+
+    let fake = device(unconfirmed([Some(off), Some(default)], false));
+    let line_json = ["settings", "confirm", "--json"];
+    let ran = run(&fake, Lines::default(), &line_json).await;
+    serde_json::from_str::<Value>(&ran.console.out()).unwrap();
+
+    let fake = device(wrong_file(SettingState::Unconfirmed));
+    let ran = run(&fake, Lines::default(), &line).await;
+    assert_eq!(ran.code(), 1);
+    has_all(&ran.console.out(), &WRONG);
+    assert_eq!(fake.bodies("PATCH /settings").len(), 0);
+
+    let fake = device(filed(default));
+    let ran = run(&fake, Lines::default(), &line).await;
+    assert_eq!(ran.code(), 0);
+    assert!(ran.console.out().contains("confirmed already"));
+    assert_eq!(fake.bodies("PATCH /settings").len(), 0);
+}
+
+#[tokio::test]
+async fn the_setup_offers_what_the_settings_file_says() {
+    let (off, default) = (SettingState::At(SettingLevel::Off), SettingState::Default);
+    let from_file = json!({ "revision": 5, "connectivity": [
+        { "id": "lan-discovery", "state": "off" },
+        { "id": "hole-punching", "state": "default" },
+    ]});
+    let recommended = json!({ "revision": 5, "connectivity": [
+        { "id": "lan-discovery", "state": "default" },
+        { "id": "hole-punching", "state": "default" },
+    ]});
+    let both = [Some(off), Some(default)];
+    let cases: [(_, bool, &[&str], Option<&Value>); 8] = [
+        (both, false, &["yes"], Some(&from_file)),
+        // The usual question comes after a no.
+        (both, false, &["no", "yes"], Some(&recommended)),
+        // Enter takes what the file says there too.
+        (both, false, &["no", "no", "", "", "yes"], Some(&from_file)),
+        // The word is what is typed, whatever the file says.
+        (
+            both,
+            false,
+            &["no", "no", "default", "", "yes"],
+            Some(&recommended),
+        ),
+        (both, true, &["yes"], Some(&from_file)),
+        // Nothing else can be chosen here.
+        (both, true, &["no", "yes"], None),
+        ([Some(off), None], true, &["yes"], None),
+        ([Some(off), None], false, &["yes"], Some(&recommended)),
+    ];
+    for (in_file, managed, typed, expected) in cases {
+        let fake = Fake::default()
+            .with_settings(json!(unconfirmed(in_file, managed)))
+            .on("PATCH /settings", json!(filed(default)));
+        let ran = run(&fake, Lines::typing(typed), &["setup"]).await;
+        let sent = fake.bodies("PATCH /settings");
+        assert_eq!(
+            sent.iter().collect::<Vec<_>>(),
+            expected.into_iter().collect::<Vec<_>>()
+        );
+        assert_eq!(ran.code(), u8::from(expected.is_none()));
+        let out = ran.console.out();
+        if in_file[1].is_some() {
+            has_all(
+                &out,
+                &["/c/settings.ini, says:", ": Off", ": Recommended, "],
+            );
+        } else {
+            assert_eq!(out.contains("hole-punching = default"), managed, "{out}");
+            // What it does say is no secret, though "yes" is about something else.
+            assert_eq!(
+                out.contains("recommended settings instead"),
+                !managed,
+                "{out}"
+            );
+            assert_eq!(out.contains("says:\n  Find devices"), !managed, "{out}");
+        }
+        if typed.len() > 2 {
+            has_all(
+                &ran.console.notes(),
+                &["Enter for off, as in your settings file"],
+            );
+        }
+    }
+
+    // Who asks for the recommended ones is not asked about the file.
+    let fake = Fake::default()
+        .with_settings(json!(unconfirmed(both, false)))
+        .on("PATCH /settings", json!(filed(default)));
+    let line = ["setup", "--recommended"];
+    let ran = run(&fake, Lines::typing(&["yes"]), &line).await;
+    assert_eq!(ran.code(), 0);
+    assert_eq!(
+        fake.bodies("PATCH /settings"),
+        std::slice::from_ref(&recommended)
+    );
+    assert!(!ran.console.out().contains("says:"));
+
+    // No answer is spoken of where there is no question.
+    let fake = Fake::default().with_settings(json!(unconfirmed([Some(off), None], false)));
+    let out = run(&fake, Lines::default(), &["setup"]).await.console.out();
+    assert!(out.contains("says:") && !out.contains("\"Yes\""), "{out}");
+
+    // Nobody to ask: the command that accepts it is named.
+    let fake = Fake::default().with_settings(json!(unconfirmed(both, false)));
+    let ran = run(&fake, Lines::default(), &["setup"]).await;
+    assert_eq!(ran.code(), 1);
+    assert!(ran.console.out().contains("settings confirm"));
+
+    // A wrong file comes first, whatever is asked for.
+    let fake = Fake::default().with_settings(json!(wrong_file(SettingState::Unconfirmed)));
+    for line in [&["setup"][..], &["setup", "--recommended"]] {
+        let ran = run(&fake, Lines::typing(&["yes"]), line).await;
+        assert_eq!(ran.code(), 1);
+        has_all(&ran.console.out(), &WRONG);
+        assert_eq!(fake.bodies("PATCH /settings").len(), 0);
+    }
+}
+
+#[tokio::test]
+async fn status_says_what_to_do_about_the_settings_file() {
+    let status = |settings: Settings| async move {
+        let none = json!({ "items": [], "count": 0 });
+        let fake = with_folder()
+            .on("GET /service", service(false, "open"))
+            .with_settings(json!(settings))
+            .on("GET /issues?top=1", none);
+        run(&fake, Lines::default(), &["status"])
+            .await
+            .console
+            .out()
+    };
+    let out = status(filed(SettingState::Default)).await;
+    assert!(
+        out.contains("LicketySync's settings are in /c/settings.ini."),
+        "{out}"
+    );
+    assert!(!out.contains("reload"), "{out}");
+    let out = status(changed_file()).await;
+    has_all(&out, &CHANGED);
+    assert!(out.contains("settings reload"), "{out}");
+    let mut managed = filed(SettingState::Default);
+    managed.file.as_mut().unwrap().managed = true;
+    let out = status(managed).await;
+    has_all(&out, &["managed in /c/settings.ini", "settings reload"]);
+}
+
+#[tokio::test]
+async fn doctor_tells_of_the_settings_file() {
+    let none = || json!({ "items": [], "count": 0 });
+    let wrong = || json!(wrong_file(SettingState::Default));
+    // A service that looks for issues, and one that does not yet.
+    let looks = Fake::default()
+        .on("POST /checks", json!({}))
+        .on("GET /issues?top=20", none())
+        .on("GET /issues", none())
+        .with_settings(wrong());
+    let blind = Fake::default()
+        .fail("POST /checks", ErrorCode::NotSupported)
+        .with_settings(wrong());
+    for fake in [&looks, &blind] {
+        let ran = run(fake, Lines::default(), &["doctor"]).await;
+        assert_eq!(ran.code(), 1);
+        has_all(&ran.console.out(), &WRONG);
+        // The look at the file comes first.
+        assert_eq!(fake.seen()[0].route, "POST /checks");
+        let ran = run(fake, Lines::default(), &["doctor", "--json"]).await;
+        assert_eq!(ran.code(), 1);
+        let answer: Value = serde_json::from_str(&ran.console.out()).unwrap();
+        assert_eq!(answer["settings_file"]["problem"]["line"], 7);
+    }
+    let mut managed = filed(SettingState::Default);
+    managed.file.as_mut().unwrap().managed = true;
+    for (settings, parts) in [
+        (changed_file(), &CHANGED[..]),
+        (managed, &["managed in /c/settings.ini"]),
+    ] {
+        let looks = Fake::default()
+            .on("POST /checks", json!({}))
+            .on("GET /issues?top=20", none())
+            .with_settings(json!(settings));
+        let blind = Fake::default()
+            .fail("POST /checks", ErrorCode::NotSupported)
+            .with_settings(json!(settings));
+        for (fake, code) in [(looks, 0), (blind, 1)] {
+            let ran = run(&fake, Lines::default(), &["doctor"]).await;
+            assert_eq!(ran.code(), code);
+            has_all(&ran.console.out(), parts);
+        }
+    }
+    // One that cannot look does not say that all is well.
+    let blind = Fake::default()
+        .fail("POST /checks", ErrorCode::NotSupported)
+        .with_settings(json!(filed(SettingState::Default)));
+    let ran = run(&blind, Lines::default(), &["doctor"]).await;
+    assert_eq!(ran.code(), 1);
+    assert_eq!(ran.console.out(), "");
+    let fails = Fake::default()
+        .fail("POST /checks", ErrorCode::Internal)
+        .with_settings(wrong());
+    let ran = run(&fails, Lines::default(), &["doctor"]).await;
+    assert!(ran.why().contains(ErrorCode::Internal.message()));
 }
 
 #[tokio::test]
@@ -1292,8 +1737,10 @@ fn issue() -> Value {
 #[tokio::test]
 async fn doctor_checks_first_and_its_exit_code_says_what_it_found() {
     let fake = with_folder()
+        .with_settings(json!(settings(SettingState::Default)))
         .on("GET /folders/7", json!(detail(7, "/a/Photos")))
         .on("POST /checks", json!({}))
+        .on("GET /issues", json!({ "items": [issue()], "count": 1 }))
         .on(
             "GET /issues?top=20",
             json!({ "items": [issue()], "count": 1 }),
@@ -1319,6 +1766,11 @@ async fn doctor_checks_first_and_its_exit_code_says_what_it_found() {
     }
     assert!(!out.contains("other"));
 
+    let ran = run(&fake, Lines::default(), &["doctor", "--json"]).await;
+    assert_eq!(ran.code(), 1);
+    let answer: Value = serde_json::from_str(&ran.console.out()).unwrap();
+    assert_eq!(answer["items"], json!([issue()]));
+
     // Where nothing is archived, a version left out is gone.
     let mut without = detail(7, "/a/Photos");
     without.archive_days.as_mut().unwrap().value = 0;
@@ -1338,6 +1790,7 @@ async fn doctor_checks_first_and_its_exit_code_says_what_it_found() {
     // Only looking is no failure, nor is a device without issues.
     assert_eq!(run(&fake, Lines::default(), &["issues"]).await.code(), 0);
     let well = Fake::default()
+        .with_settings(json!(settings(SettingState::Default)))
         .on("POST /checks", json!({}))
         .on("GET /issues?top=20", json!({ "items": [], "count": 0 }));
     let ran = run(&well, Lines::default(), &["doctor"]).await;
@@ -1505,6 +1958,7 @@ async fn many_waiting_files_are_cut_unless_all_are_asked_for() {
 #[tokio::test]
 async fn many_issues_are_cut_unless_all_are_asked_for() {
     let fake = with_folder()
+        .with_settings(json!(settings(SettingState::Default)))
         .on("GET /folders/7", json!(detail(7, "/a/Photos")))
         .on("POST /checks", json!({}))
         .on(
@@ -1543,6 +1997,7 @@ async fn the_status_brings_everything_together() {
     let one = json!({ "items": [issue()], "count": 1 });
     let fake = with_folder()
         .on("GET /service", info)
+        .with_settings(json!(wrong_file(SettingState::Default)))
         .on("GET /issues?top=1", one.clone())
         .on("GET /issues", one);
     let out = run(&fake, Lines::default(), &["status"])
@@ -1559,11 +2014,13 @@ async fn the_status_brings_everything_together() {
     ] {
         assert!(out.contains(part), "{part} in {out}");
     }
+    has_all(&out, &WRONG);
     let ran = run(&fake, Lines::default(), &["status", "--json"]).await;
     let status: Value = serde_json::from_str(&ran.console.out()).unwrap();
     assert_eq!(status["service"]["version"], "1.2.3");
     assert_eq!(status["folders"][0]["ref"], 7);
     assert_eq!(status["issues"][0]["id"], 3);
+    assert_eq!(status["settings_file"]["problem"]["line"], 7);
 }
 
 #[tokio::test]

@@ -821,6 +821,77 @@ fn the_routes_are_the_specs() {
     assert_eq!(in_spec, here);
 }
 
+#[test]
+fn what_a_wrong_settings_file_closes_is_named() {
+    use crate::settings::{FileProblem, SettingId};
+    let effect = |off: &[SettingId]| {
+        let problem = FileProblem {
+            line: None,
+            text: None,
+            message: String::new(),
+            fix: String::new(),
+            off: off.to_vec(),
+            put_back: None,
+        };
+        problem.effect()
+    };
+    let (lan, tor) = (SettingId::LanDiscovery, SettingId::Tor);
+    let name = |id: SettingId| format!("\"{}\"", id.text().name);
+    assert!(effect(&[]).contains("your settings stay"));
+    let one = format!("fixed, {} is off", name(lan));
+    assert!(effect(&[lan]).contains(&one));
+    let relays = SettingId::PublicRelays;
+    let three = format!("{}, {} and {} are off", name(lan), name(relays), name(tor));
+    let said = effect(&[lan, relays, tor]);
+    assert!(said.contains(&three), "{said}");
+}
+
+#[test]
+fn a_change_of_the_settings_file_is_told_in_words() {
+    use crate::settings::ChangedSetting;
+    use crate::texts::{ADVANCED_NAME, ARCHIVE_NAME, DEVICE_NAME};
+    let words = |name: &str, before: &str, after: &str| {
+        let (name, before, after) = (name.to_owned(), before.to_owned(), after.to_owned());
+        ChangedSetting {
+            name,
+            before,
+            after,
+        }
+        .words()
+    };
+    assert_eq!(
+        words("lan-discovery", "unconfirmed", "off"),
+        "Find devices on my network: was Off until you choose, now Off"
+    );
+    // A name is no level, also when it is called like one.
+    let name = words("device-name", "on", "default");
+    assert_eq!(name, format!("{DEVICE_NAME}: was on, now default"));
+    let days = words("archive-days", "30", "7");
+    assert_eq!(days, format!("{ARCHIVE_NAME}: was 30, now 7"));
+    let advanced = words("advanced", "off", "on");
+    assert_eq!(advanced, format!("{ADVANCED_NAME}: was off, now on"));
+}
+
+#[test]
+fn putting_back_says_what_it_does() {
+    use crate::settings::{FileProblem, PutBack, SettingId};
+    let problem = |put_back, off: &[SettingId]| FileProblem {
+        line: None,
+        text: None,
+        message: String::new(),
+        fix: String::new(),
+        off: off.to_vec(),
+        put_back,
+    };
+    let lan = [SettingId::LanDiscovery];
+    assert!(problem(Some(PutBack::LastGood), &lan).opens_again());
+    assert!(!problem(Some(PutBack::LastGood), &[]).opens_again());
+    assert!(!problem(Some(PutBack::Nothing), &lan).opens_again());
+    assert!(!problem(None, &lan).opens_again());
+    assert_eq!(PutBack::LastGood.label(), "Put the last good settings back");
+    assert_eq!(PutBack::Nothing.label(), "Set this file aside");
+}
+
 /// Section 9's table says what the constants do.
 #[test]
 fn the_limits_are_the_specs() {

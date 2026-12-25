@@ -81,12 +81,102 @@ fn any_mistake_makes_the_file_wrong_and_names_the_first_line() {
         "\u{feff}lan-discovery = on",
     ] {
         let text = format!("# first\n{bad}\nworse\n");
-        assert_eq!(read(text.as_bytes(), &ALL).unwrap_err().line, 2, "{bad}");
+        assert_eq!(
+            read(text.as_bytes(), &ALL).unwrap_err().mistake.line,
+            2,
+            "{bad}"
+        );
     }
     let twice = "advanced = on\ntor = off\nadvanced = on\n";
-    assert_eq!(read(twice.as_bytes(), &ALL).unwrap_err().line, 3);
+    assert_eq!(read(twice.as_bytes(), &ALL).unwrap_err().mistake.line, 3);
     let not_text = b"advanced = on\n# \xff\n";
-    assert_eq!(read(not_text, &ALL).unwrap_err().line, 2);
+    assert_eq!(read(not_text, &ALL).unwrap_err().mistake.line, 2);
+}
+
+#[test]
+fn a_mistake_says_how_to_mend_it() {
+    let why = |line: &str| read(line.as_bytes(), &ALL).unwrap_err().mistake.why;
+    let lan = Which::Connectivity(SettingId::LanDiscovery);
+    for (line, expected, fix) in [
+        ("lan-discovery", Why::NoSetting, "name = value"),
+        ("lan = on", Why::UnknownName, "no setting of that name"),
+        ("tor = on\ntor = on", Why::Twice, "Remove one"),
+        ("lan-discovery = of", Why::Value(lan), "off, on or default."),
+        ("device-name = ", Why::Value(Which::DeviceName), "1 to 64"),
+        (
+            "archive-days = x",
+            Why::Value(Which::ArchiveDays),
+            "0 to 3650",
+        ),
+        ("advanced = x", Why::Value(Which::Advanced), "on or off."),
+    ] {
+        assert_eq!(why(line), expected, "{line}");
+        assert!(expected.fix().contains(fix), "{}", expected.fix());
+    }
+    let wrong = read(b"\xff = on", &ALL).unwrap_err();
+    assert_eq!(wrong.mistake.why, Why::NotText);
+}
+
+#[test]
+fn a_wrong_line_is_shown_cut_and_without_control_characters() {
+    let shown = |line: &str| read(line.as_bytes(), &ALL).unwrap_err().mistake.text;
+    assert_eq!(shown("  tor = maybe\t\r").as_deref(), Some("tor = maybe"));
+    assert_eq!(
+        shown("a\u{1b}[2Jb\u{85}c").as_deref(),
+        Some("a\u{fffd}[2Jb\u{fffd}c")
+    );
+    let long = "é".repeat(100);
+    assert_eq!(shown(&long), Some(long.clone()));
+    assert_eq!(shown(&format!("{long}é")), Some(format!("{long}…")));
+}
+
+/// The one thing in the file that would be a secret.
+#[test]
+fn a_key_pasted_into_the_file_is_not_shown() {
+    for line in [
+        "lsw1qqqq",
+        "key = LSR1QQQQ",
+        "x lss1abc",
+        "https://licketysync.app/join#k=abc",
+        &format!("{} lsw1qqqq", "a".repeat(200)),
+        "l\u{1}s\u{2}w 1qqqq",
+        "abandon ability able about",
+        "Zebra, zero, zone",
+        "key = 22. zebra 23. zero 24. zone",
+        "x\u{1}zebra\u{1}zero\u{1}zone",
+        "zebra,zero,zoo",
+        "absolute absolute zoo",
+    ] {
+        let mistake = read(line.as_bytes(), &ALL).unwrap_err().mistake;
+        assert_eq!(mistake.text, None, "{line:?}");
+        assert!(mistake.fix().contains("may hold a folder's key"));
+    }
+    for key in [
+        "\u{feff}lsw1qpzry9x8gf2t",
+        "lsw1qpzry9x8gf2t",
+        "zebra zero zone",
+        "lan-discovery = on",
+    ] {
+        let key: Vec<u8> = key.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let mistake = read(&key, &ALL).unwrap_err().mistake;
+        assert_eq!((mistake.text, mistake.why), (None, Why::NotText));
+    }
+}
+
+/// Or nobody would see what to correct.
+#[test]
+fn a_line_with_few_words_in_a_row_is_shown() {
+    for line in [
+        "lan discovery = on",
+        "turn lan-discovery on now",
+        "zoo zoo is zoo zoo",
+        "zoo zoo absolutely zoo zoo",
+        "device-name: my old = pc",
+    ] {
+        let mistake = read(line.as_bytes(), &ALL).unwrap_err().mistake;
+        assert_eq!(mistake.text.as_deref(), Some(line));
+        assert!(!mistake.fix().contains("key"));
+    }
 }
 
 /// A misspelled `off` can never stand for on.
@@ -130,7 +220,10 @@ fn a_setting_this_release_does_not_have_does_nothing() {
     };
     assert_eq!(values, expected);
     // Not even that may be there twice.
-    assert_eq!(read(b"tor = on\ntor = on", &LAN).unwrap_err().line, 2);
+    assert_eq!(
+        read(b"tor = on\ntor = on", &LAN).unwrap_err().mistake.line,
+        2
+    );
 }
 
 #[test]

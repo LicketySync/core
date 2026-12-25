@@ -1889,6 +1889,41 @@ async fn a_stale_revision_changes_nothing() {
 }
 
 #[tokio::test]
+async fn the_settings_file_is_read_again_seen_and_put_back() {
+    let rig = Rig::real();
+    let mut client = rig.private().await;
+    let revision = client.get("/api/v1/settings").await.ok::<Value>()["revision"].clone();
+    let change = json!({ "revision": revision, "connectivity": [
+        { "id": "lan-discovery", "state": "default" },
+        { "id": "direct-connections", "state": "default" },
+    ]});
+    let got = client.ask("PATCH", "/api/v1/settings", Some(change)).await;
+    got.ok::<Value>();
+    let path = rig.dir.0.join("data/settings.ini");
+    let text = std::fs::read_to_string(&path).unwrap();
+
+    let edited = text.replace("lan-discovery = default", "lan-discovery = off");
+    std::fs::write(&path, &edited).unwrap();
+    let now: Value = client.post("/api/v1/settings/reload", json!({})).await.ok();
+    assert_eq!(now["connectivity"][0]["state"], "off");
+    assert_eq!(now["file"]["changed"][0]["name"], "lan-discovery");
+    let seen = json!({ "revision": now["revision"] });
+    let now: Value = client.post("/api/v1/settings/seen", seen).await.ok();
+    assert_eq!(now["file"]["changed"], json!([]));
+
+    std::fs::write(&path, "bogus\n").unwrap();
+    let now: Value = client
+        .post("/api/v1/settings/put-back", json!({}))
+        .await
+        .ok();
+    assert!(now["file"].get("problem").is_none_or(Value::is_null));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), edited);
+    let all = json!({ "defaults": true });
+    let now: Value = client.post("/api/v1/settings/put-back", all).await.ok();
+    assert_eq!(now["connectivity"][0]["state"], "default");
+}
+
+#[tokio::test]
 async fn a_confirm_value_is_for_one_request() {
     let rig = Rig::new();
     let mut client = rig.private().await;

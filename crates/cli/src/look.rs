@@ -14,12 +14,13 @@ use licketysync_api::peers::{
     AskPath, Connection, FolderPeer, PathStatus, Peer, PeerName, Reason, WaitingFiles,
 };
 use licketysync_api::route::{
-    GetFolder, GetPathStatus, GetService, ListFolderPeers, ListIssues, ListPeers, ListWaiting,
-    Query, RunAction, RunChecks,
+    GetFolder, GetPathStatus, GetService, GetSettings, ListFolderPeers, ListIssues, ListPeers,
+    ListWaiting, Query, RunAction, RunChecks,
 };
 use licketysync_api::service::KeyStoreState;
+use licketysync_api::settings::Settings;
 use licketysync_api::texts::keep_note;
-use licketysync_api::{Empty, Page, body};
+use licketysync_api::{Empty, ErrorCode, Page, body};
 use serde_json::{Value, json};
 
 use crate::app::App;
@@ -32,6 +33,7 @@ impl<D: Dial, C: Console> App<D, C> {
     /// `status`.
     pub(crate) async fn status(&mut self) -> Result<(), Failure> {
         let service = self.client.call::<GetService>(&[], &()).await?;
+        let settings = self.client.call::<GetSettings>(&[], &()).await?;
         let (folders, all_folders) = self.folders().await?;
         // To say how many there are, one is enough.
         let top = (!self.json).then_some(1);
@@ -40,6 +42,7 @@ impl<D: Dial, C: Console> App<D, C> {
             let service: Value = body::read(&service.raw).unwrap_or_default();
             let whole = json!({
                 "service": service,
+                "settings_file": settings_file(&settings.raw),
                 "folders": all_folders.get("items"),
                 "issues": all_issues.get("items"),
             });
@@ -65,6 +68,15 @@ impl<D: Dial, C: Console> App<D, C> {
             let state = info.key_store.label();
             self.say(&format!("{state}. Run \"licketysync {command}\"."))?;
         }
+        if let Some(file) = settings
+            .value
+            .file
+            .as_ref()
+            .filter(|f| !f.managed && f.problem.is_none())
+        {
+            self.show_place(file)?;
+        }
+        self.look_at_file(&settings.value)?;
         self.say("")?;
         self.show_folders(&folders)?;
         if issues != 0 {
@@ -394,14 +406,79 @@ impl<D: Dial, C: Console> App<D, C> {
         self.finish(&answer, "Done.")
     }
 
-    /// `doctor`.
-    pub(crate) async fn doctor(&mut self) -> Result<(), Failure> {
-        self.client.call::<RunChecks>(&[], &Empty {}).await?;
-        if self.issues(false).await? {
-            return Err(Failure::Found);
+    /// What there is to know of the settings file: who keeps it, what was
+    /// changed in it, and that it is not used.
+    fn look_at_file(&mut self, settings: &Settings) -> Result<(), Failure> {
+        let Some(file) = &settings.file else {
+            return Ok(());
+        };
+        if file.managed {
+            self.show_place(file)?;
+        }
+        let wrong = self.show_settings_file(settings)?;
+        if !wrong && !file.changed.is_empty() {
+            self.say("Once you have seen that, run \"licketysync settings reload\".")?;
         }
         Ok(())
     }
+
+    /// `doctor`.
+    pub(crate) async fn doctor(&mut self) -> Result<(), Failure> {
+        // Where nothing looks for issues yet, the settings file can be wrong
+        // all the same.
+        let blind = match self.client.call::<RunChecks>(&[], &Empty {}).await {
+            Ok(_) => None,
+            Err(Failure::Refused { error, raw }) if error.code == ErrorCode::NotSupported => {
+                Some(Failure::Refused { error, raw })
+            }
+            Err(failure) => return Err(failure),
+        };
+        let settings = self.client.call::<GetSettings>(&[], &()).await?;
+        let wrong = settings.value.file_problem().is_some();
+        let looks = blind.is_none();
+        if let Some(blind) = blind.filter(|_| !wrong) {
+            if !self.json {
+                self.look_at_file(&settings.value)?;
+            }
+            return Err(blind);
+        }
+        if self.json {
+            let (mut whole, mut issues) = (json!({}), 0);
+            if looks {
+                (_, issues, whole) = self.list_issues(None).await?;
+            }
+            if let Some(whole) = whole.as_object_mut() {
+                whole.insert("settings_file".to_owned(), settings_file(&settings.raw));
+            }
+            self.print_value(&whole)?;
+            return found(wrong || issues != 0);
+        }
+        self.look_at_file(&settings.value)?;
+        if !looks {
+            self.say("")?;
+            self.say("This version cannot look for other problems yet.")?;
+            return found(wrong);
+        }
+        if wrong {
+            self.say("")?;
+        }
+        let issues = self.issues(false).await?;
+        found(wrong || issues)
+    }
+}
+
+fn found(anything: bool) -> Result<(), Failure> {
+    if anything {
+        Err(Failure::Found)
+    } else {
+        Ok(())
+    }
+}
+
+/// What the settings, as they came, say of their file.
+fn settings_file(settings: &[u8]) -> Value {
+    let settings: Value = body::read(settings).unwrap_or_default();
+    settings.get("file").cloned().unwrap_or_default()
 }
 
 /// A device's name, as it calls itself, or else its ID.

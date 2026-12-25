@@ -757,20 +757,6 @@ fn a_store_is_placed_only_where_nothing_is_and_only_as_built() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// Regression: a macOS or iOS volume without `RENAME_EXCL` answers the
-/// no-replace rename with `ENOTSUP`, not `EINVAL`, and no store could be made
-/// there. Either answer means a hard link instead; a store already at the
-/// name does not.
-#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
-#[test]
-fn a_macos_volume_without_rename_excl_gets_a_hard_link_not_an_error() {
-    use rustix::io::Errno;
-    assert!(files::refuses_flag(Errno::NOTSUP));
-    assert!(files::refuses_flag(Errno::INVAL));
-    assert!(!files::refuses_flag(Errno::EXIST));
-    assert!(!files::refuses_flag(Errno::NOENT));
-}
-
 /// Regression: an opener that opened the store's journal or log as another
 /// process's SQLite removed it looked at a file with no name left, and
 /// refused the store as "not a file with one name" (six processes opening one

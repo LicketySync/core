@@ -257,3 +257,114 @@ fn a_file_that_changed_since_it_was_read_is_left_alone() {
         Err(NotWritten::Unusable(Unusable::Exposed))
     ));
 }
+
+fn names(file: &SettingsFile) -> Vec<String> {
+    let entries = fs::read_dir(file.path.parent().unwrap()).unwrap();
+    let mut names: Vec<_> = entries
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_file_that_is_set_aside_is_never_lost() {
+    let dir = TestDir::new();
+    let file = file(&dir);
+    let config = dir.0.join("config");
+    assert!(file.is_replaceable());
+    for (round, wrong) in ["one", "two", "three"].into_iter().enumerate() {
+        fs::write(&file.path, wrong).unwrap();
+        assert!(matches!(
+            file.put_back(Some("good")).unwrap(),
+            Placed::Lasting
+        ));
+        assert_eq!(fs::read_to_string(&file.path).unwrap(), "good");
+        assert_eq!(names(&file).len(), round + 2);
+    }
+    let aside = [("", "one"), (".2", "two"), (".3", "three")];
+    for (end, wrong) in aside {
+        let name = config.join(format!("settings.ini.wrong{end}"));
+        assert_eq!(fs::read_to_string(name).unwrap(), wrong);
+    }
+    // With nothing to put in its place, and with nothing to set aside.
+    let start = |text| file.put_back(text).map(drop).unwrap();
+    start(None);
+    assert!(!file.path.exists());
+    assert_eq!(names(&file).len(), 4);
+    start(None);
+    start(Some("new"));
+    assert_eq!(fs::read_to_string(&file.path).unwrap(), "new");
+    assert_eq!(names(&file).len(), 5);
+}
+
+#[test]
+fn what_cannot_be_written_puts_the_wrong_file_back() {
+    let dir = TestDir::new();
+    let file = file(&dir);
+    // Nothing can be written where the next file would be.
+    fs::create_dir_all(dir.0.join("config").join(NEW).join("full")).unwrap();
+    // It is this one that comes back, not an older one.
+    let aside = file.path.with_file_name(ASIDE);
+    fs::write(&aside, "older").unwrap();
+    assert!(file.put_back(Some("good")).is_err());
+    assert_eq!(fs::read_to_string(&file.path).unwrap(), "advanced = on");
+    assert_eq!(fs::read_to_string(&aside).unwrap(), "older");
+    assert_eq!(names(&file), [NAME, NEW, ASIDE]);
+}
+
+#[test]
+fn only_the_persons_own_file_is_set_aside() {
+    let refused = |file: &SettingsFile| {
+        let before = names(file);
+        assert!(!file.is_replaceable());
+        let refused = file.put_back(Some("good")).unwrap_err();
+        assert_eq!(names(file), before);
+        refused
+    };
+    let dir = TestDir::new();
+    let file = file(&dir);
+    let config = dir.0.join("config");
+    // The directory, not the file, says who can put something there.
+    mode(&file.path, 0o666);
+    assert!(file.is_replaceable());
+    for bits in [0o770, 0o1777] {
+        mode(&config, bits);
+        assert!(matches!(
+            refused(&file),
+            NotWritten::Unusable(Unusable::Exposed)
+        ));
+    }
+    mode(&config, 0o700);
+    // Root can write everything.
+    if !rustix::process::geteuid().is_root() {
+        mode(&file.path, 0o400);
+        assert!(matches!(refused(&file), NotWritten::Managed));
+        mode(&file.path, 0o600);
+        mode(&config, 0o500);
+        assert!(matches!(refused(&file), NotWritten::Managed));
+        mode(&config, 0o700);
+    }
+    let other = config.join("other.ini");
+    fs::rename(&file.path, &other).unwrap();
+    symlink(&other, &file.path).unwrap();
+    assert!(matches!(refused(&file), NotWritten::Managed));
+    fs::remove_file(&file.path).unwrap();
+    fs::create_dir(&file.path).unwrap();
+    assert!(matches!(
+        refused(&file),
+        NotWritten::Unusable(Unusable::NotAFile)
+    ));
+}
+
+#[test]
+fn a_file_that_comes_in_the_last_instant_is_not_replaced() {
+    let dir = TestDir::new();
+    let held = open_dir(&dir.0).unwrap();
+    let theirs = dir.0.join(NAME);
+    let come = || fs::write(&theirs, "theirs").map_err(NotWritten::from);
+    let written = replace(&held, NAME, NEW, b"ours", false, come);
+    assert!(matches!(written, Err(NotWritten::Changed)));
+    assert_eq!(fs::read_to_string(&theirs).unwrap(), "theirs");
+    assert!(!dir.0.join(NEW).exists());
+}

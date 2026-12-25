@@ -4697,7 +4697,8 @@ the settings screen without confirming it; the setup then asks again, and no fol
 joined until it has an answer. Nothing is ever assumed. On the command line (the names here are
 examples only), the setup is answered once no shown setting is unconfirmed: after a "yes"
 (`licketysync setup --recommended`), which puts every shown setting at default; after
-`licketysync settings confirm`, which confirms the shown defaults; after a reset, which puts every
+`licketysync settings confirm`, which confirms what the settings file says of each
+(`settings-file.md`); after a reset, which puts every
 setting at default; or once every setting has been set. A "no" prints each setting with its default
 and the command that sets it on, off or default, and sets nothing, so alone it is no answer. Until
 the setup is answered, a command that would make or join a folder makes or joins nothing: at a
@@ -4708,21 +4709,20 @@ the DHT, only to look up and announce, never serving others; direct
 connections and hole punching; using public relays; on a computer, helping with punches, but only
 for two devices that share the same one of its folders; and, for every folder, the most open helper
 setting, any device it knows and any public relay. "Yes" puts every setting it showed at default.
-"No" opens the settings with every setting at default, each showing whether that is on or off, and
-nothing works until the person confirms the screen. Either way, each setting, once on, starts
-working only when the first folder that uses it starts to sync, and stops when the last one is
-paused or unlinked, and no folder syncs
-before the setup is closed and its person has confirmed making or joining it. Before a folder starts
-to sync, any of them can be turned off: the six above for the whole device or for one folder, and
-the router's port, relaying, helping with punches, serving in the DHT and the listeners a browser
-connects to for the whole device. A setting that a later release adds starts unconfirmed; an app
-with a window asks about it once, explaining it and suggesting its recommended value, which, if
-chosen, puts it at default, and the command line lists it as unconfirmed. A later release that
-changes a recommended default so that it allows more (off to on, a more open helper setting, helping
-more devices with punches) makes that setting unconfirmed on every device that keeps it at default,
-and asks about it the same way; one that allows less applies at once, and says so.
-The recommended settings never make a device a relay for others, a server in the DHT, or a helper
-for strangers.
+"No" opens the settings with every setting at what the settings file says, or else at default, each
+showing whether that is on or off, and nothing works until the person confirms the screen. Either
+way, each setting, once on, starts working only when the first folder that uses it starts to sync,
+and stops when the last one is paused or unlinked, and no folder syncs before the setup is closed
+and its person has confirmed making or joining it. Before a folder starts to sync, any of them can
+be turned off: the six above for the whole device or for one folder, and the router's port,
+relaying, helping with punches, serving in the DHT and the listeners a browser connects to for the
+whole device. A setting that a later release adds starts unconfirmed; an app with a window asks
+about it once, explaining it and suggesting its recommended value, which, if chosen, puts it at
+default, and the command line lists it as unconfirmed. A later release that changes a recommended
+default so that it allows more (off to on, a more open helper setting, helping more devices with
+punches) makes that setting unconfirmed on every device that keeps it at default, and asks about it
+the same way; one that allows less applies at once, and says so. The recommended settings never make
+a device a relay for others, a server in the DHT, or a helper for strangers.
 
 What they show (`threat-model.md` §5, "What the recommended set shows"; `keys.md` §2.2): anyone on
 the same network sees that the device runs LicketySync, its ports and how many folders it

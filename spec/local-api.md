@@ -323,34 +323,59 @@ store's state and what opens it, whether there is a prompt (§5), and whether th
 `GET /settings` returns `revision`, `setup: {answered, ask: [id]}` and the settings. A connectivity
 setting (TM-25 lists them; a release returns only those it has) is
 
-`{id, state, default, effective, restarts}`
+`{id, state, default, effective, restarts, in_file}`
 
 where `state` is `on`, `off`, `default` or `unconfirmed`, `default` and `effective` are `on` or
-`off`, and `restarts` says that applying it interrupts connections. The hole-punch level and
-coordinating have their levels in place of `on`. Other settings (device name, archive days, whether
-advanced views show, …) have `value` and `default`. Here and in a folder (§7.3), what does nothing
-yet in a release is left out, and a change to it is refused with `bad-setting`: today the archive
-days and the change brake, and each connectivity setting but LAN discovery and direct connections.
+`off`, and `restarts` says that applying it interrupts connections. `in_file` is what the settings
+file says of an unconfirmed one: clients offer it, and it counts once it is confirmed. The
+hole-punch level and coordinating have their levels in place of `on`. Other settings (device name,
+archive days, whether advanced views show, …) have `value` and `default`. Here and in a folder
+(§7.3), what does nothing yet in a release is left out, and a change to it is refused with
+`bad-setting`: today the archive days and the change brake, and each connectivity setting but LAN
+discovery and direct connections.
 
 - **Apply** is `PATCH /settings` with every staged change at once. **Discard** is the client's
   alone: the service never sees a staged change. `unconfirmed` cannot be set.
 - **First run.** On a new device every connectivity setting is `unconfirmed`, `effective: off`. The
-  setup is answered by a `PATCH` that leaves no shown setting unconfirmed; there is no other way.
-  The service then stores `answered` and never clears it, so that a later new setting is not taken
-  for a setup half done. "Yes" sends `default` for every shown setting. "No" opens the settings
-  screen and sends nothing until the person applies it, which sends every shown setting. Closing
+  setup is answered by a `PATCH` that leaves no shown setting unconfirmed, or by `put-back` with the
+  defaults (below); there is no other way. The service then stores `answered` and never clears it,
+  so that a later new setting is not taken for a setup half done. "Yes" sends `default` for every
+  shown setting. "No" opens the settings screen, at what the settings file says or else at
+  `default`, and sends nothing until the person applies it, which sends every shown setting. Closing
   either sends nothing. The page opens a new device with it, and shows it in place of the forms that
   make or join a folder until it is answered. `ask` lists the settings still to ask about: every
   shown one at first, and after an update only those the release added or made unconfirmed.
 - Until `answered` is true, every route that makes or joins a folder answers `setup-unanswered`.
 - **The file.** The device's settings are in a text file that a person can edit
-  (`settings-file.md`), and what is changed there counts after the next start or the next change. A
-  `PATCH` answers `changed-elsewhere` when it finds such an edit, `settings-file` while the file has a
-  mistake, is gone, cannot be read or written, or is open to others, and `settings-managed` when it would have to change a file that
-  the service only reads; the message says what is wrong and where the file is. The clients do not
-  show a wrong, changed or managed file by themselves yet.
+  (`settings-file.md`), and what is changed there counts after `POST /settings/reload`, the next
+  start or the next change. A `PATCH` answers `changed-elsewhere` when it finds such an edit,
+  `settings-file` while the file has a mistake, is gone, cannot be read or written, or is open to
+  others, and `settings-managed` when it would have to change a file that the service only reads;
+  the message says what is wrong and where the file is.
+- **How the file is** shows as `file: {path, managed, problem, changed}`, as of the last look.
+  - `managed`: the service only reads it. The page then locks what is in it, and the setup offers
+    only what the file says, or names the lines that are missing.
+  - `problem`: why it is not used: `{line, text, message, fix, off, put_back}`. `text` is the line,
+    at most 100 characters of it, without control characters, and not at all if it may hold a key.
+    `off` lists the settings that are off until the file is right. `put_back` is `last-good`,
+    `nothing` where there never was a right file, or absent where the service cannot replace the
+    file. While there is a problem, only `put-back` changes anything or answers the setup.
+  - `changed`: each setting that was changed in the file, `{name, before, after}`, until a client
+    says with `POST /settings/seen` and the `revision` it showed that the person has seen them.
+- **`POST /settings/reload`** looks at the file again. It answers with the settings also when the
+  file is wrong.
+- **`POST /settings/put-back`** sets a file with a problem aside and puts the last right one in its
+  place; with `defaults: true`, one with every connectivity setting at `default`, which answers the
+  setup. Without a problem the first is a reload and the second changes the settings. It asks for no
+  confirmation: the file that was there keeps its content under another name.
+- **On the command line**: `settings reload`; `settings confirm`, which accepts what the file says
+  of every unconfirmed setting, or changes nothing if it lacks one; `settings reset`, which puts
+  back the defaults, or with `--last-good` the last right file. `confirm` and `setup` reload first.
+  `status` and `doctor` show a wrong, changed or managed file, with `--json` as `settings_file`; a
+  `doctor --json` that fails prints only the error. `reload` and `doctor` end with exit code 1 while
+  it is wrong. A changed file counts as seen after a `reload` at a terminal.
 - **Reset.** Every connectivity setting at `default`: the page stages it, the command line's
-  `settings reset` applies it.
+  `settings reset` is a `put-back` with the defaults.
 - **To every folder.** `POST /settings/{setting}/apply-to-folders` † sets that switch to default in
   every folder; the consequences list each folder where it turns on.
 

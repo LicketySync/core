@@ -141,7 +141,7 @@ error_codes! {
     /// Another program keeps the settings file.
     SettingsManaged = "settings-managed", 409, None,
         "Your settings are in a file that LicketySync only reads, because it is a link or cannot be written.",
-        "Change them in that file, then restart LicketySync.";
+        "Change them in that file. Then choose \"Check again\" in the settings, or run \"licketysync settings reload\".";
     /// The first-run setup is not answered.
     SetupUnanswered = "setup-unanswered", 409, None,
         "LicketySync first needs to know how it may connect to your other devices.",

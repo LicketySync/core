@@ -24,7 +24,9 @@ use licketysync_api::limits::MAX_NUMBER;
 use licketysync_api::peers::{AskPath, FolderPeer, PathStatus, Peer, WaitingFiles};
 use licketysync_api::route::Query;
 use licketysync_api::service::{Done, KeyStoreState, ServiceInfo, SetPassphrase, UnlockKeyStore};
-use licketysync_api::settings::{ChangeSettings, SettingId, Settings};
+use licketysync_api::settings::{
+    ChangeSettings, PutBackSettings, SeenSettings, SettingId, Settings,
+};
 use licketysync_api::{Page, body};
 use licketysync_engine::runtime::{Storage, StorageError};
 use licketysync_keys::folder::KeyError;
@@ -39,9 +41,11 @@ use crate::directories;
 use crate::keystore::{Asking, KeyStore, KeyStoreError, drawn};
 use crate::places::{Chosen, Places};
 use crate::prompt::Guard;
-use crate::service::{Answer, Backend, Caller, Confirming, check_room, issues, page};
+use crate::service::{
+    Answer, Backend, Caller, Confirming, check_revision, check_room, issues, page,
+};
 use crate::settings::file::NotWritten;
-use crate::settings::kept::{Kept, Looked, Save, Trouble};
+use crate::settings::kept::{Kept, Looked, Save, Standing, Step, Trouble};
 use crate::settings::{Book, FolderBook, Has, turns_on, unlinks};
 use crate::sharing::{COUNTED, files_there, read_key, shown_tier, tier_from, tier_of, write_out};
 use crate::store::{OpenError, SqliteStorage};
@@ -136,8 +140,8 @@ struct State {
     settings: Kept,
     /// Whether the store has them so.
     noted: bool,
-    /// Why the settings file is not used, if it is not.
-    trouble: Option<Trouble>,
+    /// How the settings file was at the last look.
+    standing: Standing,
     folders: BTreeMap<FolderRef, Record>,
 }
 
@@ -194,7 +198,7 @@ impl State {
             store,
             settings,
             noted: true,
-            trouble: None,
+            standing: Standing::default(),
             folders,
         })
     }
@@ -415,7 +419,7 @@ impl Registry {
         }
         let changed = looked.kept.book != *state.book();
         state.settings = looked.kept;
-        state.trouble = looked.trouble;
+        state.standing = looked.standing;
         changed
     }
 
@@ -424,7 +428,7 @@ impl Registry {
     #[must_use]
     pub fn settings_trouble(&self) -> Option<String> {
         let state = self.state();
-        let trouble = state.trouble.as_ref()?;
+        let trouble = state.standing.trouble.as_ref()?;
         let closed: Vec<_> = state.book().closed().map(SettingId::as_str).collect();
         let mut words = format!("{trouble}. The last good settings stay in force");
         if !closed.is_empty() {
@@ -434,43 +438,62 @@ impl Registry {
         Some(words + ".")
     }
 
+    /// Looks at the settings file, in the caller's turn, and
+    /// [takes it in](Self::take_in).
+    fn look_again(&self) -> bool {
+        self.take_in(self.look_at_settings())
+    }
+
+    /// Puts in force what a look in the caller's turn found. Says so if that
+    /// changed anything that shows, and answers whether it changed the
+    /// settings.
+    fn take_in(&self, looked: Looked) -> bool {
+        let shown = self.shown_settings();
+        let changed = self.settle(looked);
+        if changed {
+            self.settings_changed();
+        } else if self.shown_settings() != shown {
+            self.parts.changes.mark(Changed::Settings, None);
+        }
+        changed
+    }
+
+    fn shown_settings(&self) -> Settings {
+        let state = self.state();
+        let computer = &self.parts.computer;
+        state.settings.view(&state.standing, &HAS, computer)
+    }
+
     /// Before a change, in the caller's turn: takes in what a person changed
-    /// in the settings file, and answers whether another program keeps it.
+    /// in the settings file.
     ///
     /// # Errors
     /// `changed-elsewhere` if that changed the settings, `settings-file` while
     /// the file is not used.
-    fn settle_first(&self) -> Answer<bool> {
-        let looked = self.look_at_settings();
-        let managed = looked.managed;
-        let changed = self.settle(looked);
-        if changed {
-            self.settings_changed();
-        }
+    fn settle_first(&self) -> Answer<()> {
+        let changed = self.look_again();
         let state = self.state();
-        match &state.trouble {
+        match &state.standing.trouble {
             Some(trouble) => Err(state.settings.refusal(trouble)),
             None if changed => Err(ErrorCode::ChangedElsewhere.into()),
-            None => Ok(managed),
+            None => Ok(()),
         }
     }
 
-    /// Changes the settings and their file, in the caller's turn: the store
-    /// first, which keeps the file before too, so that the next start
-    /// finishes what a crash cuts short.
-    fn save_settings(&self, request: &ChangeSettings) -> Answer<()> {
-        let managed = self.settle_first()?;
-        let (old, Save { mut kept, writes }) = {
+    /// Keeps other settings and changes their file, in the caller's turn, which
+    /// began with a look at it. The store comes first and keeps the file before
+    /// too, so that the next start finishes what a crash cuts short.
+    fn save_settings(&self, save: impl FnOnce(&Kept) -> Answer<Save>) -> Answer<()> {
+        let (old, Save { mut kept, step }) = {
             let mut state = self.state();
-            let book = state.book().changed(request, &HAS)?;
-            let save = state.settings.save(book, &HAS)?;
-            if save.writes && managed {
+            let save = save(&state.settings)?;
+            if save.step == Step::Edit && state.standing.managed {
                 return Err(state.settings.managed());
             }
             state.note(&save.kept)?;
             (state.settings.clone(), save)
         };
-        let written = if writes { kept.write() } else { Ok(()) };
+        let written = kept.carry_out(step);
         let mut state = self.state();
         if let Err(why) = written {
             // Should this fail too, the next look tries again; without one, the
@@ -479,16 +502,22 @@ impl Registry {
             return Err(match why {
                 NotWritten::Changed => ErrorCode::ChangedElsewhere.into(),
                 NotWritten::Io => ErrorCode::StoreFailed.into(),
+                NotWritten::Managed => old.managed(),
                 NotWritten::Unusable(why) => old.refusal(&Trouble::Unusable(why)),
             });
         }
-        if writes {
+        if step != Step::Leave {
             // Only what the file was before goes. If that fails, the next look
             // tries again.
             let _ = state.note(&kept);
         }
         state.settings = kept;
+        state.standing.trouble = None;
         Ok(())
+    }
+
+    fn settling(&self) -> MutexGuard<'_, ()> {
+        self.settling.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Says that the settings are others, to what syncs and to clients.
@@ -764,13 +793,58 @@ impl Backend for Registry {
     }
 
     fn settings(&self) -> Answer<Settings> {
-        Ok(self.state().book().view(&HAS, &self.parts.computer))
+        Ok(self.shown_settings())
     }
 
     fn apply_settings(&self, request: &ChangeSettings) -> Answer<Settings> {
-        let _turn = self.settling.lock().unwrap_or_else(PoisonError::into_inner);
-        self.save_settings(request)?;
+        let _turn = self.settling();
+        self.settle_first()?;
+        self.save_settings(|kept| kept.save(kept.book.changed(request, &HAS)?, &HAS))?;
         self.settings_changed();
+        self.settings()
+    }
+
+    fn reload_settings(&self) -> Answer<Settings> {
+        let _turn = self.settling();
+        self.look_again();
+        self.settings()
+    }
+
+    fn put_settings_back(&self, request: &PutBackSettings) -> Answer<Settings> {
+        let defaults = request.defaults == Some(true);
+        let _turn = self.settling();
+        // The person may have mended it meanwhile.
+        self.look_again();
+        let wrong = {
+            let state = self.state();
+            let standing = &state.standing;
+            if let Some(trouble) = standing.trouble.as_ref().filter(|_| !standing.replaceable) {
+                return Err(state.settings.refusal(trouble));
+            }
+            standing.trouble.is_some()
+        };
+        if wrong {
+            self.save_settings(|kept| kept.put_back(defaults, &HAS))?;
+        } else if defaults {
+            self.save_settings(|kept| kept.save(kept.book.recommended(&HAS), &HAS))?;
+        } else {
+            return self.settings();
+        }
+        self.settings_changed();
+        self.settings()
+    }
+
+    fn saw_settings(&self, request: &SeenSettings) -> Answer<Settings> {
+        let _turn = self.settling();
+        {
+            let mut state = self.state();
+            let mut kept = state.settings.clone();
+            check_revision(request.revision, kept.book.revision())?;
+            kept.seen();
+            state.note(&kept)?;
+            state.settings = kept;
+        }
+        self.parts.changes.mark(Changed::Settings, None);
         self.settings()
     }
 
@@ -779,7 +853,7 @@ impl Backend for Registry {
             return Err(ErrorCode::NotFound.into());
         }
         // What the folders would follow is not known while the file is wrong.
-        let _turn = self.settling.lock().unwrap_or_else(PoisonError::into_inner);
+        let _turn = self.settling();
         self.settle_first()?;
         let mut state = self.state();
         let folders = state.folders.iter();
@@ -1093,7 +1167,14 @@ impl Backend for Registry {
     }
 
     fn run_checks(&self) -> Answer<Done> {
-        // Nothing looks for problems yet, and nobody is told that all is
+        // A settings file that is not right shows with the settings, until it
+        // is; an edit of a right one counts from the next reload, as it says.
+        let _turn = self.settling();
+        let looked = self.look_at_settings();
+        if looked.standing.trouble.is_some() || self.state().standing.trouble.is_some() {
+            self.take_in(looked);
+        }
+        // Nothing looks for other problems yet, and nobody is told that all is
         // well.
         not_yet()
     }

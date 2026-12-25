@@ -202,7 +202,9 @@ async fn command_with<D: Dial, C: Console, S: open::Desktop>(
         Task::Setup { recommended } => app.setup(recommended).await,
         Task::SettingsList => app.settings_list().await,
         Task::SettingsSet(change) => app.settings_set(change).await,
-        Task::SettingsReset => app.settings_reset().await,
+        Task::SettingsReset { last_good } => app.settings_reset(last_good).await,
+        Task::SettingsReload => app.settings_reload().await,
+        Task::SettingsConfirm => app.settings_confirm().await,
         Task::SettingsApply(id) => app.settings_apply(id).await,
     }
 }

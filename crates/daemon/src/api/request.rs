@@ -553,6 +553,9 @@ impl Call {
             },
             GetSettings => |()| backend.settings(),
             ApplySettings => |request| backend.apply_settings(&request),
+            ReloadSettings => |_| backend.reload_settings(),
+            PutSettingsBack => |request| backend.put_settings_back(&request),
+            SawSettings => |request| backend.saw_settings(&request),
             ApplyToFolders => |mut request| {
                 backend.apply_to_folders(self.setting()?, &self.confirming(&mut request)?)
             },

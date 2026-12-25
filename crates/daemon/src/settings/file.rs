@@ -19,13 +19,18 @@ use rustix::io::Errno;
 
 use super::text::MAX_TEXT;
 use crate::places::real;
-use crate::replace::{Placed, replace};
+use crate::replace::{Placed, flushed, rename_new, replace};
 use crate::store::{OpenError, directories};
 
 /// The file's name.
 const NAME: &str = "settings.ini";
 /// The next file, until it is whole.
 const NEW: &str = "settings.ini.new";
+/// What a wrong file is called once it is set aside; a number follows if there
+/// is one already.
+const ASIDE: &str = "settings.ini.wrong";
+/// The most files that are set aside.
+const MAX_ASIDE: usize = 999;
 /// The most links that are followed from one to the next.
 const MAX_LINKS: usize = 16;
 
@@ -132,6 +137,8 @@ impl From<Errno> for Unusable {
 pub(crate) enum NotWritten {
     /// It is not what it was when it was read.
     Changed,
+    /// Another program keeps it.
+    Managed,
     /// Its directory is not the person's alone.
     Unusable(Unusable),
     /// The disk failed.
@@ -139,8 +146,12 @@ pub(crate) enum NotWritten {
 }
 
 impl From<io::Error> for NotWritten {
-    fn from(_: io::Error) -> Self {
-        Self::Io
+    fn from(e: io::Error) -> Self {
+        match e.kind() {
+            // Where no file was, one came meanwhile.
+            io::ErrorKind::AlreadyExists => Self::Changed,
+            _ => Self::Io,
+        }
     }
 }
 
@@ -217,7 +228,94 @@ impl SettingsFile {
             Ok(Some(found)) if !found.managed && Some(found.text.as_slice()) == old => Ok(()),
             _ => Err(NotWritten::Changed),
         };
-        replace(&held, NAME, NEW, text.as_bytes(), still)
+        let over = old.is_some();
+        replace(&held, NAME, NEW, text.as_bytes(), over, still)
+    }
+}
+
+/// A file that got another name, in its directory.
+struct Aside {
+    dir: OwnedFd,
+    name: String,
+}
+
+impl SettingsFile {
+    /// The file's directory, held open, if there is a file and it is the
+    /// person's to replace, whatever is in it.
+    ///
+    /// # Errors
+    /// [`NotWritten`] when it is not: a link, no regular file, or one that the
+    /// person cannot write; or when others can write its directory.
+    fn held(&self) -> Result<Option<OwnedFd>, NotWritten> {
+        let io = |e: Errno| NotWritten::from(io::Error::from(e));
+        let (dir, name) = parts(&self.path).ok_or(NotWritten::Io)?;
+        let held = match open_dir(dir) {
+            Err(Errno::NOENT) => return Ok(None),
+            held => held.map_err(io)?,
+        };
+        let stat = rustix::fs::fstat(&held).map_err(io)?;
+        closed(&stat, false).map_err(NotWritten::Unusable)?;
+        if !writable(&held, ".".as_ref()) {
+            return Err(NotWritten::Managed);
+        }
+        let stat = match rustix::fs::statat(&held, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Err(Errno::NOENT) => return Ok(None),
+            stat => stat.map_err(io)?,
+        };
+        if FileType::from_raw_mode(stat.st_mode) == FileType::Symlink {
+            return Err(NotWritten::Managed);
+        }
+        regular(&stat).map_err(NotWritten::Unusable)?;
+        if !writable(&held, name) {
+            return Err(NotWritten::Managed);
+        }
+        Ok(Some(held))
+    }
+
+    /// Whether a link is in the file's place.
+    pub(crate) fn is_link(&self) -> bool {
+        let there = std::fs::symlink_metadata(&self.path);
+        there.is_ok_and(|there| there.is_symlink())
+    }
+
+    /// Whether [`Self::put_back`] may take the file's place.
+    pub(crate) fn is_replaceable(&self) -> bool {
+        self.held().is_ok()
+    }
+
+    /// Gives a wrong file another name and puts `text` in its place, or
+    /// nothing. No file is lost: it gets a name that nothing has.
+    ///
+    /// # Errors
+    /// [`NotWritten`]; the file then has its name again, unless there is
+    /// another by now.
+    pub(crate) fn put_back(&self, text: Option<&str>) -> Result<Placed, NotWritten> {
+        let aside = self.held()?.map(Aside::put).transpose()?;
+        let placed = match (text, &aside) {
+            (Some(text), _) => self.write(None, text),
+            (None, Some(aside)) => Ok(flushed(&aside.dir)),
+            (None, None) => Ok(Placed::Lasting),
+        };
+        if placed.is_err()
+            && let Some(aside) = aside
+        {
+            let _ = rename_new(&aside.dir, aside.name.as_str(), NAME);
+        }
+        placed
+    }
+}
+
+impl Aside {
+    fn put(dir: OwnedFd) -> io::Result<Self> {
+        let numbered = (2..=MAX_ASIDE).map(|n| format!("{ASIDE}.{n}"));
+        for name in std::iter::once(ASIDE.to_owned()).chain(numbered) {
+            match rename_new(&dir, NAME, name.as_str()) {
+                Ok(()) => return Ok(Self { dir, name }),
+                Err(Errno::EXIST) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Err(io::Error::other("too many files were set aside"))
     }
 }
 

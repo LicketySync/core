@@ -30,7 +30,9 @@ use licketysync_api::route::Query;
 use licketysync_api::service::{
     Done, KeyStoreLock, KeyStoreState, ServiceInfo, SetPassphrase, UnlockKeyStore,
 };
-use licketysync_api::settings::{ChangeSettings, SettingChange, SettingId, SettingState, Settings};
+use licketysync_api::settings::{
+    ChangeSettings, PutBackSettings, SeenSettings, SettingChange, SettingId, SettingState, Settings,
+};
 use licketysync_api::{Page, Secret};
 
 use crate::api::Changes;
@@ -301,6 +303,19 @@ impl StandIn {
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Says that the settings are others, and shows them.
+    fn settings_changed(&self, state: MutexGuard<'_, State>) -> Settings {
+        let view = state.book.view(&HAS, COMPUTER);
+        let folders: Vec<_> = state.folders.keys().copied().collect();
+        drop(state);
+        self.changes.mark(Changed::Settings, None);
+        self.changes.mark(Changed::Service, None);
+        for folder in folders {
+            self.changes.mark(Changed::Folder, Some(folder));
+        }
+        view
     }
 
     /// Changes one folder and says so.
@@ -665,18 +680,28 @@ impl Backend for StandIn {
         Ok(self.state().book.view(&HAS, COMPUTER))
     }
 
+    // Its settings are in no file.
+    fn reload_settings(&self) -> Answer<Settings> {
+        self.settings()
+    }
+
+    fn put_settings_back(&self, request: &PutBackSettings) -> Answer<Settings> {
+        if request.defaults != Some(true) {
+            return self.settings();
+        }
+        let mut state = self.state();
+        state.book = state.book.recommended(&HAS);
+        Ok(self.settings_changed(state))
+    }
+
+    fn saw_settings(&self, _: &SeenSettings) -> Answer<Settings> {
+        self.settings()
+    }
+
     fn apply_settings(&self, request: &ChangeSettings) -> Answer<Settings> {
         let mut state = self.state();
         state.book = state.book.changed(request, &HAS)?;
-        let view = state.book.view(&HAS, COMPUTER);
-        let folders: Vec<_> = state.folders.keys().copied().collect();
-        drop(state);
-        self.changes.mark(Changed::Settings, None);
-        self.changes.mark(Changed::Service, None);
-        for folder in folders {
-            self.changes.mark(Changed::Folder, Some(folder));
-        }
-        Ok(view)
+        Ok(self.settings_changed(state))
     }
 
     fn apply_to_folders(&self, id: SettingId, confirming: &Confirming) -> Answer<Done> {

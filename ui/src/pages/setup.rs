@@ -9,14 +9,18 @@
 
 use leptos::prelude::*;
 use licketysync_api::route::{ApplySettings, Query};
-use licketysync_api::settings::{ConnectivitySetting, SettingId, SettingLevel, Settings};
+use licketysync_api::settings::{
+    ConnectivitySetting, SettingId, SettingLevel, SettingState, Settings,
+};
 use licketysync_api::texts::{SETUP_PROMISE, SETUP_QUESTION};
 
 use crate::app::{App, Doing};
 use crate::browser;
-use crate::draft::SettingsDraft;
+use crate::draft::{SettingsDraft, asked};
 use crate::parts::{ActionButton, FailureNote, Heading, Icon, Mood, Pic, Zippy};
 use crate::view::View;
+
+use super::settings_file::FileNotes;
 
 #[component]
 pub fn Setup() -> impl IntoView {
@@ -25,6 +29,10 @@ pub fn Setup() -> impl IntoView {
         app.settings.get().map(|settings| {
             if settings.setup.ask.is_empty() {
                 view! { <Answered/> }.into_any()
+            } else if settings.file_problem().is_some() {
+                view! { <NotYet settings/> }.into_any()
+            } else if settings.is_managed() {
+                view! { <AskingManaged settings/> }.into_any()
             } else {
                 view! { <Asking settings/> }.into_any()
             }
@@ -56,12 +64,9 @@ fn Asking(settings: Settings) -> impl IntoView {
     let app = App::get();
     let doing = Doing::default();
     let first = !settings.setup.answered;
-    let asked = settings
-        .connectivity
-        .iter()
-        .filter(|s| settings.setup.ask.contains(&s.id))
-        .cloned();
-    let (on, off): (Vec<_>, Vec<_>) = asked.partition(|s| s.default != SettingLevel::Off);
+    let (on, off): (Vec<_>, Vec<_>) = asked(&settings)
+        .cloned()
+        .partition(|s| s.default != SettingLevel::Off);
     let defaults = SettingsDraft::setup(&settings);
     let choose = {
         let settings = settings.clone();
@@ -70,39 +75,25 @@ fn Asking(settings: Settings) -> impl IntoView {
             app.go(View::Settings);
         }
     };
-    let strangers = on.iter().any(|s| shows_strangers(s.id));
-    let accept = move |()| {
-        let Some(request) = defaults.request() else {
-            return;
-        };
-        let defaults = defaults.clone();
-        doing.start(async move {
-            let applied = app
-                .link
-                .call::<ApplySettings>(&[], &Query::default(), &request)
-                .await?;
-            app.draft.update(|draft| draft.settle(&defaults, &applied));
-            app.settings.put(applied);
-            app.service.refresh();
-            app.say("All set. You can change this in the settings at any time.");
-            // In place of the form for a folder, that form is next.
-            match app.view.get_untracked() {
-                View::Setup => app.go(View::Folders),
-                View::Add | View::Join => browser::focus_soon("heading"),
-                _ => {}
-            }
-            Ok(())
-        });
-    };
+    let strangers = opens_to_strangers(&on, |s| s.default);
+    let accept = move |()| send(&app, doing, defaults.clone());
+    let answer = SettingsDraft::from_file(&settings);
+    let (states, all) = (in_file(&settings), answer.is_some());
+    let some = !states.is_empty();
+    let from_file = some.then(|| view! { <FromFile states answer doing managed=false/> });
     view! {
         <div class="hero">
             <Zippy mood=Mood::Running/>
             <div>
-                <Heading text=if first { "Welcome to LicketySync" } else { "New settings" }/>
+                <Heading text=title(first)/>
                 <p class="lede">{SETUP_QUESTION}</p>
                 <p>
                     {if first {
                         SETUP_PROMISE
+                    } else if all {
+                        "Your settings file has them, but nobody confirmed them on this device. They stay off until you choose."
+                    } else if some {
+                        "Your settings file has some of them, but nobody confirmed them on this device. They stay off until you choose."
                     } else {
                         "They are new in this version, and stay off until you choose."
                     }}
@@ -131,12 +122,13 @@ fn Asking(settings: Settings) -> impl IntoView {
             </a>
         </div>
         <FailureNote failure=Signal::derive(move || doing.failure())/>
+        {from_file}
         {(!on.is_empty())
             .then(|| {
                 view! {
                     <section>
                         <h2>"“Yes” turns these on"</h2>
-                        <ul class="setup-list">{on.into_iter().map(asked_about).collect_view()}</ul>
+                        <ul class="setup-list">{explained(&on, |s| s.default)}</ul>
                     </section>
                 }
             })}
@@ -147,12 +139,207 @@ fn Asking(settings: Settings) -> impl IntoView {
                         <h2>"These stay off"</h2>
                         <p>"You can turn them on later, in the settings."</p>
                         <ul class="setup-list setup-off">
-                            {off.into_iter().map(asked_about).collect_view()}
+                            {explained(&off, |s| s.default)}
                         </ul>
                     </section>
                 }
             })}
     }
+}
+
+/// The settings that the setup asks about and the settings file says something
+/// of.
+#[must_use]
+pub fn in_file(settings: &Settings) -> Vec<ConnectivitySetting> {
+    let settings = asked(settings).filter(|now| now.in_file.is_some());
+    settings.cloned().collect()
+}
+
+const fn title(first: bool) -> &'static str {
+    if first {
+        "Welcome to LicketySync"
+    } else {
+        "New settings"
+    }
+}
+
+/// Answers the setup.
+fn send(app: &App, doing: Doing, answer: SettingsDraft) {
+    let app = *app;
+    let Some(request) = answer.request() else {
+        return;
+    };
+    doing.start(async move {
+        let applied = app
+            .link
+            .call::<ApplySettings>(&[], &Query::default(), &request)
+            .await?;
+        app.draft.update(|draft| draft.settle(&answer, &applied));
+        let managed = applied.is_managed();
+        app.settings.put(applied);
+        app.service.refresh();
+        app.say(if managed {
+            "All set."
+        } else {
+            "All set. You can change this in the settings at any time."
+        });
+        // In place of the form for a folder, that form is next.
+        match app.view.get_untracked() {
+            View::Setup => app.go(View::Folders),
+            View::Add | View::Join => browser::focus_soon("heading"),
+            _ => {}
+        }
+        Ok(())
+    });
+}
+
+/// While the settings file is wrong, no answer can be written.
+#[component]
+fn NotYet(settings: Settings) -> impl IntoView {
+    view! {
+        <Heading text=title(!settings.setup.answered)/>
+        <p>"First, your settings file needs a look. The setup’s question comes after it."</p>
+        <FileNotes/>
+    }
+}
+
+/// The setup where another program keeps the settings file: only what the
+/// file says can be confirmed.
+#[component]
+fn AskingManaged(settings: Settings) -> impl IntoView {
+    let doing = Doing::default();
+    let first = !settings.setup.answered;
+    let answer = SettingsDraft::from_file(&settings);
+    let states: Vec<_> = asked(&settings).cloned().collect();
+    let missing: Vec<_> = states.iter().filter(|s| s.in_file.is_none()).collect();
+    let missing = missing.into_iter().map(|setting| {
+        view! {
+            <li>
+                <code>{format!("{} = default", setting.id)}</code>
+                " (" {setting.id.text().name} ")"
+            </li>
+        }
+    });
+    let missing = missing.collect_view();
+    view! {
+        <div class="hero">
+            <Zippy mood=Mood::Running/>
+            <div>
+                <Heading text=title(first)/>
+                <p class="lede">"How may LicketySync connect to your devices?"</p>
+                <p>{SETUP_PROMISE}</p>
+            </div>
+        </div>
+        {match answer {
+            Some(answer) => {
+                let explain = states.clone();
+                view! {
+                    <FromFile states answer=Some(answer) doing managed=true/>
+                    <FailureNote failure=Signal::derive(move || doing.failure())/>
+                    <FileNotes/>
+                    <section>
+                        <h2>"What each of them does"</h2>
+                        <ul class="setup-list">{explained(&explain, level)}</ul>
+                    </section>
+                }
+                    .into_any()
+            }
+            None => {
+                view! {
+                    <section class="card">
+                        <h2>"Your settings file has no line that counts for these"</h2>
+                        <p>"Add or correct one for each, such as:"</p>
+                        <ul class="points">{missing}</ul>
+                    </section>
+                    <FileNotes/>
+                    <section>
+                        <h2>"What each of them does"</h2>
+                        <ul class="setup-list">{explained(&states, level)}</ul>
+                    </section>
+                }
+                    .into_any()
+            }
+        }}
+        <a class="setup-later" href=View::Folders.href()>
+            "Not now"
+        </a>
+    }
+}
+
+/// What the settings file says of the settings the setup asks about, and the
+/// button that confirms it, if it says something of each.
+#[component]
+fn FromFile(
+    states: Vec<ConnectivitySetting>,
+    answer: Option<SettingsDraft>,
+    doing: Doing,
+    managed: bool,
+) -> impl IntoView {
+    let app = App::get();
+    let strangers = opens_to_strangers(&states, level);
+    let rows = states.into_iter().map(|setting| {
+        view! {
+            <li>
+                <strong>{setting.id.text().name}</strong>
+                ": "
+                {level(&setting).label()}
+            </li>
+        }
+    });
+    view! {
+        <section class="card form">
+            <h2>"Your settings file says"</h2>
+            <ul class="points">{rows.collect_view()}</ul>
+            {strangers
+                .then(|| {
+                    view! {
+                        <p>
+                            "With these, strangers’ computers on the internet see this device’s internet address."
+                        </p>
+                    }
+                })}
+            {match answer {
+                Some(answer) => {
+                    view! {
+                        <div class="form-actions form-actions-start">
+                            <ActionButton
+                                doing
+                                label="Use these settings"
+                                class=if managed { "button button-primary" } else { "button" }
+                                on_click=Callback::new(move |()| send(&app, doing, answer.clone()))
+                            />
+                        </div>
+                    }
+                        .into_any()
+                }
+                None => {
+                    view! {
+                        <p>"“Yes” sets the recommended settings instead. “No, let me choose” starts from these."</p>
+                    }
+                        .into_any()
+                }
+            }}
+        </section>
+    }
+}
+
+/// What the setting is once it is confirmed: what the file says, or else the
+/// recommended.
+fn level(setting: &ConnectivitySetting) -> SettingLevel {
+    match setting.in_file {
+        Some(SettingState::At(level)) => level,
+        _ => setting.default,
+    }
+}
+
+/// Whether these settings, each at its `level`, show this device's internet
+/// address to strangers.
+fn opens_to_strangers(
+    settings: &[ConnectivitySetting],
+    level: fn(&ConnectivitySetting) -> SettingLevel,
+) -> bool {
+    let mut settings = settings.iter();
+    settings.any(|s| shows_strangers(s.id) && level(s) != SettingLevel::Off)
 }
 
 /// Whether turning it on shows this device's internet address to computers
@@ -169,11 +356,22 @@ const fn shows_strangers(id: SettingId) -> bool {
     )
 }
 
+/// The settings, each explained at the level that confirming it sets.
+fn explained(
+    settings: &[ConnectivitySetting],
+    level: fn(&ConnectivitySetting) -> SettingLevel,
+) -> impl IntoView + use<> {
+    let settings = settings.iter();
+    settings
+        .map(|setting| asked_about(setting.id, level(setting)))
+        .collect_view()
+}
+
 /// One setting, explained.
-fn asked_about(setting: ConnectivitySetting) -> impl IntoView {
-    let text = setting.id.text();
-    let on = setting.default != SettingLevel::Off;
-    let level = (on && setting.default != SettingLevel::On).then(|| setting.default.label());
+fn asked_about(id: SettingId, at: SettingLevel) -> impl IntoView + use<> {
+    let text = id.text();
+    let on = at != SettingLevel::Off;
+    let level = (on && at != SettingLevel::On).then(|| at.label());
     view! {
         <li class="card">
             <h3>
@@ -193,6 +391,7 @@ fn asked_about(setting: ConnectivitySetting) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::draft::tests::filed;
 
     #[test]
     fn the_recommended_settings_are_not_accepted_without_the_word_on_strangers() {
@@ -200,5 +399,40 @@ mod tests {
         let mut on = on.filter(|id| id.recommended() != SettingLevel::Off);
         assert!(on.any(shows_strangers));
         assert!(!shows_strangers(SettingId::LanDiscovery));
+    }
+
+    #[test]
+    fn the_file_shows_what_it_says_and_what_that_opens() {
+        let (on, off) = (SettingLevel::On, SettingLevel::Off);
+        let setting = |id, default, in_file| ConnectivitySetting {
+            id,
+            state: SettingState::Unconfirmed,
+            default,
+            effective: off,
+            restarts: false,
+            in_file,
+        };
+        let relays = SettingId::PublicRelays;
+        for (default, in_file, expected) in [
+            (on, None, on),
+            (on, Some(SettingState::Default), on),
+            (on, Some(SettingState::At(off)), off),
+            (off, Some(SettingState::At(on)), on),
+        ] {
+            let setting = setting(relays, default, in_file);
+            assert_eq!(level(&setting), expected);
+            assert_eq!(opens_to_strangers(&[setting], level), expected == on);
+        }
+        let lan = setting(SettingId::LanDiscovery, on, None);
+        assert!(!opens_to_strangers(&[lan], level));
+
+        // Only of what is asked about.
+        let mut now = filed();
+        assert_eq!(in_file(&now), []);
+        for setting in &mut now.connectivity {
+            setting.in_file = Some(SettingState::At(off));
+        }
+        let said: Vec<_> = in_file(&now).iter().map(|s| s.id).collect();
+        assert_eq!(said, now.setup.ask);
     }
 }

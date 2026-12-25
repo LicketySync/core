@@ -13,6 +13,7 @@
 )]
 
 use std::collections::hash_map::RandomState;
+use std::os::unix::fs::DirBuilderExt;
 use std::sync::Barrier;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -110,22 +111,7 @@ impl Rig {
     }
 
     fn open_with(&self, platform: impl PlatformKeys) -> Registry {
-        let data = self.dir.0.join("data");
-        let random = self.random.clone();
-        let keys = KeyStore::open(&data, Box::new(platform), random.clone()).unwrap();
-        let home = Some(self.dir.0.join("home"));
-        let parts = Parts {
-            clock: Arc::new(self.clock.clone()),
-            changes: Changes::new(),
-            computer: "tower".to_owned(),
-            places: Places::new(data.clone(), home, None),
-            settings_file: self.settings_file(),
-            keys,
-            random,
-            syncing: Box::new(self.sync.clone()),
-            guard: Guard::new(Box::new(self.prompt.clone()), Arc::new(self.clock.clone())),
-        };
-        let registry = Registry::open(&data, parts).unwrap();
+        let registry = self.open_unanswered(platform);
         let settings = registry.settings().unwrap();
         if !settings.setup.answered {
             let all = HAS.connectivity.iter().map(|id| SettingChange {
@@ -142,6 +128,25 @@ impl Rig {
             registry.apply_settings(&change).unwrap();
         }
         registry
+    }
+
+    fn open_unanswered(&self, platform: impl PlatformKeys) -> Registry {
+        let data = self.dir.0.join("data");
+        let random = self.random.clone();
+        let keys = KeyStore::open(&data, Box::new(platform), random.clone()).unwrap();
+        let home = Some(self.dir.0.join("home"));
+        let parts = Parts {
+            clock: Arc::new(self.clock.clone()),
+            changes: Changes::new(),
+            computer: "tower".to_owned(),
+            places: Places::new(data.clone(), home, None),
+            settings_file: self.settings_file(),
+            keys,
+            random,
+            syncing: Box::new(self.sync.clone()),
+            guard: Guard::new(Box::new(self.prompt.clone()), Arc::new(self.clock.clone())),
+        };
+        Registry::open(&data, parts).unwrap()
     }
 
     fn path(&self, name: &str) -> String {
@@ -1398,6 +1403,215 @@ fn a_wrong_settings_file_stops_changes_until_it_is_mended() {
     );
 }
 
+/// Before the setup an edit answers nothing, so nothing but the number says
+/// that a client shows what the file no longer says.
+#[test]
+fn tm_25_a_confirmation_of_what_the_file_said_before_an_edit_is_refused() {
+    let rig = Rig::new();
+    let file = rig.settings_file();
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(file.parent().unwrap())
+        .unwrap();
+    let write = |text: &str| {
+        std::fs::write(&file, text).unwrap();
+        let own = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+        std::fs::set_permissions(&file, own).unwrap();
+    };
+    write("lan-discovery = on\ndirect-connections = on\n");
+    let registry = rig.open_unanswered(rig.platform.clone());
+    let confirm = |shown: &Settings| {
+        let all = shown.connectivity.iter().map(|setting| SettingChange {
+            id: setting.id,
+            state: setting.in_file.unwrap(),
+        });
+        registry.apply_settings(&ChangeSettings {
+            revision: shown.revision,
+            connectivity: Some(all.collect()),
+            device_name: None,
+            archive_days: None,
+            advanced: None,
+        })
+    };
+    let shown = registry.settings().unwrap();
+    let edit = "lan-discovery = off\ndirect-connections = on\n";
+    write(edit);
+    // Also when another client had the file read again.
+    for _ in 0..2 {
+        assert_eq!(code(confirm(&shown)), Some(ErrorCode::ChangedElsewhere));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), edit);
+        assert!(!registry.settings().unwrap().setup.answered);
+    }
+    let shown = registry.settings().unwrap();
+    // A comment is no reason to ask again.
+    write(&format!("# mine\n{edit}"));
+    let now = confirm(&shown).unwrap();
+    assert!(now.setup.answered);
+    let on: Vec<_> = now.connectivity.iter().map(|s| s.effective).collect();
+    assert_eq!(on, [SettingLevel::Off, SettingLevel::On]);
+}
+
+/// What a client that listens is told of the settings.
+fn is_told(registry: &Registry, act: impl FnOnce()) -> bool {
+    let marked = registry.parts.changes.during(act);
+    marked.contains(&(Changed::Settings, None))
+}
+
+fn put_back(registry: &Registry, defaults: bool) -> Answer<Settings> {
+    registry.put_settings_back(&PutBackSettings {
+        defaults: Some(defaults),
+    })
+}
+
+#[test]
+fn a_reload_takes_an_edit_in_and_tells_of_it_until_it_was_seen() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    rig.add(&registry, &rig.ask("Photos", None)).unwrap();
+    let file = rig.settings_file();
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(!is_told(&registry, || {
+        registry.reload_settings().unwrap();
+    }));
+    let edit = text.replace("lan-discovery = default", "lan-discovery = off");
+    std::fs::write(&file, &edit).unwrap();
+    let old = registry.settings().unwrap();
+    // A look for problems leaves an edit that is right for the reload.
+    assert_eq!(code(registry.run_checks()), Some(ErrorCode::NotSupported));
+    assert_eq!(registry.settings().unwrap(), old);
+    assert!(is_told(&registry, || {
+        registry.reload_settings().unwrap();
+    }));
+    let told = || rig.sync.switches.lock().unwrap().1.clone();
+    assert_eq!(told(), [(false, true)]);
+    let now = registry.settings().unwrap();
+    let changed = now.file.unwrap().changed;
+    assert_eq!(changed.len(), 1);
+    assert_eq!(changed[0].name, "lan-discovery");
+
+    // Only what was on the screen has been seen.
+    let seen = |revision| registry.saw_settings(&SeenSettings { revision });
+    let refused = code(seen(old.revision));
+    assert_eq!(refused, Some(ErrorCode::ChangedElsewhere));
+    assert!(is_told(&registry, || {
+        let left = seen(now.revision).unwrap().file.unwrap().changed;
+        assert_eq!(left, []);
+    }));
+    drop(registry);
+    let shown = rig.open().settings().unwrap();
+    assert_eq!(shown.file.unwrap().changed, []);
+}
+
+#[test]
+fn a_wrong_settings_file_shows_and_the_last_good_one_can_come_back() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    rig.add(&registry, &rig.ask("Photos", None)).unwrap();
+    let file = rig.settings_file();
+    let text = std::fs::read_to_string(&file).unwrap();
+    let wrong = text.replace("lan-discovery = default", "lan-discovery = no");
+    let problem = || registry.settings().unwrap().file.unwrap().problem;
+    let told = || rig.sync.switches.lock().unwrap().1.clone();
+    std::fs::write(&file, &wrong).unwrap();
+    assert_eq!(problem(), None);
+    assert!(is_told(&registry, || {
+        let _ = registry.run_checks();
+    }));
+    assert_eq!(problem().unwrap().off, [SettingId::LanDiscovery]);
+    assert_eq!(told(), [(false, true)]);
+    // A problem that is another one is news too, though it changes nothing.
+    std::fs::write(&file, format!("{wrong}bogus\n")).unwrap();
+    let first = problem();
+    std::fs::write(&file, wrong.replace("discovery = no", "discovery = maybe")).unwrap();
+    assert!(is_told(&registry, || {
+        registry.reload_settings().unwrap();
+    }));
+    assert_ne!(problem(), first);
+    // One that is gone is not told of again, though nobody asked to reload.
+    std::fs::write(&file, &text).unwrap();
+    let _ = registry.run_checks();
+    assert_eq!(problem(), None);
+    std::fs::write(&file, wrong.replace("discovery = no", "discovery = maybe")).unwrap();
+    registry.reload_settings().unwrap();
+
+    assert!(is_told(&registry, || {
+        put_back(&registry, false).unwrap();
+    }));
+    assert_eq!(problem(), None);
+    assert_eq!(told(), [(true, true)]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    let aside = file.with_file_name("settings.ini.wrong");
+    assert!(std::fs::read_to_string(&aside).unwrap().contains("maybe"));
+    // With nothing wrong there is nothing to put back.
+    put_back(&registry, false).unwrap();
+    assert!(!file.with_file_name("settings.ini.wrong.2").exists());
+    name_device(&registry, "den").unwrap();
+    assert_eq!(registry.settings_trouble(), None);
+
+    // The recommended ones, whether the file is right or not.
+    let off = text.replace("= default", "= off");
+    for bad in ["", "bogus\n"] {
+        std::fs::write(&file, format!("{off}{bad}")).unwrap();
+        put_back(&registry, true).unwrap();
+        assert_eq!(told(), [(true, true)]);
+        assert_eq!(problem(), None);
+    }
+
+    // A page that shows what was there before changes nothing.
+    let old = registry.settings().unwrap().revision;
+    put_back(&registry, true).unwrap();
+    let late = registry.apply_settings(&ChangeSettings {
+        revision: old,
+        connectivity: None,
+        device_name: Some("late".to_owned()),
+        archive_days: None,
+        advanced: None,
+    });
+    assert_eq!(code(late), Some(ErrorCode::ChangedElsewhere));
+}
+
+#[test]
+fn a_file_mended_meanwhile_is_not_set_aside() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    let file = rig.settings_file();
+    std::fs::write(&file, "bogus\n").unwrap();
+    registry.reload_settings().unwrap();
+    let mended = "lan-discovery = off\ndirect-connections = on\n";
+    std::fs::write(&file, mended).unwrap();
+    let now = put_back(&registry, false).unwrap();
+    assert_eq!(now.file.unwrap().problem, None);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), mended);
+    assert!(!file.with_file_name("settings.ini.wrong").exists());
+}
+
+#[test]
+fn a_put_back_that_fails_changes_nothing() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    let file = rig.settings_file();
+    std::fs::write(&file, "bogus\n").unwrap();
+    // Nothing can be written where the next file would be.
+    let next = file.with_file_name("settings.ini.new");
+    std::fs::create_dir_all(next.join("full")).unwrap();
+    for defaults in [false, true] {
+        let refused = code(put_back(&registry, defaults));
+        assert_eq!(refused, Some(ErrorCode::StoreFailed));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "bogus\n");
+        let now = registry.settings().unwrap();
+        assert!(now.file.unwrap().problem.is_some());
+    }
+    // A wrong file that is a link is another program's.
+    std::fs::rename(&file, file.with_file_name("other.ini")).unwrap();
+    std::os::unix::fs::symlink(file.with_file_name("other.ini"), &file).unwrap();
+    for defaults in [false, true] {
+        let refused = code(put_back(&registry, defaults));
+        assert_eq!(refused, Some(ErrorCode::SettingsFile));
+    }
+    let shown = registry.settings().unwrap().file.unwrap();
+    assert!(shown.managed && shown.problem.unwrap().put_back.is_none());
+}
+
 #[test]
 fn a_settings_file_that_is_a_link_is_read_and_left() {
     let rig = Rig::new();
@@ -1416,6 +1630,7 @@ fn a_settings_file_that_is_a_link_is_read_and_left() {
     let refused = name_device(&registry, "attic").unwrap_err();
     assert_eq!(refused.code, ErrorCode::SettingsManaged);
     assert!(refused.message.contains(&file.display().to_string()));
+    assert!(registry.settings().unwrap().file.unwrap().managed);
     // What the file says already can be confirmed.
     let same = ChangeSettings {
         revision: registry.settings().unwrap().revision,

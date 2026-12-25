@@ -291,22 +291,43 @@ impl<O: Clone + PartialEq> Draft<O> {
     }
 }
 
+/// The settings the setup asks about.
+pub fn asked(settings: &Settings) -> impl Iterator<Item = &ConnectivitySetting> {
+    let all = settings.connectivity.iter();
+    all.filter(|now| settings.setup.ask.contains(&now.id))
+}
+
 impl SettingsDraft {
     /// Every setting the setup asks about, at its default: what "Yes" to the
     /// setup's question sends.
     #[must_use]
     pub fn setup(settings: &Settings) -> Self {
         let mut draft = Self::default();
-        draft.answer_setup(settings);
+        for now in asked(settings) {
+            draft.switch(settings, now, SettingState::Default);
+        }
         draft
     }
 
-    /// Stages the default for every setting the setup asks about, but where
-    /// the person has staged something already.
+    /// Every setting the setup asks about, as the settings file has it;
+    /// `None` when it lacks one.
+    #[must_use]
+    pub fn from_file(settings: &Settings) -> Option<Self> {
+        let mut draft = Self::default();
+        for now in asked(settings) {
+            draft.switch(settings, now, now.in_file?);
+        }
+        Some(draft)
+    }
+
+    /// Stages what the settings file says, or else the default, for every
+    /// setting the setup asks about, but where the person has staged something
+    /// already.
     pub fn answer_setup(&mut self, settings: &Settings) {
-        for now in &settings.connectivity {
-            if settings.setup.ask.contains(&now.id) && !self.switches.has(now.id) {
-                self.switch(settings, now, SettingState::Default);
+        for now in asked(settings) {
+            if !self.switches.has(now.id) {
+                let state = now.in_file.unwrap_or(SettingState::Default);
+                self.switch(settings, now, state);
             }
         }
     }
@@ -354,7 +375,7 @@ impl FolderDraft {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     #![allow(
         clippy::unwrap_used,
         clippy::panic,
@@ -364,7 +385,7 @@ mod tests {
 
     use super::*;
     use licketysync_api::settings::{
-        NumberSetting, SettingLevel, Setup, SwitchSetting, TextSetting,
+        NumberSetting, SettingLevel, SettingsFile, Setup, SwitchSetting, TextSetting,
     };
 
     fn setting(id: SettingId, state: SettingState, restarts: bool) -> ConnectivitySetting {
@@ -374,7 +395,20 @@ mod tests {
             default: id.recommended(),
             effective: SettingLevel::Off,
             restarts,
+            in_file: None,
         }
+    }
+
+    /// Unconfirmed settings, in a file that says nothing of them.
+    pub fn filed() -> Settings {
+        let mut now = settings(SettingState::Unconfirmed);
+        now.file = Some(SettingsFile {
+            path: "/c/settings.ini".into(),
+            managed: false,
+            problem: None,
+            changed: Vec::new(),
+        });
+        now
     }
 
     fn settings(state: SettingState) -> Settings {
@@ -401,7 +435,40 @@ mod tests {
                 value: false,
                 default: false,
             },
+            file: None,
         }
+    }
+
+    #[test]
+    fn what_the_file_says_is_staged_only_where_it_is_asked_for() {
+        let mut now = settings(SettingState::Unconfirmed);
+        assert_eq!(SettingsDraft::from_file(&now), None);
+        let off = SettingState::At(SettingLevel::Off);
+        now.connectivity[0].in_file = Some(off);
+        now.connectivity[2].in_file = Some(off);
+        // One line is missing.
+        assert_eq!(SettingsDraft::from_file(&now), None);
+        let states = |draft: SettingsDraft| -> Vec<_> {
+            let changes = draft.request().unwrap().connectivity.unwrap();
+            changes.iter().map(|c| (c.id, c.state)).collect()
+        };
+        // "No, let me choose" starts from the file, "Yes" never does.
+        let mut draft = SettingsDraft::default();
+        draft.answer_setup(&now);
+        let (first, second) = (SettingId::LanDiscovery, SettingId::Tor);
+        assert_eq!(
+            states(draft),
+            [(first, off), (second, SettingState::Default)]
+        );
+        let default = SettingState::Default;
+        assert_eq!(
+            states(SettingsDraft::setup(&now)),
+            [(first, default), (second, default)]
+        );
+        let on = SettingState::At(SettingLevel::On);
+        now.connectivity[1].in_file = Some(on);
+        let file = SettingsDraft::from_file(&now).unwrap();
+        assert_eq!(states(file), [(first, off), (second, on)]);
     }
 
     #[test]

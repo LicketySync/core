@@ -79,7 +79,7 @@ impl Files {
     /// file or the new one is there, whole; after an error it is the old one.
     pub(super) fn write(&self, bytes: &[u8]) -> Result<Placed, KeyStoreError> {
         let dir = self.dir()?;
-        let placed = replace(&dir, NAME, NEW, bytes, || Ok::<_, KeyStoreError>(()))?;
+        let placed = replace(&dir, NAME, NEW, bytes, true, || Ok::<_, KeyStoreError>(()))?;
         #[cfg(test)]
         if self.unsure.load(std::sync::atomic::Ordering::SeqCst) {
             return Ok(Placed::Unsure(Errno::IO.into()));

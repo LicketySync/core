@@ -10,7 +10,9 @@ use crate::folders::{ConsequenceKind, DirectoryRefusal, FolderState, Tier};
 use crate::issues::{Action, IssueCode};
 use crate::peers::{Connection, HeldBy, Reason};
 use crate::service::{KeyStoreLock, KeyStoreState};
-use crate::settings::{SettingId, SettingLevel, SettingState};
+use crate::settings::{
+    ChangedSetting, FileProblem, PutBack, SettingId, SettingLevel, SettingState,
+};
 
 /// The question the first-run setup asks.
 pub const SETUP_QUESTION: &str = "Turn on the recommended ways to find and reach your devices?";
@@ -185,6 +187,87 @@ impl SettingId {
         SettingText { name, gives, shows }
     }
 }
+
+impl FileProblem {
+    /// What it does to the settings until the file is right.
+    #[must_use]
+    pub fn effect(&self) -> String {
+        let names: Vec<_> = self
+            .off
+            .iter()
+            .map(|id| format!("\"{}\"", id.text().name))
+            .collect();
+        match names.split_last() {
+            None => "Until this is fixed, your settings stay as they were.".to_owned(),
+            Some((last, rest)) => {
+                let (names, are) = if rest.is_empty() {
+                    (last.clone(), "is")
+                } else {
+                    (format!("{} and {last}", rest.join(", ")), "are")
+                };
+                format!(
+                    "Until this is fixed, {names} {are} off, and your other settings stay as \
+                     they were."
+                )
+            }
+        }
+    }
+}
+
+/// Said beside [`PutBack::LastGood`] while something is off.
+pub const OPENS_AGAIN: &str = "The last good settings can turn on again what is off now.";
+
+impl FileProblem {
+    /// Whether putting the last good settings back can turn on what is off.
+    #[must_use]
+    pub fn opens_again(&self) -> bool {
+        self.put_back == Some(PutBack::LastGood) && !self.off.is_empty()
+    }
+}
+
+impl PutBack {
+    /// What the button says that does it.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::LastGood => "Put the last good settings back",
+            Self::Nothing | Self::Other => "Set this file aside",
+        }
+    }
+}
+
+impl ChangedSetting {
+    /// The change in words, such as "Use public relays: was Off, now On". A value
+    /// may be another program's text.
+    #[must_use]
+    pub fn words(&self) -> String {
+        let (name, connects) = match self.name.as_str() {
+            "device-name" => (DEVICE_NAME, false),
+            "archive-days" => (ARCHIVE_NAME, false),
+            "advanced" => (ADVANCED_NAME, false),
+            id => (SettingId::from_word(id).text().name, true),
+        };
+        let value = |word: &str| {
+            if connects {
+                SettingState::from_word(word).label().to_owned()
+            } else {
+                word.to_owned()
+            }
+        };
+        format!(
+            "{name}: was {}, now {}",
+            value(&self.before),
+            value(&self.after)
+        )
+    }
+}
+
+/// Said of a file that is managed.
+pub const ONLY_READ: &str =
+    "LicketySync only reads that file, because it is a link or cannot be written.";
+
+/// Said above the list of [`ChangedSetting`]s.
+pub const CHANGED_OUTSIDE: &str = "Settings were changed outside LicketySync, in their file:";
 
 impl SettingState {
     /// The state of a device's setting in words. Show what `default` stands

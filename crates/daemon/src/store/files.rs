@@ -757,40 +757,17 @@ pub(super) fn place(temp: &Path, id: FileId, path: &Path) -> Result<(), OpenErro
     }
 }
 
-/// Renames `from` to `to` unless something is at `to`: `renameat2`'s
-/// `RENAME_NOREPLACE` on Linux and Android, `renameatx_np`'s `RENAME_EXCL` on
-/// macOS and iOS. A file system that refuses the flag gets a hard link
-/// instead.
-#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+/// Renames `from` to `to` unless something is at `to`.
+#[cfg(unix)]
 fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
-    use rustix::fs::{CWD, RenameFlags, renameat_with};
-    match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
-        Ok(()) => Ok(()),
-        Err(e) if refuses_flag(e) => link_noreplace(from, to),
-        Err(e) => Err(e.into()),
-    }
-}
-
-/// Whether a no-replace rename failed because the file system refuses the
-/// flag: `EINVAL` on Linux and Android (some network and FUSE file systems, and ZFS before 2.2),
-/// `ENOTSUP` on macOS and iOS (a volume without `VOL_CAP_INT_RENAME_EXCL`).
-#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
-pub(super) fn refuses_flag(e: rustix::io::Errno) -> bool {
-    use rustix::io::Errno;
-    matches!(e, Errno::INVAL | Errno::NOTSUP)
+    Ok(crate::replace::rename_new(rustix::fs::CWD, from, to)?)
 }
 
 /// A hard link, then the old name removed: Windows, whose non-replacing
 /// move (`MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`) needs a platform
 /// crate that phase 3 brings.
-#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+#[cfg(not(unix))]
 fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
-    link_noreplace(from, to)
-}
-
-/// `to` made a second name of `from`, which fails rather than replace
-/// anything, then `from` removed.
-fn link_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     fs::hard_link(from, to)?;
     fs::remove_file(from)
 }

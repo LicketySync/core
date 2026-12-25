@@ -23,7 +23,9 @@ use licketysync_api::limits::PAGE_ENTRIES;
 use licketysync_api::peers::{AskPath, FolderPeer, HeldBy, PathStatus, Peer, Reason, WaitingFiles};
 use licketysync_api::route::{Listener, Query};
 use licketysync_api::service::{Done, ServiceInfo, SetPassphrase, UnlockKeyStore};
-use licketysync_api::settings::{ChangeSettings, SettingId, Settings};
+use licketysync_api::settings::{
+    ChangeSettings, PutBackSettings, SeenSettings, SettingId, Settings,
+};
 use licketysync_api::{Page, Secret};
 use licketysync_engine::config::MAX_FOLDERS;
 use zeroize::Zeroizing;
@@ -48,6 +50,12 @@ pub trait Backend: Send + Sync + 'static {
     fn settings(&self) -> Answer<Settings>;
     /// `PATCH /settings`.
     fn apply_settings(&self, request: &ChangeSettings) -> Answer<Settings>;
+    /// `POST /settings/reload`.
+    fn reload_settings(&self) -> Answer<Settings>;
+    /// `POST /settings/put-back`.
+    fn put_settings_back(&self, request: &PutBackSettings) -> Answer<Settings>;
+    /// `POST /settings/seen`.
+    fn saw_settings(&self, request: &SeenSettings) -> Answer<Settings>;
     /// `POST /settings/{setting}/apply-to-folders` †.
     fn apply_to_folders(&self, id: SettingId, confirming: &Confirming) -> Answer<Done>;
 

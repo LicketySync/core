@@ -21,6 +21,8 @@ use crate::parts::{
 };
 use crate::view::View;
 
+use super::settings_file::{FileNotes, is_shut};
+
 #[component]
 pub fn SettingsView() -> impl IntoView {
     let app = App::get();
@@ -47,15 +49,18 @@ pub fn SettingsView() -> impl IntoView {
         draft.set(SettingsDraft::default());
         doing.clear();
     };
+    let shut = Memo::new(move |_| app.settings.with(is_shut) == Some(true));
     view! {
         <Heading text="Settings"/>
         <FailureNote failure=Signal::derive(move || app.settings.failure())/>
+        <FileNotes/>
         <Show
             when=move || ids.get().is_some()
             fallback=|| view! { <p class="loading">"Looking at your settings…"</p> }
         >
             <section class="card form" aria-labelledby="settings-device">
                 <h2 id="settings-device">"This device"</h2>
+                <fieldset class="fields" disabled=move || shut.get()>
                 <TextField
                     label=DEVICE_NAME
                     hint="The devices you share a folder with see this name."
@@ -76,8 +81,9 @@ pub fn SettingsView() -> impl IntoView {
                     })
                     on_change=move |on| edit(Edit::Own(on))
                 />
+                </fieldset>
             </section>
-            <Connections ids/>
+            <Connections ids shut/>
             <Leaving/>
         </Show>
         <ApplyBar
@@ -151,7 +157,7 @@ fn apply(doing: Doing) {
 
 /// The connectivity settings, and the way back to the recommended ones.
 #[component]
-fn Connections(ids: Memo<Option<Vec<SettingId>>>) -> impl IntoView {
+fn Connections(ids: Memo<Option<Vec<SettingId>>>, shut: Memo<bool>) -> impl IntoView {
     let app = App::get();
     let draft = app.draft;
     let reset = move |_| {
@@ -171,22 +177,26 @@ fn Connections(ids: Memo<Option<Vec<SettingId>>>) -> impl IntoView {
                     key=|id| *id
                     let:id
                 >
-                    <DeviceSetting id/>
+                    <DeviceSetting id shut/>
                 </For>
             </ul>
-            <div class="form-actions form-actions-start">
-                <button type="button" class="button" on:click=reset>
-                    "Back to the recommended settings"
-                </button>
-            </div>
-            <p class="hint">"You see the changes here first. Nothing happens before “Apply”."</p>
+            <Show when=move || !shut.get()>
+                <div class="form-actions form-actions-start">
+                    <button type="button" class="button" on:click=reset>
+                        "Back to the recommended settings"
+                    </button>
+                </div>
+                <p class="hint">
+                    "You see the changes here first. Nothing happens before “Apply”."
+                </p>
+            </Show>
         </section>
     }
 }
 
 /// One connectivity setting of the device.
 #[component]
-fn DeviceSetting(id: SettingId) -> impl IntoView {
+fn DeviceSetting(id: SettingId, shut: Memo<bool>) -> impl IntoView {
     let app = App::get();
     let draft = app.draft;
     let setting = Memo::new(move |_| {
@@ -208,6 +218,7 @@ fn DeviceSetting(id: SettingId) -> impl IntoView {
                         }
                     }
                     label=SettingState::label
+                    disabled=shut
                 />
                 <Show when=move || {
                     advanced() && id.is_folder_switch() && !draft.with(|d| d.switches().has(id))

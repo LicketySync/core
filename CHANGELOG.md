@@ -20,17 +20,30 @@ changed and why.
   - Deleting a file while another version of it, written on this device, is not on its disk is now
     a deletion for the other devices too, unless that would take the other version. It was refused, and
     waited until that version came.
+- Daemon, command line, page: a settings file that is wrong, was changed or belongs to another program
+  is now shown (`spec/settings-file.md`, `spec/local-api.md` 7.2; TM-25). Until now it showed only
+  when a change was refused, and in the log.
+  - The page, the setup, `status` and `doctor` name the line, what it says, what to do and which
+    connections are off meanwhile. A line that may hold a folder's key is not repeated.
+  - `licketysync settings reload`, or "Check again" on the page, takes an edit in without a restart.
+  - "Put the last good settings back", or `settings reset --last-good`, replaces a wrong file, which is
+    kept as `settings.ini.wrong`. Overwriting it would have lost what the person wrote.
+    `settings reset` now works with a wrong file too, and keeps it the same way.
+  - What was changed in the file is listed until the person has seen it, since a program may have
+    changed it.
+  - The setup offers what a file says that was there first, and `settings confirm` accepts that
+    without a page. A file that only another program changes is confirmed as it is, or the setup names
+    the lines it lacks; the page locks its settings.
 - Daemon: a device's settings are in a text file that people can read, edit and copy, no longer in the
   service's store (`spec/settings-file.md`; TM-25). On Linux it is `~/.config/licketysync/settings.ini`;
   on macOS and with `--data-dir` it is in the data directory.
   - A save changes only the lines concerned, so comments stay. The store keeps the old and the new text
     first: a save that a crash cuts short is finished, and is not taken for an edit.
-  - An edit by hand counts at the next start or the next change, which is then refused so that nobody
-    overwrites what they have not seen.
+  - An edit by hand also counts at the next start or the next change, which is then refused so that
+    nobody overwrites what they have not seen.
   - A file with a mistake is not used: the last right settings stay, and a connection whose line does
     not clearly leave it on goes off, or a misspelled `off` would leave it on. Changes are refused with
-    the line and the file (`settings-file`) until it is mended; the page and `status` do not show it by
-    themselves yet.
+    the line and the file (`settings-file`) until it is mended.
   - A file from another computer does not answer the setup, and one that others could change, by its
     permissions or in a synced folder, is not used; what it says of connections answers nothing even
     once that is mended. The file's directory cannot become a folder.

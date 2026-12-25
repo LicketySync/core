@@ -40,6 +40,15 @@ words! {
         BrowserWebSocket = "browser-web-socket",
     }
 
+    /// What can take the place of a settings file that is not used.
+    pub enum PutBack {
+        /// The last right file.
+        LastGood = "last-good",
+        /// None: there never was a right one, so the wrong one is only set
+        /// aside.
+        Nothing = "nothing",
+    }
+
     /// What a connectivity setting does.
     pub enum SettingLevel {
         /// Nothing.
@@ -196,6 +205,51 @@ answers! {
         pub archive_days: Option<NumberSetting>,
         /// Whether advanced views show.
         pub advanced: SwitchSetting,
+        /// The file they are in, as it was when the service last looked.
+        /// Missing where there is none.
+        pub file: Option<SettingsFile>,
+    }
+
+    /// The file that holds the device's settings (`settings-file.md`).
+    pub struct SettingsFile {
+        /// Where it is.
+        pub path: String,
+        /// Whether another program keeps it, so that the service only reads
+        /// it.
+        pub managed: bool,
+        /// Why it is not used; missing when it is.
+        pub problem: Option<FileProblem>,
+        /// What a person or another program changed in it, until somebody has
+        /// seen that.
+        pub changed: Vec<ChangedSetting>,
+    }
+
+    /// Why the settings file is not used. The last right settings stay.
+    pub struct FileProblem {
+        /// The first line that is wrong, from 1, if it is a line.
+        pub line: Option<u64>,
+        /// What that line says, cut short, unless it may hold a key.
+        pub text: Option<String>,
+        /// What is wrong, in words.
+        pub message: String,
+        /// What to do, in words.
+        pub fix: String,
+        /// The connectivity settings that are off until the file is right,
+        /// whatever was chosen.
+        pub off: Vec<SettingId>,
+        /// What the service can put in its place; missing when only the
+        /// person can mend it.
+        pub put_back: Option<PutBack>,
+    }
+
+    /// A setting that was changed in the file.
+    pub struct ChangedSetting {
+        /// Its name there.
+        pub name: String,
+        /// Its value before.
+        pub before: String,
+        /// Its value since.
+        pub after: String,
     }
 
     /// The first-run setup.
@@ -218,6 +272,9 @@ answers! {
         pub effective: SettingLevel,
         /// Whether applying a change interrupts connections.
         pub restarts: bool,
+        /// What the settings file says of an unconfirmed one, which counts
+        /// only once the person confirms it.
+        pub in_file: Option<SettingState>,
     }
 
     /// A setting that holds text.
@@ -261,6 +318,19 @@ requests! {
         pub advanced: Option<bool>,
     }
 
+    /// Puts something right in the place of a settings file that is not used.
+    pub struct PutBackSettings {
+        /// Every connectivity setting at `default`, whatever the file says, in
+        /// place of the last right settings.
+        pub defaults: Option<bool>,
+    }
+
+    /// Takes the notice of what was changed in the settings file away.
+    pub struct SeenSettings {
+        /// The revision the person saw.
+        pub revision: u64,
+    }
+
     /// A new state for one connectivity setting.
     pub struct SettingChange {
         /// Which one.
@@ -302,4 +372,18 @@ pub fn check_changes(changes: &[SettingChange], folder: bool) -> Result<(), ApiE
         }
     }
     Ok(())
+}
+
+impl Settings {
+    /// Why their file is not used, if it is not.
+    #[must_use]
+    pub fn file_problem(&self) -> Option<&FileProblem> {
+        self.file.as_ref()?.problem.as_ref()
+    }
+
+    /// Whether another program keeps their file.
+    #[must_use]
+    pub fn is_managed(&self) -> bool {
+        self.file.as_ref().is_some_and(|file| file.managed)
+    }
 }

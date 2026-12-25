@@ -22,7 +22,7 @@ use crate::limits::{MAX_NUMBER, PAGE_ENTRIES};
 use crate::peers::{AskPath, FolderPeer, PathStatus, Peer, WaitingFiles};
 use crate::service::{Done, ServiceInfo, SetPassphrase, UnlockKeyStore};
 use crate::session::{ProofRequest, Session, SessionProof, SignIn as SignInRequest, SignInCode};
-use crate::settings::{ChangeSettings, Settings};
+use crate::settings::{ChangeSettings, PutBackSettings, SeenSettings, Settings};
 use crate::wire::{Empty, Page, Types, Wire};
 
 /// An HTTP method the API uses.
@@ -381,6 +381,12 @@ routes! {
     GetSettings: Get "/settings", () => Settings;
     /// Applies changed settings.
     ApplySettings: Patch "/settings", ChangeSettings => Settings;
+    /// Reads the settings file again.
+    ReloadSettings: Post "/settings/reload", Empty => Settings;
+    /// Puts right settings in the place of a file that is not used.
+    PutSettingsBack: Post "/settings/put-back", PutBackSettings => Settings;
+    /// Says that the person has seen what changed in the settings file.
+    SawSettings: Post "/settings/seen", SeenSettings => Settings;
     /// Sets one switch to default in every folder.
     ApplyToFolders: Post "/settings/{setting}/apply-to-folders", Confirm => Done, confirm();
 

@@ -45,8 +45,8 @@ there are no quotes, sections or comments behind a value.
 
 ## 3. Reading
 
-Only the service reads and writes the file: when it starts and before each change it makes. It does
-not watch it.
+Only the service reads and writes the file: when it starts, before each change it makes, and when it
+is asked to (`local-api.md` §7.2, `POST /settings/reload`). It does not watch it.
 
 - Links are followed, at most 16 from one to the next. The file must be a regular one, and it, its
   directory and every link's directory must belong to the person or root and be closed to writes by
@@ -55,7 +55,9 @@ not watch it.
   opened without waiting, so a pipe holds nothing up.
 - **A changed file** is one that differs from the last right one. If it is right, its settings are
   in force from then on. A connectivity setting is answered only by a line that says something else
-  than before; one whose line stayed the same stays as it was, unconfirmed too.
+  than before; one whose line stayed the same stays as it was, unconfirmed too. If a line says
+  something else of a setting that stays unconfirmed, the settings get a new `revision`, so that
+  nobody confirms what the file no longer says.
 - **Before the setup is answered** (TM-25), and for a file that is new to a data directory whose
   setup is answered, connectivity lines answer nothing: the file may come from another computer. A
   setting stays confirmed only where the line says what the person chose here.
@@ -77,7 +79,15 @@ not watch it.
 
 While the file is not used the service leaves it as it is, refuses each change of the device's
 settings, and to have every folder follow one, with `settings-file`, which names the line or the
-reason and the file, and says so in its log at the start, without the path.
+reason and the file, and says so in its log at the start, without the path or what the line says. No
+client is told what a line says that may hold a key: a key string, a link, or three words in a row
+that a write key's words could be; nor a line that is not UTF-8 or holds a NUL. Clients show the
+problem and what to do about it. A search for problems (`POST /checks`) looks at the file too, but
+leaves an edit of a right file for the next reload.
+
+**What was changed** in the file is kept, setting by setting, and shown until the person has seen
+it. A setting that is back at its old value, or that the person changed again otherwise, is no
+longer listed. Before the setup is answered nothing is listed: nobody had chosen anything.
 
 ## 4. Writing
 
@@ -98,6 +108,14 @@ reason and the file, and says so in its log at the start, without the path.
   change is written.
 - A change that fails is undone. If the store fails then too, the next look undoes it, and only a
   restart before that finishes the change after all.
+- **Putting back.** A file that is not used can be replaced by the last right one, or by one with
+  the defaults. It is renamed first, to `settings.ini.wrong`, or `settings.ini.wrong.2` and so on if
+  that is there: no file is ever overwritten, and a file system that can neither rename without
+  replacing nor link refuses. If the new file cannot be written, the wrong one gets its name back.
+  After a crash in between, the next look writes the new one. Where there never was a right file,
+  the wrong one is only set aside, and what it closed is unconfirmed. A link, anything but a regular
+  file, a file the person cannot write, and one in a directory that others may write are not
+  touched.
 - **A managed file** is a link, or one that the person cannot write, as programs that manage
   configuration files leave it. It is never replaced: a change that needs another text is refused
   with `settings-managed`. One that the file already agrees with is taken, so the setup can be
@@ -114,5 +132,12 @@ Named after the rule they show: `tm_25_a_wrong_file_opens_nothing_and_closes_wha
 `tm_25_a_file_that_comes_while_the_first_save_is_cut_short_answers_nothing`,
 `tm_25_a_line_for_a_setting_a_later_release_adds_answers_nothing`,
 `tm_25_a_default_that_allows_more_is_unconfirmed_until_asked`; a save cut short at each point; a
-file changed while it is saved; every kind of file and directory that fails section 3's checks; and,
-for any right file and any change, that the text written reads back as the settings saved.
+file changed while it is saved; a file put back, cut short at each point;
+`tm_25_defaults_take_a_wrong_files_place_and_answer_the_setup`,
+`tm_25_a_wrong_first_file_that_is_set_aside_answers_nothing`,
+`tm_25_what_the_file_says_of_an_unconfirmed_setting_is_only_shown`,
+`tm_25_a_confirmation_of_what_the_file_said_before_an_edit_is_refused`,
+`tm_25_what_a_wrong_file_closed_is_asked_about_once_it_is_set_aside`,
+`tm_25_confirm_accepts_only_what_the_file_says`; every kind of file and directory that fails section
+3's checks; and, for any right file and any change, that the text written reads back as the settings
+saved.

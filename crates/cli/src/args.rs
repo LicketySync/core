@@ -124,7 +124,14 @@ pub(crate) enum Task {
     /// Set a switch to default in every folder.
     SettingsApply(SettingId),
     /// Set every connectivity setting to default.
-    SettingsReset,
+    SettingsReset {
+        /// The last right settings in place of a file that is not used.
+        last_good: bool,
+    },
+    /// Read the settings file again.
+    SettingsReload,
+    /// Confirm what the settings file says.
+    SettingsConfirm,
 }
 
 /// A folder to add.
@@ -274,7 +281,11 @@ fn task(name: &str, found: &mut ArgMatches) -> Result<Task, clap::Error> {
             recommended: flag(found, "recommended"),
         },
         "settings list" => Task::SettingsList,
-        "settings reset" => Task::SettingsReset,
+        "settings reset" => Task::SettingsReset {
+            last_good: flag(found, "last-good"),
+        },
+        "settings reload" => Task::SettingsReload,
+        "settings confirm" => Task::SettingsConfirm,
         "settings set" => Task::SettingsSet(settings(found)?),
         "settings apply" => Task::SettingsApply(SettingId::from_word(&text(found, "setting")?)),
         _ => return Err(misread()),
@@ -665,10 +676,27 @@ fn command() -> Command {
                             .action(ArgAction::Append)
                             .help("Such as lan-discovery=on; \"default\" follows the default"),
                     ),
-                Command::new("reset").about(
-                    "Back to the recommended settings: turns each connection on or off at once, \
-                     and answers the setup",
+                Command::new("reload")
+                    .about("Use what you changed in the settings file")
+                    .after_help("The exit code is 1 when the file is not right."),
+                Command::new("confirm").about(
+                    "Accept what the settings file says of connections nobody has confirmed on \
+                     this device, and answer the setup with it",
                 ),
+                Command::new("reset")
+                    .about(
+                        "Back to the recommended settings: turns each connection on or off at \
+                         once, and answers the setup",
+                    )
+                    .arg(switch_arg(
+                        "last-good",
+                        "Put the last good settings back instead, if the settings file is not \
+                         right",
+                    ))
+                    .after_help(
+                        "A settings file that is not right is kept beside the new one, with \
+                         \".wrong\" in its name.",
+                    ),
                 Command::new("apply")
                     .about("Make every folder follow this device's setting")
                     .args([
@@ -760,7 +788,14 @@ mod tests {
         assert_eq!(task_of(&["key", "passphrase"]), Task::KeyPassphrase);
         assert_eq!(task_of(&["setup"]), Task::Setup { recommended: false });
         assert_eq!(task_of(&["settings", "list"]), Task::SettingsList);
-        assert_eq!(task_of(&["settings", "reset"]), Task::SettingsReset);
+        for (line, last_good) in [
+            (&["settings", "reset"][..], false),
+            (&["settings", "reset", "--last-good"], true),
+        ] {
+            assert_eq!(task_of(line), Task::SettingsReset { last_good });
+        }
+        assert_eq!(task_of(&["settings", "reload"]), Task::SettingsReload);
+        assert_eq!(task_of(&["settings", "confirm"]), Task::SettingsConfirm);
         assert_eq!(
             task_of(&["settings", "apply", "tor"]),
             Task::SettingsApply(SettingId::Tor)

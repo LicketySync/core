@@ -11,6 +11,7 @@ pub mod folders;
 pub mod issues;
 pub mod places;
 pub mod settings;
+pub mod settings_file;
 pub mod setup;
 pub mod share;
 
@@ -193,6 +194,13 @@ fn Frame(link: Link) -> impl IntoView {
             _ => None,
         }
     });
+    let wrong = Memo::new(move |_| app.settings.with(|s| s.file_problem().is_some()) == Some(true));
+    // They came with the settings file, not with a new version.
+    let in_file = Memo::new(move |_| {
+        app.settings
+            .with(|s| s.setup.answered && !setup::in_file(s).is_empty())
+            == Some(true)
+    });
     let unanswered = Memo::new(move |_| setup.get() == Some(false));
     let adds = move || matches!(view.get(), View::Add | View::Join);
     // The service makes and joins no folder before the answer. The view comes
@@ -270,15 +278,23 @@ fn Frame(link: Link) -> impl IntoView {
                         })
                 }}
             </div>
+            <Show when=move || !asks() && !matches!(view.get(), View::Setup | View::Settings)>
+                <div role="status">
+                    <settings_file::FileBanner/>
+                </div>
+            </Show>
             <Show when=move || {
-                setup.get().is_some() && !asks() && !matches!(view.get(), View::Setup | View::Settings)
+                // A wrong settings file comes first.
+                setup.get().is_some() && !wrong.get() && !asks() && !matches!(view.get(), View::Setup | View::Settings)
             }>
                 <div class="note note-sun">
                     <Pic icon=Icon::Gear/>
                     <div>
                         <p>
                             {move || {
-                                if setup.get() == Some(true) {
+                                if in_file.get() {
+                                    "Nobody confirmed some of the settings in your settings file here. They stay off until somebody does."
+                                } else if setup.get() == Some(true) {
                                     "This version has new settings. They stay off until you look at them."
                                 } else {
                                     "One question is left before your first folder: how may LicketySync connect to your devices?"

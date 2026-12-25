@@ -522,6 +522,7 @@ pub fn Choice<T>(
     legend: String,
     options: Vec<(T, String)>,
     #[prop(into)] value: Signal<Option<T>>,
+    #[prop(optional, into)] disabled: Signal<bool>,
     #[prop(into)] on_pick: Callback<T>,
 ) -> impl IntoView
 where
@@ -546,7 +547,7 @@ where
         }
     });
     view! {
-        <fieldset class=class>
+        <fieldset class=class disabled=move || disabled.get()>
             <legend class="unseen">{legend}</legend>
             {options.collect_view()}
         </fieldset>
@@ -565,6 +566,7 @@ pub fn Setting(
     /// The words for a state: [`SettingState::label`], or
     /// [`SettingState::folder_label`] in a folder.
     label: fn(SettingState) -> &'static str,
+    #[prop(optional, into)] disabled: Signal<bool>,
 ) -> impl IntoView {
     let text = setting.id.text();
     let default = format!(
@@ -592,6 +594,7 @@ pub fn Setting(
                 legend=text.name
                 options
                 value=Signal::derive(move || Some(state.get()))
+                disabled
                 on_pick
             />
             <Show when=move || state.get() == SettingState::Unconfirmed>
