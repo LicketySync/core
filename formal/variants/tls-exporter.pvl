@@ -1,0 +1,12 @@
+(* tls-exporter: TCP, QUIC and circuits between native ends. *)
+const PROTO: bitstring.
+type extt.
+type ident.
+const NOEXT: extt.
+const K_TLS_EXPORTER: bitstring.
+letfun kind() = K_TLS_EXPORTER.
+letfun binding(ex: bitstring, dialer: ident) = ex.
+letfun leaks() = false.
+letfun protocol(p: bitstring) = PROTO.
+letfun extension(e: extt) = NOEXT.
+letfun all_folders() = true.

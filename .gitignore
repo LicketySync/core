@@ -13,3 +13,4 @@
 /ui/target
 /ui/dist
 *.cdx.json
+/formal/out

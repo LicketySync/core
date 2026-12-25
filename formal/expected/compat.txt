@@ -1,0 +1,32 @@
+RESULT not attacker(ws1[]) is true.
+RESULT not attacker(fsk(ws1[])) is true.
+RESULT not attacker(dk_of(ws1[])) is true.
+RESULT not attacker(ak_of(dk_of(ws1[]))) is true.
+RESULT not attacker(content1[]) is true.
+RESULT not attacker(ws3[]) is true.
+RESULT not attacker(fsk(ws3[])) is true.
+RESULT not attacker(dk_of(ws3[])) is true.
+RESULT not attacker(content3[]) is true.
+RESULT not attacker(ws4[]) is true.
+RESULT not attacker(fsk(ws4[])) is true.
+RESULT event(AcceptDev(a,b,th,ex,r)) && event(Honest(b)) ==> event(SignDev(b,a,th,ex2,r)) is true.
+RESULT event(AcceptDev(a,b,th,ex,r)) && event(Honest(b)) ==> event(SignDev(b,a,th,ex,r)) is true.
+RESULT inj-event(AcceptDev(a,b,th,ex,r)) && event(Honest(b)) ==> inj-event(SignDev(b,a,th,ex2,r)) is true.
+RESULT event(AcceptFolder(a,b,idf(pk(fsk(ws1[]))),th,ex,r,t)) ==> event(ProveFolder(b,idf(pk(fsk(ws1[]))),th,ex2,r,t)) is true.
+RESULT event(AcceptFolder(a,b,idf(pk(fsk(ws1[]))),th,ex,r,t)) ==> event(ProveFolder(b,idf(pk(fsk(ws1[]))),th,ex,r,t)) is true.
+RESULT event(AcceptFolder(a,b,idf(pk(fsk(ws3[]))),th,ex,r,t)) && event(Honest(b)) ==> event(ProveFolder(b,idf(pk(fsk(ws3[]))),th,ex2,r,t)) is true.
+RESULT event(AcceptFolder(a,b,idf(pk(fsk(ws3[]))),th,ex,r,t)) && event(Honest(b)) ==> event(ProveFolder(b,idf(pk(fsk(ws3[]))),th,ex,r,t)) is true.
+RESULT event(AcceptFolder(a,b,idf(pk(fsk(ws3[]))),th,ex,r,t)) ==> event(ProveFolder(b,idf(pk(fsk(ws3[]))),th,ex2,r,t)) is false.
+RESULT event(Opened(a,b,idf(pk(fsk(ws1[]))),th)) && event(Honest(b)) ==> event(AcceptFolder(b,a,idf(pk(fsk(ws1[]))),th,ex3,r2,t2)) is true.
+RESULT event(TookKey(d,f,vk)) ==> event(FolderVk(f,vk)) is true.
+RESULT event(AcceptRec(idf(pk(fsk(ws1[]))),body)) ==> event(Signed(idf(pk(fsk(ws1[]))),body)) is true.
+RESULT event(AcceptRec(idf(pk(fsk(ws3[]))),body)) ==> event(Signed(idf(pk(fsk(ws3[]))),body)) is true.
+RESULT event(AcceptRec(idf(pk(fsk(ws4[]))),body)) ==> event(Signed(idf(pk(fsk(ws4[]))),body)) is true.
+RESULT not event(Opened(a,b,idf(pk(fsk(ws1[]))),th)) is false.
+RESULT not event(TookKey(a,idf(pk(fsk(ws1[]))),vk)) cannot be proved.
+RESULT not event(TookKey(a,idf(pk(fsk(ws2[]))),vk)) is false.
+RESULT not event(TookKey(a,idf(pk(fsk(ws3[]))),vk)) is false.
+RESULT not event(SentKey(idf(pk(fsk(ws3[]))))) is false.
+RESULT not event(AcceptRec(idf(pk(fsk(ws1[]))),body)) is false.
+RESULT not event(AcceptRec(idf(pk(fsk(ws4[]))),body)) is false.
+rc=0

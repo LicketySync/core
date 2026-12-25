@@ -1,0 +1,12 @@
+(* compat: tls-exporter, with what later versions may change (compatibility
+   design, CV1 and R3): the attacker picks each connection's protocol name
+   and what each Hello carries beyond the fields this major knows. *)
+type extt.
+type ident.
+const K_TLS_EXPORTER: bitstring.
+letfun kind() = K_TLS_EXPORTER.
+letfun binding(ex: bitstring, dialer: ident) = ex.
+letfun leaks() = false.
+letfun protocol(p: bitstring) = p.
+letfun extension(e: extt) = e.
+letfun all_folders() = true.

@@ -1,0 +1,14 @@
+(* unbound: tls-unbound and quic-unbound, no session value in the transcript.
+   Typed attacker: see README.md, "Variants". *)
+set ignoreTypes = false.
+const PROTO, EMPTY: bitstring.
+type extt.
+type ident.
+const NOEXT: extt.
+const K_UNBOUND: bitstring.
+letfun kind() = K_UNBOUND.
+letfun binding(ex: bitstring, dialer: ident) = EMPTY.
+letfun leaks() = false.
+letfun protocol(p: bitstring) = PROTO.
+letfun extension(e: extt) = NOEXT.
+letfun all_folders() = false.

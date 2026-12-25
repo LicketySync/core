@@ -1,0 +1,17 @@
+(* noise: noise-websocket, -webtransport, -webrtc and -circuit, whose
+   binding is the dialer's libp2p identity. Session secrets are kept, so
+   that a false result here comes from the binding, not from a leak.
+   Typed attacker: see README.md, "Variants". *)
+set ignoreTypes = false.
+const PROTO: bitstring.
+type extt.
+type ident.
+const NOEXT: extt.
+const K_NOISE: bitstring.
+letfun kind() = K_NOISE.
+fun idbits(ident): bitstring [typeConverter].
+letfun binding(ex: bitstring, dialer: ident) = idbits(dialer).
+letfun leaks() = false.
+letfun protocol(p: bitstring) = PROTO.
+letfun extension(e: extt) = NOEXT.
+letfun all_folders() = false.

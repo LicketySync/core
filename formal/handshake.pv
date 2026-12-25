@@ -1,0 +1,278 @@
+(* LicketySync: the handshake and the folder keys, as a ProVerif model.
+   What it follows: protocol.md 3.1 to 3.5 (channel, Hello, transcript,
+   DeviceProof, FolderProof, ProofResult, FolderKey), keys.md 1, 4 and 5
+   (derivation tree, handshake proofs, signed records), suites.md 2.2 and 2.6.
+   One variant file fixes the channel kind (variants/*.pvl); run.sh runs each
+   and compares the results with expected/<variant>.txt. README.md says what
+   is and is not modelled. *)
+
+(* Hello's nonce, suite list and libp2p identity have their own types. They
+   matter only in the variants that set ignoreTypes = false (unbound,
+   noise); elsewhere the attacker is untyped. Each variant declares the type
+   ident. *)
+free c: channel.
+type nonce.
+type suites.
+
+type key.
+type skey.
+type spkey.
+type G.
+type exponent.
+
+(* BLAKE3: labelled hash, keyed hash and derive_key. Each is a one-way,
+   collision-free constructor, and each derive_key label its own function. *)
+fun H(bitstring): bitstring.
+fun hintf(key, bitstring): bitstring.  (* hint = BLAKE3_keyed(hint_key, folder_id || th || role) *)
+fun kh(key, bitstring): key.           (* proof_key = BLAKE3_keyed(payload_key, folder_id || th) *)
+fun dk_of(key): key.                   (* folder/data-key, from ws *)
+fun ak_of(key): key.                   (* data/access-key, from dk *)
+fun hintk(key): key.                   (* handshake/hint-key, from ak *)
+fun payk(key): key.                    (* handshake/payload-key, from ak *)
+fun ck_of(key): key.                   (* data/chunk-key, from dk *)
+fun fsk(key): skey.                    (* the folder's ML-DSA-65 key pair, from ws *)
+fun pk(skey): spkey.
+fun idf(spkey): bitstring.             (* folder_id = H(id/folder, suite || folder_vk) *)
+
+(* ML-DSA-65: unforgeable, also to a quantum computer. *)
+fun sign(skey, bitstring): bitstring.
+reduc forall sk: skey, m: bitstring; verify(sign(sk, m), pk(sk), m) = true.
+
+(* XChaCha20-Poly1305 with associated data. *)
+fun aenc(key, bitstring, bitstring, bitstring): bitstring.
+reduc forall k: key, n: bitstring, a: bitstring, m: bitstring;
+  adec(k, n, a, aenc(k, n, a, m)) = m.
+
+(* The transport: a key exchange, its session key and its TLS exporter.
+   libp2p identities are Ed25519, which a quantum forger can take: here they
+   are public values that authenticate nothing, so the attacker can end any
+   transport session and claim any identity there (threat-model.md TM-33). *)
+const g: G [data].
+fun exp(G, exponent): G.
+equation forall x: exponent, y: exponent; exp(exp(g, x), y) = exp(exp(g, y), x).
+fun kdf(G): key.
+fun exporter(G): bitstring.
+fun tenc(key, bitstring): bitstring.
+reduc forall k: key, m: bitstring; tdec(k, tenc(k, m)) = m.
+
+const RA, RB: bitstring.
+const T_WRITE, T_READ, T_SEALED: bitstring.
+const HOLDS, NEEDS: bitstring.
+const L_TRANSCRIPT, L_DEVPROOF, L_INDEX, ACCEPTED: bitstring.
+const SUITES: suites.
+const M_HELLO, M_DEVPROOF, M_FPROOF, M_RESULT, M_FKEY: bitstring.
+
+letfun other(r: bitstring) = if r = RA then RB else RA.
+letfun pick(r: bitstring, mine: bitstring, theirs: bitstring) = if r = RA then mine else theirs.
+letfun pickid(r: bitstring, mine: ident, theirs: ident) = if r = RA then mine else theirs.
+letfun dialer_id(dialer: bool, own: ident, peer: ident) = if dialer then own else peer.
+letfun fidof(ws: key) = idf(pk(fsk(ws))).
+
+(* An honest device's key pair; its libp2p identity. *)
+event Honest(spkey).
+(* Device a signed its DeviceProof to b on transcript th, over a transport
+   session with exporter ex, in role r (AcceptDev: the signer's role). th is
+   a collision-free hash of both Hellos, so agreement on th is agreement on
+   every field of both (no downgrade). *)
+event SignDev(spkey, spkey, bitstring, bitstring, bitstring).
+event AcceptDev(spkey, spkey, bitstring, bitstring, bitstring).
+(* Device a sealed a FolderProof for folder f on th and ex, as role r, reporting tier t. *)
+event ProveFolder(spkey, bitstring, bitstring, bitstring, bitstring, bitstring).
+(* Device a opened b's FolderProof for f on th and ex; r and t as the proof says. *)
+event AcceptFolder(spkey, spkey, bitstring, bitstring, bitstring, bitstring, bitstring).
+(* Device a has the folder f open with b on th: both ACCEPTED (3.5). *)
+event Opened(spkey, spkey, bitstring, bitstring).
+event FolderVk(bitstring, spkey).
+event SentKey(bitstring).
+event TookKey(spkey, bitstring, spkey).
+event Signed(bitstring, bitstring).
+event AcceptRec(bitstring, bitstring).
+
+(* What a Hello may carry beyond the fields this major knows, and the
+   protocol name the connection was opened with: PROTO and NOEXT in every
+   variant but compat, where the attacker picks both per connection. *)
+
+(* The folder's verification key after the folder opens (3.5, keys.md 1.4):
+   a side that holds it sends it to a peer whose proof said it needs it; a
+   side that needs it takes the first one whose hash is the folder ID. *)
+let FolderKeyStep(k: key, devpk: spkey, fid: bitstring, need: bitstring,
+                  pneed: bitstring, vk: spkey) =
+  if need = HOLDS then
+    (if pneed = NEEDS then event SentKey(fid); out(c, tenc(k, (M_FKEY, fid, vk))))
+  else
+    in(c, m5: bitstring);
+    let (=M_FKEY, =fid, pvk: spkey) = tdec(k, m5) in
+    if idf(pvk) = fid then
+    event TookKey(devpk, fid, pvk).
+
+(* One connection of a device that holds one key to one folder: the folder
+   ID, the access key every tier holds, the tier it reports, whether it holds
+   the verification key vk or needs it. The attacker picks the role and who
+   dialled: the real rule for roles (the smaller device key is A) is one of
+   its choices. *)
+let Conn(devsk: skey, libid: ident, tier: bitstring, fid: bitstring,
+         ak: key, need: bitstring, vk: spkey) =
+  (* Fresh values before any input: the same in meaning. ProVerif's
+     abstraction of them is coarser, so a true result still holds; here it
+     also rebuilds traces it lost with the names after the input. *)
+  new x: exponent;
+  new hn: nonce;
+  new fn: bitstring;
+  in(c, (r: bitstring, dialer: bool, pname: bitstring, ext: extt));
+  if r = RA || r = RB then
+  let devpk = pk(devsk) in
+  out(c, (exp(g, x), libid));
+  in(c, (gy: G, plib: ident));
+  let s = exp(gy, x) in
+  (if leaks() then out(c, s)) |
+  (
+  let k = kdf(s) in
+  let ex = exporter(s) in
+  let b = binding(ex, dialer_id(dialer, libid, plib)) in
+  (* Step 3: Hello both ways, the checks, the transcript (3.2, 3.3). *)
+  let hello = (devpk, libid, SUITES, extension(ext), hn) in
+  out(c, tenc(k, (M_HELLO, hello)));
+  in(c, m1: bitstring);
+  let (=M_HELLO, phello: bitstring) = tdec(k, m1) in
+  let (ppk: spkey, plib2: ident, psuites: suites, pext: extt, pn: nonce) = phello in
+  if plib2 = plib then
+  if ppk <> devpk then
+  let th = H((L_TRANSCRIPT, protocol(pname), kind(), b,
+              pickid(r, libid, plib), pickid(r, plib, libid),
+              pick(r, hello, phello), pick(r, phello, hello))) in
+  (* DeviceProof (3.4). *)
+  event SignDev(devpk, ppk, th, ex, r);
+  out(c, tenc(k, (M_DEVPROOF, sign(devsk, (L_DEVPROOF, th, r)))));
+  in(c, m2: bitstring);
+  let (=M_DEVPROOF, psig: bitstring) = tdec(k, m2) in
+  if verify(psig, ppk, (L_DEVPROOF, th, other(r))) then
+  event AcceptDev(devpk, ppk, th, ex, other(r));
+  (* Step 4 (3.5, keys.md 4). Both sides send their FolderProof at once,
+     before checking the peer's, then answer ACCEPTED. The spec has the
+     second prover wait until it accepts the first proof: sending at once
+     gives the attacker more, so every "true" result holds for the spec's
+     order as well. *)
+  let hint = hintf(hintk(ak), (fid, th, r)) in
+  let pkey = kh(payk(ak), (fid, th)) in
+  let phint = hintf(hintk(ak), (fid, th, other(r))) in
+  event ProveFolder(devpk, fid, th, ex, r, tier);
+  out(c, tenc(k, (M_FPROOF, hint, fn, aenc(pkey, fn, hint, (tier, need)))));
+  in(c, m3: bitstring);
+  let (=M_FPROOF, =phint, pfn: bitstring, psealed: bitstring) = tdec(k, m3) in
+  let (ptier: bitstring, pneed: bitstring) = adec(pkey, pfn, phint, psealed) in
+  event AcceptFolder(devpk, ppk, fid, th, ex, other(r), ptier);
+  out(c, tenc(k, (M_RESULT, phint, ACCEPTED)));
+  in(c, m4: bitstring);
+  let (=M_RESULT, =hint, =ACCEPTED) = tdec(k, m4) in
+  event Opened(devpk, ppk, fid, th);
+  FolderKeyStep(k, devpk, fid, need, pneed, vk)
+  ).
+
+(* A write holder signs an index record whose content is sealed under the
+   folder's chunk key (keys.md 3, 5); the record is public in the folder. *)
+let Writer(ws: key, content: bitstring) =
+  new body: bitstring;
+  new n: bitstring;
+  let fid = fidof(ws) in
+  let rec = (fid, body, aenc(ck_of(dk_of(ws)), n, fid, content)) in
+  event Signed(fid, body);
+  out(c, (rec, sign(fsk(ws), (L_INDEX, rec)))).
+
+(* A read or sealed holder: it takes a verification key only when it hashes
+   to the folder ID (keys.md 1.4), then verifies every record under it. *)
+let Reader(fid: bitstring) =
+  in(c, vk: spkey);
+  if idf(vk) = fid then
+  !( in(c, (rec: bitstring, sg: bitstring));
+     if verify(sg, vk, (L_INDEX, rec)) then
+     let (=fid, body: bitstring, sealed: bitstring) = rec in
+     event AcceptRec(fid, body) ).
+
+(* Four folders, one per kind of attacker. Folder 1: only honest devices
+   hold a key. Folder 2: the attacker made it and holds the write key. Folder
+   3: the attacker holds the sealed key. Folder 4: the attacker holds the
+   read key. Every folder ID and verification key is public. Without
+   all_folders() (unbound, noise), no device connects for folders 2 and 4;
+   their writers and readers stay. *)
+free ws1, ws3, ws4: key [private].
+free ws2: key.
+free content1, content3, content4: bitstring [private].
+
+(* Q1. Each key stays with its tier. ak1 and the two contents are what a
+   flaw in the handshake or the derivations would expose; ws, the signing
+   key and dk are never sent, and their queries check the derivations. *)
+query attacker(ws1); attacker(fsk(ws1)); attacker(dk_of(ws1)); attacker(ak_of(dk_of(ws1)));
+  attacker(content1); attacker(ws3); attacker(fsk(ws3)); attacker(dk_of(ws3)); attacker(content3);
+  attacker(ws4); attacker(fsk(ws4)).
+
+(* Q2. DeviceProof. a: an accepted DeviceProof of an honest device was
+   signed by it, to this device, on this transcript, so over both Hellos,
+   in the role the verifier checked.
+   b: also on this transport session (the channel binding). c: and once
+   only (no replay). *)
+query a: spkey, b: spkey, th: bitstring, ex: bitstring, ex2: bitstring, r: bitstring;
+  event(AcceptDev(a, b, th, ex, r)) && event(Honest(b)) ==> event(SignDev(b, a, th, ex2, r));
+  event(AcceptDev(a, b, th, ex, r)) && event(Honest(b)) ==> event(SignDev(b, a, th, ex, r));
+  inj-event(AcceptDev(a, b, th, ex, r)) && event(Honest(b)) ==> inj-event(SignDev(b, a, th, ex2, r)).
+
+(* Q3. FolderProof. a: an accepted proof for folder 1 comes from the device
+   whose DeviceProof was accepted, on this transcript, in the other role,
+   with the tier it reported. b: also on this transport session. c, d: the
+   same for folder 3, whose sealed key the attacker holds, for every honest
+   device named as the prover. e: not for every prover (expected false: the
+   attacker opens folder 3 with its own device key and reports any tier).
+   f: a folder is open with an honest peer only once that peer accepted this
+   side's proof on this transcript. *)
+query a: spkey, b: spkey, th: bitstring, ex: bitstring, ex2: bitstring, r: bitstring, t: bitstring,
+      r2: bitstring, t2: bitstring, ex3: bitstring;
+  event(AcceptFolder(a, b, idf(pk(fsk(ws1))), th, ex, r, t)) ==> event(ProveFolder(b, idf(pk(fsk(ws1))), th, ex2, r, t));
+  event(AcceptFolder(a, b, idf(pk(fsk(ws1))), th, ex, r, t)) ==> event(ProveFolder(b, idf(pk(fsk(ws1))), th, ex, r, t));
+  event(AcceptFolder(a, b, idf(pk(fsk(ws3))), th, ex, r, t)) && event(Honest(b)) ==> event(ProveFolder(b, idf(pk(fsk(ws3))), th, ex2, r, t));
+  event(AcceptFolder(a, b, idf(pk(fsk(ws3))), th, ex, r, t)) && event(Honest(b)) ==> event(ProveFolder(b, idf(pk(fsk(ws3))), th, ex, r, t));
+  event(AcceptFolder(a, b, idf(pk(fsk(ws3))), th, ex, r, t)) ==> event(ProveFolder(b, idf(pk(fsk(ws3))), th, ex2, r, t));
+  event(Opened(a, b, idf(pk(fsk(ws1))), th)) && event(Honest(b)) ==> event(AcceptFolder(b, a, idf(pk(fsk(ws1))), th, ex3, r2, t2)).
+
+(* Q4. a: only the folder's own verification key is taken. b, c, d: only a
+   write holder's signature makes a record accepted, at every tier. *)
+query d: spkey, f: bitstring, vk: spkey, body: bitstring;
+  event(TookKey(d, f, vk)) ==> event(FolderVk(f, vk));
+  event(AcceptRec(idf(pk(fsk(ws1))), body)) ==> event(Signed(idf(pk(fsk(ws1))), body));
+  event(AcceptRec(idf(pk(fsk(ws3))), body)) ==> event(Signed(idf(pk(fsk(ws3))), body));
+  event(AcceptRec(idf(pk(fsk(ws4))), body)) ==> event(Signed(idf(pk(fsk(ws4))), body)).
+
+(* Q5. Sanity: the protocol runs. Each is expected false, with a trace.
+   TookKey of folder 1 may give "cannot be proved" instead: a derivation with
+   no trace, since fresh names come before a session's first input and one
+   session's names then stand for both roles. In unbound and noise folder 2
+   has no connections, so its TookKey is true there. *)
+query a: spkey, b: spkey, th: bitstring, vk: spkey, body: bitstring;
+  event(Opened(a, b, idf(pk(fsk(ws1))), th));
+  event(TookKey(a, idf(pk(fsk(ws1))), vk));
+  event(TookKey(a, idf(pk(fsk(ws2))), vk));
+  event(TookKey(a, idf(pk(fsk(ws3))), vk));
+  event(SentKey(idf(pk(fsk(ws3)))));
+  event(AcceptRec(idf(pk(fsk(ws1))), body));
+  event(AcceptRec(idf(pk(fsk(ws4))), body)).
+
+process
+  event FolderVk(fidof(ws1), pk(fsk(ws1)));
+  event FolderVk(fidof(ws2), pk(fsk(ws2)));
+  event FolderVk(fidof(ws3), pk(fsk(ws3)));
+  event FolderVk(fidof(ws4), pk(fsk(ws4)));
+  out(c, (fidof(ws1), pk(fsk(ws1))));
+  out(c, (fidof(ws3), pk(fsk(ws3))));
+  out(c, (fidof(ws4), pk(fsk(ws4))));
+  out(c, ak_of(dk_of(ws3)));
+  out(c, dk_of(ws4));
+  ( (!Writer(ws1, content1)) | (!Writer(ws3, content3)) | (!Writer(ws4, content4))
+  | (!Reader(fidof(ws1))) | (!Reader(fidof(ws3))) | (!Reader(fidof(ws4)))
+  | ( !new devsk: skey; new libid: ident;
+      event Honest(pk(devsk));
+      out(c, (pk(devsk), libid));
+      ( (!Conn(devsk, libid, T_WRITE, fidof(ws1), ak_of(dk_of(ws1)), HOLDS, pk(fsk(ws1))))
+      | (!Conn(devsk, libid, T_SEALED, fidof(ws1), ak_of(dk_of(ws1)), NEEDS, pk(fsk(ws1))))
+      | (if all_folders() then !Conn(devsk, libid, T_READ, fidof(ws2), ak_of(dk_of(ws2)), NEEDS, pk(fsk(ws2))))
+      | (!Conn(devsk, libid, T_WRITE, fidof(ws3), ak_of(dk_of(ws3)), HOLDS, pk(fsk(ws3))))
+      | (!Conn(devsk, libid, T_READ, fidof(ws3), ak_of(dk_of(ws3)), NEEDS, pk(fsk(ws3))))
+      | (if all_folders() then !Conn(devsk, libid, T_WRITE, fidof(ws4), ak_of(dk_of(ws4)), HOLDS, pk(fsk(ws4))))
+      | (if all_folders() then !Conn(devsk, libid, T_SEALED, fidof(ws4), ak_of(dk_of(ws4)), NEEDS, pk(fsk(ws4)))) ) ) )
