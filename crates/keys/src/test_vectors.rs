@@ -41,10 +41,9 @@ use crate::ids::{PathTag, RecordHash, SetDigest};
 use crate::key_store::{self, StoreKey};
 use crate::keystring::{HRP_READ, HRP_SEALED, HRP_WRITE, LINK_PREFIX, Link, bech32m_encode};
 use crate::labels::{self, REGISTRY, derive_key, labelled_hash};
-use crate::linking::{self, LinkCode};
 use crate::records::{RecordType, SignedRecord};
 use crate::sealed_meta::MAX_INDEX_SEALED_BYTES;
-use crate::secret::{DeviceSeed, LinkSecret, WriteSecret};
+use crate::secret::{DeviceSeed, WriteSecret};
 use crate::sig::{Signature, Signing};
 use crate::suite::{Suite, Tier};
 
@@ -1479,37 +1478,6 @@ fn vector_link() {
     );
 }
 
-/// Section 9 item 12 (phase 5).
-#[test]
-fn vector_linking() {
-    let device = device_key(0xa0).device_id();
-    let secret = LinkSecret::from_bytes(fixed32(0xd0));
-    let code = LinkCode {
-        device_id: device,
-        secret: LinkSecret::from_bytes(fixed32(0xd0)),
-    };
-    let lower = code.to_text(false).to_string();
-    let back = LinkCode::parse(&lower).unwrap();
-    assert_eq!(back.device_id, device);
-    let key = linking::link_confirm_key(&secret);
-    let th = fixed32(0x70);
-    check(
-        "linking",
-        &json!({
-            "device_id": h(&device.0),
-            "link_secret": h(secret.expose()),
-            "link_code": lower,
-            "link_code_upper": code.to_text(true).as_str(),
-            "beacon_id": h(&linking::link_beacon_id(&secret)),
-            "transcript_hash": h(&th),
-            "link_proof_a": h(&linking::link_proof(&key, &th, Role::A)),
-            "link_proof_b": h(&linking::link_proof(&key, &th, Role::B)),
-            "link_seal_key_a": h(&*linking::link_seal_key(&secret, &th, Role::A)),
-            "link_seal_key_b": h(&*linking::link_seal_key(&secret, &th, Role::B)),
-        }),
-    );
-}
-
 /// The key store's cryptography (section 9 item 14). The keys from the
 /// passphrase are OpenSSL's, `argon2id.json`.
 #[test]
@@ -1573,9 +1541,6 @@ label_vectors! {
     vector_derive_key_libp2p_identity: KEY_LIBP2P_IDENTITY;
     vector_derive_key_dht_bep44: KEY_DHT_BEP44;
     vector_derive_key_key_store: KEY_KEY_STORE;
-    vector_derive_key_link_discovery: LINK_DISCOVERY;
-    vector_derive_key_link_confirm: LINK_CONFIRM;
-    vector_derive_key_link_seal: LINK_SEAL;
 }
 
 fn check_label(label: &str, generated: &Value) {
@@ -1612,6 +1577,6 @@ fn vector_labels_file() {
         registered, covered,
         "every registered derive_key label has a vector, and only those"
     );
-    assert_eq!(entries.len(), 19);
+    assert_eq!(entries.len(), 16);
     check("labels", &Value::Object(file));
 }

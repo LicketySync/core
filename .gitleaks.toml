@@ -13,18 +13,18 @@
 # key string (`lsr1`, then only lowercase Bech32 characters; link.json names
 # one). A token, private key or cloud key with a rule of its own is still
 # reported in those files, as is any generic secret there of another form
-# (upper or mixed case, a write or sealed key string, a link code, a link), and
+# (upper or mixed case, a write or sealed key string, a link), and
 # every finding in a nested directory under vectors/ or anywhere else. The key
 # string allowlist takes another tier only when a vector needs it.
 #
 # Still missed: a real secret of one of those two forms inside a vectors file;
 # and anything no default rule knows. No rule knows LicketySync's key strings,
-# link codes, links or the write key's 24 words by their form: generic-api-key
+# links or the write key's 24 words by their form: generic-api-key
 # reports one only where one of its keywords (key, secret, token, auth and a
 # few more), a few more name characters and an operator such as `=`, `:` or
 # `,` come just before it, with at most a few spaces, quotes or line breaks
 # between them, as in the vectors' "key_string" entry; nothing reports one
-# anywhere else (the fuzz seeds hold bare key strings, link codes and links,
+# anywhere else (the fuzz seeds hold bare key strings and links,
 # none reported). The history scan reads no file that git takes for binary (a
 # NUL byte; fuzz seeds among them), as `git log -p` shows none; the tree scan,
 # which CI's gitleaks job runs after it, reads every file except one whose

@@ -24,8 +24,7 @@
 //!   libp2p identity and the DHT key.
 //! - [`keystring`] and [`words`]: key strings (Bech32m, `lsw`, `lsr`, `lss`),
 //!   links and files, and the write key's 24 words (BIP39).
-//! - [`discovery`] and [`linking`]: discovery hashes and the linked-device
-//!   code and proof.
+//! - [`discovery`]: discovery hashes.
 //! - [`key_store`]: the cryptography of a device's key store: the store key,
 //!   Argon2id and the sealing of its file.
 //! - [`labels`]: the label registry and the only calls into BLAKE3.
@@ -47,7 +46,7 @@
 //! # Where randomness comes from
 //!
 //! The crate reads no random source of its own but the one below. The few operations that
-//! need randomness (a write secret, a device seed, a link secret, the nonce of
+//! need randomness (a write secret, a device seed, the nonce of
 //! sealed metadata or of a folder proof) take a [`rng::RandomFill`], a
 //! `&mut dyn FnMut(&mut [u8])` that fills a buffer. The daemon passes the operating system's generator;
 //! the simulator passes its seeded one. Chunk encryption is deterministic.
@@ -81,7 +80,6 @@ pub mod ids;
 pub mod key_store;
 pub mod keystring;
 pub mod labels;
-pub mod linking;
 mod mldsa;
 pub mod records;
 pub mod rng;

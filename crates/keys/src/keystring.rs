@@ -70,7 +70,7 @@ pub enum KeyStringError {
     Character,
     /// The Bech32m checksum fails (a Bech32 checksum included).
     Checksum,
-    /// A prefix this decoder does not take.
+    /// A prefix other than the three tiers'.
     Prefix,
     /// The bits after the last whole byte are five or more, or one of them
     /// is not zero (BIP-173).
@@ -115,17 +115,13 @@ pub(crate) fn bech32m_encode(hrp: &Hrp, payload: &[u8], upper: bool) -> Zeroizin
     s
 }
 
-/// Decodes a Bech32m string whose prefix is one of `prefixes` to the value
-/// paired with that prefix and the payload, of whatever length the string
-/// carries: the payload's length is judged by the caller, after the suite
-/// (`keys.md` 6.1). Refuses, in this order: a string over
-/// [`MAX_KEY_STRING_LEN`], mixed case, a character outside the alphabet, a
-/// bad or Bech32 (non-m) checksum, another prefix, and padding that is five
-/// bits or more or not zero.
-pub(crate) fn bech32m_decode<T: Copy>(
-    s: &str,
-    prefixes: &[(&Hrp, T)],
-) -> Result<(T, SecretBytes), KeyStringError> {
+/// Decodes a Bech32m string under a tier's prefix to that tier and the
+/// payload, of whatever length the string carries: the payload's length is
+/// judged by the caller, after the suite (`keys.md` 6.1). Refuses, in this
+/// order: a string over [`MAX_KEY_STRING_LEN`], mixed case, a character outside
+/// the alphabet, a bad or Bech32 (non-m) checksum, another prefix, and padding
+/// that is five bits or more or not zero.
+fn bech32m_decode(s: &str) -> Result<(Tier, SecretBytes), KeyStringError> {
     if s.len() > MAX_KEY_STRING_LEN {
         return Err(KeyStringError::TooLong);
     }
@@ -136,10 +132,9 @@ pub(crate) fn bech32m_decode<T: Copy>(
         CheckedHrpstringError::Checksum(_) => KeyStringError::Checksum,
         _ => KeyStringError::Character,
     })?;
-    let value = prefixes
-        .iter()
-        .find(|(hrp, _)| checked.hrp() == **hrp)
-        .map(|(_, value)| *value)
+    let tier = Tier::ALL
+        .into_iter()
+        .find(|t| checked.hrp() == *hrp_of(*t))
         .ok_or(KeyStringError::Prefix)?;
     // The bits after the last whole byte: fewer than five, and all zero.
     let bits = 5 * checked.data_part_ascii_no_checksum().len();
@@ -151,7 +146,7 @@ pub(crate) fn bech32m_decode<T: Copy>(
     // Sized once for the whole payload, so that no reallocation leaves a copy.
     let mut out = Zeroizing::new(Vec::with_capacity(bits / 8));
     out.extend(checked.byte_iter());
-    Ok((value, out))
+    Ok((tier, out))
 }
 
 impl FolderKey {
@@ -177,7 +172,7 @@ impl FolderKey {
     /// [`KeyStringError`]; a suite this release does not implement is
     /// [`KeyStringError::Key`] with [`KeyError::UnimplementedSuite`].
     pub fn from_key_string(s: &str) -> Result<FolderKey, KeyStringError> {
-        let (tier, payload) = bech32m_decode(s, &Tier::ALL.map(|t| (hrp_of(t), t)))?;
+        let (tier, payload) = bech32m_decode(s)?;
         FolderKey::from_payload(tier, &payload).map_err(KeyStringError::Key)
     }
 }
@@ -452,11 +447,6 @@ mod tests {
             assert!(FolderKey::from_key_string(&flipped).is_err(), "flip at {i}");
         }
         let payload = r.payload();
-        let lsl = bech32m_encode(&Hrp::parse_unchecked("lsl"), &payload, false);
-        assert_eq!(
-            FolderKey::from_key_string(&lsl).unwrap_err(),
-            KeyStringError::Prefix
-        );
         let bech32 = bech32::encode::<bech32::Bech32>(*hrp_of(Tier::Read), &payload).unwrap();
         assert_eq!(
             FolderKey::from_key_string(&bech32).unwrap_err(),
@@ -558,6 +548,26 @@ mod tests {
             KeyStringError::Key(KeyError::Library),
         ] {
             assert_ne!(e.to_string(), "");
+        }
+    }
+
+    /// Any prefix but the three tiers' is refused, in either case and whatever
+    /// the payload's length.
+    #[test]
+    fn another_prefix_is_refused() {
+        let [w, r, _] = tiers(2);
+        for hrp in ["lsl", "lsx"] {
+            for p in [&r.payload()[..], &w.payload(), &[7; 64]] {
+                for upper in [false, true] {
+                    let other = bech32m_encode(&Hrp::parse_unchecked(hrp), p, upper);
+                    assert_eq!(
+                        FolderKey::from_key_string(&other).unwrap_err(),
+                        KeyStringError::Prefix,
+                        "{}",
+                        other.as_str()
+                    );
+                }
+            }
         }
     }
 

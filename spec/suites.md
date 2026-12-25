@@ -73,11 +73,9 @@ record layer has no public-key encryption at all: no key is ever wrapped to anyo
 Suite 1 has no key encapsulation. The drafts wrapped the folder's data key to every
 issued key with X-Wing (X25519 + ML-KEM-768) through HPKE, so that sealed peers could store wrapped
 keys for years; with three shared folder keys there is nobody to wrap to, and no wrapped key is
-stored anywhere. Keys move as key strings outside the protocol, and between a person's linked
-devices over the authenticated device channel, which runs only over QUIC or TCP with TLS 1.3 and its
-hybrid X25519MLKEM768 key exchange, never over the classical WebSocket path (`keys.md`, linked
-devices). The `hpke`, `x-wing` and `ml-kem` crates leave the approved list
-(section 3.1), and `deny.toml` carries no entries for them.
+stored anywhere. Folder keys move only as key strings or words, outside the protocol. The `hpke`,
+`x-wing` and `ml-kem` crates leave the approved list (section 3.1), and `deny.toml` carries no
+entries for them.
 
 ### 2.2 Signatures: ML-DSA-65
 
@@ -227,10 +225,9 @@ keyed hashing, and key derivation from a context string. Suite 1 uses them for f
 its own rule, so no two jobs can produce the same output from the same input. `keys.md`'s label
 registry lists every label in use and is the one place a label is added; the table below copies it
 and must stay identical to it. Output is always 32 bytes, truncated only where `keys.md` says so (a
-16-byte LAN beacon ID, peer tag and link beacon ID under `licketysync/v1/link/discovery`, a 20-byte
-DHT ID, the 24-byte chunk nonce, the two 8-byte halves of each entry of the chunker's tables, and
-the 16-byte AES key taken from the chunk cut key) and in a
-conflict copy's name, which shows the first 4 bytes of its record hash, or 16 when shortened
+16-byte LAN beacon ID and peer tag, a 20-byte DHT ID, the 24-byte chunk nonce, the two 8-byte halves
+of each entry of the chunker's tables, and the 16-byte AES key taken from the chunk cut key) and in
+a conflict copy's name, which shows the first 4 bytes of its record hash, or 16 when shortened
 (`protocol.md` §4.4); the extendable-output mode is not used. Crate `blake3` 1 in its default build,
 which is not pure Rust: on x86-64 its build script compiles the upstream assembly with `cc`, and on
 little-endian AArch64 the C NEON code (the `pure` feature would turn both off); WebAssembly gets
@@ -253,21 +250,19 @@ portable Rust code. Its unsafe and foreign code is accepted and shows in cargo-g
   chunk nonces under the chunk-nonce key (section 2.3); the handshake's folder hint under the hint
   key and its proof key under the payload key, both derived from the folder's access key; the path
   tag, a file's ID, under the path-tag key, so that nobody without a key can compute one (`keys.md`
-  §3.5, TM-14); the chunker's two tables under the chunk-table key (`keys.md` §3.2, section 2.7);
-  and the link
-  proof under the link-confirm key. Every key holder at every tier derives the access key and nobody
-  else can, so the hint and the proof key are secret from everyone without a key to the folder (a
-  network observer, a relay, a connected peer with no key), from whom they hide which folder the
-  other side is proving; the sealed payload that opens under the proof key is what admits a peer.
-  The drafts keyed both with the folder ID, which every person who ever saw a key string knew. One
-  key is random instead of derived, made for its one use: the key of the local API's session proof
-  (`local-api.md` §3.4).
+  §3.5, TM-14); and the chunker's two tables under the chunk-table key (`keys.md` §3.2, section
+  2.7). Every key holder at every tier derives the access key and nobody else can, so the hint and
+  the proof key are secret from everyone without a key to the folder (a network observer, a relay, a
+  connected peer with no key), from whom they hide which folder the other side is proving; the
+  sealed payload that opens under the proof key is what admits a peer. The drafts keyed both with
+  the folder ID, which every person who ever saw a key string knew. One key is random instead of
+  derived, made for its one use: the key of the local API's session proof (`local-api.md` §3.4).
 - **`derive_key` for every purpose key, from uniformly random key material only.**
   `derive_key(label, material)` with a registered label and 32 bytes of uniformly random material: a
-  write secret, a data key, an access key, a device seed, a link secret, a store key (random, or
-  Argon2id's output, section 2.5). Every key in the system
-  comes from its parent this way, so no key serves two purposes (TM-11). The material is never public
-  data, which is `H`'s job, and never a passphrase (section 2.5).
+  write secret, a data key, an access key, a device seed, a store key (random, or Argon2id's output,
+  section 2.5). Every key in the system comes from its parent this way, so no key serves two
+  purposes (TM-11). The material is never public data, which is `H`'s job, and never a passphrase
+  (section 2.5).
 - **The signature prefix** `M = label || 0x00 || body` under `licketysync/v1/sig/` (section 2.2) is
   the fourth labelled use; it is signed, not hashed.
 - **The TLS exporter label**, `licketysync/v1/handshake/channel-binding`, is given to TLS 1.3's
@@ -297,7 +292,7 @@ path is exercised by the scan itself.
 
 **Label format.** A label is ASCII, lowercase, from `a-z`, `0-9`, `-` and `/`, and reads
 `licketysync/v1/<area>/<purpose>`: `<area>` groups labels by what they derive from or serve
-(`folder`, `data`, `key`, `link`, `handshake`, `hash`, `sig`), and `<purpose>` is one or more
+(`folder`, `data`, `key`, `handshake`, `hash`, `sig`), and `<purpose>` is one or more
 `/`-separated words. The prefix `licketysync/v1/` is reserved for suite 1; suite 2 uses
 `licketysync/v2/`. Every label is a `const` in `keys`'s label registry
 (`crates/keys/src/labels.rs`), which the other crates import; every `derive_key` label has a test
@@ -311,10 +306,11 @@ this file carries a section number of either. Removed from the drafts: `hash/wri
 `hash/id/identity`, `hash/id/key`, the keyed `handshake/folder-hint` and `handshake/proof-key`, and
 the `sig/` labels of the drafts' key records, the Folder record, the folder proof and the grant
 proof of possession. Removed with the gear table, before any release: `data/chunk-gear-key`;
-added with the chunker that replaced it: `data/chunk-table-key` and `data/chunk-cut-key`. Replaced
+added with the chunker that replaced it: `data/chunk-table-key` and `data/chunk-cut-key`. Removed
+with linked devices, before any release: `link/discovery`, `link/confirm` and `link/seal`. Replaced
 with the signature: `folder/signing-key` by `folder/ml-dsa-65`, and `key/ed25519` by
-`key/device-ml-dsa-65`. Since the drafts never
-shipped, the rule that a label is never reused applies from the first release on.
+`key/device-ml-dsa-65`. Since the drafts never shipped, the rule that a label is never reused
+applies from the first release on.
 
 | Label | Mode | Material / input | Output |
 | --- | --- | --- | --- |
@@ -335,9 +331,6 @@ shipped, the rule that a label is never reused applies from the first release on
 | `licketysync/v1/key/libp2p-identity` | derive_key | device seed | Ed25519 seed of the libp2p identity (§8.1) |
 | `licketysync/v1/key/dht-bep44` | derive_key | device seed | Ed25519 seed of the BEP 44 DHT signing key (§8.1, phase 2) |
 | `licketysync/v1/key/key-store` | derive_key | store key | key that seals the key store's file (§8.2) |
-| `licketysync/v1/link/discovery` | derive_key | link secret | link beacon ID (16) (§8.3, phase 5) |
-| `licketysync/v1/link/confirm` | derive_key | link secret | keyed-BLAKE3 key for the link proof (§8.3, phase 5) |
-| `licketysync/v1/link/seal` | derive_key | link secret | keyed-BLAKE3 key that gives each linking connection's sealing keys (§8.3, phase 5) |
 | `licketysync/v1/hash/id/folder` | `H` | be16(suite) \|\| folder verification key | folder ID (§0.3) |
 | `licketysync/v1/hash/id/device` | `H` | be16(suite) \|\| device public key | device ID (§0.3) |
 | `licketysync/v1/hash/record` | `H` | record body | record hash |
@@ -417,11 +410,10 @@ upstream change in, `libp2p-websocket` that accepts a provider, so that its oute
 ships without the WebSocket transport, the secure WebSocket listener for browsers included)**. The
 Noise inside stays classical even then, so what the person's own reverse proxy sees after it ends
 the outer TLS, or a recording made beyond it, is open to a future quantum computer up to what a
-sealed peer sees; any other device that ends the outer TLS is refused (the binding, below). For the
-same reason the linked-device channel, which carries folder keys, never runs over WebSocket (section
-2.1). It also builds with `with_safe_default_protocol_versions()`, so its outer TLS accepts TLS 1.2
-whenever rustls's `tls12` feature is on, and in rustls 0.23 `tls12` is a default feature, on unless
-every crate that depends on rustls disables default features; the change that adds `net` checks
+sealed peer sees; any other device that ends the outer TLS is refused (the binding, below). It also
+builds with `with_safe_default_protocol_versions()`, so its outer TLS accepts TLS 1.2 whenever
+rustls's `tls12` feature is on, and in rustls 0.23 `tls12` is a default feature, on unless every
+crate that depends on rustls disables default features; the change that adds `net` checks
 `cargo tree -e features -i rustls` for that and keeps it off.
 
 **TLS on every WebSocket.** Every WebSocket runs inside TLS (`/tls/ws` or `/wss`); a plain WebSocket
@@ -763,7 +755,7 @@ better crate is chosen, or the threat model accepts it anew. Both crates must pa
 | `rustls` | `0.23` | 0.23.49, 2026-12-11 (its server takes a post-quantum group whenever the dialer lists one; a QUIC server's provider must include `TLS13_AES_128_GCM_SHA256`, which the suite list keeps) | Cure53 2020 | TLS 1.3 for QUIC and TCP, and from phase 2 inside circuits between native ends, as section 2.6, through `libp2p-tls`: `aws-lc-rs` provider, X25519MLKEM768 first, and before 1.0 the post-quantum-only option (section 2.6); first-party configurations only through `builder_with_provider` with `aws_lc_rs::default_provider()`; `net` installs that provider as the process default at startup; `export_keying_material` for the channel binding (section 2.6; on QUIC through quinn); the `ring` provider only as `libp2p-websocket` ships it | TLS 1.2; the default builders in first-party code; the `ring` provider in first-party code or as the installed default; its HPKE module |
 | `aws-lc-rs` | `1` (1.20.0 in `Cargo.lock`) | 1.20.0, 2026-12-12 (AWS-LC 5.16.0) | AWS-LC's FIPS build is FIPS 140-3 validated (not the build used here); none named for its ML-DSA | In the `keys` crate, ML-DSA-65 on native targets (section 2.2): `PqdsaKeyPair::from_seed`, `sign` and `public_key`, and verification with `ML_DSA_65`, all in its `signature` module (stable; 1.18.0 or later; AWS-LC takes its ML-DSA from mldsa-native). Beneath rustls, its crypto provider, so the TLS 1.3 handshake on both transports and QUIC's packet protection, Initial keys included, which `quinn-proto` takes from rustls's QUIC API on the configuration's provider; beneath it, `rustls-webpki`'s signature verification. `quinn-proto`'s own primitives run on it too, through quinn's `rustls-aws-lc-rs` feature with `ring`'s off (`quinn-proto` 0.11.19): the stateless-reset HMAC-SHA256, the address-validation token keys (HKDF-SHA256, then AES-256-GCM) and the AES-128-GCM integrity tag of Retry packets. On Windows, AWS-LC's assembly comes as the prebuilt NASM objects that `aws-lc-sys` ships (rustls's `aws_lc_rs` feature turns on `prebuilt-nasm`), assembled by AWS, not here (recorded 2026-11-03; an item before any Windows release: build them with a pinned NASM instead) | Direct calls to any other primitive in first-party code; its `unstable` feature outside tests; `PqdsaKeyPair::generate`, `from_pkcs8`, `from_raw_private_key` and every export of a private key |
 | `libp2p-tls`, `libp2p-noise` | `0.7`, `0.47` (`net` depends on `libp2p-tls` directly, not through the `libp2p` facade, whose weak `tokio` feature would put DNS, mDNS and UPnP crates in `Cargo.lock`; `libp2p-noise` directly only under the `webtransport` feature, proposed; for review, from phase 6 for circuits with a browser end, and with the WebSocket transport for its certificate binding) | 0.7.0, 0.47.0, 2026-09-11 | none named | The transports of section 2.6: `make_client_config` and `make_server_config` as `libp2p-tls` builds them (its `Config` on TCP and, from phase 2, inside circuits between native ends; the two functions themselves on QUIC), and before 1.0 with the post-quantum-only option (section 2.6); from phase 6, `libp2p-noise` XX inside a circuit with a browser client at one end, a native listener accepting it there beside TLS ("Circuits"); `libp2p-noise` XX inside a WebSocket, configured per connection with the outer certificate's hashes (section 2.6) | Noise patterns other than XX; Noise on QUIC or TCP; Noise inside a circuit between two native ends, or offered by a native dialer to a native peer anywhere but inside a WebSocket, and inside any circuit before phase 6; TLS inside WebSocket, WebTransport or WebRTC; building a node while `SSLKEYLOGFILE` is set (both configurations carry rustls's `KeyLogFile`, which writes session secrets to that file; `net` refuses, TM-6); a 1.0 release whose QUIC, TCP or native-circuit TLS accepts a classical group (without `require_post_quantum(true)`) |
-| `libp2p-websocket` | with `libp2p` `0.57` | 0.46.0, read 2026-10-17 | none named | The WebSocket transport of section 2.6, its outer TLS classical as shipped (rustls on `ring`); after the change section 2.6 requires before 1.0, its outer TLS on `aws-lc-rs`, a dialer verifier that skips the chain and name checks and verifies the TLS 1.3 CertificateVerify signature, a listener's self-signed certificate through `rcgen` on `aws-lc-rs`, and the outer certificate's hash bound into the Noise handshake through `libp2p-noise`'s certhash extension (section 2.6) | Any claim that its outer TLS is post-quantum until the change section 2.6 requires before 1.0 lands; the linked-device channel; a 1.0 release with this transport while its outer TLS is classical; a plain WebSocket (`/ws` or `/x-parity-ws`) dialed, listened on, accepted or advertised (section 2.6); that verifier anywhere but a WebSocket's outer TLS, or without the Noise binding |
+| `libp2p-websocket` | with `libp2p` `0.57` | 0.46.0, read 2026-10-17 | none named | The WebSocket transport of section 2.6, its outer TLS classical as shipped (rustls on `ring`); after the change section 2.6 requires before 1.0, its outer TLS on `aws-lc-rs`, a dialer verifier that skips the chain and name checks and verifies the TLS 1.3 CertificateVerify signature, a listener's self-signed certificate through `rcgen` on `aws-lc-rs`, and the outer certificate's hash bound into the Noise handshake through `libp2p-noise`'s certhash extension (section 2.6) | Any claim that its outer TLS is post-quantum until the change section 2.6 requires before 1.0 lands; a 1.0 release with this transport while its outer TLS is classical; a plain WebSocket (`/ws` or `/x-parity-ws`) dialed, listened on, accepted or advertised (section 2.6); that verifier anywhere but a WebSocket's outer TLS, or without the Noise binding |
 | `quinn` | `0.11` (`default-features = false`, features `futures-io`, `runtime-tokio` and `rustls-aws-lc-rs`) | 0.11.12, with `quinn-proto` 0.11.19 | none named | `net`'s own QUIC transport (section 2.6), with rustls configurations that `libp2p-tls` builds; its Retry; its random stateless-reset and token keys | Its `ring`, `rustls-ring`, `bloom` and `platform-verifier` features; 0-RTT; tokens for later connections; a stateless-reset or token key derived from any LicketySync key |
 | `wtransport` (proposed; for review) | `0.7` (`default-features = false`, features `aws-lc-rs`, `self-signed` and `quinn`, the last only exposing quinn's transport configuration; optional, `net`'s feature `webtransport`, off by default) | 0.7.2, 2026-08-11 | none named; a small project, so TM-8's active-upstream check applies | The device-side WebTransport listener of section 2.6 (spike B): its server endpoint on quinn with `net`'s QUIC windows and stream limit and a rustls `ServerConfig` that `net` builds itself through `builder_with_provider` on `aws_lc_rs::default_provider()` with its groups and suites replaced (TLS 1.3 only, X25519MLKEM768 and X25519 permitted, X25519MLKEM768 chosen whenever the dialer offers it, `libp2p-tls`'s suite order winning, 0-RTT off). In that configuration two pieces of first-party code: a key-exchange group that delegates every call to `aws-lc-rs`'s X25519MLKEM768 or X25519 and records which one rustls chose, computing nothing itself, and a resolver that serves the one certificate and records the groups the `ClientHello` offered. Its `self-signed` builder, `rcgen` 0.14 on `aws-lc-rs`, for the ECDSA P-256 certificate valid at most 14 days; `Certificate::hash`, SHA-256 of the DER through `sha2`, for the certhash; its client and `ServerHashVerification` in tests only. Beneath it `quinn-proto` runs on `aws-lc-rs`, as for `net`'s QUIC | Its `ring` and `dangerous-configuration` features; its default TLS configurations (`with_identity` and the client's defaults, which use its own provider choice); `with_no_cert_validation`; `with_native_certs` and its DNS resolver; a certificate valid more than 14 days; first-party key-exchange code that computes anything |
 | `libp2p-webtransport-websys` (browser only; proposed; for review) | `0.6` (wasm32 only, in `browser-tests/webtransport`, a workspace of its own; the published 0.6.0 source vendored with only `wasm-bindgen-futures = "=0.4.58"` relaxed to `0.4.79` until a release without the pin has been out 7 days; `ci/check-vendored.sh` holds the copy to its `SHA256SUMS`) | 0.6.0, 2026-09-11 | none named | The browser half of spike B's test, and phase 6's browser client: the browser's own WebTransport with `serverCertificateHashes` (Chrome's TLS, which this file does not govern) and `libp2p-noise` as initiator with the dialed certhashes. `libp2p-noise` 0.47 does all of Noise's Diffie-Hellman, ephemeral and static, with its own keypair on `x25519-dalek` 3.0.0 (`curve25519-dalek` 5.1.0), there and on native targets; on wasm32 `snow` 0.10.3's RustCrypto resolver supplies ChaChaPoly (`chacha20poly1305` 0.11) and SHA-256 (`sha2` 0.11), and its own X25519, BLAKE2 and AES-GCM (on `curve25519-dalek` 5.1.0, `blake2`, and `aes-gcm` with `ctr` and `aes`) are built into it there only and never selected; `curve25519-dalek` and `aes` themselves also build natively, beneath `keys` and `x25519-dalek`; all `deny.toml`-wrapped. `wasm-bindgen` 0.2.129, `js-sys` and `web-sys` 0.3.106 beneath it | Native builds; changes to the vendored source beyond that one requirement |
@@ -809,7 +801,7 @@ two listed crates require different lines of a shared dependency; each is read w
 | Crate | Pin | Checked | May be used for | May not be used for |
 | --- | --- | --- | --- | --- |
 | `bip39` | `3` | 3.0.0, 2026-09-17 (rust-bitcoin/rust-bip39) | Encoding the 32-byte write secret as 24 English words with its checksum, and decoding and checksum-verifying the words back to the 32 bytes (`keys.md`, the write key as words); `zeroize` feature. Its SHA-256 checksum (via `bitcoin_hashes`) is allowed inside this crate only | Its seed function (PBKDF2); languages other than English; passphrase-extended mnemonics; any secret other than a write secret |
-| `bech32` | `0.12` | 0.12.0, 2024-10-27 (rust-bitcoin/rust-bech32), read 2026-10-22 | Bech32m (BIP-350) encoding and checksum-verifying decoding of key strings and link codes with the `lsw`, `lsr`, `lss` and `lsl` prefixes (`keys.md`, key strings) | Bech32 (non-m); the error-correction API (`primitives::correction`): a damaged key string is refused, never repaired; anything that is not a key string or link code |
+| `bech32` | `0.12` | 0.12.0, 2024-10-27 (rust-bitcoin/rust-bech32), read 2026-10-22 | Bech32m (BIP-350) encoding and checksum-verifying decoding of key strings with the `lsw`, `lsr` and `lss` prefixes (`keys.md`, key strings) | Bech32 (non-m); the error-correction API (`primitives::correction`): a damaged key string is refused, never repaired; anything that is not a key string |
 | `base64` | `0.23` | 0.23.1 (marshallpierce/rust-base64), read 2026-10-22 | As base64url without padding (`URL_SAFE_NO_PAD`): the certificate hash in a link's `c` parameter (`keys.md`, link form), and the local API's tokens, sign-in codes, proof keys, challenges and proofs (`local-api.md` §3), in `api`'s `Secret` and into wiped buffers of full size; with default features off and `alloc` only, so none of the SIMD engines and their unsafe code | Any other secret: folder keys travel only as key strings and words; the `simd-unsafe` engines |
 | `getrandom` | `0.4` | 0.4.4, 2026-12-07 | The operating system's generator: `getrandom::fill`, whose failure stops the process (`std::process::exit` with a distinct exit code in the daemon's handler, section 4.3), never `abort()`, whose SIGABRT can write a core dump holding keys, never a panic and never a weaker source; the `wasm_js` feature enabled by the browser binary crate only | Any user-space generator; `rand_core::UnwrapErr` (it panics); `std::process::abort()` on a failure |
 | `rand_core` | `0.10` | 0.10.x, the line the listed crypto crates require | The `CryptoRng` and `TryCryptoRng` traits where a listed crate's API asks for a generator, always backed by `getrandom` | Seeding anything from any other source |
@@ -839,7 +831,7 @@ which is gone.
 ### 4.1 Zeroization
 
 Every secret (write secrets, data keys, access keys and every key derived from them, signing keys,
-device seeds, store keys, link secrets, session keys, passphrases, the local API token, and the
+device seeds, store keys, session keys, passphrases, the local API token, and the
 decoded parts of key strings and words) lives in a type that implements `ZeroizeOnDrop`, either a
 newtype over `Zeroizing<[u8; 32]>` or a struct deriving `Zeroize, ZeroizeOnDrop`. Rules:
 
@@ -922,22 +914,21 @@ set digests) may use `==`.
 
 ### 4.3 Randomness
 
-Every random value first-party code draws in a production build (write secrets, device seeds, link
-secrets, nonces, salts, tokens) comes from the operating system's generator through
-`getrandom::fill`, or through a `rand_core::CryptoRng` that is itself backed by `getrandom` where a
-listed crate's API requires one. First-party code writes no user-space PRNG for production, seeds
-nothing from time, PIDs or addresses, and caches no random bytes for later; what listed crates do
-internally is theirs. That covers the 32 bytes `aws-lc-rs` draws from AWS-LC's generator for each
-hedged signature, which no API lets first-party code supply and on which the signature's security
-does not rest (section 2.2). AWS-LC calls `abort()` when its generator fails, against the rule
-below, as it already does beneath TLS; the daemon's switched-off core dumps cover it. Every
-generator first-party code hands to the engine or to a listed crate is
-infallible, the runtime's `Randomness::fill_random` included; the daemon's `getrandom`-backed
-implementation is the one place a failure is handled, and it stops the process with
-`std::process::exit` and a distinct exit code, never a panic and never `std::process::abort()`, whose
-SIGABRT can write a core dump holding keys (TM-6); the daemon also switches core dumps off at startup
-(a phase 1 item); and nothing ever falls back to a weaker source; the operating system is out of
-scope (`threat-model.md` section 3.12). The browser build enables the
+Every random value first-party code draws in a production build (write secrets, device seeds,
+nonces, salts, tokens) comes from the operating system's generator through `getrandom::fill`, or
+through a `rand_core::CryptoRng` that is itself backed by `getrandom` where a listed crate's API
+requires one. First-party code writes no user-space PRNG for production, seeds nothing from time,
+PIDs or addresses, and caches no random bytes for later; what listed crates do internally is theirs.
+That covers the 32 bytes `aws-lc-rs` draws from AWS-LC's generator for each hedged signature, which
+no API lets first-party code supply and on which the signature's security does not rest (section
+2.2). AWS-LC calls `abort()` when its generator fails, against the rule below, as it already does
+beneath TLS; the daemon's switched-off core dumps cover it. Every generator first-party code hands
+to the engine or to a listed crate is infallible, the runtime's `Randomness::fill_random` included;
+the daemon's `getrandom`-backed implementation is the one place a failure is handled, and it stops
+the process with `std::process::exit` and a distinct exit code, never a panic and never
+`std::process::abort()`, whose SIGABRT can write a core dump holding keys (TM-6); the daemon also
+switches core dumps off at startup (a phase 1 item); and nothing ever falls back to a weaker source;
+the operating system is out of scope (`threat-model.md` section 3.12). The browser build enables the
 `wasm_js` feature in the binary crate only, so a library crate never decides the backend. The engine
 draws randomness through its runtime trait; in a simulator run that trait is backed by the
 simulator's own seeded statistical generator, SplitMix64 in the `sim` crate, so that a failure

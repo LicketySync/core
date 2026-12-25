@@ -42,8 +42,8 @@ use crate::secret::{AccessKey, DataKey, SecretBytes, WriteSecret};
 use crate::sig::Signing;
 use crate::suite::{Suite, SuiteError, Tier, sizes};
 
-/// Why key material could not be read: a key string's payload, a stored key,
-/// or a link code's payload.
+/// Why key material could not be read: a key string's payload or a stored
+/// key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyError {
     /// A stored key with no bytes at all.
@@ -289,8 +289,8 @@ impl WriteKey {
     }
 
     /// The write secret. It leaves a device only as the write key string or
-    /// words, the stored form, or over a linked-device channel (`keys.md`
-    /// 1.1); outside this crate it only compares in constant time.
+    /// words, or the stored form (`keys.md` 1.1); outside this crate it only
+    /// compares in constant time.
     #[must_use]
     pub fn secret(&self) -> &WriteSecret {
         &self.secret

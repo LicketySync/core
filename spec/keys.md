@@ -17,12 +17,12 @@ key and its 24-word recovery phrase, the master secret, the identity key and its
 issued, per-person and child keys, key IDs, grants and their chains, `may_share`, expiry and
 renewal, revocation, suspension, lift, rotation, epochs of data keys and their ladder, wrapping a
 data key to a public key (X-Wing through HPKE), the key-record quotas and refusal memory, per-key
-device admission, fork evidence, hybrid signatures, the exported root file,
-the Folder record, separate handshake proofs per tier and the drafts' version vectors
-(version vectors of another form are `protocol.md` §4.4's). The
-drafts never shipped, so their field numbers, record types and labels carry no compatibility duty:
-where this file still marks one `reserved` or "never used", that is only a reading aid, and
-`suites.md`'s rule that a label is never reused applies from the first release on.
+device admission, linked devices and their link codes, fork evidence, hybrid signatures, the
+exported root file, the Folder record, separate handshake proofs per tier and the drafts' version
+vectors (version vectors of another form are `protocol.md` §4.4's). The drafts never shipped, so
+their field numbers, record types and labels carry no compatibility duty: where this file still
+marks one `reserved` or "never used", that is only a reading aid, and `suites.md`'s rule that a
+label is never reused applies from the first release on.
 
 **Section map.** Section numbers do not follow the drafts. Where each of the drafts' sections went:
 
@@ -36,7 +36,7 @@ where this file still marks one `reserved` or "never used", that is only a readi
 | 5 Grant record and canonical encoding: 5.1 envelope, 5.2 encoding, 5.3 to 5.5 grants | 5 Signed records: 5.1; 5.2; 5.3 index records (new) |
 | 6 Key string: 6.1 Bech32m, 6.2 link, 6.3 file | 6: 6.1; 6.3; 6.4; and 6.2 words (new) |
 | 7 Rotation, revocation, suspension and lift | 7 Making, unlinking and sharing again (new) |
-| 8 Linked devices and root holders: 8.1 linking, 8.2 exported root file, 8.3 paper form, 8.4 where secrets rest | 8 Keys on a device: 8.3; removed; removed (the words are 6.2); 8.4; and 8.1 device keys, 8.2 key store (new) |
+| 8 Linked devices and root holders: 8.1 linking, 8.2 exported root file, 8.3 paper form, 8.4 where secrets rest | 8 Keys on a device: removed; removed; removed (the words are 6.2); 8.4; and 8.1 device keys, 8.2 key store (new) |
 | 9 Test vectors; 10 Label registry; 11 Phase map | 9; 10; 11 |
 
 ## 0. Notation and constants
@@ -154,8 +154,8 @@ and no record of who holds which key: holding a key is the access.
   (suite 1); it is carried in every key string of the folder (§6.1) and hashed into its folder ID
   (§0.3).
 - `ws` is the write key. It is never derived from anything, and it leaves a device only as the
-  write key string or words (§6) or over a linked-device channel (§8.3), each time only after the
-  operating system's own user authentication (§6).
+  write key string or words (§6), each time only after the operating system's own user
+  authentication (§6).
 
 ### 1.2 Derivation tree
 
@@ -717,7 +717,7 @@ moment, every time; an unlocked key store, a running daemon or a local process t
 API's token does not count, so nothing exports a write key without the person, but for one case:
 where neither is set up yet, a program running as the person can set the passphrase itself
 (`threat-model.md` TM-39). A device that has neither such a prompt nor a passphrase-protected key
-store refuses to show, export or link a write key until the person sets one of them. A read or
+store refuses to show or export a write key until the person sets one of them. A read or
 sealed key is shown on the person's explicit action alone, since neither can change anything.
 
 ### 6.1 Key strings: Bech32m
@@ -999,37 +999,10 @@ file     = head || body || H("licketysync/v1/hash/key-store", head || body)
   most every few seconds and only while somebody asks for its state.
 - The file's size shows about how many folders there are, and of which tiers.
 
-### 8.3 Linked devices (phase 5)
+### 8.3 Linked devices (removed)
 
-A person's devices pass folder keys to each other; there is no master secret and no identity key
-(plan, Decisions: "Key model simplified": "linked devices sharing folder keys"). The new device
-shows a **link code**, `Bech32m(hrp = "lsl", data = device_id (32) || link_secret (32))`, 113
-characters, where `link_secret` is 32 bytes drawn through the runtime's randomness trait. An
-existing device scans it and connects over the LAN, announcing
-`derive_key("licketysync/v1/link/discovery", link_secret)[0..16]` as an ID in its beacons (§2.2;
-phase 5 salts it as a `lan_id` is salted, so that its beacons cannot be linked). The ordinary
-handshake runs (`protocol.md` §3, Hello and DeviceProof), and the dialled device ID must be the one
-in the code; then each side sends a link proof
-`BLAKE3_keyed(derive_key("licketysync/v1/link/confirm", link_secret), th || u8(role))` over the
-transcript hash `th`, so that only the device whose screen was scanned and the device that scanned
-it can complete the link. The existing device then sends, over that authenticated channel, the key
-string of each folder the new device chooses, at the tier it chooses (Full, Selective, Sealed or Not
-on this device) and at most the existing device's own tier, derived locally (§1.3). Sending a write
-key this way requires the operating system's own user authentication on the sending device, asked
-at that moment and failing closed, as showing one does (§6). The link channel runs only over QUIC or TCP with TLS 1.3, whose key exchange
-offers the hybrid X25519MLKEM768 group, and only as channel kind `tls-exporter` (`protocol.md`
-§3.3), never over WebSocket, whose transport is classical end to end (`suites.md` §2.6), because
-folder keys cross it. Which folders the person's devices hold (the catalogue) is exchanged between
-linked devices over the same channel and kept in each device's key store (§8.2); keeping it
-consistent is phase 5's design.
-
-So that neither rests on the transport alone (`threat-model.md` TM-33), each key string and each
-catalogue message sent while linking is also sealed with XChaCha20-Poly1305 under
-`BLAKE3_keyed(derive_key("licketysync/v1/link/seal", link_secret), th || u8(role))`, `role` being
-the sender's, which only the two devices can derive and which serves one connection; the nonces and
-associated data are fixed with the message types. How the catalogue is sealed on later connections,
-which have no link code, is part of phase 5's design. Message types for linking are
-reserved in `protocol.md` §4.1.
+A device joins a folder by one of the folder's keys being entered there, in any form of §6. No other
+device approves it, and the protocol carries no secret key.
 
 ### 8.4 Where secrets rest
 
@@ -1038,7 +1011,6 @@ reserved in `protocol.md` §4.1.
 | Device seed | That device | Key store (§8.2) |
 | Folder keys (one per folder, at the device's tier) | Devices that hold the folder | Key store (§8.2) |
 | Keys derived from a folder key | — | Never stored; derived when needed |
-| Link secret | The two devices being linked, while they link | Memory only |
 
 All of these live in `zeroize`d types in memory and never reach logs (`suites.md` §4.1).
 
@@ -1119,8 +1091,7 @@ crates; the production signer's are hedged, so a test checks that they verify, n
     use them.
 11. **Links and files** (phase 1): a link with `k`, two `a` and a `c`, its `.lskey` file, and a
     link with the key string in the query (refused).
-12. **Linking** (phase 5): a fixed link code, its beacon ID, and the link proof and sealing
-    key for both roles over a fixed `th`.
+12. Removed.
 13. **Path tags** (§3.5; shared with `protocol.md` §8 items 7 and 12): for the fixed `ws`, the file
     IDs of `docs`, `docs/notes` and `docs/notes/a.txt`, of `Docs`, and of `docs/notés` spelled with
     a composed `é` (NFC, U+00E9) and with a decomposed one (NFD, `e` and U+0301) (all different);
@@ -1147,7 +1118,8 @@ the `sig/` labels `folder`, `folder-proof`, `grant`, `grant-pop`, `rotation`, `w
 `suspension`, `lift` and `root-rotation`. Removed with the drafts' per-writer cursors:
 `hash/writer-digest`; and with an earlier draft's chains of path tags (§3.5): `hash/path-tag`.
 Removed with the gear table, before any release: `data/chunk-gear-key`; added with the chunker that
-replaced it: `data/chunk-table-key` and `data/chunk-cut-key`. Replaced when signatures moved from
+replaced it: `data/chunk-table-key` and `data/chunk-cut-key`. Removed with linked devices, before
+any release: `link/discovery`, `link/confirm` and `link/seal`. Replaced when signatures moved from
 Ed25519 to ML-DSA-65, so that no seed serves two algorithms: `folder/signing-key` by
 `folder/ml-dsa-65`, and `key/ed25519` by `key/device-ml-dsa-65`.
 
@@ -1170,9 +1142,6 @@ Ed25519 to ML-DSA-65, so that no seed serves two algorithms: `folder/signing-key
 | `licketysync/v1/key/libp2p-identity` | derive_key | device seed | Ed25519 seed of the libp2p identity (§8.1) |
 | `licketysync/v1/key/dht-bep44` | derive_key | device seed | Ed25519 seed of the BEP 44 DHT signing key (§8.1, phase 2) |
 | `licketysync/v1/key/key-store` | derive_key | store key | key that seals the key store's file (§8.2) |
-| `licketysync/v1/link/discovery` | derive_key | link secret | link beacon ID (16) (§8.3, phase 5) |
-| `licketysync/v1/link/confirm` | derive_key | link secret | keyed-BLAKE3 key for the link proof (§8.3, phase 5) |
-| `licketysync/v1/link/seal` | derive_key | link secret | keyed-BLAKE3 key that gives each linking connection's sealing keys (§8.3, phase 5) |
 | `licketysync/v1/hash/id/folder` | `H` | be16(suite) \|\| folder verification key | folder ID (§0.3) |
 | `licketysync/v1/hash/id/device` | `H` | be16(suite) \|\| device public key | device ID (§0.3) |
 | `licketysync/v1/hash/record` | `H` | record body | record hash |
@@ -1197,7 +1166,6 @@ Ed25519 to ML-DSA-65, so that no seed serves two algorithms: `folder/signing-key
 | 2.2 LAN, 6.3 link, 6.4 file, 7 (making, unlinking, sharing an existing directory), 8.2 key store and Argon2id | 1 |
 | 2.2 DHT, 8.1 DHT key; sealed tier in real use | 2 |
 | 6 showing and exporting keys in the app, with the operating system's authentication for a write key | 3 (the CLI's export in phase 1) |
-| 8.3 linking and the catalogue | 5 |
 | 6.3 parcel links, the browser client's key store | 6 |
 
 The keys crate implements the encodings of 6.1 and 6.2 in phase 0, with their vectors, since it

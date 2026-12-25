@@ -4,8 +4,8 @@
 
 //! How randomness reaches this crate.
 //!
-//! Every function that needs random bytes (a write secret, a device seed, a
-//! link secret, the nonce of a sealed metadata part) takes a [`RandomFill`]: a
+//! Every function that needs random bytes (a write secret, a device seed,
+//! the nonce of a sealed metadata part) takes a [`RandomFill`]: a
 //! closure that fills the buffer it is given. The crate calls no generator
 //! for them itself (`suites.md` section 4.3), so the same code runs under
 //! the operating system's generator in the daemon and under the simulator's

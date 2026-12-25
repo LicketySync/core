@@ -864,7 +864,7 @@ carries no beacons) a folder may open only if its direct-connections switch is o
 | 0x0001 | no | Status | both | Progress per open folder; the reported device name once a folder is open |
 | 0x0002 | no | Unsupported | both | "I do not know that non-critical type" |
 | 0x0003–0x000F, 0x800D–0x800F | | reserved | | Major 1 additions (0x800D carried a `Covered` message in an earlier draft) |
-| 0x8010–0x801F | | reserved | | Linked-device channel (phase 5) |
+| 0x8010–0x801F | | reserved | | Unassigned |
 | 0x0010–0x001F | | reserved | | Chunk availability for selective sync (phase 5); relay control is not here: it is the relay protocol's own (`threat-model.md` TM-25) |
 
 Types 0x0000 and 0x8000 are never used. Every v1 message a v1 peer must understand is critical except
@@ -3539,7 +3539,7 @@ cryptography:
 
 Not in phase 0: QUIC, TLS, Noise, the DHT and everything else libp2p provides (phase 1 and 2); LAN
 discovery (3.7, phase 1); links and files (phase 1); unlinking and sharing an existing directory
-(phase 1, `keys.md` §7); linked devices (phase 5); compressions other than `none` (`keys.md` §3.2).
+(phase 1, `keys.md` §7); compressions other than `none` (`keys.md` §3.2).
 
 ## 8. Test vectors
 

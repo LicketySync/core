@@ -55,13 +55,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "link_code_parse"
-path = "fuzz_targets/link_code_parse.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
 name = "words_parse"
 path = "fuzz_targets/words_parse.rs"
 test = false

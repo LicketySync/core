@@ -62,7 +62,6 @@ design and are listed as leaks in section 5 rather than promised away.
 | Sealed key | The folder ID and the access key | Holders of every tier | Disclosure lets a party join as a sealed peer: hold, verify and serve ciphertext, and see what section 5 lists for sealed peers |
 | Device identity | Device key pair; device ID = hash of its public key | Public to anyone who completes a connection: the DeviceProof proves the key and ID before any folder is named, and the Hello carries the lists (section 5); the name is sent only after a folder has opened on the connection, so only a peer that has opened a folder with the device learns its name | Integrity: a device cannot claim another's ID at the handshake |
 | Local key store | The device seed, one key per folder the device holds and, for a read or sealed key, a second copy of the folder's verification key, which is public | That device | Confidentiality: its theft is the theft of every key in it (section 3.4) |
-| Catalogue (phase 5) | Which folders a person's linked devices hold, and at which tiers | Those linked devices | Confidentiality against everyone else |
 | Local API token, sign-in codes and browser sessions | Authenticate the CLI and web UI to the service | The local user | Confidentiality against other local users and web pages |
 | Metadata that leaks | Padded sizes, chunk counts, record counts and rates, timing, the salted folder and announcer hashes on the LAN with each beacon's ports and the bucket of its number of folders, the daily discovery hash, the lookups for it and the stable identifiers a device publishes with it on the DHT, that two addresses talk, device IDs and names, and to whoever completes a connection the libp2p peer ID, the protocols it offers in multistream-select, the device key, the suite, compression, hash and feature lists and limits, and a coarse count of the folders it holds (proof-result timing) | Sealed peers, relays, network observers, as section 5 states | Not protected; documented |
 
@@ -78,7 +77,6 @@ holder of one key is trusted alike.
 | Write key holders (the person's own devices and the people they share with) | The write secret, every derived key, plaintext | Everything in the folder: to change and delete honestly, and to hand keys only to people who should have them. Nothing detects or undoes a write holder acting in bad faith beyond the archive (section 3.6) | The operating system's user account and the key store |
 | Read key holders | Verification key, data key, index, plaintext | To read; their changes are rejected by every peer | Same |
 | Sealed key holders (sealed peers) | Verification key, access key, ciphertext, signed records, chunk ciphertext hashes | To store and serve ciphertext faithfully; nothing else, and faithfulness is verified rather than assumed | Same; a NAS, a friend's machine, a browser in vault mode |
-| Linked devices (phase 5) | A person's devices, passing folder keys to each other over an authenticated channel | As holders of the keys they receive | Same |
 | Relays (public only) | Both endpoints' addresses and libp2p peer IDs, timing, volume and the sizes of the encrypted frames it forwards; no folder ID, since a reservation and a circuit name peers, never a folder | Nothing; forwards end-to-end ciphertext only, within the limits its person set (TM-25) | Any computer whose person turned relaying on, theirs or a stranger's, never a phone; no relay is used, and none is served, unless turned on: using per folder, serving per device (the guided setup's recommended set turns using on, never serving). There are no own-device, private or protected relays, since a device cannot tell its person's machines from a friend's when both share the same folders |
 | Hole-punch coordinators | That two devices are connecting, when, their public addresses and libp2p peer IDs, which devices keep reservations with it, and at most 64 KiB of their encrypted set-up a circuit; no folder, key or file | Nothing; forwards only a punch's set-up, never file data, since neither side runs the sync protocol through it, within its limits (TM-25) | Any computer whose person turned coordinating on, theirs or a stranger's, for anyone or only for the devices of its own folders (the guided setup's recommended set, and only for two devices that have the same one of its folders open with it), and any public relay; never a phone; needing no key to any folder; used only as each folder's settings allow, and reaching a device only for a requester that device knows from a shared folder or that proves a key to one of its folders (TM-25) |
 | The LAN | Beacons (salted folder hashes padded to a bucket, salted announcer hash, ports), multicast, every unencrypted byte | Nothing: a café network is the model | The network interface |
@@ -341,8 +339,7 @@ expires and none can be revoked; with a write key, do everything in 3.2; with a 
 read everything the folder holds now and everything its members add later, until they share again.
 
 Cannot: derive another folder's keys, or a higher tier's key from a lower one (`keys.md` §1.2);
-learn anything about a folder the device never held, beyond the catalogue of a linked device
-(phase 5).
+learn anything about a folder the device never held.
 
 The recovery is: the people who stay unlink each folder the device held and share it again (TM-42,
 `keys.md` §7.4). The attacker keeps the old folders, and everything that any device still using an
@@ -663,7 +660,7 @@ These are stated so that nobody mistakes silence for a promise.
   padding reduces size fingerprinting and nothing hides volume or activity patterns.
 - **The channel an invite travels by.** A key string read off an email, a chat or a photographed
   screen is a leaked invite (section 3.5); the program cannot protect a key after a person sends it.
-- **Social engineering of a key holder** into giving out a key or linking a device.
+- **Social engineering of a key holder** into giving out a key.
 - **Coercion.** There is no duress mode or deniability.
 
 ## 4. Requirements
@@ -892,44 +889,41 @@ or sealed holder lacks at first, is accepted only when it hashes to the folder I
 key string carries (`protocol.md` §3.5): another key with that ID is a second preimage of BLAKE3,
 about 2^128 work even for a quantum computer. Until the key arrives no record is verified, stored or
 buffered; a wrong key closes the connection that brought it and the holder still takes the right one
-from any other peer. Secret keys move only as key strings outside the protocol and, between a
-person's linked devices, over an authenticated channel (`keys.md` §8.3); a record handed over by a
-sealed peer is data to be verified, never a reason to act. A device's own index store, and any
-backup of it restored into it, is trusted to keep its records but not for their authenticity: a
-record is verified before it is stored and again every time its
-folder opens, when every stored record gets step 1 against the folder and its signature under the
-folder's verification key, at every tier, the signatures spread across the processor's cores
-(`protocol.md` §4.4, "Opening a folder"); the engine (when it lands) shows the folder as Checking
-meanwhile. A record that fails, because it was corrupted or edited at rest or is not this folder's,
-is dropped: it is not applied, held, counted in a set digest, or served, and the open reports it by
-record hash, so that the engine's folder state shows the problem and an issue (when the engine
-lands) gives the count and names at most 16 of the records by hash (`protocol.md` §5). The bases a
-device keeps for its own disk (`protocol.md` §4.4, "Bases") are checked the same way, and the stored
-high-water mark is accepted only up to `MARK_SLACK`, a day of counters, above what the records held
-and the clock floor justify, so that a mark changed at rest can neither lock the folder nor push the
-device's counters far ahead. No stored record is dropped for its counter, and no clock keeps the
-folder closed: a store whose records lie far ahead of the clock, after the clock was set back, opens
-like any other, and the next write takes a counter above them. A write holder's arrivals and the
-reading of its last signing, the local notes by which it decides when to sign a watermark, are read
-back as stored and checked against nothing, since no signature covers them: a store changed at rest
-can make the device sign early, or once more per open, which forgets deletions early and loses
-nothing (`protocol.md` §4.4, "Opening a folder", "Expiry by
-the watermark"). The live records, tree deletes and set digests are rebuilt from the records held,
-and the device draws a new index epoch, so index sync fetches every genuine record dropped or
-missing again from the peers that hold it. A store changed at rest can therefore at worst lose or
-withhold records, or bring a watermark forward, with the residuals section 3.12 states; it can no
-longer make the device apply a change no write holder signed, serve records its peers refuse as
-forged, or count a junk record in a set digest. The verification key a read or sealed holder keeps
-in the same store is checked against the folder ID first; one that fails is replaced from the key
-store's copy, or asked for again when both fail, with no record dropped for it. The check costs one
-ML-DSA-65 verification per stored record, about 43 µs on one core of a laptop (`suites.md` §2.2).
-The times here were measured with Ed25519, whose 41 µs is close, and stand as estimates until they
-are taken again with ML-DSA-65, a phone and a Raspberry Pi 4 included: opening 100 000 records of
-100 writers took 5.6 to 6.1 s on one
-thread and 2.5 to 3.3 s on
-all eight threads of a four-core laptop processor, against 0.5 to 0.8 s without the check (release
-build, measured 2026-10-25 on a machine shared with other builds, whose clock moved between 1.3 and
-2.5 GHz, so the figures are ranges). A labelled keyed checksum per stored record, which would need a
+from any other peer. Secret keys move only as key strings or words, outside the protocol; a record
+handed over by a sealed peer is data to be verified, never a reason to act. A device's own index
+store, and any backup of it restored into it, is trusted to keep its records but not for their
+authenticity: a record is verified before it is stored and again every time its folder opens, when
+every stored record gets step 1 against the folder and its signature under the folder's verification
+key, at every tier, the signatures spread across the processor's cores (`protocol.md` §4.4, "Opening
+a folder"); the engine (when it lands) shows the folder as Checking meanwhile. A record that fails,
+because it was corrupted or edited at rest or is not this folder's, is dropped: it is not applied,
+held, counted in a set digest, or served, and the open reports it by record hash, so that the
+engine's folder state shows the problem and an issue (when the engine lands) gives the count and
+names at most 16 of the records by hash (`protocol.md` §5). The bases a device keeps for its own
+disk (`protocol.md` §4.4, "Bases") are checked the same way, and the stored high-water mark is
+accepted only up to `MARK_SLACK`, a day of counters, above what the records held and the clock floor
+justify, so that a mark changed at rest can neither lock the folder nor push the device's counters
+far ahead. No stored record is dropped for its counter, and no clock keeps the folder closed: a
+store whose records lie far ahead of the clock, after the clock was set back, opens like any other,
+and the next write takes a counter above them. A write holder's arrivals and the reading of its last
+signing, the local notes by which it decides when to sign a watermark, are read back as stored and
+checked against nothing, since no signature covers them: a store changed at rest can make the device
+sign early, or once more per open, which forgets deletions early and loses nothing (`protocol.md`
+§4.4, "Opening a folder", "Expiry by the watermark"). The live records, tree deletes and set digests
+are rebuilt from the records held, and the device draws a new index epoch, so index sync fetches
+every genuine record dropped or missing again from the peers that hold it. A store changed at rest
+can therefore at worst lose or withhold records, or bring a watermark forward, with the residuals
+section 3.12 states; it can no longer make the device apply a change no write holder signed, serve
+records its peers refuse as forged, or count a junk record in a set digest. The verification key a
+read or sealed holder keeps in the same store is checked against the folder ID first; one that fails
+is replaced from the key store's copy, or asked for again when both fail, with no record dropped for
+it. The check costs one ML-DSA-65 verification per stored record, about 43 µs on one core of a
+laptop (`suites.md` §2.2). The times here were measured with Ed25519, whose 41 µs is close, and
+stand as estimates until they are taken again with ML-DSA-65, a phone and a Raspberry Pi 4 included:
+opening 100 000 records of 100 writers took 5.6 to 6.1 s on one thread and 2.5 to 3.3 s on all eight
+threads of a four-core laptop processor, against 0.5 to 0.8 s without the check (release build,
+measured 2026-10-25 on a machine shared with other builds, whose clock moved between 1.3 and 2.5
+GHz, so the figures are ranges). A labelled keyed checksum per stored record, which would need a
 per-device secret, be forgeable by anything that reads it and be lost on reinstall, is adopted
 instead only if measurements on a phone or NAS show start-up too slow. The key store remains trusted
 (section 3.12). Stops key insertion, where a storage party introduces or replaces key material and
@@ -2148,10 +2142,9 @@ and `engine` for the rounds the reported tier decides.
 **TM-33. Content is encrypted under symmetric keys before it leaves a device, and the public-key
 part is stated, not overclaimed.** Contents, names and structure are encrypted under 256-bit keys
 derived from the folder's data key, which never travels inside the protocol (key strings move
-outside it, and between linked devices only over TLS 1.3 with the hybrid X25519MLKEM768 group,
-`keys.md` §8.3), so recorded traffic yields at most what a sealed peer sees, even to a future
-quantum computer, and no party stores a key wrapped for someone else. Index records, cleanup records
-and the DeviceProof are signed with ML-DSA-65 alone (FIPS 204, NIST security category 3), which is
+outside it), so recorded traffic yields at most what a sealed peer sees, even to a future quantum
+computer, and no party stores a key wrapped for someone else. Index records, cleanup records and the
+DeviceProof are signed with ML-DSA-65 alone (FIPS 204, NIST security category 3), which is
 designed to resist a quantum computer, so one that breaks Ed25519 can neither forge an update nor
 sign a device's DeviceProof, whatever verification keys and signatures it has recorded. A key
 string's 32-byte folder ID commits to the verification key with about 2^128 quantum work against a
@@ -2182,9 +2175,7 @@ passes their Hellos, DeviceProofs and FolderProofs through unchanged.
   forger then reads that session as a sealed peer reads the folder (section 5), and can delay, drop
   or inject frames; it cannot read contents or names, or forge a record, a cleanup or a chunk.
 
-It must be active on the connection: forging an identity opens no recorded session. The
-linked-device channel (phase 5), which sends folder keys, runs only where the channel is bound and
-seals them besides (`keys.md` §8.3).
+It must be active on the connection: forging an identity opens no recorded session.
 
 **What this rests on.** ML-DSA-65 has no classical second half: a break of module lattices by any
 means would let anyone with a folder's verification key forge updates, and the remedy is a new suite
@@ -2305,21 +2296,20 @@ share again (TM-42).
 
 **TM-39. Folder keys and device secrets leave a device only by the person's explicit action.** The
 local API returns a folder key, as a key string, words or QR code, only from its key-export command,
-which the CLI and the UI call on the person's explicit action. Showing or exporting a write key, and
-sending one to a linked device, also requires the operating system's own user authentication on that
-device, since it is full control of the folder; on a device that has no such prompt, such as a
-headless box, the key store's passphrase stands in for it (`keys.md` §6). The rule fails closed: the
-prompt or the passphrase is asked at that moment, every time, and an unlocked key store, a running
-daemon or a local process holding the API token does not count, so nothing can export a write key
-without the person, but for the residual below; a device that has neither a prompt nor a
-passphrase-protected store refuses to show, export or link a write key until the person sets one of
-them. A read or sealed key needs the explicit action only, since neither can change anything. The
-service itself asks the prompt and releases the key for that one request; a system that would allow
-it without asking the person has no prompt in this sense; and the passphrase is accepted only where
-there is no prompt, and only from the command line (`local-api.md` §5). The MCP server never calls
-the export (plan, AI access); no endpoint returns a device seed or a derived key; a linked-device
-transfer confirms on the sending device; and the app says, wherever it shows a key, that a key once
-given cannot be taken back (TM-42). The write key's 24 words look like a cryptocurrency wallet's
+which the CLI and the UI call on the person's explicit action. Showing or exporting a write key also
+requires the operating system's own user authentication on that device, since it is full control of
+the folder; on a device that has no such prompt, such as a headless box, the key store's passphrase
+stands in for it (`keys.md` §6). The rule fails closed: the prompt or the passphrase is asked at
+that moment, every time, and an unlocked key store, a running daemon or a local process holding the
+API token does not count, so nothing can export a write key without the person, but for the residual
+below; a device that has neither a prompt nor a passphrase-protected store refuses to show or export
+a write key until the person sets one of them. A read or sealed key needs the explicit action only,
+since neither can change anything. The service itself asks the prompt and releases the key for that
+one request; a system that would allow it without asking the person has no prompt in this sense; and
+the passphrase is accepted only where there is no prompt, and only from the command line
+(`local-api.md` §5). The MCP server never calls the export (plan, AI access); no endpoint returns a
+device seed or a derived key; and the app says, wherever it shows a key, that a key once given
+cannot be taken back (TM-42). The write key's 24 words look like a cryptocurrency wallet's
 recovery phrase (the same BIP39 list and length): a person may take them for one, and a program that
 hunts for wallet phrases on disks and clipboards will take them too, so the app labels them,
 wherever it shows them, as one folder's write key, to be kept as secret as a wallet phrase and typed

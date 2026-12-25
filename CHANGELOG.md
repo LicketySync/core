@@ -33,6 +33,15 @@ changed and why.
   - A directory that vanished as the resolver opened it counted as a file, so that all beneath it read as
     gone. It is now looked for again.
 - Engine: tests for nine statements that could be removed or changed unnoticed.
+- Keys, specs: linked devices are removed (`keys.md` §8.3), as nothing used them. The keys crate
+  held the link code, its secret, its proof and its sealing keys for a channel that was never built.
+  Choosing what each device keeps does not need linking, and a stolen linked device could have seen
+  and changed which folders the person's other devices hold.
+  - A device joins a folder by its key being entered there, and no other device approves it.
+  - Gone are the `lsl` prefix, the labels `link/discovery`, `link/confirm` and `link/seal`, test
+    vector 12 and the fuzz target `link_code_parse`. An `lsl1...` string is refused like any unknown
+    prefix. Message types 0x8010 to 0x801F are reserved with no purpose. No other label, format or
+    vector changes.
 - Daemon, command line, web GUI: the settings and the first-run setup show only what works in this
   version (`local-api.md` §7.2; TM-25).
   - How long replaced and deleted files are kept, and asking before many changes are sent, are left out

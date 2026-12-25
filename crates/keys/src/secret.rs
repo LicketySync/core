@@ -8,7 +8,7 @@
 //! no `Display`, no `Serialize`, no `Clone` and no `==`.
 //!
 //! Outside this crate a secret can be made only where a caller owns its
-//! source: a [`WriteSecret`], a [`DeviceSeed`] and a [`LinkSecret`] are drawn
+//! source: a [`WriteSecret`] and a [`DeviceSeed`] are drawn
 //! from the caller's randomness or read from bytes the caller holds (a key
 //! store). Every other key is derived here and never built from bytes outside
 //! the crate. No secret's bytes leave the crate except through the explicit
@@ -181,24 +181,14 @@ secret32! {
 }
 
 secret32! {
-    /// A link secret: the 32 fresh bytes in a link code (section 8.3, phase 5).
-    pub LinkSecret
-}
-
-secret32! {
-    /// The keyed-BLAKE3 key for the link proof (section 8.3).
-    pub LinkConfirmKey
-}
-
-secret32! {
     /// The handshake's proof key (section 4): `BLAKE3_keyed(payload_key,
     /// folder_id || th)`, the `XChaCha` key of one connection's `FolderProof`
     /// payload ([`crate::handshake::HandshakeKeys::seal_proof`]).
     pub(crate) ProofKey
 }
 
-public_ct_eq!(WriteSecret, DataKey, DeviceSeed, LinkSecret, LinkConfirmKey);
-drawn!(WriteSecret, DeviceSeed, LinkSecret);
+public_ct_eq!(WriteSecret, DataKey, DeviceSeed);
+drawn!(WriteSecret, DeviceSeed);
 
 impl WriteSecret {
     /// `dk = derive_key("licketysync/v1/folder/data-key", ws)` (section 1.2).
@@ -285,8 +275,6 @@ const _: () = {
     zeroize_on_drop::<HintKey>();
     zeroize_on_drop::<PayloadKey>();
     zeroize_on_drop::<DeviceSeed>();
-    zeroize_on_drop::<LinkSecret>();
-    zeroize_on_drop::<LinkConfirmKey>();
     zeroize_on_drop::<ProofKey>();
     zeroize_on_drop::<SecretBytes>();
     zeroize_on_drop::<crate::chunker::Chunker>();
@@ -342,8 +330,6 @@ mod tests {
         let seed = DeviceSeed::from_bytes([2; 32]);
         assert!(bool::from(seed.ct_eq(&DeviceSeed::from_bytes([2; 32]))));
         assert!(!bool::from(seed.ct_eq(&DeviceSeed::from_bytes([3; 32]))));
-        let link = LinkSecret::from_bytes([4; 32]);
-        assert_eq!(link.expose(), &[4; 32]);
     }
 
     #[test]
@@ -361,7 +347,6 @@ mod tests {
         assert_eq!(k.expose()[31], 31);
         let mut ones = |buf: &mut [u8]| buf.fill(1);
         assert_eq!(DeviceSeed::generate(&mut ones).expose(), &[1; 32]);
-        assert_eq!(LinkSecret::generate(&mut ones).expose(), &[1; 32]);
     }
 
     /// Each derived key is `derive_key` under its own label from its own

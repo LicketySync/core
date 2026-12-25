@@ -13,14 +13,13 @@
 //!
 //! - `derive_key` (crate-private): BLAKE3 derive-key mode, from 32 bytes of
 //!   uniformly random key material only (a write secret, a data key, an access
-//!   key, a device seed, a link secret). Every purpose key comes from its
+//!   key, a device seed, a store key). Every purpose key comes from its
 //!   parent this way, so no key serves two purposes (TM-11).
 //! - [`labelled_hash`]: `H(label, x) = BLAKE3(label || 0x00 || x)`, for every
 //!   identifier and link over public data. Plain `BLAKE3(x)` appears nowhere.
 //! - `keyed_hash` (crate-private): keyed BLAKE3 under a key that a `derive_key`
 //!   label made for that one use (`hk`, `nk`, `ctk`, `tk`, the hint key, the
-//!   payload key, the link-confirm key), so its input carries no label of its
-//!   own.
+//!   payload key), so its input carries no label of its own.
 //! - `signed_message` (crate-private): the signature prefix `M = label || 0x00
 //!   || body`.
 //!
@@ -132,13 +131,6 @@ pub const KEY_LIBP2P_IDENTITY: DeriveLabel = d("licketysync/v1/key/libp2p-identi
 pub const KEY_DHT_BEP44: DeriveLabel = d("licketysync/v1/key/dht-bep44");
 /// The key that seals the key store's file, from the store key (section 8.2).
 pub const KEY_KEY_STORE: DeriveLabel = d("licketysync/v1/key/key-store");
-/// The link beacon ID, from the link secret (section 8.3).
-pub const LINK_DISCOVERY: DeriveLabel = d("licketysync/v1/link/discovery");
-/// The link proof's keyed-BLAKE3 key, from the link secret (section 8.3).
-pub const LINK_CONFIRM: DeriveLabel = d("licketysync/v1/link/confirm");
-/// The keyed-BLAKE3 key that gives each linking connection's sealing keys,
-/// from the link secret (section 8.3).
-pub const LINK_SEAL: DeriveLabel = d("licketysync/v1/link/seal");
 
 /// The label of the channel binding (`protocol.md` 3.3), given to TLS 1.3's
 /// exporter with an empty context for 32 bytes, never to BLAKE3.
@@ -215,9 +207,6 @@ pub const REGISTRY: &[Entry] = &[
     entry!(KEY_LIBP2P_IDENTITY, DeriveKey, "device seed"),
     entry!(KEY_DHT_BEP44, DeriveKey, "device seed"),
     entry!(KEY_KEY_STORE, DeriveKey, "store key"),
-    entry!(LINK_DISCOVERY, DeriveKey, "link secret"),
-    entry!(LINK_CONFIRM, DeriveKey, "link secret"),
-    entry!(LINK_SEAL, DeriveKey, "link secret"),
     entry!(
         HASH_ID_FOLDER,
         Hash,
@@ -278,7 +267,7 @@ pub fn is_well_formed(label: &str) -> bool {
 
 /// BLAKE3 derive-key mode under a registered label (`suites.md` 2.4) over 32
 /// bytes of uniformly random key material: a write secret, a data key, an
-/// access key, a device seed, a link secret. Never public data and never a
+/// access key, a device seed, a store key. Never public data and never a
 /// passphrase; the type fixes the length. The output is written straight into
 /// `out`, the storage of the secret type it becomes, and the hasher and the
 /// `blake3::Hash` it returns are wiped, since both hold key material.
@@ -288,8 +277,8 @@ pub(crate) fn derive_key_into(label: DeriveLabel, material: &[u8; 32], out: &mut
     finish_into(hasher, out);
 }
 
-/// [`derive_key_into`] for a key that is used at once (a signing seed, a
-/// beacon ID), in a buffer that is wiped when dropped.
+/// [`derive_key_into`] for a key that is used at once (a signing seed,
+/// the key store's sealing key), in a buffer that is wiped when dropped.
 #[must_use]
 pub(crate) fn derive_key(label: DeriveLabel, material: &[u8; 32]) -> Zeroizing<[u8; 32]> {
     let mut out = Zeroizing::new([0u8; 32]);
@@ -321,9 +310,9 @@ pub fn labelled_hash(label: HashLabel, parts: &[&[u8]]) -> [u8; 32] {
 }
 
 /// Keyed BLAKE3 under a key that a `derive_key` label made for that one use
-/// (`hk`, `nk`, `ctk`, `tk`, the hint key, the payload key, the link-confirm
-/// key): no label in the input (`keys.md` 0). The output is written into `out`; the hasher,
-/// whose state holds the key, and its `blake3::Hash` are wiped.
+/// (`hk`, `nk`, `ctk`, `tk`, the hint key, the payload key): no label in the
+/// input (`keys.md` 0). The output is written into `out`; the hasher, whose
+/// state holds the key, and its `blake3::Hash` are wiped.
 pub(crate) fn keyed_hash_into(key: &[u8; 32], parts: &[&[u8]], out: &mut [u8; 32]) {
     let mut hasher = blake3::Hasher::new_keyed(key);
     for part in parts {
@@ -333,7 +322,7 @@ pub(crate) fn keyed_hash_into(key: &[u8; 32], parts: &[&[u8]], out: &mut [u8; 32
 }
 
 /// [`keyed_hash_into`] for an output that is not itself a secret (a hint, a
-/// chunk nonce, a plaintext hash, a path tag, a link proof).
+/// chunk nonce, a plaintext hash, a path tag).
 #[must_use]
 pub(crate) fn keyed_hash(key: &[u8; 32], parts: &[&[u8]]) -> [u8; 32] {
     let mut out = [0u8; 32];
@@ -406,7 +395,7 @@ mod tests {
             );
             assert!(seen.insert(e.label), "{} is registered twice", e.label);
         }
-        assert_eq!(REGISTRY.len(), 35);
+        assert_eq!(REGISTRY.len(), 32);
         let count = |m: Mode| REGISTRY.iter().filter(|e| e.mode == m).count();
         assert_eq!(
             (
@@ -415,7 +404,7 @@ mod tests {
                 count(Mode::SigPrefix),
                 count(Mode::TlsExporter)
             ),
-            (19, 12, 3, 1)
+            (16, 12, 3, 1)
         );
     }
 
