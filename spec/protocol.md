@@ -3215,14 +3215,14 @@ not the only way to build it.
      symbolic link or another thing no record can hold took, or that is beneath one, is hidden until
      the disk shows a file or directory there again. If it shows nothing there instead, nobody is
      known to have deleted it: the version is put back, for its owner alone (file mode 0600,
-     directory 0700; not yet on Windows, TM-35) since the permissions it had are not known, no
-     tombstone is written for it, and no tree delete that would cover it. A file put where a hidden
-     directory was replaces it, with what was beneath. An entry that is missing or cannot be read
-     counts as hidden. No stamp is believed after a start that finds another boot of the system than
-     the one the engine last ran in, if it did not stop in order, or that cannot tell; nor after the
-     folder's drive went away while in use: a file being saved as the power failed can have new
-     content under its old stamp, so each is read once more. The entries are the device's own and
-     never sent.
+     directory 0700; on Windows a list for this user alone, TM-35) since the permissions it had are
+     not known, no tombstone is written for it, and no tree delete that would cover it. A file put
+     where a hidden directory was replaces it, with what was beneath. An entry that is missing or
+     cannot be read counts as hidden. No stamp is believed after a start that finds another boot of
+     the system than the one the engine last ran in, if it did not stop in order, or that cannot
+     tell; nor after the folder's drive went away while in use: a file being saved as the power
+     failed can have new content under its old stamp, so each is read once more. The entries are the
+     device's own and never sent.
    - *The current version.* The engine does not build vectors: it hands the index a change found on
      the disk and the index builds the vector from `S`, the path's bases, their twins (the heads
      of a base's content, concurrent with it and, at the path, after it in display order, never the

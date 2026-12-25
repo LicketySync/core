@@ -2318,34 +2318,33 @@ change brake, `protocol.md` §4.7 item 9). A file that a link hid, itself or a d
 and that is gone once the link is, was not deleted: it is put back, readable by its owner alone, or
 another account that may write to the directory could make a private file readable (`protocol.md`
 §4.7 item 6). A directory that no record names is made again with the system's default permissions,
-which show the names in it and what peers send there later. On Windows what is put back still gets
-the access list its directory passes on; it gets this user's own before the daemon opens a folder
-there. That needs the disk to have shown the link while it was there, and a file that a person puts
-where a hidden directory was replaces it with what was in it. No timeout, restart or peer ends a
-brake list. The brake does not stop up to the threshold each hour, deletions of files the device
-made within the hour, changes in a folder of fewer than 10 files, a threshold raised by junk files
-added first, or a fresh count after a restart; the other devices' archives keep those. Changes that
-arrive from peers are applied without a brake, however many: the archive is what keeps them. This is
-what limits a write holder's power to destroy (section 3.2): the archive keeps every file a remote
-change replaced or deleted, on each device whose versioning is on, and the brake keeps a device from
-announcing a mass deletion or rewrite of its own that it did not mean, such as ransomware's or a
-runaway script's; neither stops a write holder who deletes on purpose, and what they limit is how
-much is lost for good. Unlinking a folder keeps its archive as ordinary files (`keys.md` §7.3), so
-what a removed person destroyed can still be restored after the others share again (TM-42). Stops
-partial files appearing as complete and limits what a hostile or mistaken writer can destroy. A
-rename into place may use a `renameat2` flag only with a fallback that keeps the same guarantee. ZFS
-before 2.2 and NFS answer `RENAME_NOREPLACE` and `RENAME_EXCHANGE` with `EINVAL`, many FUSE file
-systems and some SMB ones refuse at least `RENAME_EXCHANGE`, and some sandboxes answer `ENOSYS` or
-`EPERM`. The fallback for a no-replace rename keeps its no-overwrite guarantee: a hard link, then an
-unlink of the temporary name, as the daemon's store does (two steps, so a crash can leave both
-names). It runs beneath the folder's root through the TM-4 directory handle (`linkat` and
-`unlinkat`, never `AT_SYMLINK_FOLLOW`), after the temporary file's identity is checked again. Where
-a hard link fails too (FAT and exFAT, some SMB and FUSE mounts), placement fails with a plain notice
-and never falls back to a replace. Two moves use a plain rename instead, since a link and an unlink
-there could remove a file saved between the two, or cannot be made: a file moved out of its path to
-a name within `.licketysync` that was just seen free, where only this program names anything; and a
-directory, whose rename replaces nothing but an empty directory. An exchange has no atomic fallback,
-so placement must not depend on one.
+and one that someone else puts there first keeps its own: either can show the names in it and what
+peers send there later. That needs the disk to have shown the link while it was there, and a file
+that a person puts where a hidden directory was replaces it with what was in it. No timeout, restart
+or peer ends a brake list. The brake does not stop up to the threshold each hour, deletions of files
+the device made within the hour, changes in a folder of fewer than 10 files, a threshold raised by
+junk files added first, or a fresh count after a restart; the other devices' archives keep those.
+Changes that arrive from peers are applied without a brake, however many: the archive is what keeps
+them. This is what limits a write holder's power to destroy (section 3.2): the archive keeps every
+file a remote change replaced or deleted, on each device whose versioning is on, and the brake keeps
+a device from announcing a mass deletion or rewrite of its own that it did not mean, such as
+ransomware's or a runaway script's; neither stops a write holder who deletes on purpose, and what
+they limit is how much is lost for good. Unlinking a folder keeps its archive as ordinary files
+(`keys.md` §7.3), so what a removed person destroyed can still be restored after the others share
+again (TM-42). Stops partial files appearing as complete and limits what a hostile or mistaken
+writer can destroy. A rename into place may use a `renameat2` flag only with a fallback that keeps
+the same guarantee. ZFS before 2.2 and NFS answer `RENAME_NOREPLACE` and `RENAME_EXCHANGE` with
+`EINVAL`, many FUSE file systems and some SMB ones refuse at least `RENAME_EXCHANGE`, and some
+sandboxes answer `ENOSYS` or `EPERM`. The fallback for a no-replace rename keeps its no-overwrite
+guarantee: a hard link, then an unlink of the temporary name, as the daemon's store does (two steps,
+so a crash can leave both names). It runs beneath the folder's root through the TM-4 directory
+handle (`linkat` and `unlinkat`, never `AT_SYMLINK_FOLLOW`), after the temporary file's identity is
+checked again. Where a hard link fails too (FAT and exFAT, some SMB and FUSE mounts), placement
+fails with a plain notice and never falls back to a replace. Two moves use a plain rename instead,
+since a link and an unlink there could remove a file saved between the two, or cannot be made: a
+file moved out of its path to a name within `.licketysync` that was just seen free, where only this
+program names anything; and a directory, whose rename replaces nothing but an empty directory. An
+exchange has no atomic fallback, so placement must not depend on one.
 
 The marker is the file `.licketysync/folder`. It holds the folder's ID and two random values that
 are otherwise only in this device's store: one for all its folders, and one for this folder. Anyone
@@ -2371,7 +2370,12 @@ may pass, such as a full disk, while a list is set is no such refusal. Mode, gro
 compared once more just before the move. On such an error or a difference, nothing is placed, and
 the caller tries again. On Windows a file has a list and no mode: a new one gets the list of the
 file it replaces, with its read-only, hidden and system marks, or what its directory passes on, and
-only its owner's where that cannot be read. A list there decides alone, whatever the directories
+only its owner's where that cannot be read or where the mode asked for gives the group and everyone
+else nothing, as for what is put back, and for a conflict copy of the version that was at the path
+or of one of this device's own, since the mode that the file had is not known there. Any other mode
+does nothing there, and none changes a directory that is there already. This user's alone means
+there: this user's, the system's and the administrators', who can take any file. What is made in a
+directory put back is this user's alone too. A list there decides alone, whatever the directories
 above it say, so whatever is made in `.licketysync` is this user's alone from the start, an archived
 file loses its list (but see (f)), and a note that someone else could ever have written is not
 believed. The root of another folder within this one is never changed. What is within `.licketysync`
@@ -2380,18 +2384,19 @@ error, the path takes no change, and a note of this user's that cannot be read s
 the folder: that file's path is not known.
 
 Open: (a) where a list or a group could not be kept, its narrowing lasts one replacement, so whoever
-applies a record passes its mode only when it has changed since the one last placed; (b) a scan
-reads a list's mask as the group's bits, so whoever turns a scan into records must record what the
-group really has, or no group bits, else every peer gives its group the mask; (c) where a file's
-group is kept but not its list, someone to whom the list gave less than to everyone else gets what
-they do; (d) on macOS lists are inherited too, into `.licketysync` as well, and a mode does not
-limit them: open until macOS is supported; (e) a change of rights between that last look and the
-move is not seen; (f) on Windows an archived file keeps its list where it has another name, whose
-list that is too, is another user's, this user may not change it, or a crash or an error comes
-between the move and the change: whom it lets in had the same rights to the file before, and keeps
-them there; (g) there, a replaced file's owner becomes this user, and its other streams,
-compression, encryption, integrity label and audit rules are lost: the new one of an encrypted file
-is plain on the disk. Enforced by `fs`, `engine` and `app`.
+applies a record passes its mode only when it has changed since the one last placed, and on Windows,
+where no later mode brings back the list that one for the owner alone replaced, never the 0 of a
+writer that has none; (b) a scan reads a list's mask as the group's bits, so whoever turns a scan
+into records must record what the group really has, or no group bits, else every peer gives its
+group the mask; (c) where a file's group is kept but not its list, someone to whom the list gave
+less than to everyone else gets what they do; (d) on macOS lists are inherited too, into
+`.licketysync` as well, and a mode does not limit them: open until macOS is supported; (e) a change
+of rights between that last look and the move is not seen; (f) on Windows an archived file keeps its
+list where it has another name, whose list that is too, is another user's, this user may not change
+it, or a crash or an error comes between the move and the change: whom it lets in had the same
+rights to the file before, and keeps them there; (g) there, a replaced file's owner becomes this
+user, and its other streams, compression, encryption, integrity label and audit rules are lost: the
+new one of an encrypted file is plain on the disk. Enforced by `fs`, `engine` and `app`.
 
 **TM-36. Retired.** Was "The phrase derives everything and nothing derives the phrase".
 There is no phrase and no owner key; within a folder, one-way derivation from the write secret is

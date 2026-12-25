@@ -95,10 +95,13 @@
 //!   all, flush `held/` once and each directory once, then archive all).
 //!
 //! On Windows an access control list takes the place of mode and group: a new
-//! file gets the replaced one's, with its read-only, hidden and system marks, or
-//! else what its directory passes on. A rename there never replaces anything,
-//! and is written through to the disk, as a removal is: Windows does not say
-//! what a flushed directory promises. What remains there:
+//! file gets the replaced one's, with its read-only, hidden and system marks,
+//! or else what its directory passes on. A mode that gives nothing to the group
+//! and to everyone else stands for a list there: a new file or directory with
+//! one is this user's alone, and what is made in such a directory too. A rename
+//! there never replaces anything, and is written through to the disk, as a
+//! removal is: Windows does not say what a flushed directory promises. What
+//! remains there:
 //! - a file that another program holds open without letting others remove it
 //!   can be neither replaced nor deleted until it is closed
 //!   ([`WriteError::Io`]); one it does not let others write is archived without
@@ -200,7 +203,9 @@ pub struct Attributes {
     /// the system where nothing was. **`None` too
     /// when the record's mode is the one last placed here**: where the old
     /// file's group or list could not be kept, its group bits were withheld,
-    /// and the same mode again would give them.
+    /// and the same mode again would give them. Windows has no modes: one that
+    /// gives nothing to the group and to everyone else makes the file this
+    /// user's alone there, and any other changes nothing.
     pub mode: Option<u32>,
     /// The record's modification time.
     pub mtime: Time,
@@ -657,7 +662,7 @@ impl Writer {
         let (dir, name) = self.parent(path, create)?;
         let group = check(&dir, &name, expect)?;
         let old_file = expect.filter(|old| old.kind == Kind::File);
-        let mode = attributes.mode.or(old_file.map(|old| old.mode));
+        let mode = attributes.mode.or(old_file.and_then(Entry::permissions));
         describe(&staged.file, mode, staged.default, &group, attributes.mtime)?;
         if let Err(e) = sync_file(&staged.file) {
             staged.spoiled = true;
@@ -675,7 +680,7 @@ impl Writer {
     /// [`Writer::make_dir`] does, if the path holds the file `expect`, which
     /// goes where `versioning` says, or nothing when that is `None`. Where
     /// `expect` is a directory, that one stays and gets `mode`, if it is
-    /// given.
+    /// given; on Windows it keeps its list.
     ///
     /// # Errors
     /// See [`WriteError`].
@@ -896,7 +901,9 @@ impl Writer {
     /// Makes the directory `path`, and those on the way, with the permission
     /// bits `mode` (its owner's are always set, so that it can be filled) and
     /// the group and access control list the system gives one made there. It appears at its path
-    /// with them. A directory already there stays as it is
+    /// with them; on Windows a `mode` that gives nothing to the group and to
+    /// everyone else makes it, and what is made in it, this user's alone. A
+    /// directory already there stays as it is
     /// ([`Writer::set_dir_mode`] changes it).
     ///
     /// # Errors
@@ -958,7 +965,8 @@ impl Writer {
 
     /// Gives the directory `path`, if it is still the one `expect` describes,
     /// the permission bits `mode`, its owner's always among them. The entry
-    /// returned has the mode it got.
+    /// returned has the mode it got. On Windows its list stays as it is: what
+    /// is in it has lists of its own, which would let in whom they did.
     ///
     /// # Errors
     /// [`WriteError::Changed`] when it is not; the system's refusal for one

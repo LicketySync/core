@@ -110,29 +110,44 @@ pub(crate) enum Group {
     From(Descriptor),
 }
 
+/// The permission bits of the group and of everyone else.
+const OTHERS: u32 = 0o077;
+
+/// Whether what gets the permission bits `mode` is its owner's alone: they give
+/// nothing to the group and to everyone else.
+const fn is_owners_alone(mode: Option<u32>) -> bool {
+    matches!(mode, Some(mode) if mode & OTHERS == 0)
+}
+
 /// Gives the file or `directory` `made` the list of `group`; where that is not
-/// known, one for this user alone.
-fn give(made: BorrowedHandle<'_>, group: &Group, directory: bool) -> io::Result<()> {
+/// known, or the permission `bits` are for its owner alone, one for this user alone.
+fn give(
+    made: BorrowedHandle<'_>,
+    bits: Option<u32>,
+    group: &Group,
+    directory: bool,
+) -> io::Result<()> {
     let list = match group {
-        Group::Of(Some(list), _) => list.clone(),
-        Group::Of(None, _) => private(&user()?, directory),
-        Group::From(above) => passed_on(above, directory)?,
+        Group::Of(Some(list), _) if !is_owners_alone(bits) => list.clone(),
+        Group::From(above) if !is_owners_alone(bits) => passed_on(above, directory)?,
+        _ => private(&user()?, directory),
     };
     tolerated(restrict(made, &list))
 }
 
 /// Gives `file` the list and the attributes of `group`, and the modification
-/// time `mtime`, as far as its file system keeps them. There are no modes.
+/// time `mtime`, as far as its file system keeps them. Of `mode` only counts
+/// whether it is for the owner alone.
 pub(crate) fn describe(
     file: &File,
-    _mode: Option<u32>,
+    mode: Option<u32>,
     _default: u32,
     group: &Group,
     mtime: Time,
 ) -> Result<(), ResolveError> {
     #[cfg(test)]
     fault::before(Op::Describe).map_err(io::Error::from)?;
-    give(file.as_handle(), group, false)?;
+    give(file.as_handle(), mode, group, false)?;
     let attributes = match group {
         Group::Of(_, attributes) => *attributes,
         Group::From(_) => 0,
@@ -385,13 +400,14 @@ impl Dir {
 
     /// Makes the directory `name` out of sight in this one, which must be
     /// within the hidden directory: `AlreadyExists` when anything has the
-    /// name. It gets the list of `group`, and is on the disk. Until the returned
+    /// name. It gets the list of `group`, or with permission `bits` for its owner
+    /// alone one for this user alone, and is on the disk. Until the returned
     /// handle is dropped, no one that list lets in can open the directory so that
     /// it cannot be moved.
     pub(crate) fn make_dir(
         &self,
         name: &Name,
-        _mode: Option<u32>,
+        bits: Option<u32>,
         group: &Group,
     ) -> Result<Kept, ResolveError> {
         self.admit(name)?;
@@ -403,7 +419,7 @@ impl Dir {
         #[cfg(test)]
         record_made(at, name.as_str(), made.as_handle(), true);
         let kept = reopen(made.as_handle(), Access::Change).and_then(|kept| {
-            describe_dir(made.as_handle(), group)?;
+            describe_dir(made.as_handle(), bits, group)?;
             Ok(Kept(kept))
         });
         drop(made);
@@ -588,11 +604,11 @@ impl Dir {
     }
 }
 
-/// Gives the directory `made` the list of `group`, and flushes it.
-fn describe_dir(made: BorrowedHandle<'_>, group: &Group) -> io::Result<()> {
+/// Gives the directory `made` its list ([`give`]), and flushes it.
+fn describe_dir(made: BorrowedHandle<'_>, bits: Option<u32>, group: &Group) -> io::Result<()> {
     #[cfg(test)]
     fault::before(Op::Describe)?;
     let dir = reopen(made, Access::Restrict)?;
-    give(dir.as_handle(), group, true)?;
+    give(dir.as_handle(), bits, group, true)?;
     sync_dir(made)
 }

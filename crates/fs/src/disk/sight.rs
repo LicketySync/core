@@ -41,17 +41,19 @@ pub(super) struct Here {
 
 impl Here {
     pub(super) fn found(&self) -> Found {
-        let mode = self.entry.mode;
-        // No group bits rather than more than the group has (TM-35), and none
-        // that a copy would give another group.
-        let mode = if self.listed { mode & !0o070 } else { mode };
-        let mode = if self.grouped {
-            mode
-        } else {
-            without_group(mode)
-        };
+        let mode = self.entry.permissions().map(|mode| {
+            // No group bits rather than more than the group has (TM-35), and none
+            // that a copy would give another group.
+            let mode = if self.listed { mode & !0o070 } else { mode };
+            let mode = if self.grouped {
+                mode
+            } else {
+                without_group(mode)
+            };
+            mode & 0o777
+        });
         Found {
-            mode: Some(mode & 0o777),
+            mode,
             ..listed(&self.entry)
         }
     }

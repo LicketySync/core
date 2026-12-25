@@ -37,6 +37,14 @@ fn place(writer: &mut Writer, path: &str) -> Placed {
     placed.unwrap()
 }
 
+/// As [`place`], from a record with no mode.
+fn place_as_it_was(writer: &mut Writer, path: &str) {
+    let expect = entry(&writer.root, path);
+    let mut new = staged(writer, b"newer").unwrap();
+    let placed = writer.put(&ip(path), &mut new, NO_MODE, expect.as_ref(), TRASH, NOW);
+    placed.unwrap();
+}
+
 /// As if another program had made it there: with a list that is passed on,
 /// marked so only where the directory's own list is marked, and the directory's
 /// own entries for those it makes files for.
@@ -70,8 +78,116 @@ fn a_new_file_or_directory_gets_what_its_directory_passes_on() {
     assert_eq!(list_of(&scratch.at("unmarked/f2"))[1] & 0x4, 0);
 }
 
+/// What is put back since a link had hidden it (`protocol.md` 4.7 item 6): the
+/// directory lets everyone in, and a file or directory with a mode for its owner
+/// alone is this user's alone from the moment it is there. So is what is made in
+/// that directory later, and what replaces that file. Another mode counts for
+/// nothing.
+#[test]
+fn tm_35_what_is_put_back_is_this_users_alone() {
+    let scratch = Scratch::new();
+    scratch.dir("shared");
+    let_everyone_in(&scratch.at("shared"));
+    let mut writer = writer(&scratch);
+    let put = |writer: &mut Writer, path: &str, mode| {
+        let attributes = Attributes {
+            mode: Some(mode),
+            ..ATTRIBUTES
+        };
+        let mut new = staged(writer, b"new").unwrap();
+        let placed = writer.put(&ip(path), &mut new, attributes, None, TRASH, NOW);
+        placed.unwrap();
+    };
+    // Whom each lets in as it is about to get its name, and once it has it.
+    let staged_seen = Rc::new(Cell::new(0));
+    let (count, shared) = (Rc::clone(&staged_seen), scratch.at("shared"));
+    let tmp = scratch.at(&hidden(TMP));
+    let hook = move |op| {
+        let staged = (0..4).map(|n| tmp.join(format!("t{n}")));
+        for at in staged.filter(|at| op == fault::Op::Rename && Scratch::present(at)) {
+            count.set(count.get() + 1);
+            assert!(!names_everyone(&at), "{at:?}");
+        }
+        let there = ["f", "made", "placed"].map(|name| shared.join(name));
+        for at in there.iter().filter(|at| Scratch::present(at)) {
+            assert!(!names_everyone(at), "{at:?} at {op:?}");
+        }
+        Ok(())
+    };
+    fault::with(hook, || {
+        put(&mut writer, "shared/f", 0o600);
+        writer.make_dir(&ip("shared/made"), Some(0o700)).unwrap();
+        let placed = writer.place_dir(&ip("shared/placed"), Some(0o700), None, TRASH, NOW);
+        placed.unwrap();
+    });
+    assert_eq!(staged_seen.get(), 3);
+    assert!(is_file_mine_alone(&scratch.at("shared/f")));
+    place_as_it_was(&mut writer, "shared/f");
+    assert!(is_file_mine_alone(&scratch.at("shared/f")));
+    for dir in ["shared/made", "shared/placed"] {
+        assert!(is_mine_alone(&scratch.at(dir)), "{dir}");
+        let (file, sub) = (format!("{dir}/f"), format!("{dir}/d"));
+        place_as_it_was(&mut writer, &file);
+        writer.make_dir(&ip(&sub), None).unwrap();
+        assert!(is_file_mine_alone(&scratch.at(&file)), "{file}");
+        assert!(!names_everyone(&scratch.at(&sub)), "{sub}");
+    }
+    for (n, mode) in [0o640, 0o620, 0o610, 0o604, 0o602, 0o601]
+        .into_iter()
+        .enumerate()
+    {
+        put(&mut writer, &format!("shared/f{n}"), mode);
+        assert!(names_everyone(&scratch.at(&format!("shared/f{n}"))));
+        let dir = format!("shared/d{n}");
+        writer.make_dir(&ip(&dir), Some(mode | 0o100)).unwrap();
+        assert!(names_everyone(&scratch.at(&dir)), "{mode:o}");
+    }
+}
+
+/// What is in it has lists of its own, so closing it would close less than it
+/// seems, and a person's list cannot be brought back.
+#[test]
+fn a_directory_already_there_keeps_its_list_whatever_the_mode() {
+    let scratch = Scratch::new();
+    scratch.dir("d");
+    let_everyone_in(&scratch.at("d"));
+    let before = list_of(&scratch.at("d"));
+    let mut writer = writer(&scratch);
+    let there = entry(&writer.root, "d").unwrap();
+    let alone = Some(0o700);
+    writer
+        .place_dir(&ip("d"), alone, Some(&there), TRASH, NOW)
+        .unwrap();
+    writer.set_dir_mode(&ip("d"), &there, 0o700).unwrap();
+    writer.make_dir(&ip("d"), alone).unwrap();
+    assert_eq!(list_of(&scratch.at("d")), before);
+}
+
+/// A file with a mode for its owner alone that takes the place of one that lets
+/// everyone in, as a conflict copy can, does not get that one's list, but its
+/// marks.
+#[test]
+fn tm_35_a_mode_for_the_owner_alone_outweighs_the_old_files_list() {
+    let scratch = Scratch::new();
+    scratch.file("f", b"old");
+    icacls(&scratch.at("f"), &["/grant", "*S-1-1-0:F"]);
+    set_attributes(&scratch.at("f"), "+h");
+    let mut writer = writer(&scratch);
+    let expect = entry(&writer.root, "f");
+    let mut new = staged(&mut writer, b"new").unwrap();
+    let alone = Attributes {
+        mode: Some(0o600),
+        ..ATTRIBUTES
+    };
+    let placed = writer.put(&ip("f"), &mut new, alone, expect.as_ref(), TRASH, NOW);
+    placed.unwrap();
+    assert_eq!(scratch.read("f").unwrap(), b"new");
+    assert!(is_file_mine_alone(&scratch.at("f")));
+    assert_eq!(attributes(&scratch.at("f")) & KEPT, 2);
+}
+
 /// Whether its list is its own, passed on or both, and closed to what is
-/// above or not.
+/// above or not; and whether the record has a mode or, as most do, none.
 #[test]
 fn a_replaced_file_gives_its_list_to_the_new_one() {
     let scratch = Scratch::new();
@@ -91,6 +207,9 @@ fn a_replaced_file_gives_its_list_to_the_new_one() {
         let placed = place(&mut writer, rel);
         assert_eq!(scratch.read(rel).unwrap(), b"new");
         assert_eq!(list_of(&scratch.at(rel)), before, "{rel}");
+        place_as_it_was(&mut writer, rel);
+        assert_eq!(scratch.read(rel).unwrap(), b"newer");
+        assert_eq!(list_of(&scratch.at(rel)), before, "{rel}, no mode");
         let Old::Archived(to) = placed.old else {
             panic!("{:?}", placed.old)
         };

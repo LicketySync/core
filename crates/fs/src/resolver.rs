@@ -211,10 +211,12 @@ pub struct Entry {
     pub mtime: Time,
     /// When its content or its metadata last changed.
     pub ctime: Time,
-    /// Its permission bits, `0o7777` at most; 0 on Windows, which has none. The group's are the mask of the
-    /// file's access control list where it has one (Linux), which can be more
-    /// than the group has: a record made from a scan must have what the group
-    /// has, or no group bits.
+    /// Its permission bits, `0o7777` at most; 0 on Windows, which has none, and
+    /// where that is never to be passed on as a mode: it would say that no one
+    /// else may use the file. The group's are the mask of the file's access
+    /// control list where it has one (Linux), which can be more than the group
+    /// has: a record made from a scan must have what the group has, or no group
+    /// bits.
     pub mode: u32,
     /// Its hard links: more than one for a file means it has other names,
     /// perhaps outside the root.
@@ -233,6 +235,12 @@ impl Entry {
             Kind::File => self == now,
             Kind::Directory => (self.kind, self.id, self.mode) == (now.kind, now.id, now.mode),
         }
+    }
+
+    /// Its permission bits, for what replaces it; `None` on Windows, where 0
+    /// says that there are none, not that it is closed to all.
+    pub(crate) fn permissions(&self) -> Option<u32> {
+        cfg!(unix).then_some(self.mode)
     }
 }
 

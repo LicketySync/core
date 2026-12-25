@@ -43,7 +43,12 @@ changed and why.
     restarts too. A hidden file that is gone is put back. So is a file whose entry is missing or damaged:
     a file that comes back can be deleted again, one deleted everywhere is only in the archives.
   - It comes back readable by its owner alone. The permissions it had are not kept, and the system's
-    default could show a private file to other accounts on the computer.
+    default could show a private file to other accounts on the computer. On Windows, which has no
+    permission bits, bits that give no one else anything make a new file or directory this user's
+    alone, with what is made in that directory later. An access list cannot be worked out from other
+    bits, so those change nothing there. A conflict copy of the version that was at the path, or of
+    one of this device's own, will be private there too, since the bits that the file had are not
+    known.
   - With it is kept the state the file was in when its content was last known, so files that did not
     change are no longer read at every start, and one too large to be read can be replaced after a
     restart.
