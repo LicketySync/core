@@ -1,0 +1,1049 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! One folder on a real disk, as the engine asks for it: the contract of
+//! `licketysync_engine::disk` over the [`Writer`], the resolver and the
+//! [scan](mod@crate::scan) (`threat-model.md` TM-4, TM-35).
+//!
+//! [`FolderDisk::ask`] queues a request, and [`FolderDisk::poll`] does the next
+//! thing there is to do and returns what the engine is to hear. It blocks while
+//! the disk works, so each folder's runs on a thread of its own, and one on a
+//! drive that hangs keeps no other waiting. Requests and reports take turns.
+//!
+//! **Which folder.** [`FolderDisk::mark`] marks a directory as a folder's, once,
+//! when the person chooses it; the marker is the file `folder` in the hidden
+//! directory and holds the folder's ID. Without its own marker a folder is
+//! gone ([`Trouble::Gone`]), never empty: an empty mount point must not read as
+//! every file deleted. Before each request and each scan, the path must
+//! still lead to the root that is held open; before each scan and change, and
+//! after a look that found nothing, the marker must be there.
+//!
+//! **Reports.** The disk looks for changes when it is told to: whoever runs it
+//! calls [`FolderDisk::scan`] for each area a watcher names, on a timer for the
+//! whole folder, and again soon while [`FolderDisk::has_suspects`]. The first
+//! scan after a start and a rescan are the disk's own.
+//!
+//! **What was saved a moment ago** is answered [`Delay::Busy`]: a second save
+//! within the grain of the file system's times would leave them as they are.
+//! That grain is taken to be 0.1 seconds, and 2 seconds where the
+//! times are whole seconds.
+//!
+//! What remains:
+//! - a save after a change of the clock, or on a server whose clock differs,
+//!   can still fall within that grain unseen; so can a write
+//!   through memory that is shared, whose time the system may set later;
+//! - an access control list or a group that a directory, or a file already
+//!   reported, is given in the same tick of the clock as the last look goes
+//!   unseen until it changes again, if its mode stays;
+//! - each read of a file's last byte and each look that finds nothing or a
+//!   directory flushes on its own, which is slow for the first scan of a large
+//!   folder;
+//! - a file whose flush failed is not read before it is saved again or this
+//!   program starts again: the next flush may say that lost bytes are there.
+//!   A directory whose flush failed is flushed again, which may say the same;
+//! - a path left empty because another user's file could not be put back
+//!   ([`Why::OtherOwner`]) reads as [`Seen::Unseen`], not as a deletion, but
+//!   only until this program starts again; the file is in the archive. Where it
+//!   is not known which path that is ([`Why::NoNote`]), so do all;
+//! - one refusal to move a file without replacing another
+//!   ([`Trouble::NoSafeMove`]) stops incoming files until the folder opens
+//!   again;
+//! - where times are whole seconds, a file placed and then saved with the same
+//!   size within the second of its own time reads as the one placed;
+//! - a folder whose marker is there but whose files are all gone reads as every
+//!   file deleted, where TM-35 has it pause until the person confirms. The
+//!   change brake is no substitute, since it lets fewer than 10 files go;
+//! - on FAT, a file placed at a name with a dot at the end gets the name without
+//!   it, which then reads as a file of its own;
+//! - some looks list the directory, the square of its size for all that is in a
+//!   large one: at a missing name that is not ASCII; at a name with no ASCII
+//!   letter or digit, with a `~`, with a dot at the end or of nearly 255 bytes;
+//!   and at every name where the file system ignores case (macOS). A scan costs
+//!   the square of a tree's depth, in time and in the memory of its paths;
+//! - a folder that cannot be written to is not read either if it has to be put
+//!   in order first: what a crash left held would read as deleted.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use licketysync_engine::disk::{
+    Action, Delay, Disk, DiskEvent, Displaced, MAX_READ, New, Old as Expected, Outcome, Refusal,
+    Request, Seen, Stamp, Ticket, Trouble,
+};
+use licketysync_keys::{FolderId, RecordHash};
+
+use crate::name::{IndexPath, NamePolicy};
+use crate::resolver::{Entry, Kind, OpenError, ResolveError, Root, Time, read_at, sync_file};
+use crate::scan::{Area, scan_area};
+use crate::writer::{Attributes, NotPlaced, Old, Origin, Placed, Settled, Versioning, Why};
+use crate::writer::{WriteError, Writer};
+
+mod news;
+mod sight;
+mod temps;
+// `cfg(test)` alone, so that cargo-mutants knows the tests for test code.
+#[cfg(test)]
+mod tests;
+
+use news::{News, Told};
+use sight::{Here, Sight, sight, stamp};
+use temps::Temps;
+
+/// The marker's name in the hidden directory.
+const MARKER: &str = "folder";
+
+/// How many levels a path may have for something to be placed there. A record
+/// of 4 KB can name 2 048, and every scan of those costs their square (TM-22).
+const MAX_LEVELS: usize = 128;
+
+/// The grain of a file's times, in nanoseconds; and of those that are whole
+/// seconds.
+const GRAIN: i64 = 100_000_000;
+const COARSE_GRAIN: i64 = 2_000_000_000;
+
+/// The wall clock, by which the file system sets the times of files.
+pub type Clock = Box<dyn Fn() -> Time + Send>;
+
+/// The system's wall clock.
+pub fn system_clock() -> Clock {
+    Box::new(|| {
+        let now = std::time::SystemTime::now();
+        let since = now.duration_since(std::time::UNIX_EPOCH);
+        since.map_or(Time { secs: 0, nanos: 0 }, |since| Time {
+            secs: i64::try_from(since.as_secs()).unwrap_or(i64::MAX),
+            nanos: since.subsec_nanos(),
+        })
+    })
+}
+
+/// Why a directory cannot be marked as a folder's.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum MarkError {
+    /// It is another folder's.
+    AnotherFolder,
+    /// It cannot be opened as a folder's root.
+    Open(OpenError),
+    /// The marker cannot be read or written.
+    Write(WriteError),
+}
+
+impl fmt::Display for MarkError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AnotherFolder => f.write_str("this directory belongs to another folder"),
+            Self::Open(e) => write!(f, "{e}"),
+            Self::Write(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for MarkError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::AnotherFolder => None,
+            Self::Open(e) => Some(e),
+            Self::Write(e) => Some(e),
+        }
+    }
+}
+
+/// A marker's content: `folder`'s ID in hexadecimal.
+fn marker(folder: &FolderId) -> Vec<u8> {
+    folder.to_string().into_bytes()
+}
+
+/// Whether the marker beneath `root` is `folder`'s; `None` when there is none.
+fn is_marked(root: &Root, folder: &FolderId) -> Result<Option<bool>, ResolveError> {
+    let hidden = root.hidden_dir()?;
+    let name = root.policy().name(MARKER);
+    let name = name.map_err(ResolveError::Unstorable)?;
+    let Some(entry) = hidden.stat(&name)? else {
+        return Ok(None);
+    };
+    let want = marker(folder);
+    if entry.kind != Kind::File || entry.size != want.len() as u64 || !hidden.is_ours(&name)? {
+        return Ok(Some(false));
+    }
+    let file = hidden.open_file(&name, &entry)?;
+    Ok(Some(read_at(&file, 0, want.len())? == want))
+}
+
+/// What is not forgotten when the folder closes, before a restart.
+#[derive(Debug, Default)]
+struct Kept {
+    /// The files whose flush failed, by inode, with the size and the time of
+    /// change of their content.
+    unflushed: BTreeMap<u128, (u64, Time)>,
+    /// The paths that are empty though nobody deleted what was there.
+    lost: BTreeSet<String>,
+    /// Any path may be one of those.
+    all_lost: bool,
+}
+
+/// What there is while the folder is open.
+#[derive(Debug)]
+struct Open {
+    root: Arc<Root>,
+    writer: Writer,
+    temps: Temps,
+    news: News,
+    /// The paths whose file is still held, out of place.
+    stuck: BTreeSet<String>,
+    /// A file is held that may be any path's.
+    all_stuck: bool,
+    kept: Kept,
+    /// The whole folder is to be scanned.
+    scan_due: bool,
+    /// What the engine is told by the last look; `None` for an absence.
+    saw: Option<Told>,
+    /// What [`Open::refused`] found just after the refusal.
+    evidence: Option<u64>,
+}
+
+/// What the engine was told of the folder as a whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Said {
+    Nothing,
+    Stands(Option<Trouble>),
+}
+
+/// One folder's files on this device's disk (module documentation).
+pub struct FolderDisk {
+    folder: FolderId,
+    path: PathBuf,
+    policy: NamePolicy,
+    clock: Clock,
+    requests: VecDeque<(Ticket, Request)>,
+    open: Option<Open>,
+    /// Of when it was last open.
+    kept: Kept,
+    /// It was closed, and what the engine was told forgotten, since the engine
+    /// last heard that it is gone.
+    lapsed: bool,
+    trouble: Option<Trouble>,
+    /// How the folder stood when the engine was last told, if it was.
+    said: Said,
+    /// A report comes before the next request.
+    report_first: bool,
+}
+
+/// Prints no path and no folder ID (TM-6).
+impl fmt::Debug for FolderDisk {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FolderDisk")
+            .field("trouble", &self.trouble)
+            .field("requests", &self.requests.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Disk for FolderDisk {
+    fn ask(&mut self, ticket: Ticket, request: Request) {
+        self.requests.push_back((ticket, request));
+    }
+}
+
+/// What asking for something in a folder that does not stand well is answered.
+const fn not_now(trouble: Option<Trouble>) -> Outcome {
+    Outcome::Later(match trouble {
+        Some(Trouble::Gone) => Delay::Gone,
+        _ => Delay::Io,
+    })
+}
+
+/// How a folder stands whose root cannot be opened.
+fn trouble_of(e: &OpenError) -> Trouble {
+    match e {
+        OpenError::HiddenNotOwned | OpenError::HiddenWritable => Trouble::NotPrivate,
+        OpenError::Io(e) if e.kind() == ErrorKind::ReadOnlyFilesystem => Trouble::ReadOnly,
+        OpenError::Hidden | OpenError::Io(_) => Trouble::Gone,
+    }
+}
+
+/// What is wrong with the whole folder, if that is why something failed.
+const fn trouble_in(e: &WriteError) -> Option<Trouble> {
+    match e {
+        WriteError::Path(ResolveError::RootChanged) => Some(Trouble::Gone),
+        WriteError::Path(ResolveError::HiddenNotPrivate) => Some(Trouble::NotPrivate),
+        WriteError::ReadOnly => Some(Trouble::ReadOnly),
+        WriteError::NoSafeMove => Some(Trouble::NoSafeMove),
+        _ => None,
+    }
+}
+
+/// The answer that a failure is; what the path holds is not in it.
+fn refusal(e: &WriteError) -> Outcome {
+    Outcome::Cannot(match e {
+        WriteError::StageChanged => Refusal::Incomplete,
+        WriteError::NoSpace => return Outcome::Later(Delay::Full),
+        WriteError::TooLarge => Refusal::TooLarge,
+        WriteError::ReadOnly => Refusal::ReadOnly,
+        WriteError::Denied => Refusal::Denied,
+        WriteError::NoSafeMove => Refusal::NoSafeMove,
+        WriteError::Path(ResolveError::Unstorable(_)) => Refusal::Name,
+        WriteError::NotEmpty
+        | WriteError::OtherFileSystem
+        | WriteError::Path(
+            ResolveError::Symlink
+            | ResolveError::NotADirectory
+            | ResolveError::Special
+            | ResolveError::NestedFolder
+            | ResolveError::HiddenDirectory,
+        ) => Refusal::Occupied,
+        WriteError::Path(ResolveError::RootChanged) => return Outcome::Later(Delay::Gone),
+        WriteError::Changed(_) => return Outcome::Later(Delay::Busy),
+        _ => return Outcome::Later(Delay::Io),
+    })
+}
+
+/// Whether a file with the times of `entry` can be saved again at `now`, or
+/// was, without a change of them.
+fn is_fresh(entry: &Entry, now: Time) -> bool {
+    let coarse = entry.mtime.nanos == 0 && entry.ctime.nanos == 0;
+    let grain = if coarse { COARSE_GRAIN } else { GRAIN };
+    let age = sight::nanos(now).saturating_sub(sight::nanos(entry.ctime));
+    age.unsigned_abs() < grain.unsigned_abs()
+}
+
+/// The path a request is about, and whether it changes it.
+fn about(action: &Action) -> Option<(&str, bool)> {
+    match action {
+        Action::Look { path } | Action::Read { path, .. } => Some((path, false)),
+        Action::Place { path, .. } | Action::Archive { path, .. } | Action::Remove { path, .. } => {
+            Some((path, true))
+        }
+        Action::Fill { .. } | Action::Drop { .. } | Action::Rescan { .. } => None,
+    }
+}
+
+impl FolderDisk {
+    /// `folder`'s files beneath `path`, a directory that was
+    /// [marked](FolderDisk::mark) as its. Nothing is done before the first
+    /// [`FolderDisk::poll`].
+    ///
+    /// Only one may exist for a folder at a time ([`Writer`]).
+    #[must_use]
+    pub fn new(folder: FolderId, path: PathBuf, policy: NamePolicy, clock: Clock) -> Self {
+        Self {
+            folder,
+            path,
+            policy,
+            clock,
+            requests: VecDeque::new(),
+            open: None,
+            kept: Kept::default(),
+            lapsed: false,
+            trouble: None,
+            said: Said::Nothing,
+            report_first: false,
+        }
+    }
+
+    /// Marks the directory `path` as `folder`'s, since the person chose it:
+    /// not for a folder that was there before and has lost its marker, whose
+    /// files would read as deleted. One already marked so stays as it is.
+    ///
+    /// # Errors
+    /// See [`MarkError`].
+    pub fn mark(
+        folder: &FolderId,
+        path: &Path,
+        policy: NamePolicy,
+        clock: &Clock,
+    ) -> Result<(), MarkError> {
+        let root = Arc::new(Root::open(path, policy).map_err(MarkError::Open)?);
+        let marked = |root| is_marked(root, folder).map_err(|e| MarkError::Write(e.into()));
+        match marked(&root)? {
+            Some(true) => Ok(()),
+            Some(false) => Err(MarkError::AnotherFolder),
+            None => {
+                let writer = Writer::open(root, clock());
+                let (mut writer, _) = writer.map_err(MarkError::Write)?;
+                let kept = writer.keep_own(MARKER, &marker(folder));
+                kept.map_err(MarkError::Write)
+            }
+        }
+    }
+
+    /// Does the next thing there is to do, and returns what the engine is to
+    /// hear of it: how the folder stands, before all else and whenever it
+    /// changes, the answer to the oldest request, or a report. `None` when
+    /// there is nothing to do.
+    pub fn poll(&mut self) -> Option<DiskEvent> {
+        if self.said == Said::Nothing && self.open.is_none() {
+            self.reopen();
+        }
+        loop {
+            let now = self.stands();
+            if let Said::Stands(trouble) = now
+                && now != self.said
+            {
+                self.said = now;
+                self.lapsed &= trouble != Some(Trouble::Gone) && self.open.is_none();
+                return Some(DiskEvent::Folder {
+                    folder: self.folder,
+                    trouble,
+                });
+            }
+            if self.report_first || self.requests.is_empty() {
+                self.report_first = false;
+                if let Some(event) = self.report() {
+                    return Some(event);
+                }
+                if self.stands() != self.said {
+                    continue;
+                }
+            }
+            let (ticket, request) = self.requests.pop_front()?;
+            self.report_first = true;
+            let outcome = self.answer(request);
+            return Some(DiskEvent::Answer { ticket, outcome });
+        }
+    }
+
+    /// How the folder stands, as the engine is to hear it. After any time closed
+    /// it hears that the folder was gone, however short that was: then it looks
+    /// at every path anew, and what went meanwhile is found.
+    fn stands(&self) -> Said {
+        let gone = Said::Stands(Some(Trouble::Gone));
+        let heard = matches!(self.said, Said::Nothing) || self.said == gone;
+        if self.lapsed && self.open.is_some() && !heard {
+            gone
+        } else {
+            Said::Stands(self.trouble)
+        }
+    }
+
+    /// Looks for changes in `area`; what there is to report comes from
+    /// [`FolderDisk::poll`]. A folder in trouble is tried again first.
+    pub fn scan(&mut self, area: &Area) {
+        if self.open.is_none() {
+            self.reopen();
+            return;
+        }
+        if !self.is_present() || !self.is_own() {
+            return;
+        }
+        if self.trouble.is_some() {
+            self.probe();
+        }
+        let now = (self.clock)();
+        let Some(open) = &mut self.open else { return };
+        open.settle(now);
+        match scan_area(&open.root, area, &|_: &IndexPath, _| false) {
+            Ok(scan) => {
+                let whole = *area == Area::WHOLE;
+                open.scan_due &= !whole;
+                open.news.scanned(area, &scan);
+                let root = &open.root;
+                let evidence = |path: &str| {
+                    let path = root.policy().index_path(path);
+                    path.map_or(0, |path| sight::evidence(root, &path))
+                };
+                open.news.retry(area, now, evidence);
+            }
+            Err(ResolveError::RootChanged) => self.close(Trouble::Gone),
+            // Nothing can be said; the next scan may.
+            Err(_) => {}
+        }
+    }
+
+    /// Whether a scan found a path gone, so that another of the same area
+    /// must follow before that is a deletion.
+    #[must_use]
+    pub fn has_suspects(&self) -> bool {
+        self.open.as_ref().is_some_and(|o| o.news.has_suspects())
+    }
+
+    /// Opens the folder, puts right what a crash left, and has everything to
+    /// report.
+    fn reopen(&mut self) {
+        self.trouble = self.try_open().err();
+    }
+
+    fn try_open(&mut self) -> Result<(), Trouble> {
+        // An empty mount point stays empty.
+        let root = Root::open_again(&self.path, self.policy).map_err(|e| trouble_of(&e))?;
+        let gone = |_| Trouble::Gone;
+        if is_marked(&root, &self.folder).map_err(gone)? != Some(true) {
+            return Err(Trouble::Gone);
+        }
+        let root = Arc::new(root);
+        let (writer, settled) = Writer::open(Arc::clone(&root), (self.clock)())
+            .map_err(|e| trouble_in(&e).unwrap_or(Trouble::Gone))?;
+        let mut open = Open {
+            root,
+            writer,
+            temps: Temps::default(),
+            news: News::default(),
+            stuck: BTreeSet::new(),
+            all_stuck: false,
+            kept: std::mem::take(&mut self.kept),
+            scan_due: true,
+            saw: None,
+            evidence: None,
+        };
+        open.settled(settled);
+        self.open = Some(open);
+        Ok(())
+    }
+
+    fn close(&mut self, trouble: Trouble) {
+        if let Some(open) = self.open.take() {
+            self.kept = open.kept;
+            self.lapsed = true;
+        }
+        self.trouble = Some(trouble);
+    }
+
+    /// Whether the folder's path still leads to the root held open: not once
+    /// it is unmounted, moved or replaced; nor while that cannot be told.
+    fn is_present(&mut self) -> bool {
+        let Some(open) = &self.open else { return false };
+        let present = open.root.is_at(&self.path);
+        if present == Some(false) {
+            self.close(Trouble::Gone);
+        }
+        present == Some(true)
+    }
+
+    /// Whether the folder still has its marker.
+    fn is_own(&mut self) -> bool {
+        let Some(open) = &self.open else { return false };
+        let trouble = match is_marked(&open.root, &self.folder) {
+            Ok(Some(true)) => return true,
+            Ok(_) => None,
+            Err(e) => trouble_in(&e.into()),
+        };
+        // One that cannot be read is none, as after a start.
+        self.close(trouble.unwrap_or(Trouble::Gone));
+        false
+    }
+
+    /// Whether the folder can be written to again.
+    fn probe(&mut self) {
+        let Some(open) = &mut self.open else { return };
+        let staged = open.writer.stage();
+        let written = staged.and_then(|staged| open.writer.discard(staged));
+        // Nothing short of a change shows whether files can be moved.
+        match written.as_ref().map_err(trouble_in) {
+            Err(Some(trouble)) => self.troubled(trouble),
+            Ok(()) if self.trouble != Some(Trouble::NoSafeMove) => self.well(),
+            _ => {}
+        }
+    }
+
+    fn troubled(&mut self, trouble: Trouble) {
+        if trouble == Trouble::Gone {
+            self.close(trouble);
+        } else {
+            self.trouble = Some(trouble);
+        }
+    }
+
+    /// The folder was written to: what was refused before may go now.
+    fn well(&mut self) {
+        if self.trouble.take().is_some()
+            && let Some(open) = &mut self.open
+        {
+            open.news.retry_all();
+        }
+    }
+
+    /// The next report, if there is one.
+    fn report(&mut self) -> Option<DiskEvent> {
+        self.open.as_ref()?;
+        if self.open.as_ref().is_some_and(|o| o.scan_due) {
+            self.scan(&Area::WHOLE);
+        }
+        if !self.open.as_ref()?.news.has_next() || !self.is_present() {
+            return None;
+        }
+        loop {
+            let open = self.open.as_mut()?;
+            let (path, candidate) = open.news.next()?;
+            if open.is_stuck(&path) {
+                continue;
+            }
+            let Ok(index_path) = open.root.policy().index_path(&path) else {
+                continue;
+            };
+            // An error says nothing of the path; the next scan finds it again.
+            let Ok(sight) = sight(&open.root, &index_path) else {
+                continue;
+            };
+            let seen = open.seen(&path, &sight);
+            let told = open.saw.take();
+            // The files may have gone with the marker.
+            if seen == Seen::Absent && !self.is_own() {
+                return None;
+            }
+            if self.open.as_mut()?.news.tell(&path, candidate, told) {
+                return Some(DiskEvent::Report {
+                    folder: self.folder,
+                    path,
+                    seen,
+                });
+            }
+        }
+    }
+
+    fn answer(&mut self, request: Request) -> Outcome {
+        if request.folder != self.folder {
+            return Outcome::Later(Delay::Gone);
+        }
+        if !self.is_present() {
+            return not_now(self.trouble);
+        }
+        let action = request.action;
+        let about = about(&action).map(|(path, changing)| (path.to_owned(), changing));
+        if about.as_ref().is_some_and(|(_, changing)| *changing) && !self.is_own() {
+            return not_now(self.trouble);
+        }
+        let now = (self.clock)();
+        let Some(open) = &mut self.open else {
+            return not_now(self.trouble);
+        };
+        if let Some((path, _)) = &about {
+            open.news.asked(path);
+            if open.is_stuck(path) {
+                open.settle(now);
+            }
+            if open.is_stuck(path) {
+                return Outcome::Later(Delay::Io);
+            }
+        }
+        open.saw = None;
+        // Nothing need be written for a directory that is there.
+        let writes = match &action {
+            Action::Place { old, new, .. } => {
+                !matches!((old, new), (Expected::Is(_), New::Directory { .. }))
+            }
+            _ => false,
+        };
+        let done = open.carry_out(action, &self.clock);
+        // The files may have gone with the marker.
+        if let Ok(Outcome::Seen(Seen::Absent) | Outcome::Changed(Seen::Absent)) = &done
+            && !self.is_own()
+        {
+            return not_now(self.trouble);
+        }
+        let Some(open) = &mut self.open else {
+            return not_now(self.trouble);
+        };
+        if let Some((path, changing)) = about {
+            open.answered(&path, changing, done.as_ref(), now);
+        }
+        match done {
+            Ok(outcome) => {
+                if writes && matches!(outcome, Outcome::Done(Some(_))) {
+                    self.well();
+                }
+                outcome
+            }
+            Err(e) => {
+                if matches!(
+                    e,
+                    WriteError::Unsettled | WriteError::NotFlushed(_) | WriteError::Stranded(_)
+                ) {
+                    open.settle(now);
+                }
+                let outcome = refusal(&e);
+                if let Some(trouble) = trouble_in(&e) {
+                    self.troubled(trouble);
+                }
+                outcome
+            }
+        }
+    }
+}
+
+/// An answer, or the failure that makes one ([`refusal`]).
+type Done = Result<Outcome, WriteError>;
+
+impl Open {
+    fn is_stuck(&self, path: &str) -> bool {
+        self.all_stuck || self.stuck.contains(path)
+    }
+
+    /// Puts files that an error left held where they belong, if there are
+    /// any.
+    fn settle(&mut self, now: Time) {
+        match self.writer.settle(now) {
+            Ok(settled) => self.settled(settled),
+            // What is held is not known.
+            Err(_) => self.all_stuck = true,
+        }
+    }
+
+    fn settled(&mut self, settled: Settled) {
+        for path in std::mem::take(&mut self.stuck) {
+            self.news.forget(&path);
+        }
+        if std::mem::take(&mut self.all_stuck) {
+            self.news.forget_from("");
+        }
+        for path in &settled.put_back {
+            self.news.forget(path.as_str());
+        }
+        for archived in settled.archived {
+            match (archived.why, archived.path) {
+                (Why::OtherOwner, Some(path)) => {
+                    self.kept.lost.insert(path.as_str().to_owned());
+                }
+                (Why::OtherOwner | Why::NoNote, _) => self.kept.all_lost = true,
+                (_, Some(path)) => self.news.forget(path.as_str()),
+                (_, None) => {}
+            }
+        }
+        for stuck in settled.stuck {
+            match stuck.origin {
+                Origin::Path(path) => {
+                    self.stuck.insert(path.as_str().to_owned());
+                }
+                Origin::Unknown => self.all_stuck = true,
+                Origin::None => {}
+            }
+        }
+    }
+
+    /// What the engine is told of a look at `path`.
+    fn seen(&mut self, path: &str, sight: &Sight) -> Seen {
+        match sight {
+            Sight::Absent if self.kept.all_lost || self.kept.lost.contains(path) => {
+                self.saw = Some(Told::Unseen);
+                return Seen::Unseen;
+            }
+            Sight::Here(_) => {
+                self.kept.lost.remove(path);
+            }
+            _ => {}
+        }
+        self.saw = Told::from(sight);
+        sight.seen()
+    }
+
+    fn carry_out(&mut self, action: Action, clock: &Clock) -> Done {
+        match action {
+            Action::Look { path } => self.look(&path, clock),
+            Action::Read {
+                path,
+                stamp,
+                offset,
+                len,
+            } => self.read(&path, stamp, offset, len, clock),
+            Action::Fill {
+                temp,
+                offset,
+                bytes,
+            } => {
+                self.temps.fill(&mut self.writer, temp, offset, &bytes)?;
+                Ok(Outcome::Done(None))
+            }
+            Action::Drop { temp } => {
+                self.temps.discard(&mut self.writer, &temp)?;
+                Ok(Outcome::Done(None))
+            }
+            Action::Place {
+                path,
+                old,
+                new,
+                displaced,
+            } => {
+                let versioning = match displaced {
+                    Displaced::Archive => Versioning::TrashCan,
+                    Displaced::Discard => Versioning::Off,
+                };
+                self.place(&path, old, new, versioning, clock())
+            }
+            Action::Archive { path, old } => self.remove(&path, old, Versioning::TrashCan, clock()),
+            Action::Remove { path, old } => self.remove(&path, old, Versioning::Off, clock()),
+            Action::Rescan { from } => {
+                self.news.forget_from(&from);
+                self.scan_due = true;
+                Ok(Outcome::Done(None))
+            }
+        }
+    }
+
+    /// Takes in what the engine was told of `path`.
+    fn answered(
+        &mut self,
+        path: &str,
+        changing: bool,
+        done: Result<&Outcome, &WriteError>,
+        now: Time,
+    ) {
+        let saw = self.saw.take();
+        let evidence = self.evidence.take();
+        let outcome = done.map_or_else(refusal, Clone::clone);
+        match outcome {
+            Outcome::Seen(seen) | Outcome::Changed(seen) => {
+                let directory = matches!(seen, Seen::Here(f)
+                    if f.kind == licketysync_protocol::record::Kind::Directory);
+                self.news.answered(path, saw, directory);
+            }
+            Outcome::Done(None) if changing => self.news.removed(path),
+            Outcome::Done(_) | Outcome::Later(_) if changing => self.news.changed(path),
+            _ => {}
+        }
+        match outcome {
+            // The engine writes it anew.
+            Outcome::Cannot(Refusal::Incomplete) | Outcome::Later(_) => {}
+            Outcome::Cannot(_) => {
+                let evidence = evidence.or_else(|| self.evidence(path));
+                self.news.refuse(path, changing, evidence.unwrap_or(0), now);
+            }
+            _ => self.news.allowed(path, changing),
+        }
+    }
+
+    fn evidence(&self, path: &str) -> Option<u64> {
+        let path = self.root.policy().index_path(path).ok()?;
+        Some(sight::evidence(&self.root, &path))
+    }
+
+    /// What is at `path`; or the answer, if this device cannot store it.
+    fn sight(&self, path: &str) -> Result<(Option<IndexPath>, Sight), WriteError> {
+        match self.root.policy().index_path(path) {
+            Ok(path) => {
+                let sight = sight(&self.root, &path)?;
+                Ok((Some(path), sight))
+            }
+            Err(_) => Ok((None, Sight::Unseen(Refusal::Name))),
+        }
+    }
+
+    /// The answer that `path` holds something else.
+    fn changed(&mut self, path: &str) -> Done {
+        let (_, sight) = self.sight(path)?;
+        Ok(Outcome::Changed(self.seen(path, &sight)))
+    }
+
+    fn look(&mut self, path: &str, clock: &Clock) -> Done {
+        let (index_path, sight) = self.sight(path)?;
+        // What the engine writes down of this look is on the disk first.
+        let settled = match &sight {
+            Sight::Absent => true,
+            Sight::Here(here) if here.entry.kind == Kind::Directory => true,
+            Sight::Here(here) => {
+                if is_fresh(&here.entry, clock()) {
+                    return Ok(Outcome::Later(Delay::Busy));
+                }
+                if here.entry.size > 0 {
+                    false
+                } else {
+                    let file = here.dir.open_file(&here.name, &here.entry)?;
+                    self.flush(&file, &here.entry)?;
+                    true
+                }
+            }
+            Sight::Foreign | Sight::Unseen(_) => false,
+        };
+        if let Some(index_path) = index_path.filter(|_| settled) {
+            self.writer.sync_names(&index_path)?;
+        }
+        Ok(Outcome::Seen(self.seen(path, &sight)))
+    }
+
+    /// Waits until `file`, in the state `entry`, is on the disk.
+    fn flush(&mut self, file: &std::fs::File, entry: &Entry) -> Result<(), WriteError> {
+        // Another name or mode brings no lost bytes back.
+        let content = (entry.size, entry.mtime);
+        let unflushed = &mut self.kept.unflushed;
+        if unflushed.get(&entry.id.ino) == Some(&content) {
+            return Err(WriteError::Io(ErrorKind::Other.into()));
+        }
+        unflushed.remove(&entry.id.ino);
+        sync_file(file).map_err(|e| {
+            unflushed.insert(entry.id.ino, content);
+            e.into()
+        })
+    }
+
+    fn read(&mut self, path: &str, version: Stamp, offset: u64, len: u32, clock: &Clock) -> Done {
+        let (Some(index_path), Sight::Here(here)) = self.sight(path)? else {
+            return self.changed(path);
+        };
+        let Here {
+            dir, name, entry, ..
+        } = *here;
+        if entry.kind != Kind::File || stamp(&entry) != version {
+            return self.changed(path);
+        }
+        if is_fresh(&entry, clock()) {
+            return Ok(Outcome::Later(Delay::Busy));
+        }
+        let file = match dir.open_file(&name, &entry) {
+            Err(ResolveError::Changed | ResolveError::NotFound) => return self.changed(path),
+            file => file?,
+        };
+        let left = entry.size.saturating_sub(offset);
+        let want = left.min(len.min(MAX_READ).into());
+        let bytes = read_at(&file, offset, usize::try_from(want).unwrap_or(0))?;
+        if want == left {
+            self.flush(&file, &entry)?;
+            self.writer.sync_names(&index_path)?;
+        }
+        // Whatever was written while this read, or flushed, shows now.
+        let still = dir.stat(&name).is_ok_and(|now| now == Some(entry));
+        if still && bytes.len() as u64 == want {
+            Ok(Outcome::Bytes(bytes))
+        } else {
+            self.changed(path)
+        }
+    }
+
+    /// What `path` holds, if that is `old`: `Ok(Err)` is the answer if not.
+    fn expect(
+        &mut self,
+        path: &str,
+        old: Expected,
+    ) -> Result<Result<(IndexPath, Option<Entry>), Outcome>, WriteError> {
+        let (index_path, sight) = self.sight(path)?;
+        let refusal = match (&sight, old) {
+            (Sight::Unseen(why), _) => *why,
+            (Sight::Foreign, _) => Refusal::Occupied,
+            (Sight::Absent, Expected::Absent) => {
+                return Ok(index_path
+                    .map(|p| (p, None))
+                    .ok_or(Outcome::Cannot(Refusal::Name)));
+            }
+            (Sight::Here(here), Expected::Is(old)) if stamp(&here.entry) == old => {
+                let there = index_path.map(|p| (p, Some(here.entry)));
+                return Ok(there.ok_or(Outcome::Cannot(Refusal::Name)));
+            }
+            _ => return Ok(Err(Outcome::Changed(self.seen(path, &sight)))),
+        };
+        Ok(Err(Outcome::Cannot(refusal)))
+    }
+
+    fn place(
+        &mut self,
+        path: &str,
+        old: Expected,
+        new: New,
+        versioning: Versioning,
+        now: Time,
+    ) -> Done {
+        if let New::File { temp, size, .. } = &new
+            && !self.temps.has(temp, *size)
+        {
+            return Ok(Outcome::Cannot(Refusal::Incomplete));
+        }
+        let (index_path, expect) = match self.expect(path, old)? {
+            Ok(there) => there,
+            Err(outcome) => return Ok(outcome),
+        };
+        if index_path.names().count() > MAX_LEVELS {
+            return Ok(Outcome::Cannot(Refusal::Name));
+        }
+        let placed = match new {
+            New::Directory { mode } => {
+                let writer = &mut self.writer;
+                writer.place_dir(&index_path, mode, expect.as_ref(), versioning, now)
+            }
+            New::File {
+                temp,
+                size,
+                mtime_ns,
+                mode,
+            } => {
+                let attributes = Attributes {
+                    mode,
+                    mtime: sight::time(mtime_ns),
+                };
+                self.place_file(
+                    &index_path,
+                    (temp, size),
+                    attributes,
+                    expect.as_ref(),
+                    versioning,
+                    now,
+                )
+            }
+        };
+        match placed {
+            Ok(Placed { entry, old }) => {
+                if matches!(old, Old::Held(_)) {
+                    self.settle(now);
+                }
+                self.kept.lost.remove(path);
+                Ok(Outcome::Done(Some(stamp(&entry))))
+            }
+            Err(WriteError::Changed(_)) => self.changed(path),
+            Err(e) => self.refused(path, old, e),
+        }
+    }
+
+    /// The answer to a change of `path` that failed: that it no longer holds
+    /// `old`, if so. Nothing else would tell of a save made as `e` came.
+    fn refused(&mut self, path: &str, old: Expected, e: WriteError) -> Done {
+        // First: a save after this is told by it.
+        self.evidence = self.evidence(path);
+        match self.expect(path, old) {
+            Ok(Err(Outcome::Changed(seen))) if matches!(refusal(&e), Outcome::Cannot(_)) => {
+                match (&seen, old) {
+                    // This disk put it back, which changes its change time.
+                    (Seen::Here(now), Expected::Is(old)) if sight::is_moved(&now.stamp, &old) => {
+                        Err(e)
+                    }
+                    _ => Ok(Outcome::Changed(seen)),
+                }
+            }
+            _ => Err(e),
+        }
+    }
+
+    fn place_file(
+        &mut self,
+        path: &IndexPath,
+        (temp, size): (RecordHash, u64),
+        attributes: Attributes,
+        expect: Option<&Entry>,
+        versioning: Versioning,
+        now: Time,
+    ) -> Result<Placed, WriteError> {
+        let staged = self.temps.take(&temp);
+        let staged = staged.ok_or(WriteError::StageChanged)?;
+        let placed = (self.writer).place(path, staged, attributes, expect, versioning, now);
+        placed.map_err(|refusal| {
+            let NotPlaced { error, staged } = *refusal;
+            if let Some(staged) = staged.filter(|_| !matches!(error, WriteError::StageChanged)) {
+                self.temps.put_back(temp, size, staged);
+            }
+            error
+        })
+    }
+
+    fn remove(&mut self, path: &str, old: Stamp, versioning: Versioning, now: Time) -> Done {
+        let (index_path, expect) = match self.expect(path, Expected::Is(old))? {
+            Ok((index_path, Some(expect))) => (index_path, expect),
+            Ok((_, None)) => return self.changed(path),
+            Err(outcome) => return Ok(outcome),
+        };
+        let removed = match (expect.kind, versioning) {
+            (Kind::File, _) => self.writer.remove(&index_path, &expect, versioning, now),
+            (Kind::Directory, Versioning::Off) => {
+                self.writer.remove_dir(&index_path).map(|()| Old::Removed)
+            }
+            // A directory has no copy to keep.
+            (Kind::Directory, Versioning::TrashCan) => Err(WriteError::NotEmpty),
+        };
+        match removed {
+            Ok(old) => {
+                if matches!(old, Old::Held(_)) {
+                    self.settle(now);
+                }
+                Ok(Outcome::Done(None))
+            }
+            Err(WriteError::Changed(_)) => self.changed(path),
+            Err(e) => self.refused(path, Expected::Is(old), e),
+        }
+    }
+}

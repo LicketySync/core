@@ -165,10 +165,18 @@ pub(crate) struct Group {
     new: bool,
 }
 
+impl Group {
+    /// Whether the file has an access control list, or may have one: then the
+    /// group's permission bits do not say what the group may do.
+    pub(crate) fn is_listed(&self) -> bool {
+        self.list != List::None
+    }
+}
+
 /// `mode` for a file whose group could not be made the one the bits were for.
 /// That group's members are among everyone else now, and the group it has was
 /// among them: both get only what both had.
-const fn without_group(mode: u32) -> u32 {
+pub(crate) const fn without_group(mode: u32) -> u32 {
     let both = (mode >> 3) & mode & 0o007;
     (mode & !0o077) | (both << 3) | both
 }
@@ -286,6 +294,22 @@ const fn waits() -> bool {
 }
 #[cfg(test)]
 use fault::waits;
+
+/// At most `len` bytes of `file` from `offset`; fewer only at its end.
+pub(crate) fn read_at(file: &File, offset: u64, len: usize) -> Result<Vec<u8>, ResolveError> {
+    let mut bytes = vec![0; len];
+    let mut filled = 0;
+    while let Some(rest) = bytes.get_mut(filled..).filter(|rest| !rest.is_empty()) {
+        match file.read_at(rest, offset.saturating_add(filled as u64)) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(ResolveError::Io(e)),
+        }
+    }
+    bytes.truncate(filled);
+    Ok(bytes)
+}
 
 /// Waits until `file`'s content and metadata are on the disk.
 pub(crate) fn sync_file(file: &File) -> Result<(), ResolveError> {
@@ -438,6 +462,18 @@ impl Dir {
     /// The group the system gives what is made in this directory (this
     /// user's, or the directory's own where that is passed on), and the list.
     pub(crate) fn group_for_new(&self) -> Result<Group, ResolveError> {
+        let (id, inherited) = self.group_given()?;
+        Ok(Group {
+            id,
+            inherited,
+            list: List::passed_on(self.fd.as_fd()),
+            new: true,
+        })
+    }
+
+    /// The group that what is made in this directory gets, and whether as the
+    /// directory's own that is passed on.
+    fn group_given(&self) -> Result<(u32, bool), ResolveError> {
         let meta = meta_of(self.fd.as_fd()).map_err(io_error)?;
         let inherited = meta.mode & 0o2000 != 0;
         let id = if inherited || cfg!(target_vendor = "apple") {
@@ -445,12 +481,18 @@ impl Dir {
         } else {
             rustix::process::getegid().as_raw()
         };
-        Ok(Group {
-            id,
-            inherited,
-            list: List::passed_on(self.fd.as_fd()),
-            new: true,
-        })
+        Ok((id, inherited))
+    }
+
+    /// Whether what is made in this directory gets the group `group` is.
+    pub(crate) fn gives(&self, group: &Group) -> Result<bool, ResolveError> {
+        Ok(self.group_given()?.0 == group.id)
+    }
+
+    /// Whether this directory has an access control list, or may have one
+    /// ([`Group::is_listed`]).
+    pub(crate) fn is_listed(&self) -> bool {
+        List::of(self.fd.as_fd()) != List::None
     }
 
     /// Makes the file `name`, open to write; `EEXIST` when anything has the

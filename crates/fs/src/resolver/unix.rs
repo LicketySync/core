@@ -181,6 +181,7 @@ impl Bounds {
             ctime: meta.ctime,
             mode: meta.mode,
             nlink: meta.nlink,
+            born: meta.born,
         })
     }
 }
@@ -217,7 +218,8 @@ fn on_the_way(at: BorrowedFd<'_>, name: &str, e: Errno) -> ResolveError {
             FileType::RegularFile | FileType::Directory => ResolveError::NotADirectory,
             _ => ResolveError::Special,
         },
-        Err(_) => ResolveError::NotADirectory,
+        // Not a file for certain: what lies beneath one is gone.
+        Err(e) => classify(e),
     }
 }
 
@@ -348,12 +350,24 @@ impl Root {
     /// invents or remaps owners); [`OpenError::HiddenWritable`] when group or
     /// others can still write it after it was narrowed.
     pub fn open(path: &Path, policy: NamePolicy) -> Result<Self, OpenError> {
+        Self::open_with(path, policy, Create::Directories)
+    }
+
+    /// As [`Root::open`], but a root without its hidden directory is refused
+    /// ([`OpenError::Io`], not found) and stays as it is.
+    pub(crate) fn open_again(path: &Path, policy: NamePolicy) -> Result<Self, OpenError> {
+        Self::open_with(path, policy, Create::No)
+    }
+
+    fn open_with(path: &Path, policy: NamePolicy, create: Create) -> Result<Self, OpenError> {
         let fd = Self::open_root(path)?;
         let bounds = Self::bounds_of(&fd)?;
-        let hidden = write::open_or_make(fd.as_fd(), HIDDEN_DIR, HIDDEN_MODE, || {
-            walk_open(fd.as_fd(), HIDDEN_DIR)
-        })
-        .map_err(|e| match e {
+        let open = || walk_open(fd.as_fd(), HIDDEN_DIR);
+        let hidden = match create {
+            Create::No => open(),
+            Create::Directories => write::open_or_make(fd.as_fd(), HIDDEN_DIR, HIDDEN_MODE, open),
+        };
+        let hidden = hidden.map_err(|e| match e {
             // O_DIRECTORY and O_NOFOLLOW refuse a link with either.
             Errno::LOOP | Errno::NOTDIR => OpenError::Hidden,
             e => OpenError::Io(e.into()),
@@ -371,6 +385,25 @@ impl Root {
             changed: AtomicBool::new(false),
             policy,
         })
+    }
+
+    /// Whether `path` still leads to this root: not once it is unmounted, moved
+    /// or replaced. `None` when this process or the system lacks what it takes
+    /// to tell.
+    pub(crate) fn is_at(&self, path: &Path) -> Option<bool> {
+        let id = |fd: BorrowedFd<'_>| meta_of(fd).map(|meta| meta.id);
+        let there = rustix::fs::open(path, ROOT, Mode::empty()).and_then(|fd| id(fd.as_fd()));
+        #[cfg(test)]
+        let there = if super::fault::has_run_out() {
+            Err(Errno::MFILE)
+        } else {
+            there
+        };
+        match there {
+            Ok(there) => Some(id(self.fd.as_fd()) == Ok(there)),
+            Err(Errno::MFILE | Errno::NFILE | Errno::NOMEM | Errno::INTR) => None,
+            Err(_) => Some(false),
+        }
     }
 
     fn open_root(path: &Path) -> Result<OwnedFd, OpenError> {
@@ -550,6 +583,19 @@ impl Dir {
         }
     }
 
+    /// Whether `spelling`, a name in any form, leads to what `entry`
+    /// describes; `None` when the system does not say. Never follows it.
+    pub(crate) fn leads_to(&self, spelling: &str, entry: &Entry) -> Option<bool> {
+        if matches!(spelling, "" | "." | "..") || spelling.contains(['/', '\0']) {
+            return None;
+        }
+        match meta_at(self.fd.as_fd(), spelling) {
+            Ok(meta) => Some(meta.id == entry.id),
+            Err(Errno::NOENT) => Some(false),
+            Err(_) => None,
+        }
+    }
+
     /// Opens the file at `name` to read it, never following it, and only if
     /// it is still the regular file `expect` describes, on the root's mount:
     /// the same identity, size, times, mode and links.
@@ -628,5 +674,23 @@ impl Iterator for Entries {
                 Err(e) => return Some(Err(io_error(e))),
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "test code")]
+mod tests {
+    use super::*;
+    use crate::resolver::scratch::Scratch;
+
+    /// Taken for a file, it would say that all beneath it is gone.
+    #[test]
+    fn a_directory_that_vanished_as_it_was_opened_is_no_file() {
+        let scratch = Scratch::new();
+        scratch.file("file", b"x");
+        let root = Root::open(&scratch.root(), NamePolicy::native()).unwrap();
+        let why = |name| on_the_way(root.fd.as_fd(), name, Errno::NOTDIR);
+        assert!(matches!(why("gone"), ResolveError::NotFound));
+        assert!(matches!(why("file"), ResolveError::NotADirectory));
     }
 }

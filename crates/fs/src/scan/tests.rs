@@ -198,6 +198,7 @@ fn file_entry() -> Entry {
         ctime: Time { secs: 6, nanos: 7 },
         mode: 0o644,
         nlink: 1,
+        born: None,
     }
 }
 

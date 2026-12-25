@@ -2211,8 +2211,10 @@ included), which keeps them 30 days by default, a setting; the copies a device m
 a path's records became
 unreadable stay, past that retention and with versioning off, with a warning, until a version the
 device reads covers theirs, a head that does not cover it leaving them there (`protocol.md` §4.4,
-"A path with no heads"); a scan that finds the
-marker gone, the path unmounted or the folder empty pauses the folder; one that finds more than the
+"A path with no heads"); a scan that finds the folder's marker (the file `.licketysync/folder`,
+which holds the folder's ID) gone or another's, the path unmounted or the folder empty pauses the
+folder; nothing from a peer is placed at a path of more than 128 levels, which scans could not bear
+(TM-22); a scan that finds more than the
 threshold of the folder's files deleted, or files unchanged for an hour rewritten, within an hour
 puts those changes on the folder's brake list: it announces none of them, and places nothing at
 those paths, until the person confirms or undoes them, and the rest of the folder keeps syncing (the

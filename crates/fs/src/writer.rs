@@ -317,11 +317,13 @@ pub struct Settled {
 }
 
 /// Whether two looks saw one file or directory, unchanged, whatever its name:
-/// a rename changes the change time, and a hard link the number of links.
+/// a rename changes the change time, and a hard link the number of links. Nor
+/// does the time it was made count, which a system may tell once and not again.
 fn same(a: &Entry, b: &Entry) -> bool {
     let renamed = Entry {
         ctime: a.ctime,
         nlink: a.nlink,
+        born: a.born,
         ..*b
     };
     a.still(&renamed)
@@ -375,6 +377,9 @@ pub struct Writer {
     numbered: HashMap<String, u32>,
     numbered_at: i64,
     flushed: Flushed,
+    /// The directories that this change made on the way to its path, the
+    /// outermost first. Those of an earlier one may be a person's by now.
+    made: Vec<IndexPath>,
 }
 
 /// The directories known to be on the disk at their names, those of the
@@ -432,6 +437,7 @@ impl Writer {
             numbered: HashMap::new(),
             numbered_at: 0,
             flushed: Flushed::default(),
+            made: Vec::new(),
         };
         writer.flush_own()?;
         // First: its refusal must not hide what was settled.
@@ -553,8 +559,10 @@ impl Writer {
         now: Time,
     ) -> Result<Placed, Box<NotPlaced>> {
         let mut staged = staged;
+        self.made.clear();
         self.try_place(path, &mut staged, attributes, expect, versioning, now)
             .map_err(|error| {
+                self.unmake();
                 let free =
                     !matches!(error, WriteError::NotFlushed(_)) && self.unplaced(path, &staged);
                 let staged = free.then_some(staged);
@@ -619,6 +627,22 @@ impl Writer {
     /// # Errors
     /// See [`WriteError`].
     pub fn place_dir(
+        &mut self,
+        path: &IndexPath,
+        mode: Option<u32>,
+        expect: Option<&Entry>,
+        versioning: Versioning,
+        now: Time,
+    ) -> Result<Placed, WriteError> {
+        self.made.clear();
+        let placed = self.try_place_dir(path, mode, expect, versioning, now);
+        if placed.is_err() {
+            self.unmake();
+        }
+        placed
+    }
+
+    fn try_place_dir(
         &mut self,
         path: &IndexPath,
         mode: Option<u32>,
@@ -722,16 +746,80 @@ impl Writer {
     /// made in a directory is lost with it, so where some may be made, all on
     /// the way are on the disk.
     fn parent(&mut self, path: &IndexPath, create: Create) -> Result<(Dir, Name), WriteError> {
+        self.made.clear();
         let found = match create {
             Create::No => self.root.parent(path, create),
-            Create::Directories => self.root.walk(path, create, |above, name, there, made| {
-                self.flushed.first_use(above, name, there, made)
-            }),
+            Create::Directories => {
+                let mut way = String::new();
+                self.root.walk(path, create, |above, name, there, made| {
+                    way.push_str(name);
+                    if made {
+                        self.made.extend(self.root.policy().index_path(&way));
+                    }
+                    way.push('/');
+                    self.flushed.first_use(above, name, there, made)
+                })
+            }
         };
         found.map_err(|e| match e {
             ResolveError::NotFound => WriteError::Changed(Now::Nothing),
             e => e.into(),
         })
+    }
+
+    /// Takes away the directories made on the way of a change that failed, so
+    /// that they are not taken for a person's. One with something in it stays.
+    fn unmake(&mut self) {
+        for path in std::mem::take(&mut self.made).iter().rev() {
+            if self.remove_dir(path).is_err() {
+                break;
+            }
+        }
+    }
+
+    /// Waits until what is at `path`, or that nothing is, is so on the disk
+    /// too: the names in the directory that holds it, or would, and those of
+    /// the directories on the way.
+    ///
+    /// # Errors
+    /// The first refusal on the way, or of a flush.
+    #[cfg(unix)]
+    pub(crate) fn sync_names(&mut self, path: &IndexPath) -> Result<(), ResolveError> {
+        let mut at = path.clone();
+        loop {
+            let mut reached = 0;
+            let found = self.root.walk(&at, Create::No, |above, name, there, made| {
+                reached += 1;
+                self.flushed.first_use(above, name, there, made)
+            });
+            match found {
+                Ok((dir, _)) => return dir.sync(),
+                // The one that is missing, or a file, is a name in the last
+                // directory there is.
+                Err(ResolveError::NotFound | ResolveError::NotADirectory) => {
+                    let there: Vec<&str> = at.names().take(reached + 1).collect();
+                    let there = self.root.policy().index_path(&there.join("/"));
+                    at = there.map_err(ResolveError::Unstorable)?;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// Keeps `content` as the file `name` of the hidden directory, whole or
+    /// not at all.
+    ///
+    /// # Errors
+    /// The system's refusal, also when something has the name.
+    #[cfg(unix)]
+    pub(crate) fn keep_own(&mut self, name: &str, content: &[u8]) -> Result<(), WriteError> {
+        let name = self.name(name)?;
+        let staged = self.stage()?;
+        staged.write_at(content, 0)?;
+        sync_file(&staged.file)?;
+        let hidden = self.root.hidden_dir()?;
+        (self.own(TMP)?).move_new(&staged.name, &hidden, &name, Onto::Hidden)?;
+        Ok(hidden.sync()?)
     }
 
     /// Removes the file `expect` from `path`: it goes where `versioning`

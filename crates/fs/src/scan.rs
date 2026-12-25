@@ -250,10 +250,14 @@ impl Scan {
     /// part, or outside the area scanned.
     #[must_use]
     pub fn absent(&self, path: &IndexPath) -> bool {
-        if self.root_unknown || self.seen.contains(path.as_str()) {
+        self.lacks(path.as_str())
+    }
+
+    /// [`Scan::absent`] for the path `text`.
+    pub(crate) fn lacks(&self, text: &str) -> bool {
+        if self.root_unknown || self.seen.contains(text) {
             return false;
         }
-        let text = path.as_str();
         if self
             .within
             .as_ref()
@@ -266,6 +270,12 @@ impl Scan {
             .map(|(at, _)| text.get(..at).unwrap_or(text))
             .chain(std::iter::once(text));
         !ancestors.any(|p| self.unknown.contains(p))
+    }
+
+    /// Whether the path `text` was found.
+    #[cfg(unix)]
+    pub(crate) fn has_found(&self, text: &str) -> bool {
+        self.seen.contains(text)
     }
 
     fn find(&mut self, path: IndexPath, entry: Entry) {
@@ -393,7 +403,7 @@ pub fn scan_area(root: &Root, area: &Area, ignore: &dyn Ignore) -> Result<Scan, 
 }
 
 /// `path` and each directory above it, but the root.
-fn above(path: &IndexPath) -> impl Iterator<Item = IndexPath> {
+pub(crate) fn above(path: &IndexPath) -> impl Iterator<Item = IndexPath> {
     std::iter::successors(Some(path.clone()), parent_of)
 }
 

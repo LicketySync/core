@@ -143,6 +143,8 @@ thread_local! {
     static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
     #[cfg(unix)]
     static REFUSE_FLAGS: Cell<bool> = const { Cell::new(false) };
+    #[cfg(unix)]
+    static RUN_OUT: Cell<bool> = const { Cell::new(false) };
     static LATE: Cell<Option<Late>> = const { Cell::new(None) };
     static BLIND: Cell<bool> = const { Cell::new(false) };
     static FOREIGN: Cell<Option<u64>> = const { Cell::new(None) };
@@ -225,6 +227,18 @@ pub(crate) fn refuses_flags() -> bool {
 #[cfg(unix)]
 pub(crate) fn refuse_flags(refuse: bool) {
     REFUSE_FLAGS.set(refuse);
+}
+
+/// Whether no descriptor is left to look at a root's path with.
+#[cfg(unix)]
+pub(crate) fn has_run_out() -> bool {
+    RUN_OUT.get()
+}
+
+/// Leaves none on this thread, or some again.
+#[cfg(unix)]
+pub(crate) fn run_out(none_left: bool) {
+    RUN_OUT.set(none_left);
 }
 
 /// Whether what has this inode number counts as another user's.

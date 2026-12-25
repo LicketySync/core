@@ -9,6 +9,11 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+# The interface through which the engine asks for a folder's files, which this
+# crate implements on a real disk, and the IDs it names folders and temporary
+# files by.
+licketysync-engine = { path = "../engine" }
+licketysync-keys = { path = "../keys" }
 # The grammar of an index path (`check_path`) and the longest name every device
 # can store (`MAX_NAME_BYTES`), protocol.md 4.4: every name the policy admits
 # is one an index path may hold.
@@ -32,6 +37,8 @@ rustix = { version = "1.1.6", features = ["fs", "process"] }
 licketysync-fs-windows = { path = "../fs-windows" }
 
 [dev-dependencies]
+# The conformance suite for that interface (sim::disk::conformance).
+licketysync-sim = { path = "../sim" }
 # The property test of the name policy against check_path (plan: Tests).
 proptest = { version = "1", default-features = false, features = ["std"] }
 

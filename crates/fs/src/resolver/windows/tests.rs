@@ -203,6 +203,7 @@ fn tm_4_symlink_then_directory() {
         ctime: Time { secs: 0, nanos: 0 },
         mode: 0,
         nlink: 1,
+        born: None,
     };
     let read = top.open_file(&name("file-link"), &expect);
     assert!(matches!(read, Err(ResolveError::Symlink)), "{read:?}");

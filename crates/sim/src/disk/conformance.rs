@@ -3,14 +3,14 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! What every [`Disk`] must do, checked the same way on each: the simulated
-//! one here, and `licketysync-fs`'s once it exists.
+//! one here, and `licketysync-fs`'s real one.
 //!
 //! A disk is reached through a [`Subject`], which also plays the person who
 //! edits the files. [`run`] makes every check on a fresh disk and returns the
 //! first difference from the contract (`licketysync_engine::disk`), named.
 //! What it does not check: a crash or an edit between two steps of a change, a
-//! folder that is gone, and that one folder waits for no other, which only a
-//! simulated disk can show and are tested beside it; that what was read
+//! folder that is gone, and that one folder waits for no other, which each disk
+//! has tests of its own for; that what was read
 //! survives a power cut; and the delay of a report.
 
 use std::collections::BTreeMap;
@@ -718,6 +718,7 @@ fn reports_of_what_a_link_hid<T: Subject>(b: &mut Bench<'_, T>) -> Verdict {
         },
     ] {
         b.edit(write("d/x/a", b"one"))?;
+        b.reported()?;
         b.edit(Edit::Link { path: "d".into() })?;
         same("hidden", &b.seen("d/x/a")?, &Seen::Unseen)?;
         b.reported()?;

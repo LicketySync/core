@@ -10,11 +10,10 @@
 //! `licketysync-protocol` and `licketysync-index` crates on the
 //! deterministic simulator (`licketysync-sim`), where every gate scenario
 //! converges, files cut by the keyed chunker (`keys.md` §3.2); it touches no
-//! real disk or network yet. Phase 1 brings the real disk (scanning,
-//! watching, conflicts, ignore files, the change brake and the Trash can
-//! archive) and a per-path sync status, with LAN discovery and
-//! QUIC in `licketysync-net` and the daemon that runs the engine on its
-//! SQLite store. The plan
+//! real network yet, and real files (`licketysync-fs`) in tests alone. Phase 1
+//! brings the rest of the disk (watching, ignore files, the change brake) and a
+//! per-path sync status, with LAN discovery and QUIC in `licketysync-net` and
+//! the daemon that runs the engine on its SQLite store. The plan
 //! ("LicketySync: Project Plan") is the specification; `spec/` carries the
 //! protocol, the keys and the threat model as they are written down.
 //!
@@ -25,7 +24,7 @@
 //!   [`runtime::Peer`].
 //! - [`disk`]: a folder's files, asked for and answered, and what a scan
 //!   reports; `local`: a change found there read through it and written as a
-//!   record. The versions peers send are not placed through it yet.
+//!   record; `place`: the versions peers send put there.
 //! - [`config`]: [`EngineConfig`], its defaults and checks.
 //! - `engine`: [`Engine`], `impl Peer`, how a connection's output is applied,
 //!   and the three phases of every handler (`work`: decide, commit, send;

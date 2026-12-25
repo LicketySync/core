@@ -475,10 +475,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "licketysync-engine"
+version = "0.0.1"
+dependencies = [
+ "licketysync-index",
+ "licketysync-keys",
+ "licketysync-protocol",
+]
+
+[[package]]
 name = "licketysync-fs"
 version = "0.0.1"
 dependencies = [
+ "licketysync-engine",
  "licketysync-fs-windows",
+ "licketysync-keys",
  "licketysync-protocol",
  "rustix",
  "unicode-normalization",

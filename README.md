@@ -39,8 +39,8 @@ Licensed under the Mozilla Public License 2.0.
 | `licketysync-keys` | A folder's three shared keys and their derivations, signed records, chunk and metadata encryption, the keyed chunker, path tags and set digests, handshake proofs, key strings and words |
 | `licketysync-protocol` | The wire protocol `/licketysync/sync/1`: framing and a bounded decoder for every message, the handshake and folder proof, index records and version vectors, the index exchange and chunk rules, and the sans-IO state machine of one connection |
 | `licketysync-index` | One folder's index: the latest versions of each path, tree deletes and cleanups, expiry by a signed watermark, set digests and serving, every record verified before it is held and again at open |
-| `licketysync-engine` | The sync engine on runtime traits (time, timers, transport, storage, randomness): a connection per peer and an index per folder, chunks, writes, conflicts, issues and status; reads and writes a folder's files through a disk interface; runs in the simulator, not yet on a real disk or network |
-| `licketysync-fs` | A folder's disk: the name policy for Linux, macOS and Windows, the one resolver beneath a folder's root, which never follows a symbolic link, the scan, and the writer that places, archives and recovers files; not yet used by the engine; and the listing of directories to choose a folder's place from |
+| `licketysync-engine` | The sync engine on runtime traits (time, timers, transport, storage, randomness): a connection per peer and an index per folder, chunks, writes, conflicts, issues and status; reads and writes a folder's files through a disk interface; runs in the simulator and, in tests, on real directories; not yet on a real network |
+| `licketysync-fs` | A folder's disk: the name policy for Linux, macOS and Windows, the one resolver beneath a folder's root, which never follows a symbolic link, the scan, and the writer that places, archives and recovers files; the engine's disk interface over them (Unix so far), not yet used by the daemon; and the listing of directories to choose a folder's place from |
 | `licketysync-fs-windows` | The Windows calls beneath that resolver: opening, making, moving and removing one name in a directory held open, and who may use a file; with `unsafe` code of its own |
 | `licketysync-net` | Networking on rust-libp2p: QUIC and TCP on TLS 1.3 with X25519MLKEM768, the device's libp2p identity, connection, stream and memory limits, the protocol's byte stream, and LAN discovery by broadcast (Linux and Windows); not yet wired to the engine |
 | `licketysync-net-windows` | The Windows calls beneath that discovery: what an adapter is, changes of the links, where a datagram came from, and the route to an address; with `unsafe` code of its own |
@@ -72,8 +72,8 @@ same records on every peer and the same files on every read and write peer. The
 libp2p transports connect two peers, the daemon has its SQLite store and the
 local API's server, finds the devices nearby that share a folder (by broadcast
 and multicast DNS) and connects to them, and the fs crate has its resolver and
-safe writes, but no files sync on a real disk or over a real network yet, and
-there is nothing to install.
+safe writes, through which the engine syncs real directories in tests; the
+daemon does not sync files yet, and there is nothing to install.
 
 Phase 1 builds, by the plan's roadmap: the folder keys in use, QUIC, scanning
 and watching the disk, the change brake, the Trash can archive, conflicts and

@@ -1381,8 +1381,11 @@ dependencies = [
 name = "licketysync-fs"
 version = "0.0.1"
 dependencies = [
+ "licketysync-engine",
  "licketysync-fs-windows",
+ "licketysync-keys",
  "licketysync-protocol",
+ "licketysync-sim",
  "proptest",
  "rustix",
  "unicode-normalization",

@@ -5,6 +5,34 @@ changed and why.
 
 ## Unreleased
 
+- Fs, engine: the engine's changes go to real files (`fs::disk`, Unix so far; TM-4, TM-35). `FolderDisk`
+  is the engine's disk interface over the writer, the resolver and the scan: it passes the same checks
+  as the simulated disk, and two engines sync two directories through it in the tests. The daemon does
+  not use it yet: deletions that come from another device must pass the change brake first.
+  - A folder is told by a marker, the file `.licketysync/folder` with the folder's ID, written when the
+    person chooses the directory. Without its own marker, or once its path leads elsewhere, a folder is
+    gone and nothing in it is reported or answered as deleted: an empty mount point would otherwise
+    delete every file on every device. Such a directory is left as it is.
+  - A deletion is reported only after two scans that agree and a look. A file that could not be put back
+    after an error, or that the archive took for that reason, is not reported deleted.
+  - What the engine writes down of a file is on the disk first. A file whose flush failed is not trusted
+    until it changes, since Linux forgets the error; a file saved within the last 0.1 seconds (2 seconds
+    where times are whole seconds) waits, since a second save could leave its times as they are.
+  - A file with an access control list is recorded without group permissions: its group bits are the
+    list's mask, which every other device would give to its own group. One of another group than new files
+    there get is recorded with what that group and everyone else both have, or a conflict copy would open
+    it to the other group.
+  - A name that the disk holds in another spelling is not read as absent, nor as the file it reaches, or
+    a change of the one would replace or remove the other: another case or Unicode form, `ß` for `ss`, an
+    invisible hyphen, FAT's dots at the end and short names.
+  - A folder that was away for a moment is said to have been gone, however short that was, so that the
+    engine looks again at every path: a file deleted meanwhile would stay unnoticed.
+  - Nothing is placed at a path of more than 128 levels: one small record could make 2 048 directories,
+    and a scan costs their square (TM-22). Directories made for a file that then cannot be placed are
+    taken away again, or they would pass for a person's.
+  - A directory that vanished as the resolver opened it counted as a file, so that all beneath it read as
+    gone. It is now looked for again.
+- Engine: tests for nine statements that could be removed or changed unnoticed.
 - Daemon, command line, web GUI: the settings and the first-run setup show only what works in this
   version (`local-api.md` §7.2; TM-25).
   - How long replaced and deleted files are kept, and asking before many changes are sent, are left out

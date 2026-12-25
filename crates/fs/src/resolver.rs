@@ -136,7 +136,7 @@ mod unix;
 pub(crate) mod windows;
 
 #[cfg(unix)]
-pub(crate) use unix::write::{Group, describe, sync_file, write_at};
+pub(crate) use unix::write::{Group, describe, read_at, sync_file, without_group, write_at};
 #[cfg(unix)]
 pub use unix::{Dir, Entries, Root};
 #[cfg(windows)]
@@ -209,6 +209,9 @@ pub struct Entry {
     /// Its hard links: more than one for a file means it has other names,
     /// perhaps outside the root.
     pub nlink: u64,
+    /// When it was made, where the system says so: a later file or directory
+    /// can get the same identity, but not this time too.
+    pub born: Option<Time>,
 }
 
 impl Entry {

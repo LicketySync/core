@@ -1,0 +1,485 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What there is to report: the difference between what a scan found and what
+//! the engine was last told (`engine::disk`, item 11). No I/O.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
+
+use licketysync_engine::disk::Stamp;
+
+use super::sight::{Sight, stamp};
+use crate::resolver::{Entry, Time};
+use crate::scan::{Area, Depth, Scan, Skip};
+
+/// How long after a refusal nothing could be seen to end it is reported
+/// again all the same, in seconds.
+pub(super) const RETRY_SECS: u64 = 600;
+
+/// What the engine was told of a path that is not absent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Told {
+    Here {
+        stamp: Stamp,
+        /// A directory's is not in its stamp.
+        mode: Option<u32>,
+        /// When its inode last changed, and the mode a scan reads: a reason to
+        /// look again, since a scan sees neither lists nor groups, but no news
+        /// alone. Two changes in one tick of the clock have one time.
+        inode: (Time, u32),
+    },
+    Foreign,
+    Unseen,
+}
+
+impl Told {
+    /// Whether a scan that found `entry` found what this was.
+    fn is_still(self, entry: &Entry) -> bool {
+        matches!(self, Self::Here { stamp: old, inode, .. }
+            if old == stamp(entry) && inode == (entry.ctime, entry.mode))
+    }
+
+    /// Whether the engine hears the same of both.
+    fn says(self, other: Self) -> bool {
+        match (self, other) {
+            (
+                Self::Here { stamp, mode, .. },
+                Self::Here {
+                    stamp: other,
+                    mode: other_mode,
+                    ..
+                },
+            ) => stamp == other && mode == other_mode,
+            _ => self == other,
+        }
+    }
+
+    /// `None` for what is absent.
+    pub(super) fn from(sight: &Sight) -> Option<Self> {
+        match sight {
+            Sight::Absent => None,
+            Sight::Here(here) => {
+                let found = here.found();
+                Some(Self::Here {
+                    stamp: found.stamp,
+                    mode: found.mode,
+                    inode: (here.entry.ctime, here.entry.mode),
+                })
+            }
+            Sight::Foreign => Some(Self::Foreign),
+            Sight::Unseen(_) => Some(Self::Unseen),
+        }
+    }
+
+    const fn is_hidden(self) -> bool {
+        matches!(self, Self::Foreign | Self::Unseen)
+    }
+}
+
+/// What was refused: what the path and the way to it were like then, and when.
+#[derive(Debug)]
+struct Refused {
+    /// It was to change the path, which a look or a read allowed since does not
+    /// show to be possible.
+    changing: bool,
+    evidence: u64,
+    at: Time,
+}
+
+/// A path to report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Candidate {
+    /// Something is there, or one look saw nothing.
+    Changed,
+    /// Two scans in a row found nothing.
+    Gone,
+}
+
+/// What the engine was told, and what it is to hear next.
+#[derive(Debug, Default)]
+pub(super) struct News {
+    /// Every path that is there or that the engine asked for, but for those it
+    /// was told are absent. `None`: what it was told no longer holds, so
+    /// whatever is there is news.
+    known: BTreeMap<String, Option<Told>>,
+    /// The known paths that the last scan of them found gone.
+    suspects: BTreeSet<String>,
+    pending: BTreeMap<String, Candidate>,
+    refused: BTreeMap<String, Refused>,
+}
+
+/// Whether a scan of `area` looks at `path` itself.
+fn covers(area: &Area, path: &str) -> bool {
+    let inner = match &area.dir {
+        Some(dir) => path
+            .strip_prefix(dir.as_str())
+            .and_then(|rest| rest.strip_prefix('/')),
+        None => Some(path),
+    };
+    inner.is_some_and(|inner| area.depth == Depth::Tree || !inner.contains('/'))
+}
+
+impl News {
+    /// The engine asked for `path`.
+    pub(super) fn asked(&mut self, path: &str) {
+        self.known.entry(path.to_owned()).or_default();
+    }
+
+    /// Whatever is at `path` is news.
+    pub(super) fn forget(&mut self, path: &str) {
+        self.suspects.remove(path);
+        self.known.insert(path.to_owned(), None);
+    }
+
+    /// Whatever is at a path from `from` on is news, refused or not.
+    pub(super) fn forget_from(&mut self, from: &str) {
+        self.refused.split_off(from);
+        let from = (Bound::Included(from), Bound::Unbounded);
+        for told in self.known.range_mut::<str, _>(from) {
+            *told.1 = None;
+        }
+    }
+
+    /// An answer said that `now` is at `path`: a report of the same is none,
+    /// and of anything else it is. What is no directory speaks for all beneath
+    /// it.
+    pub(super) fn answered(&mut self, path: &str, now: Option<Told>, directory: bool) {
+        if now.is_none() {
+            self.absent(path);
+        } else if self.has_told(path, now) {
+            self.known.insert(path.to_owned(), now);
+        } else {
+            self.forget(path);
+        }
+        if !directory {
+            // `0` is the character after `/`.
+            for (_, told) in self.known.range_mut(format!("{path}/")..format!("{path}0")) {
+                *told = None;
+            }
+        }
+    }
+
+    /// Whether the engine was told of `path` what it would hear of `now`.
+    fn has_told(&self, path: &str, now: Option<Told>) -> bool {
+        let told = self.known.get(path).copied().flatten();
+        told.zip(now).is_some_and(|(told, now)| told.says(now))
+    }
+
+    /// The engine knows that nothing is at `path`.
+    fn absent(&mut self, path: &str) {
+        self.known.remove(path);
+        self.suspects.remove(path);
+        self.pending.remove(path);
+    }
+
+    /// `path` was changed, or may have been, and the directories on the way
+    /// with it.
+    pub(super) fn changed(&mut self, path: &str) {
+        for (at, _) in path.match_indices('/') {
+            if let Some(dir) = path.get(..at) {
+                self.forget(dir);
+            }
+        }
+        self.forget(path);
+    }
+
+    /// The engine took `path` away.
+    pub(super) fn removed(&mut self, path: &str) {
+        self.changed(path);
+        self.absent(path);
+    }
+
+    /// The request for `path` was refused at `at`, when it was as `evidence`
+    /// says: it is reported once that may have changed.
+    pub(super) fn refuse(&mut self, path: &str, changing: bool, evidence: u64, at: Time) {
+        self.pending.remove(path);
+        self.suspects.remove(path);
+        let refused = Refused {
+            changing,
+            evidence,
+            at,
+        };
+        self.refused.insert(path.to_owned(), refused);
+    }
+
+    /// The request for `path` was not refused.
+    pub(super) fn allowed(&mut self, path: &str, changing: bool) {
+        if changing || self.refused.get(path).is_some_and(|r| !r.changing) {
+            self.refused.remove(path);
+        }
+    }
+
+    /// Every path refused is news.
+    pub(super) fn retry_all(&mut self) {
+        self.end_refusals(|_, _| true);
+    }
+
+    /// The paths refused whose refusal may have ended by `now` are news: those
+    /// in `area` that `evidence` finds otherwise, and those refused long ago.
+    pub(super) fn retry(&mut self, area: &Area, now: Time, evidence: impl Fn(&str) -> u64) {
+        self.end_refusals(|path, refused| {
+            now.secs.abs_diff(refused.at.secs) >= RETRY_SECS
+                || covers(area, path) && evidence(path) != refused.evidence
+        });
+    }
+
+    fn end_refusals(&mut self, has_ended: impl Fn(&str, &Refused) -> bool) {
+        let refused = self.refused.iter();
+        let ended: Vec<String> = refused
+            .filter(|(path, refused)| has_ended(path, refused))
+            .map(|(path, _)| path.clone())
+            .collect();
+        for path in ended {
+            self.refused.remove(&path);
+            self.forget(&path);
+            self.pending.insert(path, Candidate::Changed);
+        }
+    }
+
+    /// Takes in what a scan of `area` found.
+    pub(super) fn scanned(&mut self, area: &Area, scan: &Scan) {
+        for found in scan.found() {
+            let path = found.path.as_str();
+            self.suspects.remove(path);
+            let told = self.known.get(path).copied().flatten();
+            if !told.is_some_and(|told| told.is_still(&found.entry)) {
+                self.suggest(path);
+            }
+        }
+        for skipped in scan.skipped() {
+            let Some(path) = &skipped.path else { continue };
+            self.suspects.remove(path.as_str());
+            if !matches!(skipped.why, Skip::Vanished) {
+                self.hidden(path.as_str());
+            }
+        }
+        let within = area.dir.as_ref().map(|dir| format!("{}/", dir.as_str()));
+        let within = within.unwrap_or_default();
+        let from = (Bound::Included(within.as_str()), Bound::Unbounded);
+        let known = self.known.range::<str, _>(from);
+        let rest: Vec<String> = known
+            .map(|(path, _)| path)
+            .take_while(|path| path.starts_with(&within))
+            .filter(|path| !scan.has_found(path))
+            .cloned()
+            .collect();
+        for path in rest {
+            // One refused is news once its refusal may have ended.
+            if self.refused.contains_key(&path) {
+                continue;
+            }
+            if scan.lacks(&path) {
+                if self.suspects.remove(&path) {
+                    self.pending.insert(path, Candidate::Gone);
+                } else {
+                    self.suspects.insert(path);
+                }
+                continue;
+            }
+            if covers(area, &path) {
+                self.suspects.remove(&path);
+                self.hidden(&path);
+            }
+        }
+    }
+
+    /// Something hides `path`: news, unless the engine knows.
+    fn hidden(&mut self, path: &str) {
+        let told = self.known.get(path).copied().flatten();
+        if !told.is_some_and(Told::is_hidden) {
+            self.suggest(path);
+        }
+    }
+
+    fn suggest(&mut self, path: &str) {
+        if !self.refused.contains_key(path) {
+            self.pending.insert(path.to_owned(), Candidate::Changed);
+        }
+    }
+
+    /// Whether a path was found gone by one scan alone, so that another of
+    /// the same area is due.
+    pub(super) fn has_suspects(&self) -> bool {
+        !self.suspects.is_empty()
+    }
+
+    /// The next path to look at, in the order of their bytes.
+    pub(super) fn next(&mut self) -> Option<(String, Candidate)> {
+        self.pending.pop_first()
+    }
+
+    pub(super) fn has_next(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// Whether a look at `candidate` is a report: `now` is there. If so it
+    /// counts as told.
+    pub(super) fn tell(&mut self, path: &str, candidate: Candidate, now: Option<Told>) -> bool {
+        match (now, candidate) {
+            // One look proves nothing: the next scans say.
+            (None, Candidate::Changed) => false,
+            (None, Candidate::Gone) => {
+                let news = self.known.contains_key(path);
+                self.absent(path);
+                news
+            }
+            (now, _) => {
+                let news = !self.has_told(path, now);
+                self.known.insert(path.to_owned(), now);
+                news
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::resolver::{FileId, Kind};
+
+    const AT: Time = Time {
+        secs: 1_000,
+        nanos: 0,
+    };
+
+    fn after(secs: i64) -> Time {
+        Time {
+            secs: AT.secs + secs,
+            ..AT
+        }
+    }
+
+    #[test]
+    fn a_mode_changed_within_a_tick_of_the_clock_is_seen() {
+        let entry = Entry {
+            kind: Kind::Directory,
+            id: FileId { dev: 1, ino: 2 },
+            size: 0,
+            mtime: AT,
+            ctime: AT,
+            mode: 0o755,
+            nlink: 2,
+            born: Some(AT),
+        };
+        let told = Told::Here {
+            stamp: stamp(&entry),
+            mode: Some(entry.mode),
+            inode: (entry.ctime, entry.mode),
+        };
+        assert!(told.is_still(&entry));
+        assert!(!told.is_still(&Entry {
+            mode: 0o700,
+            ..entry
+        }));
+        assert!(!told.is_still(&Entry {
+            ctime: after(1),
+            ..entry
+        }));
+    }
+
+    #[test]
+    fn a_refusal_is_reported_once_its_evidence_changes_or_its_time_is_up() {
+        let secs = RETRY_SECS.cast_signed();
+        for (all, now, same, ended) in [
+            (false, after(secs - 1), true, false),
+            (false, after(secs - 1), false, true),
+            (false, after(secs), true, true),
+            // A clock set back does not keep it for ever.
+            (false, after(-secs), true, true),
+            (true, AT, true, true),
+        ] {
+            let mut news = News::default();
+            news.asked("a");
+            news.refuse("a", true, 1, AT);
+            // Until then a scan's word is none.
+            news.suggest("a");
+            assert!(!news.has_next());
+            if all {
+                news.retry_all();
+            } else {
+                news.retry(&Area::WHOLE, now, |_| u64::from(same));
+            }
+            let expected = ended.then(|| ("a".to_owned(), Candidate::Changed));
+            assert_eq!(news.next(), expected, "{all} {now:?} {same}");
+            assert_eq!(news.refused.is_empty(), ended);
+        }
+    }
+
+    #[test]
+    fn a_scan_looks_for_the_end_of_refusals_in_its_area_alone() {
+        let policy = crate::name::NamePolicy::native();
+        let dir = policy.index_path("d").ok();
+        let tree = Area {
+            dir: dir.clone(),
+            depth: Depth::Tree,
+        };
+        for (area, ended) in [
+            (Area::WHOLE, &["a", "d/b", "d/e/c", "dd"][..]),
+            (Area::listing(None), &["a", "dd"]),
+            (Area::listing(dir), &["d/b"]),
+            (tree, &["d/b", "d/e/c"]),
+        ] {
+            let mut news = News::default();
+            for path in ["a", "d/b", "d/e/c", "dd"] {
+                news.refuse(path, true, 0, AT);
+            }
+            news.retry(&area, AT, |_| 1);
+            let told: Vec<_> = news.pending.keys().collect();
+            assert_eq!(told, ended, "{area:?}");
+        }
+    }
+
+    #[test]
+    fn a_change_refused_stays_refused_when_a_look_is_not() {
+        for (refused, allowed, stays) in [
+            (true, false, true),
+            (true, true, false),
+            (false, false, false),
+            (false, true, false),
+        ] {
+            let mut news = News::default();
+            news.refuse("a", refused, 0, AT);
+            news.allowed("a", allowed);
+            assert_eq!(!news.refused.is_empty(), stays, "{refused} {allowed}");
+        }
+    }
+
+    #[test]
+    fn what_is_no_directory_speaks_for_all_beneath_it_alone() {
+        let mut news = News::default();
+        let told = Some(Told::Foreign);
+        for path in ["a", "a-b", "a/b", "a/b/c", "ab"] {
+            news.known.insert(path.into(), told);
+        }
+        news.answered("a", told, true);
+        assert!(news.known.values().all(|t| *t == told));
+        news.answered("a", None, false);
+        let left: Vec<_> = news.known.iter().map(|(p, t)| (&**p, *t)).collect();
+        let expected = [("a-b", told), ("a/b", None), ("a/b/c", None), ("ab", told)];
+        assert_eq!(left, expected);
+    }
+
+    #[test]
+    fn only_news_is_told() {
+        let mut news = News::default();
+        let told = Some(Told::Foreign);
+        assert!(news.tell("a", Candidate::Changed, told));
+        assert!(!news.tell("a", Candidate::Changed, told));
+        assert!(!news.tell("a", Candidate::Changed, None));
+        assert!(news.tell("a", Candidate::Gone, None));
+        assert!(!news.tell("a", Candidate::Gone, None));
+        assert!(news.tell("a", Candidate::Gone, told));
+        news.forget_from("b");
+        assert!(!news.tell("a", Candidate::Changed, told));
+        news.forget_from("a");
+        assert!(news.tell("a", Candidate::Changed, told));
+        // A change of what is beneath a directory may have changed it.
+        news.changed("a/b/c");
+        assert_eq!(news.known.get("a"), Some(&None));
+        news.removed("a/b/c");
+        assert_eq!(news.known.get("a/b"), Some(&None));
+        assert!(!news.known.contains_key("a/b/c"));
+    }
+}

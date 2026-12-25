@@ -22,7 +22,11 @@ use std::os::windows::{
     io::AsHandle as _,
 };
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(unix)]
+use std::time::Duration;
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use rustix::io::Errno;
@@ -404,6 +408,41 @@ impl Scratch {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub(crate) fn set_list_open(file: &File, list: &[u8]) {
         rustix::fs::fsetxattr(file, ACCESS, list, rustix::fs::XattrFlags::empty()).unwrap();
+    }
+
+    /// Saves `content` at `path` as a person does, with the directories on the
+    /// way and a time that no other save has.
+    #[cfg(unix)]
+    pub(crate) fn save(path: &Path, content: &[u8]) {
+        static SAVES: AtomicU64 = AtomicU64::new(1_500_000_000);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+        let at = Duration::new(SAVES.fetch_add(1, Ordering::Relaxed), 5);
+        let file = File::options().write(true).open(path).unwrap();
+        file.set_modified(std::time::UNIX_EPOCH + at).unwrap();
+    }
+
+    /// Removes whatever is at `path`, if anything.
+    #[cfg(unix)]
+    pub(crate) fn clear(path: &Path) {
+        if Self::is_dir_at(path) {
+            fs::remove_dir_all(path).unwrap();
+        } else if Self::present(path) {
+            fs::remove_file(path).unwrap();
+        }
+    }
+
+    /// Makes the directory `path`, and those on the way.
+    #[cfg(unix)]
+    pub(crate) fn make_dir_at(path: &Path) {
+        fs::create_dir_all(path).unwrap();
+    }
+
+    /// When the file `rel` beneath the root last changed.
+    #[cfg(unix)]
+    pub(crate) fn ctime(&self, rel: &str) -> (i64, u32) {
+        let meta = fs::symlink_metadata(self.at(rel)).unwrap();
+        (meta.ctime(), u32::try_from(meta.ctime_nsec()).unwrap())
     }
 
     /// Renames `from` to `to`, for a hook that cannot borrow the scratch.

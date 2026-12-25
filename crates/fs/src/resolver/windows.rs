@@ -90,6 +90,8 @@ impl Bounds {
             ctime: time(found.changed),
             mode: 0,
             nlink: found.links.into(),
+            // Anyone can set it, and a new file can get that of an earlier one.
+            born: None,
         })
     }
 }

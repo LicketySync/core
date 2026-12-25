@@ -4,6 +4,8 @@
 
 //! A folder's disk (`threat-model.md` TM-4).
 //!
+//! - [`disk`]: one folder's files as the engine asks for them, over the parts
+//!   below (Unix so far).
 //! - [`name`]: which names a folder's disk may hold, and how a name read from
 //!   the disk becomes part of an index path, for Linux, macOS and Windows
 //!   alike ([`NamePolicy`]). Pure functions, tested on every platform. A name
@@ -33,6 +35,8 @@
 //! `check_path` (`fuzz/fuzz_targets/disk_names.rs`, TM-3).
 
 #[cfg(unix)]
+pub mod disk;
+#[cfg(unix)]
 pub mod listing;
 pub mod name;
 // Linux's /proc, for the watch budget; procfs.rs says why it is apart.
@@ -43,6 +47,8 @@ pub mod scan;
 pub mod watch;
 pub mod writer;
 
+#[cfg(unix)]
+pub use disk::{Clock, FolderDisk, MarkError, system_clock};
 pub use name::{HIDDEN_DIR, IndexPath, Name, NameError, NamePolicy};
 pub use resolver::{
     CROSSES_MOUNTS, Create, Dir, Entries, Entry, FileId, Kind, OpenError, ResolveError, Root, Time,

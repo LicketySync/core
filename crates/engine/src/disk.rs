@@ -10,7 +10,7 @@
 //! on its own time (a worker thread, say) and brings the **answer** in a later
 //! call of [`Peer::on_disk`](crate::runtime::Peer::on_disk). What a scan or a
 //! watcher finds comes through the same handler, as a **report**. `licketysync-fs`
-//! is to implement it on a real disk, beneath its one resolver;
+//! implements it on a real disk, beneath its one resolver (Unix so far);
 //! `licketysync-sim` implements it in memory.
 //!
 //! # What the engine uses today
@@ -19,8 +19,7 @@
 //! (`crate::local`), and the versions that arrive from peers are put in place
 //! (`crate::place`). It keeps no stamp over a restart, compares no [`FileId`]
 //! and always says [`Displaced::Archive`]. Nothing may run it on a person's
-//! folder yet: only the simulator has a disk of this kind, and a peer's
-//! deletions pass no brake (TM-35).
+//! folder yet: a peer's deletions pass no brake (TM-35).
 //!
 //! # States of a path
 //!
