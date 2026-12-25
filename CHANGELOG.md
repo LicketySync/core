@@ -72,6 +72,9 @@ changed and why.
   of the fs and daemon crates that did not compile there went unseen. They compile now.
 - Fs: three Windows tests of the hidden directory's marker set who may write the files they look at. They
   passed only where the temporary directory lets other accounts in, which a person's own does not.
+- Net: the test that a TCP socket dropped while a write waits is reset now checks on Linux and macOS that
+  nothing of it is left. It waited for the peer to hear of the reset, which a peer on macOS may do
+  only when it next sends something.
 - Daemon: a folder's name is kept only if the person typed it. The name of the directory was kept as if
   they had, and would have hidden a name that syncs with the folder.
 - Net, protocol, daemon: every QUIC and TCP connection is bound to its TLS session (`protocol.md` 3.3;

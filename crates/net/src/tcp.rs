@@ -13,7 +13,9 @@
 //! - A socket dropped while the last write to it had to wait is reset, and
 //!   what it held is dropped with it. A peer that reads too slowly to take
 //!   everything before the drop loses the rest: what has to arrive must be
-//!   acknowledged by the protocol before the close.
+//!   acknowledged by the protocol before the close. The peer may learn of the
+//!   reset only when it next sends something: it can be lost on the way, and
+//!   macOS may ignore it.
 //! - From any other, the system delivers what was written. Linux and Android
 //!   give up at their first look after the peer has taken nothing for the time
 //!   [`Socket::new`] is given. They look within seconds, or up to about 2
@@ -273,7 +275,19 @@ mod tests {
         for vectored in [false, true] {
             let (mut ours, mut peer) = pair(DEADLINE).await;
             fill(&mut ours, vectored);
+            #[cfg(unix)]
+            let at = ours.stream.0.local_addr().unwrap();
             drop(ours);
+            // Closed any other way, the socket would still hold its address.
+            #[cfg(unix)]
+            let again = tokio::net::TcpSocket::new_v4().unwrap().bind(at);
+            #[cfg(unix)]
+            assert!(again.is_ok(), "{vectored}: {again:?}");
+            // macOS ignores a reset that overtakes the peer's acknowledgement, and
+            // answers the peer's question about it only sometimes.
+            if cfg!(target_os = "macos") {
+                continue;
+            }
             let (_, end) = rest(&mut peer).await;
             let kind = end.map_err(|e| e.kind());
             assert_eq!(kind, Err(io::ErrorKind::ConnectionReset), "{vectored}");
