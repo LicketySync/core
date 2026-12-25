@@ -588,8 +588,12 @@ mod tests {
             !book.holds(&s.cipher_hash),
             "not stored until the blob is staged"
         );
+        assert_eq!(book.take_ready(), []);
         book.mark_stored(s.cipher_hash);
         assert!(book.holds(&s.cipher_hash));
+        // Its file can be written at once; the other's never.
+        assert_eq!(book.take_ready(), [RecordHash([1; 32])]);
+        assert_eq!(book.take_ready(), []);
     }
 
     /// The bug: a key holder judged the chunk of an opaque record against

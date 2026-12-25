@@ -1423,6 +1423,41 @@ mod tests {
     }
 
     #[test]
+    fn each_thing_that_waits_for_the_timer_keeps_it_going() {
+        assert!(!Pending::default().retries());
+        let path = || BTreeSet::from(["a".to_owned()]);
+        for p in [
+            Pending {
+                for_room: path(),
+                ..Pending::default()
+            },
+            Pending {
+                later: path(),
+                ..Pending::default()
+            },
+            Pending {
+                rescan_later: true,
+                ..Pending::default()
+            },
+        ] {
+            assert!(p.retries());
+        }
+    }
+
+    /// A person's directories that no record can name are not kept without
+    /// end.
+    #[test]
+    fn only_so_many_directories_reported_are_remembered() {
+        let mut net = one(1);
+        for n in 0..=MAX_WAITING {
+            let seen = Seen::Here(found(Kind::Directory, 0, 1));
+            assert_eq!(report(&mut net, &format!("{n:06}"), seen), None);
+        }
+        let kept = &net.nodes[0].engine.local.folders[&folder()].reported;
+        assert_eq!(kept.len(), MAX_WAITING);
+    }
+
+    #[test]
     fn a_rescan_the_disk_puts_off_is_asked_for_again_later() {
         let mut net = one(1);
         net.nodes[0].engine.local.pending(folder()).forgotten = Some("m".into());

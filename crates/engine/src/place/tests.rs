@@ -20,6 +20,7 @@ use crate::disk::{Action, Delay, DiskEvent, Outcome, Refusal, Seen, Trouble};
 use crate::issues::IssueKind;
 use crate::local::{LOCAL_RETRY, LocalChange};
 use crate::store::chunk_key;
+use crate::sync::disk::{OnDisk, State};
 use crate::testkit::{Content, Files, Hold, Net, Upset, config, folder_key, noise};
 use crate::tests::{folder, write};
 
@@ -129,6 +130,11 @@ fn settled(net: &Net) {
     assert!(n.cx.files.temps.is_empty(), "a temporary file stays");
     assert_eq!(n.engine.counters().internal_errors, 0);
     assert_eq!(versions(net, 0), versions(net, 1));
+}
+
+/// What node 1 keeps in memory of its files.
+fn of(net: &Net) -> &OnDisk {
+    &net.nodes[1].engine.folders[&folder()].disk
 }
 
 /// The bytes of every file on node 1's disk, but for the archive.
@@ -320,6 +326,7 @@ fn a_path_the_disk_refuses_waits_for_a_report_and_holds_up_no_other() {
         write(&mut net, 0, "a", b"two").unwrap();
         assert_eq!(issues(&net), [IssueKind::DiskRefused]);
         assert_eq!(net.nodes[1].engine.counters().disk_refusals, 1);
+        assert!(files(&mut net).temps.is_empty(), "{name}: it is of no use");
         net.advance(Duration::from_secs(600));
         assert_eq!(on_disk(&net, "a"), file(b"one"), "{name}: no polling");
         // Another file is placed meanwhile.
@@ -1342,5 +1349,67 @@ fn a_file_that_a_directory_replaces_is_in_the_archive() {
     assert_eq!(on_disk(&net, "b"), DIRECTORY);
     let archive = &net.nodes[1].cx.files.archive[was..];
     assert_eq!(archive, [("b".to_owned(), b"two".to_vec())]);
+    settled(&net);
+}
+
+#[test]
+fn a_file_that_goes_leaves_nothing_in_memory() {
+    let mut net = pair(1);
+    let known = |net: &mut Net| net.nodes[1].engine.local.pending(folder()).known.len();
+    send(&mut net, "a", b"one");
+    assert_eq!(known(&mut net), 1);
+    delete(&mut net, "a");
+    assert_eq!(known(&mut net), 0, "deleted by the engine");
+    send(&mut net, "a", b"two");
+    edit(&mut net, "a", None);
+    report(&mut net, "a");
+    assert_eq!(known(&mut net), 0, "and by a person");
+    assert!(of(&net).left.is_empty());
+    settled(&net);
+}
+
+/// A report of a directory that is gone by the time of the look says nothing
+/// of one made there later.
+#[test]
+fn a_directory_gone_before_its_look_is_not_taken_for_a_persons_later() {
+    let mut net = pair(1);
+    edit(&mut net, "x", DIRECTORY);
+    let seen = files(&mut net).seen(&(folder(), "x".to_owned()));
+    edit(&mut net, "x", None);
+    let event = DiskEvent::Report {
+        folder: folder(),
+        path: "x".to_owned(),
+        seen,
+    };
+    net.with(1, |e, cx| e.disk_event(cx, event));
+    net.advance(LOCAL_RETRY);
+    send(&mut net, "x/a", b"one");
+    delete(&mut net, "x/a");
+    assert_eq!(on_disk(&net, "x"), None);
+    settled(&net);
+}
+
+/// What a change left at a path is forgotten once a look finds that its base
+/// says the same: later it would pass a person's file for the engine's.
+#[test]
+fn what_a_change_left_is_forgotten_once_its_base_says_so() {
+    let mut net = pair(1);
+    send(&mut net, "a", b"one");
+    let plain = State::File(Vec::new());
+    let f = net.nodes[1].engine.folders.get_mut(&folder()).unwrap();
+    f.disk.left.insert("a".to_owned(), plain);
+    report(&mut net, "a");
+    assert!(of(&net).left.is_empty());
+    settled(&net);
+}
+
+/// Kept, it would give the next version of the path a copy name again.
+#[test]
+fn a_path_whose_version_is_in_place_has_none_set_aside_any_more() {
+    let mut net = pair(1);
+    let f = net.nodes[1].engine.folders.get_mut(&folder()).unwrap();
+    f.disk.aside.insert("a".to_owned());
+    send(&mut net, "a", b"one");
+    assert!(of(&net).aside.is_empty());
     settled(&net);
 }
