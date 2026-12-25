@@ -83,8 +83,9 @@ the device's own list included, and a start begins with the saved ones.
   or a script that deletes the list with everything else, then opens nothing. A read device, which announces nothing,
   waits for the same but the index. A change to the device's own list, made through the program, is in force at once.
 - **A change from a peer** is in force once it is placed; files that this device has and that it stops ignoring stay held
-  until the person agrees (section 5). The hold is stored, and held files count as ignored everywhere above. The same
-  goes for a peer's version that wins a conflict and lacks a line added here.
+  until the person here agrees, or adds them to the device's list. Announced at once, `.env` and the like would go to
+  everyone because one write-key holder deleted a line. The hold is stored, and held files count as ignored everywhere
+  above. The same goes for a peer's version that wins a conflict and lacks a line added here.
 - **`.syncignore` files are fetched and placed before all else.** Nothing beneath a directory but the `.syncignore`
   files themselves is announced while the index holds a version of a `.syncignore` at or above it that this device has
   not placed; one that cannot be placed is an issue. An edit made here to such a file is written first, as a conflict,
@@ -218,15 +219,7 @@ Left off on purpose:
   fetching, a join's first round), `threat-model.md` TM-3, TM-4 and TM-35 (limits, rules in force, leftovers) and
   `local-api.md` §7.4 (the status `ignored`, and `held` paths that are not needed).
 
-## 5. Open
-
-- **Newly shared by someone else's change.** Any write-key holder can delete a line of `.syncignore`, and every other device
-  then announces files it had held back, `.env` among them. Proposed: when a change that came from a peer stops ignoring
-  files this device has, they stay held until the person here agrees, or adds them to the device's list. The alternative
-  is to announce them at once. Until this is settled, hold them.
-- **Folder deletes and ignored files.** Proposed: as in section 1, "What an ignored path means", 6.
-
-## 6. Not checked
+## 5. Not checked
 
 Resilio's help centre and forum refused the requests, so what it does when its list changes is known from excerpts only.
 Whether Syncthing's default patterns are empty as shipped, Unison's defaults, and the behaviour of macOS and Windows

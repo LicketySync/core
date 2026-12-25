@@ -27,8 +27,8 @@ Licensed under the Mozilla Public License 2.0.
   [`spec/local-api.md`](spec/local-api.md) (how the command line and the web GUI
   talk to the service, and how a browser signs in) and
   [`spec/allowed-hosts.txt`](spec/allowed-hosts.txt) (the host allow-list).
-- Findings for work ahead: [`docs/ignore-files.md`](docs/ignore-files.md) (ignore files: rules,
-  starter list and what is still open).
+- Findings for work ahead: [`docs/ignore-files.md`](docs/ignore-files.md) (ignore files: rules
+  and starter list).
 - How work is done: [`CONTRIBUTING.md`](CONTRIBUTING.md) and the CI in `.github/workflows/`.
 - Reporting a vulnerability: [`SECURITY.md`](SECURITY.md).
 

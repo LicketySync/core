@@ -103,6 +103,10 @@ changed and why.
     Windows and sync it on Linux.
   - A list that cannot be read leaves the last good rules in force, and a file missing when its rule goes is not
     a deletion: a changed or broken rule must neither publish nor delete anyone's files.
+  - Files that a peer's rule change stops ignoring stay held until the person here agrees; the other choice,
+    announcing them at once, could publish what a device had held back. Ignored files beneath a folder that a
+    peer deletes go to the archive, even where versioning is off, so that the delete completes and they can
+    still be restored for the archive's usual time.
   - The starter list has only names that programs make by themselves. `*.tmp` and `*.part`, on other tools'
     lists, are off it, since people use them.
 - Daemon: folders are made, joined, raised, inspected and unlinked with their real keys
