@@ -8,7 +8,6 @@
 //! - `quic_flood_of_unvalidated_attempts_costs_a_retry_each`
 //! - `quic_a_peer_connects_while_attempts_flood_in`
 //! - `quic_handshake_timeout_comes_from_the_limits`
-//! - `quic_link_local_source_is_refused_unheard`
 //! - `quic_one_host_holds_4_pending_slots_and_the_next_is_refused_before_tls`
 //!
 //! Linux only: the tests' further hosts are 127.0.0.2 and up, which Linux
@@ -25,7 +24,7 @@
 )]
 
 use std::collections::HashSet;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -307,46 +306,6 @@ async fn quic_a_peer_connects_while_attempts_flood_in() {
     let _dialer = connects(0xc0, Ipv4Addr::LOCALHOST, address).await;
     done.store(true, Ordering::Relaxed);
     flood.await.unwrap();
-}
-
-/// This machine's IPv6 link-local addresses that are ready for use, each with
-/// its interface as the scope.
-fn link_local() -> Vec<SocketAddrV6> {
-    /// `IFA_F_DADFAILED` and `IFA_F_TENTATIVE`.
-    const NOT_READY: u32 = 0x08 | 0x40;
-    let table = std::fs::read_to_string("/proc/net/if_inet6").unwrap_or_default();
-    let hex = |text| u32::from_str_radix(text, 16).unwrap();
-    table
-        .lines()
-        .filter_map(|line| {
-            let fields: Vec<&str> = line.split_whitespace().collect();
-            let ip = Ipv6Addr::from(u128::from_str_radix(fields[0], 16).unwrap());
-            (ip.is_unicast_link_local() && hex(fields[4]) & NOT_READY == 0)
-                .then(|| SocketAddrV6::new(ip, 0, 0, hex(fields[1])))
-        })
-        .collect()
-}
-
-/// TM-22 (a)'s stated residual: no Retry's token matches a link-local source,
-/// so its dial ends there and the swarm hears nothing. When this fails, quinn
-/// or `net` has learnt to validate them: say so in the threat model and
-/// `protocol.md` 3.7. Checks nothing on a machine without such an address.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn quic_link_local_source_is_refused_unheard() {
-    let Some(mut to) = link_local().first().copied() else {
-        return;
-    };
-    let (node, address) = node_on(0xa0, Ipv6Addr::UNSPECIFIED).await;
-    let mut seen = watch(node);
-    to.set_port(address.port());
-    let dialer = raw_dialer(Ipv6Addr::UNSPECIFIED);
-    match within("the dial", dialer.connect(to.into(), "l").unwrap()).await {
-        Err(quinn::ConnectionError::ConnectionClosed(close)) => {
-            assert_eq!(close.error_code, quinn::TransportErrorCode::INVALID_TOKEN);
-        }
-        other => panic!("{other:?}"),
-    }
-    assert!(seen.try_recv().is_err());
 }
 
 /// Carries a dialer's packets to `node` from `host`, and to the dialer only

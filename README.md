@@ -79,6 +79,6 @@ Phase 1 builds, by the plan's roadmap: the folder keys in use, QUIC, scanning
 and watching the disk, the change brake, the Trash can archive, conflicts and
 ignore files on a real disk, and a per-path sync status. It also builds the
 engine side of the relay, coordinator and unreadable-copy spec change, the
-guided setup's starting values, the handling of device problems, the QUIC limits
+guided setup's starting values, the handling of device problems, the transport limits
 required before 1.0 and the mutation-testing mandate. The roadmap and the later
 phases' gates are in the plan.

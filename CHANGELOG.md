@@ -20,6 +20,20 @@ changed and why.
   - `licketysync settings reset` puts every connection back at the recommended setting, as the page's
     button does, and prints what each now does.
   - The page no longer says that the setup's answer interrupts syncing, as nothing syncs before it.
+- Net: a QUIC peer's small frames keep far less memory (part of TM-22 (h)). quinn frees a read only
+  when nothing of it is kept, so one-byte frames wrapped in 64 KiB reads could keep about 500 MiB a
+  connection. `net` now reads the socket itself, still many datagrams at a time, and hands quinn each
+  in a buffer of its own, so such a frame keeps about 1.6 KiB; a datagram larger than QUIC told the
+  peer to send is dropped. A bound on all that a connection holds is still required before 1.0.
+  - A device now holds at most 32 connections, 20 of them inbound (48 and 32 before), and a QUIC peer
+    may open 2 streams at once (4 before; the protocol uses one), so that fewer can hold memory. The
+    totals were cut rather than the windows, which would have slowed every transfer over a long
+    distance.
+  - What a connection has sent and the peer has not acknowledged is held to 4 MiB (quinn's default
+    is 10 MB), as much as a peer takes unread.
+  - A device can connect from an IPv6 link-local address over QUIC, which was always refused: its
+    interface now travels inside the address quinn sees, so its Retry token matches, on its own link
+    alone. Nothing dials from one yet.
 - Daemon: devices that share a folder find each other on the local network and show as connected
   (`protocol.md` §3; TM-25, TM-31), on the command line and in the web GUI. No files sync yet, and
   those in the folders are not touched.
@@ -39,8 +53,7 @@ changed and why.
   - An attempt now has to bring back a Retry's token first, which only a real address can, and costs
     one small packet until it does. Then the connection limits are asked, and only then does TLS
     begin. So forged packets no longer take the pending slots of other devices, or of one chosen
-    device. Every inbound connection takes one round trip more, and one from an IPv6 link-local
-    source, which nothing dials from yet, is refused: quinn's token cannot match it.
+    device. Every inbound connection takes one round trip more.
   - Attempts that wait are few and small: 64 a listener, 1 MiB beside their first packets.
   - QUIC's stateless-reset key is random and each socket's own, no longer derived from the identity's
     key, which so serves TLS and Noise alone. With the one key of all its sockets, a device's
@@ -69,6 +82,8 @@ changed and why.
     knows under its own name.
 - Fs: what the resolver does alike on Unix and Windows (the walk to a path, the bounds, a move and the
   look after an error) is in one file, `resolver/common.rs`, instead of one copy for each.
+  - Hole punching is left out until phase 2, which needs it. Still open before 1.0: the memory a
+    connection holds (TM-22 (h)) and the channel binding on QUIC (TM-33), for which this is the base.
 - Net: LAN discovery by multicast DNS, beside the broadcast beacons, on Linux and Windows
   (`spec/protocol.md` 3.7; TM-22, TM-25, TM-31). It finds devices over IPv6 as well as IPv4, where a
   network drops broadcasts, and it is what phones will use. Both carriers feed one listener, so

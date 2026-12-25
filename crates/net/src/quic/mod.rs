@@ -38,11 +38,7 @@
 //!    stateless and smaller than the packet it answers, and forgotten (one
 //!    whose token has expired or was another address's, with a packet that
 //!    closes). Only an attempt that brings back the Retry's token goes on. It
-//!    costs every inbound connection one round trip more. It also shuts out
-//!    IPv6 link-local sources: quinn's token leaves out the interface, which
-//!    is compared all the same, so theirs never match. Nothing dials from one
-//!    yet, and letting them past the Retry would let a host on the link forge
-//!    them.
+//!    costs every inbound connection one round trip more.
 //! 2. **The swarm is asked.** A validated attempt is reported before any TLS
 //!    work: [`quinn::Incoming::accept`] runs when its upgrade is first polled.
 //!    When the swarm's limits refuse it, the upgrade is dropped unpolled, and
@@ -50,13 +46,15 @@
 //!    packets (a post-quantum hello takes two) may then count as an attempt
 //!    each.
 //!
-//! What waits for either step is bounded too ([`crate::limits`]). The bytes a
-//! packet keeps alive are not yet (TM-22's residual (h)).
+//! What waits for either step is bounded too ([`crate::limits`]). The socket
+//! beneath quinn (`socket`) sees to it that a small frame no longer keeps a read
+//! of 64 KiB, a part of TM-22 (h).
 //!
 //! Not here: hole punching (phase 2), and QUIC's draft versions.
 
 mod config;
 mod connection;
+mod socket;
 
 use core::fmt;
 use core::pin::Pin;
@@ -214,11 +212,13 @@ impl Transport {
         server: Option<quinn::ServerConfig>,
         socket: UdpSocket,
     ) -> Result<quinn::Endpoint, Error> {
-        Ok(quinn::Endpoint::new(
-            config::endpoint_config(),
-            server,
-            socket,
-            Arc::new(quinn::TokioRuntime),
+        let config = config::endpoint_config();
+        let runtime = Arc::new(quinn::TokioRuntime);
+        let socket = quinn::Runtime::wrap_udp_socket(&*runtime, socket)?;
+        let largest = u16::try_from(config.get_max_udp_payload_size()).unwrap_or(u16::MAX);
+        let socket = Arc::new(socket::Socket::new(socket, largest.into()));
+        Ok(quinn::Endpoint::new_with_abstract_socket(
+            config, server, socket, runtime,
         )?)
     }
 
@@ -486,7 +486,7 @@ impl futures::Stream for Listener {
         }
         match self.poll_validated(cx) {
             Poll::Ready(Some(incoming)) => {
-                let send_back_addr = multiaddr(incoming.remote_address());
+                let send_back_addr = multiaddr(socket::with_scope(incoming.remote_address()));
                 let start = move || Ok(incoming.accept()?);
                 Poll::Ready(Some(TransportEvent::Incoming {
                     listener_id: self.id,

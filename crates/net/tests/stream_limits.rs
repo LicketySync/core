@@ -2,13 +2,13 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The stream limits a node holds a peer to (TM-22's residuals (c) and (h)),
+//! The stream limits a node holds a peer to (TM-22 (c) and (h)),
 //! on loopback (TM-31): a node with the default limits, and a raw libp2p
 //! dialer that opens streams and stalls each one's negotiation after
 //! multistream-select's header, over QUIC and over TCP with yamux. Real time,
 //! as libp2p's timers keep it: each wait has a deadline, none sleeps.
 //!
-//! - `quic_a_fifth_stream_gets_no_credit_and_stalled_negotiations_end_at_5_s`
+//! - `quic_a_third_stream_gets_no_credit_and_stalled_negotiations_end_at_5_s`
 //! - `tcp_stalled_negotiations_end_at_5_s_and_a_fifth_stream_ends_the_connection`
 //! - `quic_a_fifth_stream_waits_to_negotiate_while_four_do`
 //!
@@ -218,34 +218,34 @@ async fn stalled_streams_are_dropped_at_5_s(streams: &mut [SubstreamBox]) {
     }
 }
 
-/// QUIC (TM-22 (h)): the node grants a peer 4 streams at once, so quinn holds
-/// a fifth back, and the 4 stalled in negotiation are dropped at 5 s, after
-/// which the fifth opens and negotiates.
+/// QUIC (TM-22 (h)): the node grants a peer 2 streams at once, so quinn holds
+/// a third back, and the 2 stalled in negotiation are dropped at 5 s, after
+/// which the third opens and negotiates.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn quic_a_fifth_stream_gets_no_credit_and_stalled_negotiations_end_at_5_s() {
+async fn quic_a_third_stream_gets_no_credit_and_stalled_negotiations_end_at_5_s() {
     let addr = listener(true, &Limits::default()).await;
     let (_transport, mut connection) = raw_quic(addr).await;
     let mut streams = Vec::new();
-    for _ in 0..4 {
+    for _ in 0..2 {
         streams.push(open(&mut connection).await);
     }
-    // The node's 4 are known here since the handshake (its transport
+    // The node's 2 are known here since the handshake (its transport
     // parameters), so the answer is final, not a race.
     let mut cx = Context::from_waker(futures::task::noop_waker_ref());
     assert!(
         connection.poll_outbound_unpin(&mut cx).is_pending(),
-        "a fifth stream opened while 4 were open"
+        "a third stream opened while 2 were open"
     );
     stalled_streams_are_dropped_at_5_s(&mut streams).await;
     // Dropped here too (a reset), so that the node frees them and grants more.
     drop(streams);
-    let mut fifth = within(
-        "the fifth opens once the four are gone",
+    let mut third = within(
+        "the third opens once the two are gone",
         poll_fn(|cx| connection.poll_outbound_unpin(cx)),
     )
     .await
     .unwrap();
-    header(&mut fifth).await;
+    header(&mut third).await;
 }
 
 /// Fills the node's yamux with streams in negotiation, all of `streams` but
@@ -321,7 +321,8 @@ async fn tcp_a_stream_past_a_lower_limit_ends_the_connection() {
 /// at the 5 s negotiation timeout.
 async fn one_more_stream_waits_to_negotiate(limits: &Limits) {
     let negotiating = usize::try_from(limits.max_negotiating_inbound_streams).unwrap();
-    assert!(limits.max_streams_per_connection > limits.max_negotiating_inbound_streams);
+    // QUIC lets the peer have half of the streams.
+    assert!(limits.max_streams_per_connection / 2 > limits.max_negotiating_inbound_streams);
     let addr = listener(true, limits).await;
     let (_transport, mut connection) = raw_quic(addr).await;
     let mut streams = Vec::new();
@@ -362,13 +363,13 @@ async fn one_more_stream_waits_to_negotiate(limits: &Limits) {
     );
 }
 
-/// The negotiating limit on its own (4 by default): with 5 streams allowed, a
-/// fifth stream's negotiation starts only when one of the four stalled before
+/// The negotiating limit on its own (4 by default): with 5 streams allowed the
+/// peer, a fifth stream's negotiation starts only when one of the four stalled before
 /// it is dropped, at 5 s.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn quic_a_fifth_stream_waits_to_negotiate_while_four_do() {
     one_more_stream_waits_to_negotiate(&Limits {
-        max_streams_per_connection: 5,
+        max_streams_per_connection: 10,
         ..Limits::default()
     })
     .await;
@@ -379,7 +380,7 @@ async fn quic_a_fifth_stream_waits_to_negotiate_while_four_do() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn quic_a_third_stream_waits_to_negotiate_at_a_limit_of_two() {
     one_more_stream_waits_to_negotiate(&Limits {
-        max_streams_per_connection: 3,
+        max_streams_per_connection: 6,
         max_negotiating_inbound_streams: 2,
         ..Limits::default()
     })

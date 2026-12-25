@@ -587,16 +587,13 @@ built, each a phase 1 item required before 1.0 (TM-22's residuals (b), (c), (h) 
 sources, which one host on the LAN or one IPv6 host with its usual /56 or /48 has on its own, hold
 the pending slots of an address class on a transport with
 connections that never finish their handshake, locking that class's inbound peers on that
-transport out for the handshake timeout (5 s) at a time; from eight sources, as cheap, hold every
+transport out for the handshake timeout (5 s) at a time; from five sources, as cheap, hold every
 inbound established slot with connections from fresh identities that never send a Hello, so that
 other peers' dials to the device are refused while it keeps them open (the device's own dials keep
-16 slots); as one TCP peer that
-stalls its streams in negotiation, keep one-byte frames alive continuously, about 64 times their
-bytes, 64 MiB a connection at yamux's fixed 256 KiB a stream; and, as one QUIC peer that ends each
-64 KiB read with a one-byte frame, keep alive far more memory than its connection's 4 MiB window
-counts, continuously: 498 MiB for its 4 streams (measured) and about 625 MiB with its CRYPTO stream
-(by reading quinn-proto); (h) concerns the native program, whose QUIC connections, those it accepts
-and those it dials, run on quinn, not the browser client, whose QUIC is the browser's own. On iOS it
+12 slots); and, as one TCP peer that stalls its streams in negotiation, keep one-byte frames alive
+continuously, about 64 times their bytes, 64 MiB a connection at yamux's fixed 256 KiB a stream. On
+QUIC a small frame keeps one datagram, no longer a read of 64 KiB, but no total is stated for a
+connection yet (TM-22 (h)). On iOS it
 can do nothing to the transport, because there is none yet: `net` has no memory limit there and
 refuses to start until it has one (TM-22's residual (d): required before 1.0, fixed in phase 4).
 The watch budget (section 3.6) rests on an estimate from `/proc`, a stated residual: it misses
@@ -1160,7 +1157,8 @@ three-to-one anti-amplification limit stays at its default; and the advisory fee
 on quinn 0.11, yamux 0.14 and `libp2p-memory-connection-limits` 0.6) bounds what an attempt costs,
 (a), and has eight residuals, each required before 1.0: (b), (c), (h) and (i), phase 1 items; (d), a
 phase 4 item; and (e) to (g), of the WebTransport listener, phase 6 items. The stream counts below
-(4 a connection, 4 negotiating) are those of the one protocol `net` runs, and are derived again when
+(4 a connection, of which QUIC lets the peer have 2, and 4
+negotiating) are those of the one protocol `net` runs, and are derived again when
 phase 2 adds identify, DCUtR and relays, each of which needs streams of its own (on yamux the limit
 counts both directions, and a stream past it ends the connection). (a) **A QUIC attempt is checked
 before it costs anything.** `net`'s own QUIC transport answers an attempt whose source has not
@@ -1173,9 +1171,11 @@ attempts a listener wait for either, with at most 64 KiB of further packets each
 one more is dropped unanswered, and its dialer sends it again. Tested: 1 000 attempts from addresses
 that never answer get a Retry each, reach neither the swarm nor TLS and leave under 16 MiB behind; a
 peer connects while such attempts arrive as fast as they are answered; and a host's fifth pending
-dial is refused by QUIC's own refusal, before TLS. Stated residuals: an IPv6 link-local source is
-always refused, since quinn's token leaves out the interface it is then compared with, which must be
-fixed before anything dials one (`protocol.md` §3.7); a flood still costs reading each packet and
+dial is refused by QUIC's own refusal, before TLS. An IPv6 link-local source's token counts on its
+own link alone: quinn's token has no place for the interface, so `net`'s socket hands quinn the
+address with the interface in its bytes 4 to 7, which are zero in such an address (RFC 4291, 2.5.6;
+one that has them otherwise is dropped), and takes it out to answer (tested: such a source
+connects). Stated residuals: a flood still costs reading each packet and
 sending its Retry, and it competes with honest packets for the socket's queue, so that at tens of
 thousands of attempts a second a dial waits for its packets to be sent again, usually 1 to 3 s and
 at times past the handshake timeout (measured on loopback); and an attacker at a real address costs
@@ -1188,7 +1188,9 @@ The LAN class is what is on-link as `protocol.md` §3.7 defines it, inside the p
 /64) of an address one of the beacon interfaces holds, as the node reads them (`follow_interfaces`,
 at most 256 prefixes), and loopback, the private ranges and link-local in any case; everything else
 is the public class. A source is the remote address exactly (an IPv4-mapped IPv6 address as the IPv4
-address it carries), but a public IPv6 address by its /64. At most 4 pending from one source and at
+address it carries; a link-local one without its interface, so two devices with the same one on two
+links share its slots), but a public IPv6 address by its /64. At most 4 pending from one source and
+at
 most 8 from one class over one transport (QUIC or TCP), one past either refused at once (tested on
 QUIC: one host's 4 stalled handshakes, and a fifth refused while another host connects; on TCP: one
 host's 32 connections that never speak hold 4 slots while another host connects at once, and 8 LAN
@@ -1264,7 +1266,7 @@ builds for iOS, with the iOS refusal lifted and the memory-limit test compiled f
 Three more, of the WebTransport listener spike B adds to `net` (feature `webtransport`, off by
 default, so in no build that ships), each **required before 1.0, phase 6
 (browser client)**: (e) **WebTransport sessions are not counted.** Each connection is held to
-`net`'s QUIC limits, as QUIC's own are: at most 4 bidirectional and 4 unidirectional streams open
+`net`'s QUIC limits: at most 4 bidirectional and 4 unidirectional streams open
 at once, 4 MiB unread a stream and a connection, and 64 KiB of unread datagrams (quinn's default is
 about 1.25 MB) plus one more in `wtransport`'s channel for the connection (its `Driver::init`: a
 `tokio` `mpsc` of capacity 1), so before authentication a connection holds at most about 4.06 MiB of
@@ -1286,8 +1288,9 @@ to about 184 MiB alive, about 1.44 GiB a connection across its 8 streams. (These
 from quinn's 94 208-byte buffer. The realistic bound is a read of 64 KiB, Linux's GRO and UDP limit,
 since quinn 0.11.12 copies only the bytes a read brought (`endpoint.rs`, line 798):
 about 128 MiB a connection for its datagrams (2 049 × 65 536 bytes), 128 MiB a stream (2 048 ×
-65 536 bytes) and 1 GiB a connection across its 8 streams; (h) measured the stream figure on the
-swarm's QUIC. GRO coalesces datagrams that arrive back to back, so the sender needs no GSO. Neither
+65 536 bytes) and 1 GiB a connection across its 8 streams; the stream figure was measured on the
+swarm's QUIC before `net` had a socket of its own ((h)). GRO coalesces datagrams that
+arrive back to back, so the sender needs no GSO. Neither
 set is measured on the listener.) But the listener takes every connection quinn hands it, with
 no count of sessions per listener or per address and outside the swarm's connection and memory
 limits, so the total grows with the number of dialers at their own rate, and each attempt, from a
@@ -1315,37 +1318,27 @@ outer key-exchange group a WebTransport handshake chose is recorded process-wide
 handshake's, so with handshakes at the same time it can name another session's; QUIC and TCP record
 no such facts. Phase 6 item "handshake facts": per-connection facts shared by the three transports,
 as TM-33's evidence. (h) **QUIC's windows bound bytes, not memory.** QUIC's windows are set (`net`'s
-limits, 4 MiB a connection, for the swarm's QUIC and for the WebTransport listener alike), and they
-bound bytes, not memory: residual (e)'s stream effect applies to the swarm's QUIC too (`net`'s own
-transport: datagrams off, 4 bidirectional streams). Measured with a raw quinn peer, which needs no
-folder key, one-byte frames that each end a 64 KiB read (one large datagram with a junk packet
-coalesced in front, or the last of 64 GSO segments that GRO reads at once) keep about 125 MiB alive
-a stream before quinn compacts it: 498 MiB for a connection's 4 streams. By reading quinn-proto, the
-connection's CRYPTO stream can hold one more buffer of 2 049 reads, so about 625 MiB a connection at
-64 KiB reads, and up to about 0.9 GiB (5 × 2 049 × 94 208 bytes) on an interface whose GRO reads
-fill quinn's 94 208-byte buffer; and every pending connection's CRYPTO stream can hold one such
-buffer, about 125 MiB, before any identity is proved, and an attempt that waits ((a)) the reads its
-packets came in. So two connections pass the 1 GiB process limit, which only refuses new
-connections. A stream in negotiation holds its reads until the 5 s negotiation timeout and the peer
-renews it at once with another, so the hold is continuous; a sync stream, this side's own included,
-holds them for as long as the engine leaves it unread. It concerns the native program, whose QUIC
-connections, those it accepts and those it dials, run on quinn, not the browser client, whose QUIC
-is the browser's own. **Required before 1.0**; phase 1 item "QUIC stream memory", beside residuals
-(b) and (c): what remains is a socket of `net`'s own beneath its QUIC transport, which hands quinn
-one datagram a buffer and drops those above the 1 472 bytes quinn advertises, so that a frame keeps
-at most about 1.65 KiB alive (12.4 MiB measured for a connection's 4 streams; with its CRYPTO stream
-about 16.5 MiB, 5 × 2 049 × 1.65 KiB, and about 20 MiB with its other buffers, by estimate, so 48
-connections about 960 MiB, too close to the 1 GiB limit to rest on); a QUIC memory test that states
-the bound, from which the established-connection limit or the process limit is set; and quinn
-counting the read behind a frame, or copying small frames, upstream. (i) **Established slots held by
-strangers.** Anyone can finish a handshake with a fresh identity, so connections that never send a
+limits, 4 MiB a connection), and quinn keeps a frame's data as a slice of the buffer its read came
+in, which it frees only when no slice is left. A read is up to 64 KiB, one large datagram or many
+that the system joined, so one-byte frames kept about 125 MiB a stream (measured). `net`'s own
+socket now hands quinn one datagram a buffer and drops those above the 1 472 bytes quinn advertises,
+so such a frame keeps about 1.6 KiB (tested: 2 040 frames on each of a peer's streams, in joined
+datagrams, leave the node under 12 MiB larger; and a frame in a larger datagram never arrives). QUIC
+lets the peer open 2 streams, and the bytes sent but not yet acknowledged are held to 4 MiB a
+connection. It concerns the connections the native program accepts and dials on QUIC; the
+WebTransport listener has a quinn socket of its own ((e)). **Required before 1.0**; phase 1 item
+"QUIC stream memory": what remains is a stated and tested bound on all that one connection holds,
+and the connection totals or the process limit set from it, pending connections counted. (i)
+**Established slots held by strangers.** Anyone can finish a handshake with a fresh identity, so
+connections that never send a
 Hello, each kept open by a stream stalled in negotiation every few seconds, can hold inbound
 established slots, and other peers' dials to the device are refused while they last. `net`'s
 admission behaviour keeps at most 4 established inbound connections from one source, counted as in
 (b) (tested on QUIC: a fifth from one host is refused and another host connects), so holding every
-inbound slot (32) takes 8 sources, which (b) says how cheaply one host has; `max_established_incoming`
-(32) is below `max_established_total` (48), so the device's own dials keep 16 slots (tested). A
-source can be shared: the devices behind one NAT or carrier-grade NAT share its address, so together
+inbound slot (20) takes 5 sources, which (b) says how cheaply one host has;
+`max_established_incoming` (20) is below `max_established_total` (32), so the device's own dials
+keep 12 slots (tested). A source can be shared: the devices behind one NAT or carrier-grade NAT
+share its address, so together
 they get 4 slots and a stranger behind the same address can take them; and a port forward that
 masquerades (some routers, a container's userland proxy) makes every internet source one LAN source. A
 source on another link whose address lies in a LAN interface's prefix, such as a VPN's, also counts as

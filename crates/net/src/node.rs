@@ -621,12 +621,12 @@ mod tests {
             .to_string()
     }
 
-    /// The node's own behaviour, as `build` makes it, holds 32 established
-    /// inbound connections and 48 in all, so that strangers who fill every
-    /// inbound slot leave 16 for this side's dials (TM-22's residual (i)), and
-    /// 48 outbound; each limit is named by its own refusal.
+    /// The node's own behaviour, as `build` makes it, holds 20 established
+    /// inbound connections and 32 in all, so that strangers who fill every
+    /// inbound slot leave 12 for this side's dials (TM-22's residual (i)), and
+    /// 32 outbound; each limit is named by its own refusal.
     #[test]
-    fn established_connections_stop_at_32_inbound_leaving_16_for_dials_out_and_48_in_all() {
+    fn established_connections_stop_at_20_inbound_leaving_12_for_dials_out_and_32_in_all() {
         let addr = Multiaddr::empty();
         let listener = ConnectedPoint::Listener {
             local_addr: addr.clone(),
@@ -664,28 +664,28 @@ mod tests {
         };
 
         let mut node = behaviour(&Limits::default());
-        for n in 0..32 {
+        for n in 0..20 {
             assert!(inbound(&mut node, n).is_none(), "inbound {n}");
         }
         assert_eq!(
-            exceeded(inbound(&mut node, 32)),
-            "connection limit exceeded: at most 32 established incoming connections are allowed"
+            exceeded(inbound(&mut node, 20)),
+            "connection limit exceeded: at most 20 established incoming connections are allowed"
         );
-        for n in 33..49 {
+        for n in 21..33 {
             assert!(outbound(&mut node, n).is_none(), "outbound {n}");
         }
         assert_eq!(
-            exceeded(outbound(&mut node, 49)),
-            "connection limit exceeded: at most 48 established connections are allowed"
+            exceeded(outbound(&mut node, 33)),
+            "connection limit exceeded: at most 32 established connections are allowed"
         );
 
         let mut node = behaviour(&Limits::default());
-        for n in 0..48 {
+        for n in 0..32 {
             assert!(outbound(&mut node, n).is_none(), "outbound {n}");
         }
         assert_eq!(
-            exceeded(outbound(&mut node, 48)),
-            "connection limit exceeded: at most 48 established outgoing connections are allowed"
+            exceeded(outbound(&mut node, 32)),
+            "connection limit exceeded: at most 32 established outgoing connections are allowed"
         );
     }
 

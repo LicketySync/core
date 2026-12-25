@@ -140,7 +140,7 @@ fn transport_config(limits: &Limits) -> quinn::TransportConfig {
     let mut transport = quinn::TransportConfig::default();
     transport
         .max_concurrent_uni_streams(0_u32.into())
-        .max_concurrent_bidi_streams(limits.max_streams_per_connection.into())
+        .max_concurrent_bidi_streams((limits.max_streams_per_connection / 2).into())
         // No datagrams.
         .datagram_receive_buffer_size(None)
         .keep_alive_interval(Some(KEEP_ALIVE))
@@ -149,7 +149,10 @@ fn transport_config(limits: &Limits) -> quinn::TransportConfig {
         ))
         .allow_spin(false)
         .stream_receive_window(limits.stream_receive_window.into())
-        .receive_window(limits.connection_receive_window.into());
+        .receive_window(limits.connection_receive_window.into())
+        // What this side keeps until the peer acknowledges it: as much as a
+        // peer with the same limits takes. quinn's default is 10 MB.
+        .send_window(limits.connection_receive_window.into());
     transport
 }
 
@@ -188,7 +191,7 @@ mod tests {
         let printed = printed(&Limits {
             handshake_timeout: Duration::from_millis(1_234),
             idle_timeout: Duration::from_millis(5_678),
-            max_streams_per_connection: 7,
+            max_streams_per_connection: 14,
             connection_receive_window: 3 << 20,
             stream_receive_window: 1 << 20,
             ..Limits::default()
@@ -202,6 +205,7 @@ mod tests {
                 " max_concurrent_uni_streams: 0,",
                 " max_idle_timeout: Some(5678),",
                 " receive_window: 3145728,",
+                " send_window: 3145728,",
                 " stream_receive_window: 1048576,",
                 " datagram_receive_buffer_size: None,",
                 " keep_alive_interval: Some(5s),",
@@ -212,12 +216,21 @@ mod tests {
     }
 
     /// The defaults QUIC is built with: TM-22's 5 s handshake (residual (b)),
-    /// 4 streams a connection (residual (h)), and what an attempt may hold
-    /// before it is accepted ((a)).
+    /// 2 streams a connection of the peer's, 4 MiB each way and packets of at
+    /// most 1 472 bytes (the memory of (h)), and what an attempt may hold before
+    /// it is accepted ((a)).
     #[test]
     fn default_quic_config_has_the_bounds_the_threat_model_quotes() {
         let printed = printed(&Limits::default());
-        says(&printed, 2, &[" max_concurrent_bidi_streams: 4,"]);
+        says(
+            &printed,
+            2,
+            &[
+                " max_concurrent_bidi_streams: 2,",
+                " receive_window: 4194304,",
+                " send_window: 4194304,",
+            ],
+        );
         says(
             &printed,
             1,
@@ -234,7 +247,7 @@ mod tests {
         says(
             &format!("{:?}", endpoint_config()),
             1,
-            &[" supported_versions: [1],"],
+            &[" supported_versions: [1],", " max_udp_payload_size: 1472,"],
         );
     }
 }

@@ -330,3 +330,51 @@ async fn a_closed_listener_says_so_and_carries_no_dial() {
     assert!(polled);
     assert!(!transport.remove_listener(id));
 }
+
+/// An IPv6 link-local address of this machine's that is ready for use, with
+/// its interface.
+fn link_local() -> Option<SocketAddr> {
+    let interfaces = if_addrs::get_if_addrs().unwrap();
+    interfaces.into_iter().find_map(|interface| {
+        let (IpAddr::V6(ip), Some(index)) = (interface.ip(), interface.index) else {
+            return None;
+        };
+        let address = std::net::SocketAddrV6::new(ip, 0, 0, index);
+        (ip.is_unicast_link_local() && UdpSocket::bind(address).is_ok()).then_some(address.into())
+    })
+}
+
+/// Regression (TM-22 (a)): no Retry's token matched an IPv6 link-local source,
+/// so its dial always ended there. Now it connects, and is reported by the
+/// address it has. Checks nothing on a machine without such an address.
+#[tokio::test]
+async fn a_link_local_source_connects() {
+    let Some(mut to) = link_local() else {
+        return;
+    };
+    let mut listening = transport();
+    let every = SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0));
+    let id = ListenerId::next();
+    listening.listen_on(id, multiaddr(every)).unwrap();
+    to.set_port(listening.listeners.iter().next().unwrap().bound.port());
+
+    let raw = quinn::Endpoint::client(every).unwrap();
+    let client = transport().config.client;
+    let dial = async { raw.connect_with(client, to, "l").unwrap().await };
+    let accept = async {
+        loop {
+            if let TransportEvent::Incoming {
+                upgrade,
+                send_back_addr,
+                ..
+            } = next(&mut listening).await
+            {
+                return (upgrade.await.unwrap(), send_back_addr);
+            }
+        }
+    };
+    let both = tokio::time::timeout(DEADLINE, join(accept, dial)).await;
+    let ((_kept, from), dialed) = both.unwrap();
+    dialed.unwrap();
+    assert_eq!(socket_address(&from).unwrap().ip(), to.ip());
+}

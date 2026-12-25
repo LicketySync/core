@@ -869,9 +869,9 @@ fn stay_connected(mut swarm: Swarm, peer: PeerId) -> tokio::task::JoinHandle<()>
     })
 }
 
-/// TM-22's residual (i): with the default totals, 32 strangers fill every
-/// inbound slot and a 33rd is refused, but the node's own dial out still
-/// connects, to one of the 16 slots only its dials can use. Each stranger
+/// TM-22's residual (i): with the default totals, 20 strangers fill every
+/// inbound slot and a 21st is refused, but the node's own dial out still
+/// connects, to one of the 12 slots only its dials can use. Each stranger
 /// holds a stream open, so that no connection closes at the 30 s idle
 /// timeout however slowly the test runs. The strangers all dial from
 /// 127.0.0.1, so the share of one source is raised to the total here
@@ -879,7 +879,7 @@ fn stay_connected(mut swarm: Swarm, peer: PeerId) -> tokio::task::JoinHandle<()>
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn tcp_a_dial_out_succeeds_while_strangers_hold_every_inbound_slot() {
     let limits = Limits {
-        max_established_incoming_per_source: 32,
+        max_established_incoming_per_source: 20,
         ..Limits::default()
     };
     let mut node = node_of(0xa0, &limits);
@@ -892,7 +892,7 @@ async fn tcp_a_dial_out_succeeds_while_strangers_hold_every_inbound_slot() {
     // node's ends of their streams are kept here.
     let mut strangers = Vec::new();
     let mut held = Vec::new();
-    for start in 1..=33u8 {
+    for start in 1..=21u8 {
         let mut stranger = node_of(start, &Limits::default());
         stranger
             .dial(
@@ -918,19 +918,19 @@ async fn tcp_a_dial_out_succeeds_while_strangers_hold_every_inbound_slot() {
         })
         .await;
         match (start, outcome) {
-            (1..=32, Ok(peer)) => assert_eq!(peer, peer_of(start)),
-            (33, Err(ListenError::Denied { cause })) => assert_eq!(
+            (1..=20, Ok(peer)) => assert_eq!(peer, peer_of(start)),
+            (21, Err(ListenError::Denied { cause })) => assert_eq!(
                 cause
                     .downcast_ref::<libp2p_connection_limits::Exceeded>()
                     .unwrap()
                     .to_string(),
-                "connection limit exceeded: at most 32 established incoming connections are allowed"
+                "connection limit exceeded: at most 20 established incoming connections are allowed"
             ),
             (start, other) => panic!("stranger {start}: {other:?}"),
         }
     }
     within("every stranger's stream", async {
-        while held.len() < 32 {
+        while held.len() < 20 {
             if let SwarmEvent::Behaviour(Event::Sync(sync::Event::Accepted { stream, .. })) =
                 node.select_next_some().await
             {
@@ -939,11 +939,11 @@ async fn tcp_a_dial_out_succeeds_while_strangers_hold_every_inbound_slot() {
         }
     })
     .await;
-    assert_eq!(node.network_info().num_peers(), 32);
+    assert_eq!(node.network_info().num_peers(), 20);
 
     // The node's own dial.
     connect(&mut node, peer_of(0xe0), &its_peer_addr).await;
-    assert_eq!(node.network_info().num_peers(), 33);
+    assert_eq!(node.network_info().num_peers(), 21);
     for stranger in strangers {
         stranger.abort();
     }

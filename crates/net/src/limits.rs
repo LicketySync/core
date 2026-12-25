@@ -64,15 +64,11 @@
 //!   window, so an authenticated peer holds about 1 MiB a connection in a
 //!   part-read frame, bounded by the connection limits.
 //! - And not bounded: the memory behind a QUIC connection's unread bytes.
-//!   [`Limits::connection_receive_window`] counts bytes, not memory: quinn
-//!   keeps each frame's data as a slice of the buffer of the UDP read it came
-//!   in, and frees that buffer only when every slice is gone, so many small
-//!   frames can keep far more memory alive than their bytes, and the process
-//!   memory limit above only refuses new connections. TM-22's residual (h),
-//!   the phase 1 item "QUIC stream memory", states the figures, 498 MiB
-//!   measured for a connection's 4 streams
-//!   ([`Limits::max_streams_per_connection`]) and about 625 MiB with its
-//!   CRYPTO stream, and requires them bounded before 1.0.
+//!   [`Limits::connection_receive_window`] counts bytes, not memory. The
+//!   socket beneath quinn hands it one datagram a buffer ([`crate::quic`]), so
+//!   a small frame no longer keeps a read of 64 KiB, but no total is stated for
+//!   a connection yet, and the process memory limit above only refuses new
+//!   ones. TM-22's residual (h) requires it before 1.0.
 
 use core::fmt;
 use core::time::Duration;
@@ -151,10 +147,11 @@ pub struct Limits {
     pub handshake_timeout: Duration,
     /// A connection with no open stream is closed after this long.
     pub idle_timeout: Duration,
-    /// Streams open at once on one connection. QUIC: the bidirectional
-    /// streams the remote may open (it may open no unidirectional one);
-    /// yamux: the streams open in either direction, and one past it, opened
-    /// by either side, ends the connection. At most
+    /// Streams open at once on one connection, in both directions. The swarm's
+    /// QUIC lets the remote open half of them, rounded down (and no
+    /// unidirectional one), and holds the next back; the WebTransport listener
+    /// lets it open all of them, of either kind; on yamux one past it, opened
+    /// by either side, ends the connection. Between 2 and
     /// [`YAMUX_MAX_STREAMS`]. The protocol runs one stream per connection
     /// (`protocol.md` 3.1) and nothing else opens one, so two are in use when
     /// each side opens one.
@@ -170,9 +167,12 @@ pub struct Limits {
     /// connection's whole life; later ones are refused in negotiation. The
     /// protocol runs one stream per connection (`protocol.md` 3.1).
     pub max_inbound_sync_streams: u32,
-    /// QUIC: unacknowledged bytes the remote may send on one connection.
+    /// QUIC: bytes the remote may send on one connection before this side reads
+    /// them and, on the swarm's QUIC, bytes this side keeps until the remote
+    /// acknowledges them.
     pub connection_receive_window: u32,
-    /// QUIC: unacknowledged bytes the remote may send on one stream.
+    /// QUIC: bytes the remote may send on one stream before this side reads
+    /// them.
     pub stream_receive_window: u32,
 }
 
@@ -183,11 +183,11 @@ impl Default for Limits {
             max_pending_incoming_per_source: 4,
             max_pending_incoming_per_budget: 8,
             max_pending_outgoing: 32,
-            max_established_incoming: 32,
+            max_established_incoming: 20,
             max_established_incoming_per_source: 4,
-            max_established_outgoing: 48,
+            max_established_outgoing: 32,
             max_established_per_peer: 2,
-            max_established_total: 48,
+            max_established_total: 32,
             max_process_memory_bytes: 1 << 30,
             handshake_timeout: Duration::from_secs(5),
             idle_timeout: Duration::from_secs(30),
@@ -244,12 +244,13 @@ impl Limits {
         if self.max_established_incoming_per_source == 0 {
             return fail("max_established_incoming_per_source", "must be at least 1");
         }
-        if self.max_streams_per_connection == 0
+        // QUIC lets the remote have half of them.
+        if self.max_streams_per_connection < 2
             || self.max_streams_per_connection > YAMUX_MAX_STREAMS
         {
             return fail(
                 "max_streams_per_connection",
-                "must be between 1 and YAMUX_MAX_STREAMS",
+                "must be between 2 and YAMUX_MAX_STREAMS",
             );
         }
         if self.max_negotiating_inbound_streams == 0 {
@@ -346,8 +347,8 @@ mod tests {
     }
 
     /// The defaults as TM-22 and the threat model's 3.10 quote them (32
-    /// pending, 4 a source and 8 a class and transport, 32 established
-    /// inbound of 48 and 4 a source, the 5 s handshake timeout, 4
+    /// pending, 4 a source and 8 a class and transport, 20 established
+    /// inbound of 32 and 4 a source, the 5 s handshake timeout, 4
     /// streams and 4 negotiating with the 5 s negotiation timeout, QUIC's
     /// 4 MiB connection window) and the rest, and yamux's stream ceiling as
     /// this module derives it: changing one changes this test and those texts
@@ -359,11 +360,11 @@ mod tests {
             max_pending_incoming_per_source: 4,
             max_pending_incoming_per_budget: 8,
             max_pending_outgoing: 32,
-            max_established_incoming: 32,
+            max_established_incoming: 20,
             max_established_incoming_per_source: 4,
-            max_established_outgoing: 48,
+            max_established_outgoing: 32,
             max_established_per_peer: 2,
-            max_established_total: 48,
+            max_established_total: 32,
             max_process_memory_bytes: 1 << 30,
             handshake_timeout: Duration::from_secs(5),
             idle_timeout: Duration::from_secs(30),
@@ -402,7 +403,7 @@ mod tests {
                 "max_established_incoming",
             ),
             (
-                |l| l.max_streams_per_connection = 0,
+                |l| l.max_streams_per_connection = 1,
                 "max_streams_per_connection",
             ),
             (

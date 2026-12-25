@@ -752,7 +752,7 @@ that check; binding each dial to its interface (`SO_BINDTODEVICE` or `IP_UNICAST
 `IP_BOUND_IF` on macOS, `IP_UNICAST_IF` on Windows) comes with dial sockets of `net`'s own. Since
 AAAA records carry only temporary addresses, an IPv6-only link whose devices have link-local
 addresses alone, or have temporary addresses turned off, finds no one in phase 1, until `net` dials
-with a zone, for which its QUIC listener must first take link-local sources (`threat-model.md`
+with a zone; its QUIC listener takes link-local sources already (`threat-model.md`
 TM-22 (a)). Candidates, dials and backoffs are keyed by IP address. A candidate keeps the salt,
 peer tag, ports and folders of at most 4 beacons, the oldest dropped; at most 16 candidates wait,
 the oldest dropped for a new one; at most 4 discovery dials run at once, one per address, and at
