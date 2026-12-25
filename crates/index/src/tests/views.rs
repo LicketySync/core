@@ -253,6 +253,46 @@ fn bases_beneath_lists_the_slots_there_with_heads_or_without() {
 }
 
 #[test]
+fn the_files_on_the_disk_are_counted_with_copies_and_without_directories() {
+    let mut d = Dev::writer(0xd0);
+    let count = |d: &Dev| d.ix.live_files();
+    assert_eq!(count(&d), 0);
+    d.mkdir("dir");
+    let a = d.put("dir/a", 1);
+    d.put("b", 2);
+    d.put("b", 3);
+    assert_eq!(count(&d), 2, "a new version is no new file");
+    let mut txn = d.ix.begin();
+    let copy = Place::Copy("a (1)".into());
+    txn.set_base("dir/a", copy.clone(), Some(a)).unwrap();
+    drop(txn);
+    assert_eq!(count(&d), 2, "a dropped transaction counts for nothing");
+    let mut txn = d.ix.begin();
+    txn.set_base("dir/a", copy.clone(), Some(a)).unwrap();
+    let (changes, pending) = txn.finish();
+    d.store.commit(&changes).unwrap();
+    pending.commit();
+    assert_eq!(count(&d), 3);
+    d.delete("b");
+    assert_eq!(count(&d), 2);
+    d.mkdir("b");
+    assert_eq!(count(&d), 2, "a directory where a file was deleted");
+    d.put("x", 1);
+    assert_eq!(count(&d), 3);
+    d.mkdir("x");
+    assert_eq!(count(&d), 2, "a directory in place of a file");
+    d.put("x", 1);
+    assert_eq!(count(&d), 3, "and a file in place of a directory");
+    d.delete("x");
+    let mut txn = d.ix.begin();
+    txn.set_base("dir/a", copy, None).unwrap();
+    let (changes, pending) = txn.finish();
+    d.store.commit(&changes).unwrap();
+    pending.commit();
+    assert_eq!(count(&d), 1);
+}
+
+#[test]
 fn set_base_refuses_what_it_cannot_name() {
     let (d, _, v1, _, bad) = conflict_and_opaque();
     let mut x = Dev::reader(0xa0);

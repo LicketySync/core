@@ -206,7 +206,12 @@ impl Storage for FakeStorage {
             None => self.committed.get(key).cloned(),
         })
     }
-    fn scan(&self, prefix: &[u8]) -> Result<Vec<Entry>, StorageError> {
+    fn scan_from(
+        &self,
+        prefix: &[u8],
+        after: Option<&[u8]>,
+        max: usize,
+    ) -> Result<Vec<Entry>, StorageError> {
         if self.scan_fails {
             return Err(StorageError::Io("scan".into()));
         }
@@ -219,7 +224,8 @@ impl Storage for FakeStorage {
         }
         Ok(all
             .into_iter()
-            .filter(|(k, _)| k.starts_with(prefix))
+            .filter(|(k, _)| k.starts_with(prefix) && after.is_none_or(|a| k.as_slice() > a))
+            .take(max)
             .collect())
     }
     fn put(&mut self, key: &[u8], value: &[u8]) -> Result<(), StorageError> {

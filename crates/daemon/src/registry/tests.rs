@@ -1019,8 +1019,13 @@ impl Storage for Failing {
         self.0.get(key)
     }
 
-    fn scan(&self, prefix: &[u8]) -> Result<Vec<Entry>, StorageError> {
-        self.0.scan(prefix)
+    fn scan_from(
+        &self,
+        prefix: &[u8],
+        after: Option<&[u8]>,
+        max: usize,
+    ) -> Result<Vec<Entry>, StorageError> {
+        self.0.scan_from(prefix, after, max)
     }
 
     fn put(&mut self, key: &[u8], value: &[u8]) -> Result<(), StorageError> {

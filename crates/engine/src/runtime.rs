@@ -399,7 +399,24 @@ pub trait Storage {
     /// # Errors
     /// [`StorageError::Io`] when the store cannot be read, or refuses until a
     /// rollback.
-    fn scan(&self, prefix: &[u8]) -> Result<Vec<Entry>, StorageError>;
+    fn scan(&self, prefix: &[u8]) -> Result<Vec<Entry>, StorageError> {
+        self.scan_from(prefix, None, usize::MAX)
+    }
+
+    /// One page of [`Storage::scan`]: the first `max` pairs of those whose key
+    /// is greater than `after`, or of all with `None`. `after` need not be a
+    /// key there is, nor start with `prefix`. Fewer than `max` are the last.
+    /// Each page shows the store as it is then. A store on a disk reads no more
+    /// than the page, however much lies after it.
+    ///
+    /// # Errors
+    /// As [`Storage::scan`].
+    fn scan_from(
+        &self,
+        prefix: &[u8],
+        after: Option<&[u8]>,
+        max: usize,
+    ) -> Result<Vec<Entry>, StorageError>;
 
     /// Stages `value` at `key`.
     ///
@@ -425,6 +442,14 @@ pub trait Storage {
 
     /// Discards every staged write.
     fn rollback(&mut self);
+}
+
+/// The least key a [`Storage::scan_from`] of `prefix` and `after` can return.
+#[must_use]
+pub fn scan_start(prefix: &[u8], after: Option<&[u8]>) -> Vec<u8> {
+    // The least key greater than `after` is `after` and a zero byte.
+    let next = after.map(|k| [k, &[0]].concat()).unwrap_or_default();
+    next.max(prefix.to_vec())
 }
 
 #[cfg(any(test, feature = "testkit"))]
@@ -662,7 +687,12 @@ mod tests {
                 None => self.committed.get(key).cloned(),
             })
         }
-        fn scan(&self, prefix: &[u8]) -> Result<Vec<Entry>, StorageError> {
+        fn scan_from(
+            &self,
+            prefix: &[u8],
+            after: Option<&[u8]>,
+            max: usize,
+        ) -> Result<Vec<Entry>, StorageError> {
             let mut all = self.committed.clone();
             for (k, v) in &self.staged {
                 match v {
@@ -672,7 +702,8 @@ mod tests {
             }
             Ok(all
                 .into_iter()
-                .filter(|(k, _)| k.starts_with(prefix))
+                .filter(|(k, _)| k.starts_with(prefix) && after.is_none_or(|a| k.as_slice() > a))
+                .take(max)
                 .collect())
         }
         fn put(&mut self, key: &[u8], value: &[u8]) -> Result<(), StorageError> {

@@ -1367,6 +1367,12 @@ fn store_matches(d: &Dev) -> Result<(), String> {
     {
         return Err("the live bases are not those of the bases".into());
     }
+    let is_file = |m: &Meta| !m.deleted && m.kind == Kind::File;
+    let all = d.ix.bases_beneath("");
+    let files = all.filter(|(_, _, h)| d.ix.s.base_meta(h).is_some_and(is_file));
+    if (d.ix.live_files(), ix.live_files()) != (files.count(), d.ix.live_files()) {
+        return Err("the count of files is not that of the bases".into());
+    }
     Ok(())
 }
 

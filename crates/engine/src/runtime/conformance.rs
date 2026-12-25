@@ -77,12 +77,13 @@ type Check<T> = fn(&mut T) -> Outcome;
 /// # Errors
 /// The first check that fails, as `name: what differed`.
 pub fn run<T: Subject>(subject: &mut T) -> Outcome {
-    let checks: [(&str, Check<T>); 11] = [
+    let checks: [(&str, Check<T>); 12] = [
         ("get_and_overwrite", get_and_overwrite),
         ("staged_writes_are_visible", staged_writes_are_visible),
         ("rollback_discards", rollback_discards),
         ("commit_is_durable_and_atomic", commit_is_durable_and_atomic),
         ("scan_by_prefix_in_key_order", scan_by_prefix_in_key_order),
+        ("scan_in_pages", scan_in_pages),
         ("empty_keys_and_values", empty_keys_and_values),
         ("binary_keys", binary_keys),
         ("prefix_edges", prefix_edges),
@@ -180,7 +181,8 @@ fn in_order(entries: &[Entry]) -> Outcome {
     Ok(())
 }
 
-/// `scan(prefix)` returns `want`, in key order.
+/// `scan(prefix)` returns `want`, in key order, and so do its pages of one
+/// entry and of three.
 fn scan_is<S: Storage>(what: &str, s: &S, prefix: &[u8], want: &[Entry]) -> Outcome {
     let got = s
         .scan(prefix)
@@ -190,6 +192,38 @@ fn scan_is<S: Storage>(what: &str, s: &S, prefix: &[u8], want: &[Entry]) -> Outc
         return Err(format!(
             "{what}: scan of {} gave {}, want {}",
             show(prefix),
+            show_entries(got.iter().map(|(k, v)| (k, v))),
+            show_entries(want.iter().map(|(k, v)| (k, v)))
+        ));
+    }
+    for max in [1, 3] {
+        let mut after = None;
+        for page in want.chunks(max) {
+            page_is(what, s, prefix, after, max, page)?;
+            after = page.last().map(|(k, _)| k.as_slice());
+        }
+        page_is(what, s, prefix, after, max, &[])?;
+    }
+    Ok(())
+}
+
+/// `scan_from(prefix, after, max)` returns `want`.
+fn page_is<S: Storage>(
+    what: &str,
+    s: &S,
+    prefix: &[u8],
+    after: Option<&[u8]>,
+    max: usize,
+    want: &[Entry],
+) -> Outcome {
+    let after_what = after.map_or_else(|| "nothing".into(), show);
+    let page = format!("{what}: {max} of {} after {after_what}", show(prefix));
+    let got = s
+        .scan_from(prefix, after, max)
+        .map_err(|e| format!("{page} failed: {e}"))?;
+    if got != want {
+        return Err(format!(
+            "{page} gave {}, want {}",
             show_entries(got.iter().map(|(k, v)| (k, v))),
             show_entries(want.iter().map(|(k, v)| (k, v)))
         ));
@@ -440,6 +474,60 @@ pub fn scan_by_prefix_in_key_order<T: Subject>(subject: &mut T) -> Outcome {
     scans("after the commit", &s)?;
     let s = subject.reopen(s);
     scans("after a restart", &s)
+}
+
+/// The pages [`scan_in_pages`] checks, each key holding itself.
+fn pages<S: Storage>(what: &str, s: &S) -> Outcome {
+    let cases: [(&str, Option<&str>, usize, &[&str]); 13] = [
+        ("p/", None, 2, &["p/0", "p/2"]),
+        ("p/", None, 0, &[]),
+        ("p/", None, usize::MAX, &["p/0", "p/2", "p/4", "p/5"]),
+        // After a key, a deleted one, one there never was, and the last.
+        ("p/", Some("p/0"), 2, &["p/2", "p/4"]),
+        ("p/", Some("p/1"), 2, &["p/2", "p/4"]),
+        // A deleted one lies first in the page, and is no part of it.
+        ("p/", Some("p/0"), 1, &["p/2"]),
+        ("p/", Some("p/3"), 9, &["p/4", "p/5"]),
+        ("p/", Some("p/5"), 9, &[]),
+        // The prefix itself is a key, and `after` may be shorter than it,
+        // before every key with it or past them all.
+        ("p", None, 2, &["p", "p/0"]),
+        ("p", Some("p"), 2, &["p/0", "p/2"]),
+        ("p/", Some("p"), 1, &["p/0"]),
+        ("p/", Some("a"), 1, &["p/0"]),
+        ("p/", Some("q"), 9, &[]),
+    ];
+    for (prefix, after, max, keys) in cases {
+        let want: Vec<Entry> = keys
+            .iter()
+            .map(|k| (k.as_bytes().to_vec(), k.as_bytes().to_vec()))
+            .collect();
+        let after = after.map(str::as_bytes);
+        page_is(what, s, prefix.as_bytes(), after, max, &want)?;
+    }
+    Ok(())
+}
+
+/// A page holds the first entries past the key it starts after, whether there
+/// is such a key or not, staged writes counted and staged deletes not.
+///
+/// # Errors
+/// The first difference.
+pub fn scan_in_pages<T: Subject>(subject: &mut T) -> Outcome {
+    let mut s = subject.fresh();
+    for k in ["o", "p", "p/1", "p/2", "p/5", "q"] {
+        put(&mut s, k.as_bytes(), k.as_bytes())?;
+    }
+    commit(&mut s)?;
+    delete(&mut s, b"p/1")?;
+    for k in ["p/0", "p/4"] {
+        put(&mut s, k.as_bytes(), k.as_bytes())?;
+    }
+    pages("staged over committed", &s)?;
+    commit(&mut s)?;
+    pages("after the commit", &s)?;
+    let s = subject.reopen(s);
+    pages("after a restart", &s)
 }
 
 /// The empty key and the empty value are a key and a value like others: an
@@ -955,6 +1043,13 @@ mod tests {
         KeyEndsAtNul,
         SignedOrder,
         PrefixOfFfFindsNothing,
+        /// A page begins with the key it is to start after.
+        PageRepeatsAfter,
+        /// A page starts at the first entry if there is no such key.
+        PageNeedsAfter,
+        /// A page is cut before the staged writes are merged in.
+        PageCutBeforeStaged,
+        PageUncut,
         ValuesCapped,
         FullIgnored,
         FailedPutForgets,
@@ -1024,7 +1119,12 @@ mod tests {
             Ok(v.filter(|v| !(v.is_empty() && self.flaw == Flaw::EmptyValueIsNothing)))
         }
 
-        fn scan(&self, prefix: &[u8]) -> Result<Vec<Entry>, StorageError> {
+        fn scan_from(
+            &self,
+            prefix: &[u8],
+            after: Option<&[u8]>,
+            max: usize,
+        ) -> Result<Vec<Entry>, StorageError> {
             self.refuse()?;
             let prefix = self.key(prefix);
             let mut out: Vec<Entry> = if self.flaw == Flaw::ScanIgnoresStaged {
@@ -1040,6 +1140,27 @@ mod tests {
                 }
                 Flaw::PrefixOfFfFindsNothing if prefix.last() == Some(&0xff) => out.clear(),
                 _ => {}
+            }
+            let start = after.map_or(0, |after| {
+                let at = out.iter().position(|(k, _)| k == after);
+                match (self.flaw, at) {
+                    (Flaw::PageRepeatsAfter, Some(i)) => i,
+                    (Flaw::PageNeedsAfter, None) => 0,
+                    _ => out.iter().filter(|(k, _)| k.as_slice() <= after).count(),
+                }
+            });
+            out.drain(..start);
+            if self.flaw == Flaw::PageCutBeforeStaged {
+                // `max` of the committed entries, those staged over them, and
+                // then `max` of the lot.
+                let start = super::super::scan_start(&prefix, after);
+                let old = self.model.committed.range(start..).map(|(k, _)| k);
+                let old = old.filter(|k| k.starts_with(&prefix)).take(max);
+                let old: Vec<Vec<u8>> = old.cloned().collect();
+                out.retain(|(k, _)| old.contains(k) || self.model.staged.contains_key(k));
+                out.truncate(max);
+            } else if self.flaw != Flaw::PageUncut {
+                out.truncate(max);
             }
             Ok(out)
         }
@@ -1180,7 +1301,7 @@ mod tests {
 
     #[test]
     fn each_check_catches_its_flaw() {
-        let cases: [(&str, Check<WithFlaw>, Flaw); 20] = [
+        let cases: [(&str, Check<WithFlaw>, Flaw); 24] = [
             ("get", get_and_overwrite, Flaw::GetIgnoresStaged),
             ("overwrite", get_and_overwrite, Flaw::OverwriteIgnored),
             ("delete", staged_writes_are_visible, Flaw::DeleteIgnored),
@@ -1202,6 +1323,10 @@ mod tests {
                 Flaw::CommitKeepsFirstOnly,
             ),
             ("order", scan_by_prefix_in_key_order, Flaw::ScanReversed),
+            ("repeats", scan_in_pages, Flaw::PageRepeatsAfter),
+            ("no such key", scan_in_pages, Flaw::PageNeedsAfter),
+            ("cut early", scan_in_pages, Flaw::PageCutBeforeStaged),
+            ("uncut", scan_in_pages, Flaw::PageUncut),
             ("empty", empty_keys_and_values, Flaw::EmptyValueIsNothing),
             ("nul", binary_keys, Flaw::KeyEndsAtNul),
             ("signed", binary_keys, Flaw::SignedOrder),
@@ -1304,7 +1429,7 @@ mod tests {
     fn the_model_catches_flaws_in_short_scripts() {
         // Each script: (op, arg) pairs; key 5 is "a", 7 is "ab", 13 is 0xff;
         // length 3 is 3 bytes, 0 is empty.
-        let cases: [(Flaw, &[u8]); 10] = [
+        let cases: [(Flaw, &[u8]); 12] = [
             (Flaw::GetIgnoresStaged, &[0, 0x35, 3, 0x05]),
             (Flaw::ScanIgnoresStaged, &[0, 0x35, 4, 0x05]),
             (Flaw::ScanReversed, &[0, 0x35, 0, 0x37, 4, 0x05]),
@@ -1316,6 +1441,8 @@ mod tests {
             ),
             (Flaw::EmptyValueIsNothing, &[0, 0x05, 3, 0x05]),
             (Flaw::PrefixOfFfFindsNothing, &[0, 0x3d, 4, 0x0d]),
+            (Flaw::PageRepeatsAfter, &[0, 0x35, 4, 0x05]),
+            (Flaw::PageUncut, &[0, 0x35, 0, 0x37, 4, 0x05]),
             (Flaw::OverwriteIgnored, &[0, 0x35, 1, 0x45, 3, 0x05]),
             (Flaw::DeleteIgnored, &[0, 0x35, 5, 0, 2, 0x05, 3, 0x05]),
         ];

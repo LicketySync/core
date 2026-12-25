@@ -147,7 +147,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use licketysync_engine::runtime::{Entry, Storage, StorageError};
+use licketysync_engine::runtime::{Entry, Storage, StorageError, scan_start};
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, ffi};
 
@@ -567,26 +567,33 @@ impl Storage for SqliteStorage {
             .map_err(|e| storage_error(&e))
     }
 
-    fn scan(&self, prefix: &[u8]) -> Result<Vec<Entry>, StorageError> {
+    fn scan_from(
+        &self,
+        prefix: &[u8],
+        after: Option<&[u8]>,
+        max: usize,
+    ) -> Result<Vec<Entry>, StorageError> {
         self.intact()?;
         let entry =
             |r: &rusqlite::Row<'_>| -> rusqlite::Result<Entry> { Ok((r.get(0)?, r.get(1)?)) };
+        let from = scan_start(prefix, after);
+        let max = i64::try_from(max).unwrap_or(i64::MAX);
         // BLOBs compare as memcmp, then by length: the order of `Vec<u8>`.
         match successor(prefix) {
             Some(bound) => self
                 .conn
-                .prepare_cached("SELECT k, v FROM kv WHERE k >= ?1 AND k < ?2 ORDER BY k")
+                .prepare_cached("SELECT k, v FROM kv WHERE k >= ?1 AND k < ?2 ORDER BY k LIMIT ?3")
                 .and_then(|mut statement| {
                     statement
-                        .query_map([prefix, bound.as_slice()], entry)?
+                        .query_map(rusqlite::params![from, bound, max], entry)?
                         .collect::<rusqlite::Result<Vec<Entry>>>()
                 }),
             None => self
                 .conn
-                .prepare_cached("SELECT k, v FROM kv WHERE k >= ?1 ORDER BY k")
+                .prepare_cached("SELECT k, v FROM kv WHERE k >= ?1 ORDER BY k LIMIT ?2")
                 .and_then(|mut statement| {
                     statement
-                        .query_map([prefix], entry)?
+                        .query_map(rusqlite::params![from, max], entry)?
                         .collect::<rusqlite::Result<Vec<Entry>>>()
                 }),
         }

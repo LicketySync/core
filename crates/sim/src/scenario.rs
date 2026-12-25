@@ -731,8 +731,13 @@ impl Storage for Effects<'_> {
         self.storage.get(key)
     }
 
-    fn scan(&self, prefix: &[u8]) -> Result<Vec<Entry>, StorageError> {
-        self.storage.scan(prefix)
+    fn scan_from(
+        &self,
+        prefix: &[u8],
+        after: Option<&[u8]>,
+        max: usize,
+    ) -> Result<Vec<Entry>, StorageError> {
+        self.storage.scan_from(prefix, after, max)
     }
 
     fn put(&mut self, key: &[u8], value: &[u8]) -> Result<(), StorageError> {

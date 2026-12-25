@@ -71,6 +71,12 @@ changed and why.
   - A device can connect from an IPv6 link-local address over QUIC, which was always refused: its
     interface now travels inside the address quinn sees, so its Retry token matches, on its own link
     alone. Nothing dials from one yet.
+- Engine, index, daemon: two things the folder scanner needs, not used yet.
+  - `Storage::scan_from` reads a folder's entries a page at a time, from any key on: the saved state of
+    100 000 files is some 50 MB, too much to hold at once. Each store now implements only this, and
+    `scan` is built on it.
+  - `Index::live_files` says how many files a folder has here, for the change brake, whose limit is a
+    share of them. Counted as it changes, not by a walk.
 - Daemon: devices that share a folder find each other on the local network and show as connected
   (`protocol.md` §3; TM-25, TM-31), on the command line and in the web GUI. No files sync yet, and
   those in the folders are not touched.

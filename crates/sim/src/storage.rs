@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use licketysync_engine::runtime::{Entry, Storage, StorageError};
+use licketysync_engine::runtime::{Entry, Storage, StorageError, scan_start};
 
 /// What a failed `put`, `delete` or `commit` leaves, each a way a real store
 /// fails within the [`Storage`] contract.
@@ -178,6 +178,44 @@ impl SimStorage {
         Err(e)
     }
 
+    /// The entries of a scan of `prefix` past `after`, in key order, the staged
+    /// writes over the committed ones.
+    fn view(&self, prefix: &[u8], after: Option<&[u8]>) -> impl Iterator<Item = Entry> {
+        let from = scan_start(prefix, after);
+        let mut committed = self
+            .committed
+            .range(from.clone()..)
+            .take_while(move |(k, _)| k.starts_with(prefix))
+            .peekable();
+        let mut staged = self
+            .staged
+            .range(from..)
+            .take_while(move |(k, _)| k.starts_with(prefix))
+            .peekable();
+        core::iter::from_fn(move || {
+            loop {
+                let next = (
+                    committed.peek().map(|(k, _)| *k),
+                    staged.peek().map(|(k, _)| *k),
+                );
+                match next {
+                    (Some(old), Some(new)) if old == new => {
+                        committed.next();
+                    }
+                    (Some(old), new) if new.is_none_or(|new| old < new) => {
+                        return committed.next().map(|(k, v)| (k.clone(), v.clone()));
+                    }
+                    (None, None) => return None,
+                    _ => {
+                        if let Some((k, Some(v))) = staged.next() {
+                            return Some((k.clone(), v.clone()));
+                        }
+                    }
+                }
+            }
+        })
+    }
+
     /// Whether the store may hold `bytes` in all.
     fn check_room(&self, bytes: u64) -> Result<(), StorageError> {
         if self.full {
@@ -199,25 +237,14 @@ impl Storage for SimStorage {
         })
     }
 
-    fn scan(&self, prefix: &[u8]) -> Result<Vec<Entry>, StorageError> {
+    fn scan_from(
+        &self,
+        prefix: &[u8],
+        after: Option<&[u8]>,
+        max: usize,
+    ) -> Result<Vec<Entry>, StorageError> {
         self.refuse()?;
-        let mut view: BTreeMap<Vec<u8>, Vec<u8>> = self
-            .committed
-            .range(prefix.to_vec()..)
-            .take_while(|(k, _)| k.starts_with(prefix))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        for (k, v) in self
-            .staged
-            .range(prefix.to_vec()..)
-            .take_while(|(k, _)| k.starts_with(prefix))
-        {
-            match v {
-                Some(v) => view.insert(k.clone(), v.clone()),
-                None => view.remove(k),
-            };
-        }
-        Ok(view.into_iter().collect())
+        Ok(self.view(prefix, after).take(max).collect())
     }
 
     fn put(&mut self, key: &[u8], value: &[u8]) -> Result<(), StorageError> {

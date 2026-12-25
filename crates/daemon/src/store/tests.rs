@@ -19,6 +19,8 @@ mod crash;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use licketysync_engine::runtime::conformance::{self, LARGEST_VALUE, Subject, pattern};
 use proptest::prelude::*;
@@ -191,6 +193,33 @@ impl Subject for Sqlite {
 #[test]
 fn the_store_conforms() {
     assert_eq!(conformance::run(&mut Sqlite::new("conforms")), Ok(()));
+}
+
+/// `SQLite` counts its steps: the whole of these rows takes thousands.
+#[test]
+fn a_page_costs_no_more_for_what_lies_after_it() {
+    let mut subject = Sqlite::new("page");
+    let mut store = subject.fresh();
+    for n in 0..2000 {
+        store.put(format!("p{n:04}").as_bytes(), b"v").unwrap();
+    }
+    store.commit().unwrap();
+    let steps = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&steps);
+    let handler = move || {
+        count.fetch_add(1, Ordering::Relaxed);
+        false
+    };
+    store.conn.progress_handler(1, Some(handler)).unwrap();
+    // With a key that bounds the prefix from above, and without.
+    for prefix in [&b"p"[..], b""] {
+        steps.store(0, Ordering::Relaxed);
+        let page = store.scan_from(prefix, Some(b"p1000"), 3).unwrap();
+        let keys: Vec<Vec<u8>> = page.into_iter().map(|(k, _)| k).collect();
+        assert_eq!(keys, [b"p1001", b"p1002", b"p1003"]);
+        let steps = steps.load(Ordering::Relaxed);
+        assert!((1..200).contains(&steps), "{steps} steps");
+    }
 }
 
 proptest! {
