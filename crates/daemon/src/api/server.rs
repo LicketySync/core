@@ -26,8 +26,10 @@ use super::events::Changes;
 use super::owner::OwnerLookup;
 use super::request::Door;
 use super::sessions::Sessions;
+use super::update;
 use crate::clock::{Clock, Random};
 use crate::page::Page;
+use crate::program::{CannotStart, Program};
 use crate::service::{Answer, Backend};
 
 /// What the server is made of; everything a test replaces is here.
@@ -46,6 +48,17 @@ pub struct Parts {
     pub owners: Option<Box<dyn OwnerLookup>>,
     /// The log.
     pub log: Box<dyn Log>,
+    /// The program this is, and the one an update put in its place.
+    pub program: Arc<dyn Program>,
+}
+
+/// How a client asked the service to end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// For good.
+    Stop,
+    /// To start again, as the program that is there now.
+    Restart,
 }
 
 /// Where the log goes.
@@ -100,6 +113,37 @@ pub(super) struct App {
     pub(super) confirming: RandomState,
     pub(super) passphrases: Arc<Semaphore>,
     pub(super) stopping: AtomicBool,
+    pub(super) program: Arc<dyn Program>,
+    /// Held by each request at work on either listener, event streams aside.
+    pub(super) at_work: Arc<()>,
+    asked: watch::Sender<Option<Ending>>,
+}
+
+impl App {
+    /// Whether no request is at work.
+    pub(super) fn is_quiet(&self) -> bool {
+        Arc::strong_count(&self.at_work) == 1
+    }
+
+    /// Makes sure that a restart starts a program that only the person or
+    /// root put there. It reads the disk.
+    pub(super) fn prepare_restart(&self) -> Answer<()> {
+        self.program.prepare()?;
+        if self.backend.shares_program() {
+            return Err(CannotStart::Synced(self.program.path().to_owned()).into());
+        }
+        Ok(())
+    }
+
+    /// Asks whoever runs the server to end it. Nothing new begins from now
+    /// on, so the next answer but this one's comes from another service.
+    pub(super) fn end(&self, ending: Ending) -> Answer<()> {
+        if self.stopping.swap(true, Ordering::AcqRel) {
+            return Err(ErrorCode::Stopping.into());
+        }
+        self.asked.send_replace(Some(ending));
+        Ok(())
+    }
 }
 
 /// How long the requests under way have to finish when the service stops.
@@ -115,6 +159,7 @@ const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 pub struct Server {
     pub(super) app: Arc<App>,
     private: Listening,
+    updates: JoinHandle<()>,
 }
 
 /// A listener at work.
@@ -164,16 +209,39 @@ impl Server {
             confirming: RandomState::new(),
             passphrases: Arc::new(Semaphore::new(MAX_PASSPHRASE_REQUESTS)),
             stopping: AtomicBool::new(false),
+            program: parts.program,
+            at_work: Arc::default(),
+            asked: watch::Sender::new(None),
         });
         let door = Arc::new(Door::private(app.clone()));
+        let updates = tokio::spawn(update::watch(app.clone()));
         let private = Listening::start(Port::Private(socket), door);
-        Ok(Self { app, private })
+        Ok(Self {
+            app,
+            private,
+            updates,
+        })
+    }
+
+    /// Until a client, or an update, asks the service to end. The caller then
+    /// calls [`Self::stop`].
+    pub async fn asked(&self) -> Ending {
+        let mut asked = self.app.asked.subscribe();
+        let ending = asked.wait_for(Option::is_some).await;
+        // It cannot fail: the sender is here.
+        ending
+            .ok()
+            .and_then(|ending| *ending)
+            .unwrap_or(Ending::Stop)
     }
 
     /// Stops: nothing new begins, every stream ends, then the requests under
-    /// way, then the ports close.
-    pub async fn stop(self) {
+    /// way, then the ports close. The private listener's is the last, after
+    /// the browser's and `others`: until then it answers that the service is
+    /// stopping, so a client knows how long to wait.
+    pub async fn stop(self, others: impl Future<Output = ()>) {
         self.app.stopping.store(true, Ordering::Release);
+        self.updates.abort();
         // Before the sessions end, or their end closes the port at once.
         let browser = self.app.browser.open.lock().await.take();
         self.app.sessions.stop();
@@ -183,7 +251,8 @@ impl Server {
                 listening.stop(Stop::Release).await;
             }
         };
-        tokio::join!(browser, self.private.stop(Stop::Release));
+        tokio::join!(browser, others);
+        self.private.stop(Stop::Release).await;
     }
 }
 
@@ -324,6 +393,17 @@ pub(super) struct Browser {
 }
 
 impl Browser {
+    /// Ends the service if nobody is signed in or signing in, nor can be from
+    /// now on.
+    pub(super) async fn end_unused(&self, app: &App, ending: Ending) {
+        // Held to the end, so that no code is made in between.
+        let open = self.open.lock().await;
+        if open.is_none() {
+            // It fails when the service ends already.
+            let _ = app.end(ending);
+        }
+    }
+
     /// Whether the listener is open.
     #[cfg(all(test, target_os = "linux"))]
     pub(super) async fn is_open(&self) -> bool {

@@ -122,6 +122,9 @@ pub struct Parts {
 /// The real backend.
 pub struct Registry {
     parts: Parts,
+    /// The folders at the start. If one held the program, unlinking it does
+    /// not take back what it brought there; one added since holds none.
+    first_roots: Vec<PathBuf>,
     /// When the keyring was last looked at for the key store's key.
     looked: Mutex<Option<Duration>>,
     /// Held by whatever changes the settings, from its look at their file to
@@ -381,7 +384,9 @@ impl Registry {
         parts
             .places
             .set_settings_file(state.settings.path().to_owned());
+        let roots = state.roots().into_iter();
         let registry = Self {
+            first_roots: roots.map(|(_, path)| path).collect(),
             parts,
             looked: Mutex::default(),
             settling: Mutex::default(),
@@ -764,6 +769,11 @@ impl Registry {
 }
 
 impl Backend for Registry {
+    fn shares_program(&self) -> bool {
+        let roots = self.first_roots.iter().map(PathBuf::as_path);
+        self.parts.places.shares_program(roots)
+    }
+
     fn service(&self) -> Answer<ServiceInfo> {
         self.look_at_keys();
         // Asked first: another program answers, which may take a while.
@@ -778,6 +788,8 @@ impl Backend for Registry {
             key_store_lock: self.parts.keys.lock(),
             prompt,
             setup_answered: state.book().is_answered(),
+            // The server's to say.
+            update: None,
             stand_in: None,
         })
     }

@@ -1029,7 +1029,7 @@ things to §8.2's file. A store that needs neither is written in format 1, which
 - The file then holds the store key a second time, sealed under the start-up key and bound to the
   file's head. Only a store with a passphrase can have it, since a keyring is locked at that moment
   anyway.
-- It is added only at an unlock where the person agreed (`local-api.md` §11.4). Finding a start-up key
+- It is added only at an unlock where the person agreed (`local-api.md` §11.3). Finding a start-up key
   at hand is no agreement.
 - When the store key changes (a new passphrase or a higher cost), it is sealed again if the start-up
   key is at hand. Otherwise the second copy is dropped and the person is told.

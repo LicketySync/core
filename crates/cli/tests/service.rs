@@ -394,3 +394,23 @@ fn a_signal_at_a_hidden_question_gives_the_terminal_back() {
         assert_eq!(rustix::io::read(&typed.theirs, &mut line).unwrap(), 1);
     }
 }
+
+#[test]
+fn the_service_restarts_and_stops_by_command() {
+    let mut service = Service::new("again");
+    // None runs: there is nothing to restart, and nothing left to stop.
+    assert_eq!(code(&service.run(&["restart"])), 3);
+    assert_eq!(code(&service.run(&["stop"])), 0);
+    service.start();
+    let token = || std::fs::read(service.data.join("run/token")).unwrap();
+    let before = token();
+    let restart = service.run(&["restart"]);
+    assert_eq!(code(&restart), 0, "{}", text(&restart.stderr));
+    assert_ne!(token(), before);
+    assert_eq!(code(&service.run(&["status"])), 0);
+
+    assert_eq!(code(&service.run(&["stop"])), 0);
+    assert_eq!(code(&service.run(&["status"])), 3);
+    let mut child = service.child.take().unwrap();
+    assert!(child.wait().unwrap().success(), "one process all along");
+}

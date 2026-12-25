@@ -25,7 +25,7 @@ use crate::peers::{Connection, HeldBy, Reason};
 use crate::route::{
     self, Credential, Endpoint as _, ListWaiting, Listener, Method, Query, StreamEvents, find,
 };
-use crate::service::{Done, KeyStoreLock, KeyStoreState, UnlockKeyStore};
+use crate::service::{Done, KeyStoreLock, KeyStoreState, UnlockKeyStore, UpdateState};
 use crate::session::{self, SignInCode};
 use crate::settings::{
     ChangeSettings, ConnectivitySetting, SettingChange, SettingId, SettingLevel, SettingState,
@@ -210,6 +210,7 @@ fn every_word_reads_back() {
         SettingId,
         SettingLevel,
         Tier,
+        UpdateState,
     );
     for word in ["unconfirmed", "default", "off", "own-folders"] {
         assert_eq!(SettingState::from_word(word).to_string(), word);
@@ -446,6 +447,7 @@ fn everything_has_its_own_words() {
     distinct(&states, SettingState::folder_label);
     distinct(KeyStoreState::ALL, KeyStoreState::label);
     distinct(KeyStoreLock::ALL, KeyStoreLock::label);
+    distinct(UpdateState::ALL, UpdateState::label);
     distinct(Tier::ALL, Tier::name);
     distinct(Tier::ALL, Tier::label);
     distinct(KeyProblem::ALL, KeyProblem::message);
@@ -724,7 +726,12 @@ fn only_the_named_routes_are_exceptions() {
     );
     assert_eq!(
         names(|r| !r.is_on(Listener::Browser)),
-        ["MakeSignInCode", "UnlockKeys", "ChangePassphrase"]
+        [
+            "MakeSignInCode",
+            "StopService",
+            "UnlockKeys",
+            "ChangePassphrase"
+        ]
     );
     assert_eq!(
         names(|r| !r.is_on(Listener::Private)),
@@ -909,6 +916,20 @@ fn the_limits_are_the_specs() {
             minutes(SESSION_IDLE) / 60
         ),
         format!("waiting for the service | {} s |", OPEN_WAIT.as_secs()),
+        format!(
+            "`licketysync restart` waiting for the service | {} s |",
+            RESTART_WAIT.as_secs()
+        ),
+        format!(
+            "| {} s for `licketysync stop`, {} s for `licketysync open` |",
+            GONE_WAIT.as_secs(),
+            REOPEN_WAIT.as_secs()
+        ),
+        format!(
+            "| every {} s; the service restarts by itself once it has been still for {} s |",
+            UPDATE_LOOK.as_secs(),
+            UPDATE_STILL.as_secs()
+        ),
         format!("| {PROOF_TRIES} tries, {} s apart |", PROOF_RETRY.as_secs()),
         format!("| Connections | {MAX_CONNECTIONS} for each listener;"),
         format!("closed at once; {} s idle |", CONNECTION_IDLE.as_secs()),

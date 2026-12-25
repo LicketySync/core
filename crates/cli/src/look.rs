@@ -17,7 +17,7 @@ use licketysync_api::route::{
     GetFolder, GetPathStatus, GetService, GetSettings, ListFolderPeers, ListIssues, ListPeers,
     ListWaiting, Query, RunAction, RunChecks,
 };
-use licketysync_api::service::KeyStoreState;
+use licketysync_api::service::{KeyStoreState, UpdateState};
 use licketysync_api::settings::Settings;
 use licketysync_api::texts::keep_note;
 use licketysync_api::{Empty, ErrorCode, Page, body};
@@ -55,6 +55,12 @@ impl<D: Dial, C: Console> App<D, C> {
         ))?;
         if info.stand_in == Some(true) {
             self.say("Its folders and devices are made up, to try LicketySync out.")?;
+        }
+        if let Some(update) = info.update {
+            self.say(update.label())?;
+            if update == UpdateState::Ready {
+                self.say("Run \"licketysync restart\" for that.")?;
+            }
         }
         if !info.setup_answered {
             self.say("It still needs to know how it may connect: run \"licketysync setup\".")?;

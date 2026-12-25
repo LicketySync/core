@@ -18,7 +18,8 @@ agreed but not built.
 Both speak HTTP/1.1 and serve the same `/api/v1/`, except what §5 and §3.1 keep to the private
 listener. The service runs as the person, one for each user, in their own session. Neither accepts
 the other's credential. No setting makes either listen elsewhere: there is no remote access, and no
-request is trusted for the address it came from.
+request is trusted for the address it came from. On Unix the service refuses to start as root, and
+says to start it as yourself: one flaw in it would otherwise reach every file.
 
 ## 2. The private listener
 
@@ -173,9 +174,9 @@ The page loads nothing from any other host.
   holds every folder added, raised or unlinked after it. Other requests go on. Where the system
   mounts disks as they are opened (autofs), asking for a path there makes the system contact the
   computer the path names (TM-25).
-- After the service stops, another user's program can take the address and answer a reload of an old
-  tab with a page that looks like this one. It gets no working token, but could ask for a folder
-  key, as the real page does when joining.
+- After the listener closes (a stop, a restart, the last sign-out), another user's program can take
+  the address and answer a reload of an old tab with a page that looks like this one. It gets no
+  working token, but could ask for a folder key, as the real page does when joining.
 - A tunnel or local proxy the person runs (`ssh -L`, `ssh -D`) passes the owner check for whoever
   uses it; only the token then stands in the way.
 - A token restored with a browser session is on the disk, in the browser's profile, and works until
@@ -222,7 +223,8 @@ The page loads nothing from any other host.
 ```
 
 `code` is stable; `message` and `fix` are plain sentences built into the
-program, to which §7.2's two add the settings file's path and what is wrong with it; `page`, when there
+program, to which §7.2's two add the settings file's path and what is wrong with it, and
+`cannot-restart` the place at fault; `page`, when there
 is one, is the name of a Troubleshooting page, which the client turns into a link to show and
 nothing fetches; `details` holds what a code adds, such as `confirm-needed`'s `consequences` and
 `confirm`. No error repeats a key, code, token or passphrase.
@@ -234,7 +236,7 @@ nothing fetches; `details` holds what a code adds, such as `confirm-needed`'s `c
 | 403 | `wrong-origin` (Host, Origin or Sec-Fetch-Site), `not-allowed-here` (the other listener's), `needs-command-line`, `needs-protection`, `wrong-passphrase`, `prompt-refused` (refused or timed out) |
 | 404, 405 | `not-found`, `wrong-method` (`OPTIONS` included) |
 | 408, 413, 431 | `too-slow`, `too-large` |
-| 409 | `confirm-needed`, `changed-elsewhere`, `settings-file`, `settings-managed` (§7.2), `setup-unanswered`, `path-in-use`, `folder-exists`, `key-not-held` (a tier above this device's), `key-not-higher` (`raise` with another folder's key or no higher one), `key-store-missing`, `key-store-locked`, `keyring-entry-left` (the passphrase is set, but the platform may still have the old store key), `sealed-folder`, `not-offered` (an issue's action), `prompt-open` |
+| 409 | `confirm-needed`, `changed-elsewhere`, `settings-file`, `settings-managed` (§7.2), `setup-unanswered`, `path-in-use`, `folder-exists`, `key-not-held` (a tier above this device's), `key-not-higher` (`raise` with another folder's key or no higher one), `key-store-missing`, `key-store-locked`, `keyring-entry-left` (the passphrase is set, but the platform may still have the old store key), `sealed-folder`, `not-offered` (an issue's action), `cannot-restart` (§7.1), `prompt-open` |
 | 429 | `too-many`: any limit of §9, the engine's limit on folders, or a prompt too soon after a refusal |
 | 500, 501, 503 | `internal`, `store-failed`; `not-supported`, `no-page` (§8); `stopping` |
 
@@ -317,7 +319,52 @@ file-manager icons.
 ### 7.1 Service
 
 `GET /service`: version, platform, this device's name, its ID once its keys are made, the key
-store's state and what opens it, whether there is a prompt (§5), and whether the setup is answered.
+store's state and what opens it, whether there is a prompt (§5), whether the setup is answered, and
+what became of an update, if one has come.
+
+**Stopping.** `POST /service/stop`, private listener only: from its answer on nothing new begins;
+the requests under way finish, the streams end, and then the service, whose private listener goes
+last. `licketysync stop` waits until it has ended and given up its lock, and succeeds when none
+runs.
+
+**Restarting.** `POST /service/restart`, on both listeners: the service ends as for a stop, and then
+the program in its place starts in the same process, with the same arguments and environment. No
+answer but 503 `stopping` comes from the old service after this one's, so whoever gets another has
+reached the new one. The old token file stays until the new service writes its own, so that whoever
+finds a token and no service knows that one may be coming back: `licketysync stop` then goes on
+looking for 12 seconds, and `licketysync open` for one before it starts a service. SIGTERM during a
+restart stops it. Every session ends, so the page says how to open LicketySync again. If a
+passphrase opened the key store, it is locked afterwards, and the page and `licketysync restart` say
+so first.
+
+**After an update** the running program is the old one. An update is ready while the path that the
+running program was started from holds another file: one with another number on the disk and another
+size or time. The service looks every 15 seconds and marks `service` (§6) when that changes.
+`GET /service` says `ready`; `reopen` where there is no restart; or `failed` after a restart whose
+new program the system could not run. The page and `licketysync status` then offer the restart, or
+say what to do.
+
+**What a restart may start** (TM-29). If another file is there, it must be a program, and it and
+every directory above it must belong to the person or root and be closed to writes by group and
+others, sticky directories included; none may be a link. And no folder may hold the program, since
+whoever can change that folder chooses what is in it (§7.3); one that held it as the service started
+counts until the next start. Otherwise, or if nothing is there, the answer is 409 `cannot-restart`,
+which names the place at fault, and nothing stops. The service opens the file once, checks what it
+opened and runs exactly that. If there is no other file, the running program starts again by its own
+handle; also if the system cannot run the other one, which then no longer counts as an update.
+
+On macOS a program can be started only by its path, where another file may be by then, and what its
+access lists allow shows in no mode. There the answer is always `cannot-restart`, and the person
+stops LicketySync and opens it again.
+
+**By itself**, on Linux only, the service restarts once such a file has been the same for 30 seconds
+and passes that check, the browser listener is closed, no request is at work (an open event stream is
+none), and no keys are open that a passphrase opened.
+
+A package manager that puts each version in a new place, as Homebrew and Nix do, leaves the old
+program where it was. On Linux nothing is then noticed and a restart starts the old one again;
+elsewhere it shows if the program was started by the link that moved on. Either way the person stops
+LicketySync and opens it again.
 
 ### 7.2 Settings and first-run setup
 
@@ -421,7 +468,9 @@ say the same.
   then skips it. A directory that is the service's data directory, holds it or lies in it is
   `bad-path`, or the key store would sync. So is one that touches the settings file's directory
   in that way, and one that is or holds a directory its links lead on to: others could change the
-  settings there.
+  settings there. So is one that is or holds the running program's directory, since a restart starts
+  what is there (TM-29); a folder inside that directory is fine. A bind mount hides from this which
+  folder the program is in; only root makes one.
 - **From the browser**, `needs-command-line` answers a `path` that is the home directory or holds
   it, or that lies in a hidden directory (a component starting with `.`) or is one, or that is,
   holds or lies in one where programs keep the person's settings: `$XDG_CONFIG_HOME`, `~/.config`,
@@ -534,6 +583,9 @@ under §3.3's referrer policy, which §3.2 refuses.
 | Sign-in code | 60 s; at most 4 at once |
 | Browser sessions | 4; 1 hour idle, 7 days in all |
 | `licketysync open` waiting for the service | 15 s |
+| `licketysync stop` and `licketysync restart` waiting for the service | 30 s |
+| Taking a service that left its token for gone | 12 s for `licketysync stop`, 1 s for `licketysync open` |
+| Looking for an update | every 15 s; the service restarts by itself once it has been still for 30 s |
 | Trying again for a proof | 10 tries, 1 s apart |
 | Connections | 64 for each listener; more are closed at once; 60 s idle |
 | Request headers, body | 16 KiB, 256 KiB, checked before allocation |
@@ -587,6 +639,12 @@ Named after the rule they show, with a fake clock and randomness:
 - `tm_39_a_polkit_that_does_not_answer_is_still_a_prompt`: nor does the passphrase stand in then.
 - `tm_39_no_passphrase_from_a_browser`; `tm_39_only_show_key_returns_a_key` and
   `tm_39_no_other_answer_has_a_real_folders_key`: no other route's answer holds one.
+- `tm_29_only_what_the_person_or_root_put_there_is_started`: each kind of writable or foreign file,
+  directory and link in the program's place or above it; `tm_29_a_restart_that_is_not_safe_stops_nothing`;
+  `tm_29_a_restart_runs_the_program_that_is_there_now`, with none, a new one, and one that cannot run;
+  `tm_29_a_program_in_a_folder_that_syncs_is_not_started`, nor can such a folder be added;
+  `tm_21_a_browser_restarts_the_service_and_cannot_stop_it`.
+- An update that nobody would notice restarts the service, and one that somebody would does not.
 - `tm_25_no_answer_makes_no_folder` and the rest of TM-25's, through this API.
 - `confirm` used for another folder, body or route; a brake list that grows before it is confirmed;
   a stale `revision`; an unknown request field; a list that changes between pages; a second stream
@@ -606,37 +664,14 @@ with its routes, codes, limits and tests.
 ### 11.1 Who runs the service
 
 - The service is one person's, whoever starts it: that person, their sign-in, or the computer
-  itself. It never runs with more rights than an ordinary program of theirs. On Unix it refuses to
-  start as root and says how to start it.
+  itself. It never runs with more rights than an ordinary program of theirs.
 - On Windows a service that finds itself elevated starts itself again with a restricted token of
   medium integrity, and refuses if it cannot. That first step reads nothing the person controls (no
   environment, registry, data directory or COM), loads system libraries from the system's own
   directory only, passes on no handle and gives the new process a fresh environment. The service
   then checks its own token. Client commands never do this.
 
-### 11.2 Stopping, restarting, and an update
-
-- **`stop`**, private listener only: the service answers, finishes the requests under way, ends the
-  streams, and ends. `licketysync stop` waits until it has, and succeeds when none runs.
-- **Restart**, on both listeners: the service ends as for `stop`, and the program that then lies in
-  its place starts with the same arguments and environment, on Linux and macOS in the same process.
-  Every session ends, so the page says how to open LicketySync again. With a passphrase the key
-  store is locked afterwards, and the client says so before it asks.
-- **After an update** the running program is the old one. `GET /service` says that an update is
-  ready while another file lies where the running program was started from, and the page then offers
-  the restart.
-- **By itself**, on Linux only, the service restarts once that file has been still for 30 seconds,
-  nobody is signed in or signing in, no request is at work, and the restart would not lock keys that
-  a passphrase opened.
-- **A package manager that puts each version in a new place**, as Homebrew and Nix do, leaves the old
-  program where it was, so nothing is noticed and a restart would start the old one again. There the
-  person stops LicketySync and opens it again.
-- **What it may start.** The new file, and every directory above it, must belong to the person or
-  root and be closed to writes by group and others, sticky directories included. On Linux the
-  service opens the file once, checks what it opened and runs exactly that. If the check fails
-  nothing stops, and the answer says what is wrong.
-
-### 11.3 Starting at sign-in
+### 11.2 Starting at sign-in
 
 - A setting of this computer with three answers: on, off, and turned off in the system's own
   settings, which LicketySync shows and never undoes by itself. It is the last question of the
@@ -649,7 +684,7 @@ with its routes, codes, limits and tests.
 - Where the system has a unit for the service, `open` starts that unit and no copy beside it.
   "Already running" has an exit status of its own, which the system does not answer with a restart.
 
-### 11.4 Starting with the computer
+### 11.3 Starting with the computer
 
 - An administrator turns it on for a named person, outside this API. The service then has the
   start-up key of `keys.md` §8.5 at hand. It takes one only from the place of the system's unit,
@@ -660,19 +695,19 @@ with its routes, codes, limits and tests.
   state says whether a start-up key is there.
 - Such a service has no desktop session, so §5's passphrase stands in for the prompt.
 
-### 11.5 Nobody to ask
+### 11.4 Nobody to ask
 
 Where polkit says that it would ask, but the real request ends because no agent is there to ask with,
 that counts as no prompt (§5), and the passphrase stands in. A request that the person refused, that
 timed out or that failed otherwise does not.
 
-### 11.6 Settings for everyone in a folder
+### 11.5 Settings for everyone in a folder
 
 `GET /folders/{ref}` shows what the folder's `.syncsettings` says (`settings-file.md` §6), apart from
 this device's own choices, and which of the two counts here. Only a device with the write key can
 change it, as it changes any file of the folder.
 
-### 11.7 Other places for settings and data
+### 11.6 Other places for settings and data
 
 - `GET /service` names the data directory and the settings file in use.
 - A **portable copy** keeps everything beside the program. A disk without permissions cannot protect
@@ -697,7 +732,7 @@ change it, as it changes any file of the folder.
   used before the answer, also when the change is found while the service runs; without one the last
   right ones stay.
 
-### 11.8 Leaving and coming back
+### 11.7 Leaving and coming back
 
 - **`forget-this-computer`** erases this person's keys and settings here and turns the start at
   sign-in off. Private listener only, and the page shows the command: a browser session must not be
@@ -715,7 +750,7 @@ change it, as it changes any file of the folder.
 - **After a long absence** (`protocol.md` §4.4, "Back after a long time") a folder opens paused, with
   an issue whose actions are to fetch a fresh copy beside the files, or to open it as it is.
 
-### 11.9 Problems that get a code
+### 11.8 Problems that get a code
 
 A start with the computer that will stay locked; a start-up key that no longer opens; a folder back
 after a long absence; an unfamiliar computer or place; a public network, a firewall or a blocked

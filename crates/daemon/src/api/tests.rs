@@ -22,10 +22,11 @@ use std::io::ErrorKind;
 use std::net::SocketAddr;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures::FutureExt as _;
 use licketysync_api::error::{ApiError, ErrorCode};
 use licketysync_api::event::{Changed, Event};
 use licketysync_api::folders::{Consequence, ConsequenceKind, FolderRef, Tier};
@@ -45,12 +46,13 @@ use super::connection::{LAST_WORDS, Socket};
 use super::events::{self, End};
 use super::owner::linux::{Found, find};
 use super::request::{Bearer, feed};
-use super::{Changes, Log, LogLine, Owner, OwnerLookup, Parts, Server};
+use super::{Changes, Ending, Log, LogLine, Owner, OwnerLookup, Parts, Server};
 use crate::clock::testing::{CountingRandom, ManualClock};
 use crate::keystore::tests::FakePlatform;
 use crate::keystore::{KeyStore, NoPlatformKeys, PlatformKeys};
 use crate::page::{Page, PageFile};
 use crate::places::Places;
+use crate::program::{CannotStart, FileId, Program};
 use crate::prompt::testing::FakePrompt;
 use crate::prompt::{Guard, NoPrompt, Outcome, Prompt};
 use crate::registry::{self, HAS, LOOK_AGAIN, Record, Registry};
@@ -105,6 +107,39 @@ impl Log for Kept {
     }
 }
 
+/// What lies in the program's place: an update with this number, unless it is
+/// 0, and whether it is safe to start.
+#[derive(Clone, Default)]
+struct FakeProgram(Arc<(AtomicU64, AtomicBool)>);
+
+impl FakeProgram {
+    fn update_to(&self, number: u64) {
+        self.0.0.store(number, Ordering::Relaxed);
+    }
+
+    fn set_exposed(&self, exposed: bool) {
+        self.0.1.store(exposed, Ordering::Relaxed);
+    }
+}
+
+impl Program for FakeProgram {
+    fn path(&self) -> &Path {
+        Path::new("/opt/bin/licketysync")
+    }
+
+    fn update(&self) -> Option<FileId> {
+        let number = self.0.0.load(Ordering::Relaxed);
+        (number != 0).then(|| FileId::numbered(number))
+    }
+
+    fn prepare(&self) -> Result<(), CannotStart> {
+        if self.0.1.load(Ordering::Relaxed) {
+            return Err(CannotStart::Exposed("/opt/bin".into()));
+        }
+        Ok(())
+    }
+}
+
 fn me() -> u32 {
     rustix::process::geteuid().as_raw()
 }
@@ -115,6 +150,7 @@ struct Rig {
     log: Kept,
     changes: Changes,
     token: Secret,
+    program: FakeProgram,
     server: Option<Server>,
     // The directory goes last.
     run: Option<RunDir>,
@@ -184,7 +220,9 @@ impl Rig {
         let changes = Changes::new();
         let owner = Arc::new(Told(me().into()));
         let log = Kept::default();
+        let program = FakeProgram::default();
         let parts = Parts {
+            program: Arc::new(program.clone()),
             backend: backend(&clock, &changes, &dir.0),
             changes: changes.clone(),
             page,
@@ -200,6 +238,7 @@ impl Rig {
             log,
             changes,
             token,
+            program,
             server: Some(server),
             run: Some(run),
             dir,
@@ -231,8 +270,24 @@ impl Rig {
         }
     }
 
+    async fn is_stopping(&self) -> bool {
+        self.private().await.get("/api/v1/service").await.status == 503
+    }
+
+    /// How the service was asked to end, if it was.
+    fn ending(&self) -> Option<Ending> {
+        self.server.as_ref().unwrap().asked().now_or_never()
+    }
+
+    /// Lets the service look for an update once, and act on it.
+    async fn look(&self) {
+        self.clock.until_waited_for(UPDATE_LOOK).await;
+        self.clock.advance(UPDATE_LOOK);
+        self.clock.until_waited_for(UPDATE_LOOK).await;
+    }
+
     async fn stop(&mut self) {
-        self.server.take().unwrap().stop().await;
+        self.server.take().unwrap().stop(async {}).await;
         self.run.take();
     }
 }
@@ -251,11 +306,12 @@ fn registry_with(
     clock: &ManualClock,
 ) -> Registry {
     let home = dir.join("home");
-    let places = Places::new(
+    let mut places = Places::new(
         dir.join("data"),
         Some(home.clone()),
         Some(home.join("settings")),
     );
+    places.set_program(dir.join("opt/bin/licketysync"));
     // As the run directory's check leaves it: the person's alone.
     let mut data = std::fs::DirBuilder::new();
     data.recursive(true).mode(0o700);
@@ -520,10 +576,10 @@ fn a_body(route: &Route) -> Option<Value> {
 
 #[tokio::test]
 async fn every_route_of_the_table_is_answered() {
-    let rig = Rig::new();
-    let tab = rig.page().await;
     for route in ROUTES.iter().filter(|route| !route.stream) {
         for browser in [false, true] {
+            // A service for each: some of them end it.
+            let rig = Rig::new();
             let mut client = if browser {
                 rig.page().await.client().await
             } else {
@@ -544,7 +600,6 @@ async fn every_route_of_the_table_is_answered() {
             }
         }
     }
-    drop(tab);
 }
 
 /// Asks with other headers than a page sends; every one has a valid token.
@@ -1452,6 +1507,25 @@ fn tm_21_missing_data_directory() {
     }
 }
 
+#[test]
+fn a_restart_leaves_the_token_and_a_stop_leaves_nothing() {
+    let dir = TestDir::new();
+    let token = Secret::from_bytes(&[1; 32]);
+    for restarts in [true, false] {
+        // Which also shows that the one before gave up the lock.
+        let run = RunDir::open(&dir.0).unwrap();
+        run.write_token(&token).unwrap();
+        let _socket = run.listen().unwrap();
+        if restarts {
+            run.hand_over();
+        } else {
+            drop(run);
+        }
+        assert_eq!(token_path(&dir.0).exists(), restarts);
+        assert!(!socket_path(&dir.0).exists());
+    }
+}
+
 #[tokio::test]
 async fn a_socket_left_by_a_crash_is_replaced() {
     let dir = TestDir::new();
@@ -1825,7 +1899,10 @@ async fn tm_39_only_show_key_returns_a_key() {
             json!({ "key": key }),
             json!({ "path": "/home/robin/New", "create": true, "key": key }),
         ] {
-            let mut client = rig.private().await;
+            // One of its own for a request that ends it.
+            let ends = ["StopService", "RestartService"].contains(&route.name);
+            let own = ends.then(Rig::new);
+            let mut client = own.as_ref().unwrap_or(&rig).private().await;
             let body = route.request.map(|_| body);
             let got = client.ask(route.method.as_str(), &path, body).await;
             assert!(!holds_key(&got), "{} {path}", route.method);
@@ -2296,6 +2373,7 @@ async fn without_an_owner_lookup_there_is_no_browser_listener() {
     let parts = Parts {
         backend: Arc::new(StandIn::new(Scene::Fresh, clock.clone(), changes.clone())),
         changes,
+        program: Arc::new(FakeProgram::default()),
         // Nor is there one: what the system cannot do is said first.
         page: Page::default(),
         clock,
@@ -2767,4 +2845,260 @@ fn a_folder_too_many_is_not_told_to_wait() {
     let error = check_room(MAX_FOLDERS).unwrap_err();
     assert_eq!(error.code, ErrorCode::TooMany);
     assert!(error.fix.contains("Unlink"), "{}", error.fix);
+}
+
+const STOP: &str = "/api/v1/service/stop";
+const RESTART: &str = "/api/v1/service/restart";
+
+#[tokio::test]
+async fn stop_and_restart_end_the_service_after_their_answer() {
+    for (route, ending) in [(STOP, Ending::Stop), (RESTART, Ending::Restart)] {
+        let mut rig = Rig::new();
+        let mut client = rig.private().await;
+        assert_eq!(rig.ending(), None);
+        client.post(route, json!({})).await.ok::<Value>();
+        assert_eq!(rig.ending(), Some(ending));
+        // Before it has begun to end: whatever answers now is the next one.
+        for (method, route) in [
+            ("GET", "/api/v1/service"),
+            ("POST", STOP),
+            ("POST", RESTART),
+        ] {
+            let mut client = rig.private().await;
+            let body = (method == "POST").then(|| json!({}));
+            client
+                .ask(method, route, body)
+                .await
+                .is(503, ErrorCode::Stopping);
+        }
+        assert_eq!(rig.ending(), Some(ending), "the first one counts");
+        rig.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn a_client_hears_that_the_service_stops_until_nearly_the_end() {
+    let mut rig = Rig::new();
+    let server = rig.server.take().unwrap();
+    let (done, others) = tokio::sync::oneshot::channel::<()>();
+    // The network, say, which takes its time.
+    let stop = tokio::spawn(server.stop(async {
+        let _ = others.await;
+    }));
+    while !rig.is_stopping().await {}
+    for _ in 0..3 {
+        assert!(rig.is_stopping().await);
+    }
+    done.send(()).unwrap();
+    stop.await.unwrap();
+    assert!(UnixStream::connect(socket_path(&rig.dir.0)).await.is_err());
+}
+
+#[tokio::test]
+async fn tm_21_a_browser_restarts_the_service_and_cannot_stop_it() {
+    let rig = Rig::new();
+    let mut client = rig.page().await.client().await;
+    let got = client.post(STOP, json!({})).await;
+    got.is(403, ErrorCode::NotAllowedHere);
+    let got = client.post(RESTART, json!({ "program": "/tmp/x" })).await;
+    got.is(400, ErrorCode::BadRequest);
+    assert_eq!(rig.ending(), None);
+    client.post(RESTART, json!({})).await.ok::<Value>();
+    assert_eq!(rig.ending(), Some(Ending::Restart));
+}
+
+#[tokio::test]
+async fn tm_29_a_restart_that_is_not_safe_stops_nothing() {
+    let rig = Rig::new();
+    rig.program.set_exposed(true);
+    let mut client = rig.private().await;
+    let got = client.post(RESTART, json!({})).await;
+    got.is(409, ErrorCode::CannotRestart);
+    assert!(got.error().message.contains("/opt/bin"));
+    assert_eq!(rig.ending(), None);
+    client.get("/api/v1/service").await.ok::<Value>();
+    // Stopping starts nothing.
+    client.post(STOP, json!({})).await.ok::<Value>();
+}
+
+#[tokio::test]
+async fn tm_29_a_program_in_a_folder_that_syncs_is_not_started() {
+    let dir = TestDir::new();
+    let home = dir.0.join("home");
+    for made in ["Apps/bin", "Apps/bin/data", "Photos", "service"] {
+        std::fs::create_dir_all(home.join(made)).unwrap();
+    }
+    let mut places = Places::new(home.join("service"), Some(home.clone()), None);
+    places.set_program(home.join("Apps/bin/licketysync"));
+    for (name, fits) in [
+        ("Apps", false),
+        ("Apps/bin", false),
+        // As on a stick, which has the program and the folders side by side.
+        ("Apps/bin/data", true),
+        ("Photos", true),
+    ] {
+        let path = home.join(name);
+        for browser in [false, true] {
+            let answer = places.check(&path, false, browser, []);
+            let code = answer.err().map(|error| error.code);
+            assert_eq!(code, (!fits).then_some(ErrorCode::BadPath), "{name}");
+        }
+        // One that was a folder before the program was started from there.
+        assert_eq!(places.shares_program([path.as_path()]), !fits, "{name}");
+    }
+
+    // Nor is anything started, or added, when it cannot be told where it is.
+    std::fs::write(home.join("file"), "").unwrap();
+    places.set_program(home.join("file/bin/licketysync"));
+    assert!(places.shares_program([home.join("Photos").as_path()]));
+    let answer = places.check(&home.join("Photos"), false, false, []);
+    assert_eq!(answer.unwrap_err().code, ErrorCode::BadPath);
+
+    // Where `registry_with` says that the program is.
+    for (folder, status) in [("opt", 409), ("home", 200)] {
+        let dir = TestDir::new();
+        let path = dir.0.join(folder);
+        std::fs::create_dir_all(dir.0.join("opt/bin")).unwrap();
+        std::fs::create_dir_all(dir.0.join("home")).unwrap();
+        let record = Record {
+            path,
+            folder_id: "id".to_owned(),
+            tier: Tier::Read,
+            addresses: Vec::new(),
+            book: FolderBook::new(Some(folder), None, &HAS).unwrap(),
+        };
+        let first = registry(&dir.0, &Changes::new());
+        first.insert(FolderRef::new(77).unwrap(), record).unwrap();
+        drop(first);
+        let rig = Rig::real_in(dir);
+        let mut client = rig.private().await;
+        let got = client.post(RESTART, json!({})).await;
+        assert_eq!(got.status, status, "{folder}");
+        assert_eq!(rig.ending().is_some(), status == 200);
+        if status == 409 {
+            // What it brought is there still.
+            let unlink = "/api/v1/folders/77/unlink";
+            let error = client.post(unlink, json!({})).await.error();
+            let confirm = json!({ "confirm": error.details.confirm });
+            client.post(unlink, confirm).await.ok::<Value>();
+            assert_eq!(client.post(RESTART, json!({})).await.status, 409);
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_update_is_told() {
+    let rig = Rig::new();
+    let mut stream = rig.private().await;
+    stream.stream("").await;
+    stream.event().await;
+    let mut client = rig.private().await;
+    let mut ready = async || {
+        let service: Value = client.get("/api/v1/service").await.ok();
+        service.get("update").cloned()
+    };
+    rig.look().await;
+    assert_eq!(ready().await, None);
+    for (update, answer) in [(1, Some(json!("ready"))), (0, None)] {
+        rig.program.update_to(update);
+        assert_eq!(ready().await, answer);
+        rig.look().await;
+        let mut told = stream.event().await;
+        while told == Some(Event::Alive) {
+            told = stream.event().await;
+        }
+        assert_eq!(told, changed(Changed::Service, None));
+    }
+}
+
+#[tokio::test]
+async fn an_update_nobody_would_notice_restarts_the_service() {
+    let rig = Rig::real();
+    rig.program.update_to(1);
+    rig.look().await;
+    rig.look().await;
+    // Still being installed: the wait begins again.
+    rig.program.update_to(2);
+    rig.look().await;
+    rig.look().await;
+    assert_eq!(rig.ending(), None, "still for 15 seconds");
+    rig.look().await;
+    assert_eq!(rig.ending(), Some(Ending::Restart));
+}
+
+#[tokio::test]
+async fn an_open_event_stream_holds_no_restart_back() {
+    let rig = Rig::new();
+    let app = rig.server.as_ref().unwrap().app.clone();
+    assert!(app.is_quiet());
+    let mut stream = rig.private().await;
+    stream.stream("").await;
+    assert_eq!(stream.event().await, Some(Event::Open { proof: None }));
+    assert!(app.is_quiet());
+}
+
+/// A service whose update has been ready for a while.
+async fn with_update(rig: Rig) -> Rig {
+    rig.program.set_exposed(true);
+    rig.program.update_to(1);
+    for _ in 0..3 {
+        rig.look().await;
+    }
+    rig.program.set_exposed(false);
+    rig
+}
+
+#[tokio::test]
+async fn an_update_waits_while_someone_would_notice_the_restart() {
+    // Not safe to start, until it is.
+    let rig = with_update(Rig::real()).await;
+    assert_eq!(rig.ending(), None);
+    rig.look().await;
+    assert_eq!(rig.ending(), Some(Ending::Restart));
+
+    // Somebody signs in, then is signed in, then has signed out.
+    let rig = with_update(Rig::real()).await;
+    let _code = rig.code().await;
+    rig.look().await;
+    assert_eq!(rig.ending(), None, "a code");
+    let tab = rig.page().await;
+    rig.clock.advance(SIGN_IN_CODE_LIFE - UPDATE_LOOK);
+    rig.look().await;
+    assert_eq!(rig.ending(), None, "a session");
+    let mut client = tab.client().await;
+    client.ask("DELETE", "/api/v1/session", None).await;
+    assert!(client.is_closed().await);
+    rig.look().await;
+    assert_eq!(rig.ending(), Some(Ending::Restart));
+
+    // A request at work: one whose body is still to come.
+    let rig = with_update(Rig::real()).await;
+    let mut client = rig.private().await;
+    let token = rig.token.expose();
+    let head = format!(
+        "POST /api/v1/checks HTTP/1.1\r\nhost: x\r\nauthorization: Bearer {token}\r\n\
+         content-type: application/json\r\ncontent-length: 2\r\nexpect: 100-continue\r\n\r\n"
+    );
+    client.send(&head).await;
+    assert_eq!(client.head().await.status, 100);
+    rig.look().await;
+    assert_eq!(rig.ending(), None, "a request");
+    client.send("{}").await;
+    assert_ne!(client.answer(false).await.status, 503);
+    rig.look().await;
+    assert_eq!(rig.ending(), Some(Ending::Restart));
+
+    // Keys that a passphrase opened.
+    let rig = with_update(Rig::real()).await;
+    make_key_store(&mut rig.private().await).await;
+    rig.look().await;
+    assert_eq!(rig.ending(), None, "keys");
+    // Locked again, they are none to lock.
+    let mut rig = rig;
+    rig.stop().await;
+    let dir = std::mem::replace(&mut rig.dir, TestDir::new());
+    drop(rig);
+    let rig = with_update(Rig::real_in(dir)).await;
+    rig.look().await;
+    assert_eq!(rig.ending(), Some(Ending::Restart));
 }

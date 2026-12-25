@@ -1146,17 +1146,18 @@ cookie, which a browser would send to every port of the address. The browser get
 sign-in code that `licketysync open` puts in the link's fragment and that works once, within a
 minute. Tokens live no longer than the service runs, and a browser's ends sooner, idle, by age or at
 sign-out. No answer allows another origin (no CORS), a frame or a worker. Residuals: once the
-service stops, another user's program can take its address and show an old tab a page that looks
-like the UI, which could ask for a folder key; and a browser extension allowed to read the page, or
-script injected into it, holds the session, with which it can share the person's directories, take
-read keys and join directories to folders of its own, so that it reads and changes files, though the
-browser's listener refuses the home directory itself and the directories of hidden files and
-settings. The service has no more rights than an ordinary program of the person, whoever starts it: it
-refuses to run as root, and on Windows gives up an administrator's rights before it reads anything the
-person controls (to come, `local-api.md` §11.1). Only the private listener stops the service or erases
-the device's keys (to come, §11.2 and §11.8). Stops DNS rebinding, cross-site requests and other local users against the local API
-(Dorsey 2018; Syncthing's host check). Enforced by `daemon`, and by the UI for what it does when its
-connection breaks.
+browser listener closes (a stop, a restart, the last sign-out), another user's program can take its
+address and show an old tab a page that looks like the UI, which could ask for a folder key; and a
+browser extension allowed to read the page, or script injected into it, holds the session, with
+which it can share the person's directories, take read keys and join directories to folders of its
+own, so that it reads and changes files, though the browser's listener refuses the home directory
+itself and the directories of hidden files and settings. The service has no more rights than an
+ordinary program of the person, whoever starts it: it refuses to run as root, and on Windows gives
+up an administrator's rights before it reads anything the person controls (Windows to come,
+`local-api.md` §11.1). Only the private listener stops the service (§7.1) or erases the device's
+keys (to come, §11.7). Stops DNS rebinding, cross-site requests and other local users against the
+local API (Dorsey 2018; Syncthing's host check). Enforced by `daemon`, and by the UI for what it
+does when its connection breaks.
 
 **TM-22. Bounded per-peer tables tied to the connection.** Every table keyed by peer or request
 (pending chunks, reservations, registrations, in-flight requests, have-query state, proof hints, the
@@ -2158,8 +2159,8 @@ channel's signature before any byte is unpacked, and a version lower than the on
 refused; every release is built in CI, signed, and published with a software bill of materials and
 build provenance, so a shipped binary can be audited later. Once an update has put a new file in the
 program's place, the running service may start that file, never another, and only if it and every
-directory above it belong to the person or root and nobody else may write there (to come,
-`local-api.md` §11.2). Signing keys are never on the host that builds and publishes (to come). What
+directory above it belong to the person or root, nobody else may write there and no folder holds it
+(`local-api.md` §7.1). Signing keys are never on the host that builds and publishes (to come). What
 that gives: whoever takes over that host cannot give a bad file to someone who already has our key and
 updates with apt or dnf or checks the signature. Updates through other package managers rest on the
 accounts there.

@@ -61,12 +61,14 @@ serde = { version = "1", features = ["derive"] }
 # (O_NOFOLLOW, O_NONBLOCK), and the effective user they must belong to:
 # std offers neither flag by name, nor geteuid. Also the clocks that count and
 # do not count sleep, the computer's name, and who is at the other end of the
-# session bus. Already beneath async-io.
-rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "net", "process", "system", "time"] }
-# SIGTERM and SIGINT in safe code (sigwait), where tokio's signals need
-# signal-hook-registry's handler. The release that rtnetlink, beneath net, has
-# in Cargo.lock already, so that there is one nix.
-nix = { version = "0.30.1", default-features = false, features = ["signal"] }
+# session bus; and the process's name after a restart (thread). Already beneath
+# async-io.
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "net", "process", "system", "thread", "time"] }
+# SIGTERM and SIGINT in safe code (sigwait; pthread to end the wait), where
+# tokio's signals need signal-hook-registry's handler. Also a restart as the
+# very file that was checked (process: fexecve). The release that rtnetlink,
+# beneath net, has in Cargo.lock already, so that there is one nix.
+nix = { version = "0.30.1", default-features = false, features = ["process", "pthread", "signal"] }
 
 [dev-dependencies]
 # Requests and answers as the other end writes and reads them.
@@ -81,7 +83,7 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 
 # The network namespaces of the network's test.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-nix = { version = "0.30.1", default-features = false, features = ["process", "sched"] }
+nix = { version = "0.30.1", default-features = false, features = ["sched"] }
 
 [lints]
 workspace = true

@@ -29,6 +29,7 @@ mod hidden;
 mod look;
 mod open;
 mod private;
+mod restart;
 mod setup;
 #[cfg(test)]
 mod tests;
@@ -167,6 +168,8 @@ async fn command_with<D: Dial, C: Console, S: open::Desktop>(
     match command {
         Task::Serve { .. } => Ok(()),
         Task::Open { browser } => app.open(desktop, browser).await,
+        Task::Stop => app.stop().await,
+        Task::Restart => app.restart().await,
         Task::Status => app.status().await,
         Task::FolderList => app.folder_list().await,
         Task::Add { folder, join } => app.add(&folder, join).await,

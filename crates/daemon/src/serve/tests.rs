@@ -13,24 +13,37 @@
 )]
 
 use std::ffi::CString;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Lines, Read, Write};
 use std::net::TcpStream;
+use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStderr, Command, Stdio};
 
 use licketysync_api::session::SignInCode;
 use nix::sys::signal::{SigSet, Signal};
 use nix::unistd::execv;
-use rustix::process::{DumpableBehavior, Pid, kill_process, set_dumpable_behavior};
+use rustix::process::{DumpableBehavior, Pid, Uid, getpid, kill_process, set_dumpable_behavior};
 
+use super::unix::refuse_root;
 use super::{RUNNING, ServeError, ServeOptions, serve};
 use crate::api::tests::{TestDir, small_page};
+use crate::network::tests::run_in_namespace;
+use crate::program::Installed;
 use crate::run::{socket_path, token_path};
 use crate::signals::HeldSignals;
 
 /// Set for the process that is the service, to its data directory.
 const SERVICE: &str = "LICKETYSYNC_TEST_SERVICE";
+/// Set for that process to the directory below which its program has to be
+/// safe: a test's own directory is in one that everybody can write to.
+const TOP: &str = "LICKETYSYNC_TEST_TOP";
+
+/// The program of a service that a test runs.
+pub(super) fn program() -> io::Result<Installed> {
+    let top = std::env::var_os(TOP).unwrap_or_else(|| "/".into());
+    Installed::below(top.into())
+}
 
 /// The service in this directory, without the person's own keystore.
 fn options(data: &Path) -> ServeOptions {
@@ -41,13 +54,36 @@ fn options(data: &Path) -> ServeOptions {
 }
 
 /// The service's process, which ends with the test also when that fails.
-struct Service(Child);
+struct Service {
+    child: Child,
+    said: Lines<BufReader<ChildStderr>>,
+}
+
+impl Service {
+    /// The number of the file it runs, once it says that it runs.
+    fn runs(&mut self) -> u64 {
+        let mut file = None;
+        for line in &mut self.said {
+            let line = line.unwrap();
+            if let Some(number) = line.strip_prefix(FILE) {
+                file = number.parse().ok();
+            }
+            if line == RUNNING {
+                return file.unwrap();
+            }
+        }
+        panic!("the service ended");
+    }
+}
+
+/// What it says before the number of the file it runs.
+const FILE: &str = "file: ";
 
 impl Drop for Service {
     fn drop(&mut self) {
         // It fails when the process has ended.
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -55,18 +91,25 @@ impl Drop for Service {
 fn start(test: &str, data: &Path) -> Service {
     // Here it only names this test's own binary, to start again.
     // nosemgrep: rust.lang.security.current-exe.current-exe
-    let child = Command::new(std::env::current_exe().unwrap())
+    let this = std::env::current_exe().unwrap();
+    let mut service = start_from(&this, Path::new("/"), test, data);
+    service.runs();
+    service
+}
+
+/// The same binary at another place, below `top`.
+fn start_from(program: &Path, top: &Path, test: &str, data: &Path) -> Service {
+    let mut child = Command::new(program)
         .args(["--exact", test])
         .env(SERVICE, data)
+        .env(TOP, top)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut service = Service(child);
-    let mut lines = BufReader::new(service.0.stderr.as_mut().unwrap()).lines();
-    assert!(lines.any(|line| line.unwrap() == RUNNING));
-    service
+    let said = BufReader::new(child.stderr.take().unwrap()).lines();
+    Service { child, said }
 }
 
 /// The service in the process [`start`] made; nothing in the test's own.
@@ -77,6 +120,8 @@ fn be_the_service() -> bool {
     begin_with_held_signals();
     // As the program does, so that no other process reads the keys in it.
     set_dumpable_behavior(DumpableBehavior::NotDumpable).unwrap();
+    let file = std::fs::metadata("/proc/self/exe").unwrap().ino();
+    say(&format!("{FILE}{file}"));
     serve(&options(Path::new(&data))).unwrap();
     true
 }
@@ -105,9 +150,47 @@ fn ask(mut stream: impl Read + Write, request: &str) -> String {
     answer
 }
 
+/// Writes a line where the test that started this process reads it.
+fn say(line: &str) {
+    let mut to = io::stderr();
+    to.write_all(line.as_bytes()).unwrap();
+    to.write_all(b"\n").unwrap();
+}
+
+/// Asks the private listener for `route` with an empty request.
+fn post(data: &Path, route: &str) -> String {
+    let socket = UnixStream::connect(socket_path(data)).unwrap();
+    ask(socket, &format!("{}{{}}", head(data, "POST", route, "")))
+}
+
+/// What a request to the private listener begins with; its body is two bytes.
+fn head(data: &Path, method: &str, route: &str, more: &str) -> String {
+    let token = std::fs::read_to_string(token_path(data)).unwrap();
+    format!(
+        "{method} /api/v1/{route} HTTP/1.1\r\nhost: licketysync\r\nconnection: close\r\n\
+         authorization: Bearer {}\r\ncontent-type: application/json\r\n{more}\
+         content-length: 2\r\n\r\n",
+        token.trim()
+    )
+}
+
+/// What the service says of itself.
+fn status(data: &Path) -> String {
+    let socket = UnixStream::connect(socket_path(data)).unwrap();
+    let head = head(data, "GET", "service", "");
+    ask(
+        socket,
+        &head.replace("content-length: 2", "content-length: 0"),
+    )
+}
+
 fn ends_by(signal: rustix::process::Signal, mut service: Service, data: &Path) {
-    kill_process(Pid::from_child(&service.0), signal).unwrap();
-    assert!(service.0.wait().unwrap().success());
+    kill_process(Pid::from_child(&service.child), signal).unwrap();
+    has_ended(&mut service, data);
+}
+
+fn has_ended(service: &mut Service, data: &Path) {
+    assert!(service.child.wait().unwrap().success());
     assert!(!socket_path(data).exists());
     assert!(!token_path(data).exists());
 }
@@ -125,17 +208,7 @@ fn the_service_serves_both_listeners_and_ends_on_sigterm() {
     let again = serve(&options(&data));
     assert!(matches!(again, Err(ServeError::AlreadyRunning)));
 
-    let token = std::fs::read_to_string(token_path(&data)).unwrap();
-    let socket = UnixStream::connect(socket_path(&data)).unwrap();
-    let answer = ask(
-        socket,
-        &format!(
-            "POST /api/v1/sign-in-codes HTTP/1.1\r\nhost: licketysync\r\nconnection: close\r\n\
-             authorization: Bearer {}\r\ncontent-type: application/json\r\n\
-             content-length: 2\r\n\r\n{{}}",
-            token.trim()
-        ),
-    );
+    let answer = post(&data, "sign-in-codes");
     assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
     let (_, body) = answer.split_once("\r\n\r\n").unwrap();
     let code: SignInCode = serde_json::from_str(body).unwrap();
@@ -161,4 +234,171 @@ fn the_service_ends_on_sigint_and_starts_again() {
     let test = "serve::tests::the_service_ends_on_sigint_and_starts_again";
     ends_by(rustix::process::Signal::INT, start(test, &data), &data);
     ends_by(rustix::process::Signal::INT, start(test, &data), &data);
+}
+
+#[test]
+fn the_service_ends_when_a_client_says_so() {
+    if be_the_service() {
+        return;
+    }
+    let dir = TestDir::new();
+    let data = dir.0.join("data");
+    let mut service = start(
+        "serve::tests::the_service_ends_when_a_client_says_so",
+        &data,
+    );
+    let answer = post(&data, "service/stop");
+    assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+    has_ended(&mut service, &data);
+}
+
+#[test]
+fn tm_29_a_restart_runs_the_program_that_is_there_now() {
+    if be_the_service() {
+        return;
+    }
+    let dir = TestDir::new();
+    let data = dir.0.join("data");
+    let program = dir.0.join("licketysync");
+    let number = || std::fs::metadata(&program).unwrap().ino();
+    // Whole and by a new name, as a package manager does.
+    let new = dir.0.join("new");
+    let put = || std::fs::rename(&new, &program).unwrap();
+    // nosemgrep: rust.lang.security.current-exe.current-exe
+    let this = std::env::current_exe().unwrap();
+    let install = || {
+        std::fs::copy(&this, &new).unwrap();
+        only_mine(&new);
+        put();
+        number()
+    };
+    let restart = |service: &mut Service| {
+        let token = std::fs::read(token_path(&data)).unwrap();
+        let answer = post(&data, "service/restart");
+        assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+        let runs = service.runs();
+        assert_ne!(std::fs::read(token_path(&data)).unwrap(), token);
+        assert!(service.child.try_wait().unwrap().is_none(), "one process");
+        // The thread that serves has the name: the first one, but for a test.
+        let threads = std::fs::read_dir(format!("/proc/{}/task", service.child.id())).unwrap();
+        let mut names = threads.map(|at| std::fs::read_to_string(at.unwrap().path().join("comm")));
+        assert!(names.any(|name| name.is_ok_and(|name| name == "licketysync\n")));
+        runs
+    };
+
+    let first = install();
+    let test = "serve::tests::tm_29_a_restart_runs_the_program_that_is_there_now";
+    let mut service = start_from(&program, &dir.0, test, &data);
+    assert_eq!(service.runs(), first);
+    assert_eq!(restart(&mut service), first, "without an update");
+    // The same version installed again: no update, and none is missed after.
+    std::fs::copy(&program, &new).unwrap();
+    only_mine(&new);
+    let time = std::fs::metadata(&program).unwrap().modified().unwrap();
+    let file = std::fs::File::options().write(true).open(&new).unwrap();
+    file.set_modified(time).unwrap();
+    drop(file);
+    put();
+    for _ in 0..2 {
+        assert_eq!(restart(&mut service), first);
+    }
+    let second = install();
+    assert_ne!(first, second);
+    assert_eq!(restart(&mut service), second);
+    // One that the system cannot run: the one that runs goes on.
+    std::fs::write(&new, "no program").unwrap();
+    std::fs::set_permissions(&new, std::fs::metadata(&this).unwrap().permissions()).unwrap();
+    only_mine(&new);
+    put();
+    for _ in 0..2 {
+        assert_eq!(restart(&mut service), second);
+        // Which also keeps it from being tried again and again.
+        assert!(status(&data).contains("\"update\":\"failed\""));
+    }
+    // What repairs it is noticed all the same.
+    let third = install();
+    assert_eq!(restart(&mut service), third);
+    ends_by(rustix::process::Signal::TERM, service, &data);
+}
+
+#[test]
+fn a_service_told_to_end_while_it_restarts_ends() {
+    if be_the_service() {
+        return;
+    }
+    let dir = TestDir::new();
+    let data = dir.0.join("data");
+    let test = "serve::tests::a_service_told_to_end_while_it_restarts_ends";
+    let mut service = start(test, &data);
+    // A request at work, which holds up the restart.
+    let mut slow = UnixStream::connect(socket_path(&data)).unwrap();
+    let head = head(&data, "POST", "checks", "expect: 100-continue\r\n");
+    slow.write_all(head.as_bytes()).unwrap();
+    let mut answer = [0; 12];
+    slow.read_exact(&mut answer).unwrap();
+    assert_eq!(&answer, b"HTTP/1.1 100");
+    let answer = post(&data, "service/restart");
+    assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+    kill_process(
+        Pid::from_child(&service.child),
+        rustix::process::Signal::TERM,
+    )
+    .unwrap();
+    slow.write_all(b"{}").unwrap();
+    // Until the process has ended, or runs again.
+    let runs = service.said.any(|line| line.unwrap() == RUNNING);
+    assert!(!runs);
+    assert!(service.child.wait().unwrap().success());
+}
+
+/// Takes the right to change a file from everybody else.
+fn only_mine(file: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// In a process of its own, all of whose threads hold the signals back.
+#[test]
+fn a_signal_during_a_restart_waits_for_the_next_program() {
+    let test = "serve::tests::a_signal_during_a_restart_waits_for_the_next_program";
+    if std::env::var_os(SERVICE).is_none() {
+        // nosemgrep: rust.lang.security.current-exe.current-exe
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        let ran = command.args(["--exact", test]).env(SERVICE, "").output();
+        let ran = ran.unwrap();
+        assert!(
+            ran.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ran.stdout)
+        );
+        return;
+    }
+    begin_with_held_signals();
+    let held = HeldSignals::new().unwrap();
+    assert!(!held.wait().unwrap().close(), "none came");
+    kill_process(getpid(), rustix::process::Signal::TERM).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut next = held.wait().unwrap();
+    runtime.block_on(next.first());
+    assert!(next.close(), "it stops what would start again");
+}
+
+#[test]
+fn the_service_does_not_run_as_root() {
+    let [root, person] = [0, 1000].map(Uid::from_raw);
+    for (real, effective) in [(root, root), (person, root), (root, person)] {
+        let refused = refuse_root(real, effective).unwrap_err();
+        assert!(refused.to_string().contains("without sudo"));
+    }
+    refuse_root(person, person).unwrap();
+    if !run_in_namespace("serve::tests::the_service_does_not_run_as_root") {
+        return;
+    }
+    let dir = TestDir::new();
+    // Where it could not run either, so that this test ends.
+    let data = dir.0.join("file");
+    std::fs::write(&data, "").unwrap();
+    assert!(matches!(serve(&options(&data)), Err(ServeError::Root)));
 }

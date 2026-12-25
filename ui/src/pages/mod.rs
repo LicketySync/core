@@ -14,6 +14,7 @@ pub mod settings;
 pub mod settings_file;
 pub mod setup;
 pub mod share;
+pub mod update;
 
 use leptos::prelude::*;
 use licketysync_api::folders::Consequence;
@@ -110,6 +111,11 @@ fn Closed(why: Over) -> impl IntoView {
             "You are signed out",
             "Your folders keep syncing. You can close this tab.",
         ),
+        Over::Restarted { .. } => (
+            Mood::Running,
+            "LicketySync starts again",
+            "Your folders go on syncing in a moment. This page belongs to the program before, so it is closed.",
+        ),
         Over::NotSignedIn => (
             Mood::Waiting,
             "Open LicketySync from the menu",
@@ -145,6 +151,17 @@ fn Closed(why: Over) -> impl IntoView {
                     <li>"Choose "<strong>"LicketySync"</strong>" from your applications,"</li>
                     <li>"or run "<code>"licketysync open"</code>" in a terminal."</li>
                 </ul>
+                {(why == Over::Restarted { locked: true })
+                    .then(|| {
+                        view! {
+                            <p>
+                                <strong>"Your folder keys are locked now."</strong>
+                                " Open a terminal and type "
+                                <code>"licketysync unlock"</code>
+                                "."
+                            </p>
+                        }
+                    })}
                 <p class="fine">
                     "A bookmark or this tab’s address will not work. If a page like this one ever asks for a folder key without you opening it, close it."
                 </p>
@@ -277,6 +294,9 @@ fn Frame(link: Link) -> impl IntoView {
                             }
                         })
                 }}
+            </div>
+            <div role="status">
+                <update::UpdateBanner/>
             </div>
             <Show when=move || !asks() && !matches!(view.get(), View::Setup | View::Settings)>
                 <div role="status">

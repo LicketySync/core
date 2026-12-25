@@ -113,7 +113,7 @@ words! {
         Link = "link",
         /// It is a folder already.
         InUse = "in-use",
-        /// It is, holds or lies in the service's own data.
+        /// It is, holds or lies in the service's own data, or holds the program.
         OwnData = "own-data",
         /// The command line can choose it, a browser cannot.
         NeedsCommandLine = "needs-command-line",

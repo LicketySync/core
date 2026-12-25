@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { chrome, standIn } from "./chrome.mjs";
+import { chrome, sleep, standIn } from "./chrome.mjs";
 
 let browser;
 before(async () => { browser = await chrome(); });
@@ -918,4 +918,47 @@ test("the setup confirms a settings file that another program keeps only as it i
   await page.click("Settings");
   await page.until(`document.querySelector(".setting")`, "the settings");
   assert.deepEqual(await chosen(page), [2, 1], "on, and off");
+});
+
+test("an update offers a restart, after which a new link opens the page", async (t) => {
+  const { service, page } = await signedIn(t);
+  assert.ok(!(await page.run(`return document.body.innerText`)).includes("An update is ready"));
+  await answers(page, "/service", `(service) => ({ ...service, update: "ready" })`);
+  await page.says("An update is ready");
+  assert.ok(!(await page.run(`return document.querySelector(".note-update").innerText`))
+    .includes("unlock"));
+  await page.click("Restart LicketySync");
+  await page.says("LicketySync starts again");
+  assert.ok(!(await page.run(`return document.body.innerText`)).includes("unlock"));
+  assert.equal(await page.run(`return sessionStorage.length`), 0);
+  // The same process answers again.
+  let link;
+  for (const end = Date.now() + 10_000; !link; await sleep(50)) {
+    link = await service.newLink().catch((error) => {
+      if (Date.now() > end) throw error;
+    });
+  }
+  await page.go("about:blank");
+  await page.go(link);
+  await page.until(`document.querySelector(".folders")`, "the folders");
+});
+
+test("a restart says beforehand and afterwards that a passphrase is needed", async (t) => {
+  const { page } = await signedIn(t);
+  await answers(page, "/service", `(service) => ({
+    ...service, update: "ready", key_store: "open", key_store_lock: "passphrase" })`);
+  await page.says("Afterwards your folder keys are locked");
+  await page.click("Restart LicketySync");
+  await page.says("Your folder keys are locked now");
+  await page.says("licketysync unlock");
+});
+
+test("an update that a restart does not start has no button", async (t) => {
+  for (const [update, says] of [["reopen", "Stop LicketySync and open it again"], ["failed", "Install it again"]]) {
+    const { page } = await signedIn(t);
+    await answers(page, "/service", `(service) => ({ ...service, update: "${update}" })`);
+    await page.says(says);
+    assert.ok(!(await page.run(`return document.querySelector(".note-update").innerText`))
+      .includes("Restart LicketySync"));
+  }
 });

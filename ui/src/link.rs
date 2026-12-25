@@ -16,10 +16,10 @@ use licketysync_api::event::Changed;
 use licketysync_api::folders::FolderRef;
 use licketysync_api::limits::{ALIVE_INTERVAL, ALIVE_MISSED, PROOF_RETRY};
 use licketysync_api::route::{
-    Credential, Endpoint, ProveSession, Query, SignIn as SignInRoute, StreamEvents,
+    Credential, Endpoint, ProveSession, Query, RestartService, SignIn as SignInRoute, StreamEvents,
 };
 use licketysync_api::session::SignIn;
-use licketysync_api::{ApiError, ErrorCode, Event, Secret, Wire};
+use licketysync_api::{ApiError, Empty, ErrorCode, Event, Secret, Wire};
 use web_sys::{AbortController, Response};
 
 use crate::browser::{self, Abort, Reader};
@@ -341,10 +341,32 @@ impl Link {
     /// # Errors
     /// What the service refused, or that there was no answer.
     pub async fn sign_out<E: Endpoint<Request = ()>>(self) -> Result<(), Failure> {
+        self.last::<E>(&(), Input::SignedOut).await
+    }
+
+    /// Has the service start again, which ends the session. `locked` says
+    /// whether the person must then unlock the keys.
+    ///
+    /// # Errors
+    /// What the service refused, or that there was no answer.
+    pub async fn restart(self, locked: bool) -> Result<(), Failure> {
+        self.last::<RestartService>(&Empty {}, Input::Restarted { locked })
+            .await
+    }
+
+    /// Sends the request that ends the session, which `input` then says.
+    async fn last<E: Endpoint>(self, request: &E::Request, input: Input) -> Result<(), Failure> {
         let (era, token) = self.token()?;
         let abort = Abort::new().ok_or(Failure::NotNow)?;
-        exchange::<E>(&[], &Query::default(), &(), Some(token.expose()), &abort).await?;
-        self.feed(era, Input::SignedOut);
+        exchange::<E>(
+            &[],
+            &Query::default(),
+            request,
+            Some(token.expose()),
+            &abort,
+        )
+        .await?;
+        self.feed(era, input);
         Ok(())
     }
 }

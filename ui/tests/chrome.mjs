@@ -187,7 +187,7 @@ export async function standIn(...options) {
         asked.on("error", failed);
         asked.end("{}");
       });
-      return `${new URL("/", link).href}#code=${answer.code}`;
+      return `http://${answer.address}:${answer.port}/#code=${answer.code}`;
     },
     signal: (name) => service.kill(name),
     async stop() {

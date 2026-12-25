@@ -85,6 +85,21 @@ changed and why.
   - A dial that names no peer, and is not LAN discovery's, is refused.
   - A dial that meets another peer fails as a transport error (`UnexpectedPeer`), no longer as the
     swarm's `WrongPeerId`.
+- Daemon, command line, page: `licketysync stop` and `licketysync restart`, and the service notices that
+  an update waits for it (`spec/local-api.md` 7.1; TM-21, TM-29). Until now it ran on as the old version
+  until somebody killed it or the computer started again.
+  - `status` and the page say when an update is ready, and the page has a button that restarts. On Linux
+    the service does it by itself when nobody would notice: no page open, no request at work, no keys
+    that only a passphrase opens again.
+  - A restart starts only what lies in the program's own place, and only if nobody but the person and root
+    can change it or a directory above it. So a folder can no longer hold the running program: its other
+    devices could then choose what runs here. A program that cannot run leaves the old one running. The
+    process stays the same, so whatever started the service still has hold of it.
+  - The page cannot stop the service: whoever stole a browser's session could then end the syncing
+    until the person notices.
+  - On macOS a restart is refused for now, with what to do instead: nothing there makes sure that the
+    file that was checked is the one that starts.
+  - On Unix the service refuses to run as root.
 - Specs: what installing, starting, updating, moving and removing LicketySync needs is written down before
   it is built, marked "to come" (`spec/local-api.md` 11, `spec/settings-file.md` 6 and 7,
   `spec/keys.md` 2.2 and 8.5, `spec/protocol.md` 3.7 and 4.4, `spec/threat-model.md` 3.4; TM-21, TM-25,

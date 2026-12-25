@@ -49,6 +49,10 @@ pub(crate) enum Task {
         /// Start the browser too.
         browser: bool,
     },
+    /// Stop the service.
+    Stop,
+    /// Start it again.
+    Restart,
     /// Show how things stand.
     Status,
     /// List the folders.
@@ -248,6 +252,8 @@ fn task(name: &str, found: &mut ArgMatches) -> Result<Task, clap::Error> {
         "open" => Task::Open {
             browser: !flag(found, "no-browser"),
         },
+        "stop" => Task::Stop,
+        "restart" => Task::Restart,
         "status" => Task::Status,
         "folder list" => Task::FolderList,
         "folder add" => Task::Add {
@@ -546,6 +552,8 @@ fn command() -> Command {
             Command::new("open")
                 .about("Open LicketySync in your browser, and start it if needed")
                 .arg(switch_arg("no-browser", "Only print the link")),
+            Command::new("stop").about("Stop LicketySync; nothing syncs until you open it again"),
+            Command::new("restart").about("Start LicketySync again, as after an update"),
             Command::new("status").about("Show how everything stands"),
             group("folder", "See and change your folders").subcommands([
                 Command::new("list").about("List your folders"),

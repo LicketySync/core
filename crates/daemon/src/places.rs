@@ -27,6 +27,8 @@ pub struct Places {
     data_dir: PathBuf,
     /// The file with its settings, whose directory is its own too.
     settings_file: Option<PathBuf>,
+    /// The running program.
+    program: Option<PathBuf>,
     /// The person's home directory; without one nothing is known of the
     /// others, and a browser chooses no place.
     home: Option<PathBuf>,
@@ -51,6 +53,7 @@ impl Places {
         Self {
             data_dir,
             settings_file: None,
+            program: None,
             home,
             settings,
             #[cfg(test)]
@@ -62,6 +65,30 @@ impl Places {
     /// a folder would give to others to change.
     pub(crate) fn set_settings_file(&mut self, path: PathBuf) {
         self.settings_file = Some(path);
+    }
+
+    /// Keeps folders away from the running program too: a restart starts what
+    /// is in its place, which others could change there (TM-29).
+    pub(crate) fn set_program(&mut self, path: PathBuf) {
+        self.program = Some(path);
+    }
+
+    /// The directory of the running program, or why it cannot be found.
+    fn program_place(&self) -> Option<io::Result<Place>> {
+        Some(Place::find(self.program.as_ref()?.parent()?))
+    }
+
+    /// Whether the running program is in one of these folders, which look at
+    /// their disks to be told.
+    pub(crate) fn shares_program<'a>(&self, roots: impl IntoIterator<Item = &'a Path>) -> bool {
+        self.program_place().is_some_and(|dir| {
+            // It could be anywhere.
+            let Ok(dir) = dir else { return true };
+            roots
+                .into_iter()
+                .filter_map(|root| Place::find(root).ok())
+                .any(|root| dir.lies_in(&root))
+        })
     }
 
     /// The settings file's directory, and then each one that links lead on to
@@ -110,7 +137,8 @@ impl Places {
     /// The rules as the disk is now, to judge any number of places by.
     ///
     /// # Errors
-    /// `store-failed` when the service's own directory cannot be found.
+    /// `store-failed` when the service's own directory cannot be found, and
+    /// `bad-path` when the program's cannot.
     pub(crate) fn rules<'a>(
         &self,
         browser: bool,
@@ -124,9 +152,11 @@ impl Places {
         let data = Place::find(&self.data_dir).map_err(|_| ErrorCode::StoreFailed)?;
         let mut own = self.settings_places();
         let linked = own.split_off(own.len().min(1));
+        let program = self.program_place().transpose();
+        let program = program.map_err(|_| ErrorCode::BadPath)?;
         Ok(Rules {
             own: own.into_iter().flatten().chain([data]).collect(),
-            linked: linked.into_iter().flatten().collect(),
+            others: linked.into_iter().flatten().chain(program).collect(),
             private: match browser.then(|| self.private()) {
                 None => Private::Anything,
                 Some(Ok((home, settings))) => Private::KeepOut { home, settings },
@@ -236,10 +266,10 @@ impl Chosen {
 pub(crate) struct Rules {
     /// The service's own directories.
     own: Vec<Place>,
-    /// Where a link in the place of the settings file leads. A folder that is
-    /// or holds one would give the file to others to change; one beneath it
-    /// does not.
-    linked: Vec<Place>,
+    /// Where a link in the place of the settings file leads, and where the
+    /// program is. A folder that is or holds one would give that file to
+    /// others to change; one beneath it does not.
+    others: Vec<Place>,
     private: Private,
     roots: Vec<(FolderRef, Place)>,
 }
@@ -301,7 +331,7 @@ impl Rules {
 
     fn judge(&self, place: &Place) -> Answer<()> {
         if self.own.iter().any(|own| place.touches(own))
-            || self.linked.iter().any(|dir| dir.lies_in(place))
+            || self.others.iter().any(|dir| dir.lies_in(place))
         {
             return Err(ErrorCode::BadPath.into());
         }

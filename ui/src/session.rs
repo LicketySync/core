@@ -41,6 +41,11 @@ pub enum Over {
     Elsewhere,
     /// The person signed out here.
     SignedOut,
+    /// The person had LicketySync start again here.
+    Restarted {
+        /// Its keys are locked now, by the passphrase.
+        locked: bool,
+    },
 }
 
 /// What the page shows.
@@ -97,6 +102,11 @@ pub enum Input {
     Refused,
     /// The person signed out.
     SignedOut,
+    /// The service agreed to start again.
+    Restarted {
+        /// As in [`Over::Restarted`].
+        locked: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -194,8 +204,14 @@ impl Machine {
     /// and changes nothing.
     pub fn feed(&mut self, input: Input) {
         match (&self.state, input) {
+            // Another request may have been refused first, by the service on
+            // its way out.
+            (State::Over(Over::Ended), Input::Restarted { locked }) => {
+                self.end(Over::Restarted { locked });
+            }
             (State::Over(_), _) => {}
             (_, Input::SignedOut) => self.end(Over::SignedOut),
+            (_, Input::Restarted { locked }) => self.end(Over::Restarted { locked }),
 
             (State::SigningIn(_), Input::SignedIn(Ok(session))) => {
                 self.session = Some(session);
@@ -403,6 +419,28 @@ mod tests {
         let mut machine = Machine::new(Some(Secret::new("c".into())), None, fresh);
         machine.feed(Input::SignedIn(Err(Fault::NoConnection)));
         assert_eq!(machine.shown(), Shown::Over(Over::NoAnswer));
+    }
+
+    #[test]
+    fn a_restart_ends_the_session_and_says_so() {
+        for locked in [false, true] {
+            // The stream may end, or another request be refused, before the
+            // answer comes.
+            for first in [
+                None,
+                Some(Input::StreamEnded(Fault::NoConnection)),
+                Some(Input::Refused),
+            ] {
+                let mut machine = live();
+                if let Some(first) = first {
+                    machine.feed(first);
+                }
+                machine.feed(Input::Restarted { locked });
+                assert_eq!(machine.shown(), Shown::Over(Over::Restarted { locked }));
+                assert!(machine.session().is_none());
+                assert_eq!(machine.ask(), Ask::Stop);
+            }
+        }
     }
 
     #[test]

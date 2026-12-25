@@ -58,6 +58,12 @@ pub(crate) struct Client<D> {
 }
 
 impl<D: Dial> Client<D> {
+    /// Whether the service has gone for good. One that starts again leaves
+    /// its token there, and so does one that was killed.
+    pub(crate) fn has_gone(&self) -> bool {
+        matches!(self.dial.token(), Err(Failure::NotRunning))
+    }
+
     /// A client that reaches the service through `dial`.
     pub(crate) fn new(dial: D) -> Self {
         Self { dial }
@@ -165,9 +171,14 @@ impl<D: Dial> Client<D> {
             .map_err(|_| unreadable())?;
 
         let stream = HyperIo::new(self.dial.dial().await?);
-        let (mut sender, connection) = http1::handshake(stream).await.map_err(|_| broken())?;
+        let (mut sender, connection) = http1::handshake(stream)
+            .await
+            .map_err(|_| Failure::Broken)?;
         let mut exchange = pin!(async {
-            let response = sender.send_request(request).await.map_err(|_| broken())?;
+            let response = sender
+                .send_request(request)
+                .await
+                .map_err(|_| Failure::Broken)?;
             Ok((response.status(), read(response).await?))
         });
         let mut connection = pin!(connection);
@@ -191,7 +202,7 @@ async fn read(response: Response<Incoming>) -> Result<Zeroizing<Vec<u8>>, Failur
     let expected = usize::try_from(body.size_hint().lower()).unwrap_or(usize::MAX);
     let mut bytes = Zeroizing::new(Vec::with_capacity(expected.min(MAX_ANSWER)));
     while let Some(frame) = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
-        if let Ok(data) = frame.map_err(|_| broken())?.into_data() {
+        if let Ok(data) = frame.map_err(|_| Failure::Broken)?.into_data() {
             if bytes.len() + data.len() > MAX_ANSWER {
                 return Err(unreadable());
             }
@@ -223,9 +234,4 @@ fn unreadable() -> Failure {
         "LicketySync's answer could not be understood. Restart LicketySync, so that the service \
          and this command are the same version.",
     )
-}
-
-/// The connection ended early.
-fn broken() -> Failure {
-    Failure::said("LicketySync stopped answering. Look whether it still runs, then try again.")
 }

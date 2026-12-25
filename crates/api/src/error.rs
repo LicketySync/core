@@ -182,6 +182,11 @@ error_codes! {
     NotOffered = "not-offered", 409, None,
         "That cannot be done about this issue now.",
         "Look at the issue again to see what can be done.";
+    /// The program in the service's place is missing or not safe to start;
+    /// the message says which.
+    CannotRestart = "cannot-restart", 409, None,
+        "LicketySync cannot start the program that is installed now, so it was not stopped.",
+        "Install LicketySync again, then try again.";
     /// Another prompt is open.
     PromptOpen = "prompt-open", 409, None,
         "This computer is already asking whether it is you.",

@@ -627,6 +627,10 @@ fn rank(tier: Tier) -> u8 {
 }
 
 impl Backend for StandIn {
+    fn shares_program(&self) -> bool {
+        false
+    }
+
     fn service(&self) -> Answer<ServiceInfo> {
         let state = self.state();
         Ok(ServiceInfo {
@@ -646,6 +650,8 @@ impl Backend for StandIn {
             }),
             prompt: false,
             setup_answered: state.book.is_answered(),
+            // The server's to say.
+            update: None,
             stand_in: Some(true),
         })
     }

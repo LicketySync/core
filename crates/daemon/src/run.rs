@@ -79,10 +79,12 @@ mod unix {
 
     /// `run/`, checked and locked. Whoever has it is the only service with
     /// this data directory; dropped, it removes the socket and the token,
-    /// then gives up the lock.
+    /// then gives up the lock; [`Self::hand_over`] leaves the token.
     #[derive(Debug)]
     pub(crate) struct RunDir {
         path: PathBuf,
+        /// Whether the token stays, for clients to see that it starts again.
+        restarts: bool,
         dir: OwnedFd,
         /// Held for its lock, which ends with it.
         _lock: File,
@@ -133,6 +135,7 @@ mod unix {
                 Err(e) => return Err(e.into()),
             }
             Ok(Self {
+                restarts: false,
                 path,
                 dir,
                 _lock: lock,
@@ -167,13 +170,23 @@ mod unix {
                 Err(e) => Err(e.into()),
             }
         }
+
+        /// Gives the directory up for the program that goes on in this
+        /// process. The token stays until that one writes its own: a client
+        /// that finds a token and no service waits a little.
+        pub(crate) fn hand_over(mut self) {
+            self.restarts = true;
+        }
     }
 
     impl Drop for RunDir {
         fn drop(&mut self) {
             // Best effort: the next start replaces what is left.
-            for name in [SOCKET, TOKEN, NEW_TOKEN] {
-                let _ = self.remove(name);
+            // The lock goes last, so whoever finds no token can start another.
+            for name in [SOCKET, NEW_TOKEN, TOKEN] {
+                if name != TOKEN || !self.restarts {
+                    let _ = self.remove(name);
+                }
             }
         }
     }

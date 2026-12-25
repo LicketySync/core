@@ -16,7 +16,12 @@ use crate::console::Console;
 use crate::failure::Failure;
 
 /// The time between two looks for the service.
-const LOOK_AGAIN: Duration = Duration::from_millis(100);
+pub(crate) const LOOK_AGAIN: Duration = Duration::from_millis(100);
+
+/// How many looks fit in this time.
+pub(crate) fn looks_in(time: Duration) -> usize {
+    usize::try_from(time.as_millis() / LOOK_AGAIN.as_millis()).unwrap_or(usize::MAX)
+}
 
 /// What `open` needs of the computer.
 pub(crate) trait Desktop {
@@ -70,7 +75,18 @@ impl<D: Dial, C: Console> App<D, C> {
                      \"licketysync open --no-browser\" in one.",
                 ));
             }
-            self.client.call::<MakeSignInCode>(&[], &Empty {}).await
+            loop {
+                match self.client.call::<MakeSignInCode>(&[], &Empty {}).await {
+                    // Between the two it began to restart.
+                    Err(failure)
+                        if failure.is_ending() || matches!(failure, Failure::NotRunning) =>
+                    {
+                        tokio::time::sleep(LOOK_AGAIN).await;
+                        self.reach(desktop).await?;
+                    }
+                    answer => return answer,
+                }
+            }
         });
         let answer = wait.await.unwrap_or_else(|_| {
             Err(Failure::said(
@@ -105,10 +121,27 @@ impl<D: Dial, C: Console> App<D, C> {
     /// Waits until the service answers, and starts it if it is not there.
     async fn reach<S: Desktop>(&self, desktop: &mut S) -> Result<(), Failure> {
         let mut started = false;
+        let mut missed = 0;
         let mut ended = None;
         loop {
             match self.client.call::<GetService>(&[], &()).await {
+                // Its token says that it may be starting again. Another one
+                // could then take the lock before it.
+                Err(Failure::NotRunning)
+                    if !started
+                        && missed < looks_in(limits::REOPEN_WAIT)
+                        && !self.client.has_gone() =>
+                {
+                    missed += 1;
+                    tokio::time::sleep(LOOK_AGAIN).await;
+                    continue;
+                }
                 Err(Failure::NotRunning) => {}
+                // It stops, or starts again.
+                Err(failure) if failure.is_ending() => {
+                    tokio::time::sleep(LOOK_AGAIN).await;
+                    continue;
+                }
                 answer => return answer.map(|_| ()),
             }
             if ended == Some(Ended::Failed) {

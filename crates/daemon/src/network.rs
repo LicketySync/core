@@ -21,7 +21,7 @@
 mod devices;
 mod session;
 #[cfg(all(test, target_os = "linux"))]
-mod tests;
+pub(crate) mod tests;
 mod wanted;
 
 use std::collections::{BTreeSet, HashMap};

@@ -27,6 +27,7 @@ use licketysync_api::folders::{
     PausedBy, Tier,
 };
 use licketysync_api::peers::Reason;
+use licketysync_api::service::UpdateState;
 use licketysync_api::settings::{
     ChangedSetting, ConnectivitySetting, FileProblem, NumberSetting, PutBack, SettingId,
     SettingLevel, SettingState, Settings, SettingsFile, Setup, SwitchSetting, TextSetting,
@@ -47,6 +48,9 @@ use crate::open::{Desktop, Ended};
 use crate::text::plain;
 use licketysync_daemon::hyper_io::{HyperIo, OneBody};
 
+/// In place of a status: the connection ends without an answer.
+const GONE: u16 = 0;
+
 /// A request the service saw.
 #[derive(Clone, Debug)]
 struct Seen {
@@ -63,6 +67,10 @@ struct Script {
     replies: HashMap<String, VecDeque<(u16, Value)>>,
     /// How often nobody is there yet.
     absent: usize,
+    /// Whether one that is absent took its token with it.
+    gone: bool,
+    /// After so many requests, how often nobody is there.
+    leaves: Option<(usize, usize)>,
     /// The token file's content, in turn; the last stays.
     tokens: VecDeque<u8>,
 }
@@ -141,6 +149,9 @@ async fn answer(fake: Fake, request: Request<Incoming>) -> io::Result<Response<O
     }
     let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     let (status, reply) = fake.reply(Seen { route, token, body });
+    if status == GONE {
+        return Err(io::ErrorKind::ConnectionReset.into());
+    }
     let reply = match reply {
         Value::String(text) => text.into_bytes(),
         reply => serde_json::to_vec(&reply).unwrap(),
@@ -155,6 +166,10 @@ impl Dial for Fake {
     async fn dial(&self) -> Result<DuplexStream, Failure> {
         {
             let mut script = self.0.lock().unwrap();
+            let seen = script.seen.len();
+            if let Some((_, absent)) = script.leaves.take_if(|(at, _)| *at == seen) {
+                script.absent = absent;
+            }
             if script.absent > 0 {
                 script.absent -= 1;
                 return Err(Failure::NotRunning);
@@ -172,6 +187,9 @@ impl Dial for Fake {
 
     fn token(&self) -> Result<Secret, Failure> {
         let mut script = self.0.lock().unwrap();
+        if script.gone {
+            return Err(Failure::NotRunning);
+        }
         let byte = if script.tokens.len() > 1 {
             script.tokens.pop_front()
         } else {
@@ -2058,9 +2076,13 @@ async fn exit_codes_and_errors_say_what_happened() {
 }
 
 fn sign_in() -> Fake {
+    sign_in_after(Fake::default())
+}
+
+/// The same, once `fake` has given its other answers.
+fn sign_in_after(fake: Fake) -> Fake {
     let code = json!({ "address": "127.9.8.7", "port": 4321, "code": "abc" });
-    Fake::default()
-        .on("GET /service", service(false, "open"))
+    fake.on("GET /service", service(false, "open"))
         .on("POST /sign-in-codes", code)
 }
 
@@ -2124,6 +2146,37 @@ async fn open_waits_for_a_service_that_another_open_starts() {
     fake.0.lock().unwrap().absent = usize::MAX;
     let ran = run_on(&fake, Lines::typing(&[]), slower(), &["open"]).await;
     assert!(ran.why().contains("too long"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn open_waits_for_a_service_that_is_restarting() {
+    // As it looks for it, and as it asks for the link.
+    for route in ["GET /service", "POST /sign-in-codes"] {
+        let ends = Fake::default().fail(route, ErrorCode::Stopping);
+        let ends = ends.with(route, GONE, Value::Null);
+        let fake = sign_in_after(ends);
+        let ran = run_on(&fake, Lines::typing(&[]), desk(true), &["open"]).await;
+        assert_eq!((ran.code(), ran.desk.started), (0, 0), "{route}");
+    }
+    // While there is nothing but its token, before and between the two.
+    for leaves in [0, 1] {
+        let fake = sign_in();
+        fake.0.lock().unwrap().leaves = Some((leaves, 5));
+        let ran = run_on(&fake, Lines::typing(&[]), desk(true), &["open"]).await;
+        assert_eq!((ran.code(), ran.desk.started), (0, 0), "after {leaves}");
+    }
+    // Without one, nothing is waited for.
+    let fake = Fake::default();
+    fake.0.lock().unwrap().absent = usize::MAX;
+    fake.0.lock().unwrap().gone = true;
+    let failing = Desk {
+        ended: Some(Ended::Failed),
+        ..Desk::default()
+    };
+    let begun = tokio::time::Instant::now();
+    let ran = run_on(&fake, Lines::typing(&[]), failing, &["open"]).await;
+    assert_eq!(ran.desk.started, 1);
+    assert!(begun.elapsed() < limits::REOPEN_WAIT);
 }
 
 #[tokio::test(start_paused = true)]
@@ -2205,4 +2258,164 @@ async fn tm_21_the_link_is_printed_only_to_a_terminal() {
     let ran = run_on(&fake, Lines::default(), desk(true), &line).await;
     assert!(ran.why().contains("in a terminal only"));
     assert_eq!(fake.bodies("POST /sign-in-codes").len(), 0);
+}
+
+fn stopping(fake: Fake, route: &str) -> Fake {
+    fake.fail(route, ErrorCode::Stopping)
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_waits_until_the_service_has_ended() {
+    let fake = Fake::default().on("POST /service/stop", json!({}));
+    let fake = stopping(fake, "GET /service").with("GET /service", GONE, Value::Null);
+    fake.0.lock().unwrap().leaves = Some((3, usize::MAX));
+    let ran = run(&fake, Lines::default(), &["stop"]).await;
+    assert_eq!(ran.code(), 0);
+    assert!(ran.console.out().contains("LicketySync is stopped."));
+    let routes: Vec<_> = fake.seen().into_iter().map(|seen| seen.route).collect();
+    assert_eq!(
+        routes,
+        ["POST /service/stop", "GET /service", "GET /service"]
+    );
+
+    // Somebody has started another one.
+    let fake = Fake::default().on("POST /service/stop", json!({}));
+    let fake = fake.on("GET /service", service(false, "open"));
+    let ran = run(&fake, Lines::default(), &["stop"]).await;
+    assert!(ran.why().contains("started it again"));
+
+    // None runs, which was asked for.
+    let fake = Fake::default();
+    fake.0.lock().unwrap().absent = usize::MAX;
+    fake.0.lock().unwrap().gone = true;
+    let begun = tokio::time::Instant::now();
+    let ran = run(&fake, Lines::default(), &["stop", "--json"]).await;
+    assert_eq!((ran.code(), ran.console.out().trim()), (0, "{}"));
+    assert_eq!(begun.elapsed(), std::time::Duration::ZERO, "at once");
+    // One that was killed looks for a while as if it started again.
+    fake.0.lock().unwrap().gone = false;
+    assert_eq!(run(&fake, Lines::default(), &["stop"]).await.code(), 0);
+    assert_eq!(begun.elapsed(), limits::GONE_WAIT);
+
+    // It never ends.
+    let fake = Fake::default().on("POST /service/stop", json!({}));
+    let begun = tokio::time::Instant::now();
+    let ran = run(&stopping(fake, "GET /service"), Lines::default(), &["stop"]).await;
+    assert!(ran.why().contains("too long"));
+    assert_eq!(begun.elapsed(), limits::RESTART_WAIT);
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_also_stops_a_service_that_is_starting_again() {
+    let route = "POST /service/stop";
+    let fake = stopping(Fake::default(), route).on(route, json!({}));
+    fake.0.lock().unwrap().leaves = Some((2, usize::MAX));
+    assert_eq!(run(&fake, Lines::default(), &["stop"]).await.code(), 0);
+    assert_eq!(fake.bodies(route).len(), 2);
+
+    // Met while there is nothing but its token.
+    let fake = Fake::default().on(route, json!({}));
+    fake.0.lock().unwrap().absent = 10;
+    fake.0.lock().unwrap().leaves = Some((1, usize::MAX));
+    assert_eq!(run(&fake, Lines::default(), &["stop"]).await.code(), 0);
+    assert_eq!(fake.bodies(route).len(), 1);
+
+    // One that was only ending does not come back.
+    let fake = stopping(Fake::default(), route);
+    fake.0.lock().unwrap().leaves = Some((1, usize::MAX));
+    assert_eq!(run(&fake, Lines::default(), &["stop"]).await.code(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn restart_waits_until_the_next_service_answers() {
+    let get = "GET /service";
+    let next = |lock: &str, state: &str| {
+        let mut next = opened_by(lock, state);
+        next["version"] = "1.3.0".into();
+        next
+    };
+    let fake = |lock: &str, after: &str| {
+        let fake = Fake::default().on(get, opened_by(lock, "open"));
+        let fake = stopping(fake, get).with(get, GONE, Value::Null);
+        let fake = fake.on(get, next(lock, after));
+        let fake = fake.on("POST /service/restart", json!({}));
+        fake.0.lock().unwrap().leaves = Some((4, 10));
+        fake
+    };
+    let keyring = fake("keyring", "open");
+    let ran = run(&keyring, Lines::default(), &["restart"]).await;
+    assert_eq!(ran.code(), 0);
+    assert!(ran.console.out().contains("LicketySync 1.3.0 runs now."));
+    assert_eq!(ran.console.notes(), "");
+
+    // The system could not run the new one.
+    let failed = Fake::default().on(get, service(false, "open"));
+    let mut old = service(false, "open");
+    old["update"] = "failed".into();
+    let failed = failed.on(get, old).on("POST /service/restart", json!({}));
+    let ran = run(&failed, Lines::default(), &["restart"]).await;
+    assert!(ran.console.notes().contains(UpdateState::Failed.label()));
+
+    // Nothing is locked that was open.
+    let still = fake("passphrase", "locked");
+    let first = opened_by("passphrase", "locked");
+    let replies = |fake: &Fake| fake.0.lock().unwrap().replies.get(get).cloned().unwrap();
+    let mut changed = replies(&still);
+    changed[0] = (200, first);
+    still
+        .0
+        .lock()
+        .unwrap()
+        .replies
+        .insert(get.to_owned(), changed);
+    let ran = run(&still, Lines::default(), &["restart"]).await;
+    assert_eq!((ran.code(), ran.console.notes().as_str()), (0, ""));
+
+    // The passphrase is needed again, which is said before it is too late.
+    let passphrase = fake("passphrase", "locked");
+    let ran = run(&passphrase, Lines::default(), &["restart", "--json"]).await;
+    assert!(ran.console.notes().contains("licketysync unlock"));
+    let answer: Value = serde_json::from_str(&ran.console.out()).unwrap();
+    assert_eq!(answer["version"], "1.3.0");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_restart_that_fails_says_why() {
+    let route = "POST /service/restart";
+    let running = || Fake::default().on("GET /service", service(false, "open"));
+    let fake = running().fail(route, ErrorCode::CannotRestart);
+    let ran = run(&fake, Lines::default(), &["restart"]).await;
+    assert!(ran.why().contains("was not stopped"));
+
+    let fake = running().on(route, json!({}));
+    fake.0.lock().unwrap().leaves = Some((2, usize::MAX));
+    let ran = run(&fake, Lines::default(), &["restart"]).await;
+    assert!(ran.why().contains("licketysync serve"));
+
+    fake.0.lock().unwrap().absent = usize::MAX;
+    let ran = run(&fake, Lines::default(), &["restart"]).await;
+    assert_eq!(ran.code(), 3);
+}
+
+#[tokio::test]
+async fn status_says_what_became_of_an_update() {
+    let all = UpdateState::ALL.iter().copied().map(Some);
+    for update in all.chain([None]) {
+        let mut info = service(false, "open");
+        if let Some(update) = update {
+            info["update"] = json!(update);
+        }
+        let fake = with_folder().with_settings(json!(settings(SettingState::Default)));
+        fake.0.lock().unwrap().replies.remove("GET /service");
+        let fake = fake
+            .on("GET /service", info)
+            .on("GET /issues?top=1", json!({ "items": [], "count": 0 }));
+        let ran = run(&fake, Lines::default(), &["status"]).await;
+        assert_eq!(ran.code(), 0, "{:?}", ran.result);
+        let out = ran.console.out();
+        assert_eq!(out.contains("pdate"), update.is_some());
+        assert!(update.is_none_or(|update| out.contains(update.label())));
+        let restart = out.contains("licketysync restart");
+        assert_eq!(restart, update == Some(UpdateState::Ready));
+    }
 }

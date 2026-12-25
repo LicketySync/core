@@ -15,8 +15,9 @@ mod server;
 mod sessions;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) mod tests;
+mod update;
 
 pub use events::Changes;
 pub(crate) use owner::system as system_owners;
 pub use owner::{Owner, OwnerLookup};
-pub use server::{Log, LogLine, Parts, Server};
+pub use server::{Ending, Log, LogLine, Parts, Server};

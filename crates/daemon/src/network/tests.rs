@@ -593,6 +593,12 @@ const REQUIRE_NS: &str = "LICKETYSYNC_REQUIRE_NS";
 /// Whether this process is the child, in a network namespace of its own.
 /// Otherwise runs `test` in one and asserts that it passed, or skips it.
 fn in_namespace(test: &str) -> bool {
+    run_in_namespace(&format!("network::tests::{test}"))
+}
+
+/// The same for any test of this crate, by its whole name. The user is root
+/// there, and only there.
+pub(crate) fn run_in_namespace(test: &str) -> bool {
     if std::env::var_os(CHILD).is_some() {
         return true;
     }
@@ -615,11 +621,10 @@ fn in_namespace(test: &str) -> bool {
     // It only names this test's own binary, to start it again.
     // nosemgrep: rust.lang.security.current-exe.current-exe
     let exe = std::env::current_exe().unwrap();
-    let test = format!("network::tests::{test}");
     let out = Command::new("unshare")
         .args(["-Urn", "--"])
         .arg(exe)
-        .args(["--exact", &test, "--nocapture", "--test-threads=1"])
+        .args(["--exact", test, "--nocapture", "--test-threads=1"])
         .env(CHILD, "1")
         .output()
         .unwrap();

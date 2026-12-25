@@ -24,6 +24,18 @@ words! {
         /// The person's passphrase, after each start.
         Passphrase = "passphrase",
     }
+
+    /// What became of an update that put another program in the running one's
+    /// place.
+    pub enum UpdateState {
+        /// A restart starts it.
+        Ready = "ready",
+        /// It runs once the person has stopped the service and opened it
+        /// again: this system has no restart.
+        Reopen = "reopen",
+        /// The system could not start it, so the program before goes on.
+        Failed = "failed",
+    }
 }
 
 answers! {
@@ -46,6 +58,8 @@ answers! {
         pub prompt: bool,
         /// Whether the first-run setup is answered.
         pub setup_answered: bool,
+        /// The update that has come since the start, if one has.
+        pub update: Option<UpdateState>,
         /// Set when the data is made up, for trying the program out.
         pub stand_in: Option<bool>,
     }
@@ -53,6 +67,16 @@ answers! {
     /// The request is done.
     #[derive(Default)]
     pub struct Done {}
+}
+
+impl ServiceInfo {
+    /// Whether the end of the service locks keys that then need the
+    /// passphrase again.
+    #[must_use]
+    pub fn end_locks_keys(&self) -> bool {
+        self.key_store == KeyStoreState::Open
+            && self.key_store_lock == Some(KeyStoreLock::Passphrase)
+    }
 }
 
 requests! {

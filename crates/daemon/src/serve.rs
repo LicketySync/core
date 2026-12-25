@@ -92,6 +92,8 @@ pub enum ServeError {
     /// The key store in this data directory cannot be used: what happened and
     /// what to do.
     Keys(PathBuf, String),
+    /// It was started as root.
+    Root,
     /// Anything else.
     Io(io::Error),
 }
@@ -135,6 +137,10 @@ impl fmt::Display for ServeError {
             }
             Self::Store(why) => write!(f, "LicketySync could not open its own data: {why}."),
             Self::Keys(dir, why) => write!(f, "{why} The data folder is {}.", dir.display()),
+            Self::Root => f.write_str(
+                "LicketySync does not run as root, where one mistake could change every file on \
+                 this computer. Start it as yourself, without sudo.",
+            ),
             Self::Io(e) => write!(f, "LicketySync could not start: {e}."),
         }
     }
@@ -148,8 +154,8 @@ impl From<io::Error> for ServeError {
     }
 }
 
-/// Runs the service until it is asked to stop (SIGTERM or SIGINT). It has a
-/// runtime of its own, so it must not be called from one.
+/// Runs the service until it is asked to stop. It has a runtime of its own,
+/// so it must not be called from one.
 ///
 /// The caller must switch the process's core dumps off first (`suites.md`
 /// §4.3), and must not leave its standard error on a pipe nobody reads: the
@@ -168,21 +174,24 @@ pub use unix::serve;
 #[cfg(unix)]
 mod unix {
     use std::io::Write;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
+    use rustix::process::{Uid, geteuid, getuid};
+
     use super::{ServeError, ServeOptions};
-    use crate::api::{Changes, Log, LogLine, Parts, Server};
+    use crate::api::{Changes, Ending, Log, LogLine, Parts, Server};
     use crate::clock::{SystemClock, SystemRandom};
     use crate::keystore::{KeyStore, NoPlatformKeys, PlatformKeys};
     use crate::network::{self, Network};
     use crate::places::Places;
+    use crate::program::{Installed, Program as _};
     use crate::prompt::{Guard, NoPrompt, Prompt};
     use crate::registry::{self, Registry};
     use crate::run::RunDir;
     use crate::service::{Backend, random_secret};
     use crate::settings;
-    use crate::signals::HeldSignals;
+    use crate::signals::{Asked, HeldSignals};
     use crate::syncing::{NotSyncing, Syncing};
 
     impl From<rustix::io::Errno> for ServeError {
@@ -191,8 +200,10 @@ mod unix {
         }
     }
 
-    /// Runs the service until it is asked to stop (SIGTERM or SIGINT). It has
-    /// a runtime of its own, so it must not be called from one.
+    /// Runs the service until it is asked to stop, by SIGTERM, SIGINT or a
+    /// client. Asked to restart, it does not return: the program in this
+    /// one's place then runs in this process. It has a runtime of its own,
+    /// so it must not be called from one.
     ///
     /// The caller must switch the process's core dumps off first
     /// (`suites.md` §4.3), and must not leave its standard error on a pipe
@@ -203,18 +214,47 @@ mod unix {
     /// # Errors
     /// [`ServeError`], when it cannot start.
     pub fn serve(options: &ServeOptions) -> Result<(), ServeError> {
+        refuse_root(getuid(), geteuid())?;
+        // A program started by a handle on its file is listed by that
+        // handle's number otherwise, by older kernels.
+        #[cfg(target_os = "linux")]
+        let _ = rustix::thread::set_name(c"licketysync");
         // Before anything is there to stop, so that no signal is lost.
         let signals = HeldSignals::new()?;
+        let mut asked = signals.wait()?;
+        #[cfg(all(test, target_os = "linux"))]
+        let program = super::tests::program()?;
+        #[cfg(not(all(test, target_os = "linux")))]
+        let program = Installed::new()?;
+        let program = Arc::new(program);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let done = runtime.block_on(run(options, &signals));
+        let ending = runtime.block_on(run(options, &mut asked, &program));
         // Whatever still runs past the time it had is left behind.
         runtime.shutdown_background();
-        done
+        match ending? {
+            // A signal that came during the restart asks for a stop.
+            Ending::Restart if !asked.close() => Err(program.start_again().into()),
+            Ending::Stop | Ending::Restart => Ok(()),
+        }
     }
 
-    async fn run(options: &ServeOptions, signals: &HeldSignals) -> Result<(), ServeError> {
+    /// The service reaches every file its user does, so one flaw in it must
+    /// not reach every file there is.
+    pub(super) fn refuse_root(real: Uid, effective: Uid) -> Result<(), ServeError> {
+        if real.is_root() || effective.is_root() {
+            Err(ServeError::Root)
+        } else {
+            Ok(())
+        }
+    }
+
+    async fn run(
+        options: &ServeOptions,
+        asked: &mut Asked,
+        program: &Arc<Installed>,
+    ) -> Result<Ending, ServeError> {
         let run_dir = RunDir::open(&options.data_dir)?;
         let random = Arc::new(SystemRandom);
         let token = random_secret(random.as_ref()).map_err(std::io::Error::other)?;
@@ -225,7 +265,7 @@ mod unix {
             random: random.clone(),
             log: Box::new(|line| say(format_args!("network: {line}"))),
         });
-        let backend = backend(options, &changes, &network)?;
+        let backend = backend(options, &changes, &network, program.path())?;
         run_dir.write_token(&token)?;
         let server = Server::start(
             Parts {
@@ -236,23 +276,30 @@ mod unix {
                 random,
                 owners: crate::api::system_owners(),
                 log: Box::new(StderrLog),
+                program: program.clone(),
             },
             token,
             run_dir.listen()?,
         )?;
-        let asked = signals.first()?;
         say(&options.running);
-        // An error is no way to wait any longer either.
-        let _ = asked.await;
-        tokio::join!(server.stop(), network.stop());
-        drop(run_dir);
-        Ok(())
+        let ending = tokio::select! {
+            biased;
+            () = asked.first() => Ending::Stop,
+            ending = server.asked() => ending,
+        };
+        server.stop(network.stop()).await;
+        match ending {
+            Ending::Restart => run_dir.hand_over(),
+            Ending::Stop => drop(run_dir),
+        }
+        Ok(ending)
     }
 
     fn backend(
         options: &ServeOptions,
         changes: &Changes,
         network: &Network,
+        program: &Path,
     ) -> Result<Arc<dyn Backend>, ServeError> {
         #[cfg(feature = "stand-in")]
         if options.stand_in {
@@ -270,11 +317,12 @@ mod unix {
             return Ok(stand_in);
         }
         let set = |name| std::env::var_os(name).map(PathBuf::from);
-        let places = Places::new(
+        let mut places = Places::new(
             options.data_dir.clone(),
             set("HOME"),
             set("XDG_CONFIG_HOME"),
         );
+        places.set_program(program.to_owned());
         // Before the folders, which say whether their keys can be used.
         let platform = platform_keys(options);
         let keys = KeyStore::open(&options.data_dir, platform, Arc::new(SystemRandom))

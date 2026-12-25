@@ -33,6 +33,8 @@ pub(crate) enum Failure {
     Said(String),
     /// The terminal or the files of the service could not be used.
     Io(io::Error),
+    /// The service's connection ended before the answer.
+    Broken,
     /// The command did its work and found issues, which it has shown.
     Found,
     /// The service that `open` started ended because another one runs or
@@ -41,6 +43,15 @@ pub(crate) enum Failure {
 }
 
 impl Failure {
+    /// Whether the service was on its way out as this came.
+    pub(crate) fn is_ending(&self) -> bool {
+        match self {
+            Self::Broken => true,
+            Self::Refused { error, .. } => error.code == ErrorCode::Stopping,
+            _ => false,
+        }
+    }
+
     /// The exit code. A command that cannot be understood never gets here:
     /// its exit code is 2.
     pub(crate) fn code(&self) -> u8 {
@@ -97,6 +108,9 @@ impl fmt::Display for Failure {
                 write!(f, " {}", error.fix)
             }
             Self::Io(error) => write!(f, "Something went wrong on this computer: {error}."),
+            Self::Broken => f.write_str(
+                "LicketySync stopped answering. Look whether it still runs, then try again.",
+            ),
             Self::Found => Ok(()),
             Self::OtherRuns => f.write_str("LicketySync is already running."),
         }

@@ -6,9 +6,18 @@
 //! thread waits for them, so no code runs in a signal handler.
 
 use std::io;
+use std::os::unix::thread::JoinHandleExt as _;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
 
+use nix::sys::pthread::pthread_kill;
 use nix::sys::signal::{SigSet, SigmaskHow, Signal};
-use tokio::sync::oneshot;
+use tokio::sync::watch;
+
+/// Wakes the thread that waits for the others, to end it. It asks for
+/// nothing, whoever sends it.
+const WAKE: Signal = Signal::SIGUSR1;
 
 /// Holds back the signals that stop the service in this thread, and in those
 /// it starts from now on, until dropped.
@@ -33,34 +42,67 @@ impl HeldSignals {
     /// # Errors
     /// When the system refuses.
     pub fn new() -> io::Result<Self> {
-        let held: SigSet = [Signal::SIGTERM, Signal::SIGINT].into_iter().collect();
+        let held: SigSet = [Signal::SIGTERM, Signal::SIGINT, WAKE]
+            .into_iter()
+            .collect();
         let before = held.thread_swap_mask(SigmaskHow::SIG_BLOCK)?;
         Ok(Self { held, before })
     }
 
-    /// Answers once one has come, also one that came before this. Those after
-    /// it are taken too and change nothing, so that a second Ctrl-C does not
-    /// cut the stop short.
-    pub(crate) fn first(&self) -> io::Result<oneshot::Receiver<()>> {
+    /// Waits for them from now on, also for one that came before this. Those
+    /// after the first are taken too and change nothing, so that a second
+    /// Ctrl-C does not cut the stop short.
+    pub(crate) fn wait(&self) -> io::Result<Asked> {
         let held = self.held;
-        let (sender, receiver) = oneshot::channel();
-        // It ends with the process.
-        std::thread::Builder::new()
+        let (sender, came) = watch::channel(false);
+        let enough = Arc::new(AtomicBool::new(false));
+        let ends = enough.clone();
+        // It ends with the process, or when told.
+        let thread = std::thread::Builder::new()
             .name("signals".to_owned())
             .spawn(move || {
-                let mut sender = Some(sender);
                 loop {
-                    let failed = held.wait().is_err();
-                    if let Some(sender) = sender.take() {
-                        // Fails when the service has ended by itself.
-                        let _ = sender.send(());
+                    let signal = held.wait();
+                    if signal != Ok(WAKE) {
+                        // An error is no way to wait any longer either.
+                        sender.send_replace(true);
                     }
-                    if failed {
+                    if signal.is_err() || ends.load(Ordering::Acquire) {
                         return;
                     }
                 }
             })?;
-        Ok(receiver)
+        Ok(Asked {
+            came,
+            enough,
+            thread,
+        })
+    }
+}
+
+/// Whether one of the signals has come.
+#[derive(Debug)]
+pub(crate) struct Asked {
+    came: watch::Receiver<bool>,
+    enough: Arc<AtomicBool>,
+    thread: JoinHandle<()>,
+}
+
+impl Asked {
+    /// Until the first has come.
+    pub(crate) async fn first(&mut self) {
+        // It fails when the thread is gone, which could tell of none.
+        let _ = self.came.wait_for(|came| *came).await;
+    }
+
+    /// Takes no more of them, and answers whether one came: each that comes
+    /// after this waits for the program that this process runs next.
+    pub(crate) fn close(self) -> bool {
+        self.enough.store(true, Ordering::Release);
+        // It fails only when the thread has ended.
+        let _ = pthread_kill(self.thread.as_pthread_t(), WAKE);
+        let _ = self.thread.join();
+        *self.came.borrow()
     }
 }
 

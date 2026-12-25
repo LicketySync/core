@@ -9,7 +9,7 @@ use crate::error::KeyProblem;
 use crate::folders::{ConsequenceKind, DirectoryRefusal, FolderState, Tier};
 use crate::issues::{Action, IssueCode};
 use crate::peers::{Connection, HeldBy, Reason};
-use crate::service::{KeyStoreLock, KeyStoreState};
+use crate::service::{KeyStoreLock, KeyStoreState, UpdateState};
 use crate::settings::{
     ChangedSetting, FileProblem, PutBack, SettingId, SettingLevel, SettingState,
 };
@@ -269,6 +269,27 @@ pub const ONLY_READ: &str =
 /// Said above the list of [`ChangedSetting`]s.
 pub const CHANGED_OUTSIDE: &str = "Settings were changed outside LicketySync, in their file:";
 
+impl UpdateState {
+    /// The state in words, with what to do.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Ready => "An update is ready. LicketySync uses it once it has started again.",
+            Self::Reopen | Self::Other => {
+                "An update is ready. Stop LicketySync and open it again to use it."
+            }
+            Self::Failed => {
+                "An update could not be started, so LicketySync goes on as the version before. \
+                 Install it again."
+            }
+        }
+    }
+}
+
+/// Said before a restart when a passphrase opens the key store.
+pub const UNLOCK_AFTERWARDS: &str = "Afterwards your folder keys are locked: open a terminal and \
+                                     type \"licketysync unlock\".";
+
 impl SettingState {
     /// The state of a device's setting in words. Show what `default` stands
     /// for beside it.
@@ -402,7 +423,7 @@ impl DirectoryRefusal {
         match self {
             Self::Link => "This is a link to another place",
             Self::InUse => "Already belongs to a folder",
-            Self::OwnData => "LicketySync keeps its own data here",
+            Self::OwnData => "LicketySync keeps its own files here",
             Self::NeedsCommandLine => "Can only be added from the command line",
             Self::CannotOpen => "Cannot be opened",
             Self::Other => "Cannot be chosen",

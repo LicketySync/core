@@ -41,6 +41,9 @@ pub type Answer<T> = Result<T, ApiError>;
 pub trait Backend: Send + Sync + 'static {
     /// `GET /service`.
     fn service(&self) -> Answer<ServiceInfo>;
+    /// Whether a folder holds the running program, which others may then
+    /// change (TM-29).
+    fn shares_program(&self) -> bool;
     /// `POST /key-store/unlock`.
     fn unlock_keys(&self, request: &UnlockKeyStore) -> Answer<Done>;
     /// `POST /key-store/passphrase`.

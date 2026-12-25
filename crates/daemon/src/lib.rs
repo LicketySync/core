@@ -30,6 +30,8 @@ pub mod places;
 #[cfg(target_os = "linux")]
 pub mod polkit;
 #[cfg(unix)]
+pub mod program;
+#[cfg(unix)]
 pub mod prompt;
 #[cfg(unix)]
 pub mod registry;

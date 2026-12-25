@@ -28,6 +28,26 @@ pub const SESSION_LIFE: Duration = hours(7 * 24);
 /// How long `licketysync open` waits for the service.
 pub const OPEN_WAIT: Duration = Duration::from_secs(15);
 
+/// How long `licketysync stop` and `licketysync restart` wait for the service
+/// to end, or to be back.
+pub const RESTART_WAIT: Duration = Duration::from_secs(30);
+
+/// How long `licketysync stop` looks for a service that left its token before
+/// it takes it for gone: it may be starting again, which a keyring can hold up
+/// for ten seconds.
+pub const GONE_WAIT: Duration = Duration::from_secs(12);
+
+/// How long `licketysync open` does so before it starts one. By then a
+/// service that starts again holds the lock, so no other gets in its way.
+pub const REOPEN_WAIT: Duration = Duration::from_secs(1);
+
+/// How often the service looks whether an update has come.
+pub const UPDATE_LOOK: Duration = Duration::from_secs(15);
+
+/// How long the new program must have been still before the service starts it
+/// by itself.
+pub const UPDATE_STILL: Duration = Duration::from_secs(30);
+
 /// How often the page tries again for a proof.
 pub const PROOF_TRIES: u32 = 10;
 /// The time between two tries.

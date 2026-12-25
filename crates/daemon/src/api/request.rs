@@ -19,7 +19,7 @@ use licketysync_api::folders::FolderRef;
 use licketysync_api::issues::{Action, IssueId};
 use licketysync_api::limits::{BODY_TIME, MAX_BODY, MAX_CONNECTIONS, MAX_REQUESTS};
 use licketysync_api::route::{self, Credential, Endpoint, Listener, Query, Route};
-use licketysync_api::service::Done;
+use licketysync_api::service::{Done, ServiceInfo};
 use licketysync_api::session::{SessionProof, SignInCode};
 use licketysync_api::settings::SettingId;
 use licketysync_api::{Secret, body, openapi};
@@ -30,7 +30,7 @@ use zeroize::Zeroizing;
 use super::answer::{Reply, failure, json, lines, whole};
 use super::connection::LAST_WORDS;
 use super::events::{End, Registered};
-use super::server::{App, LogLine};
+use super::server::{App, Ending, LogLine};
 use super::sessions::SessionNumber;
 use crate::clock::Clock;
 use crate::service::{Answer, Backend, Caller, Confirmable, Confirming};
@@ -138,6 +138,7 @@ impl Door {
             .clone()
             .try_acquire_owned()
             .map_err(|_| ErrorCode::TooMany)?;
+        let permit = (permit, self.app.at_work.clone());
         let body = self.read_body(route, request).await?;
         let call = Call {
             route,
@@ -260,7 +261,7 @@ impl Door {
         self: &Arc<Self>,
         call: Call,
         bearer: Bearer,
-        permit: OwnedSemaphorePermit,
+        permit: (OwnedSemaphorePermit, Arc<()>),
     ) -> Answer<Reply> {
         let sessions = &self.app.sessions;
         if call.is::<route::MakeSignInCode>() {
@@ -292,6 +293,21 @@ impl Door {
         }
         if call.is::<route::SignOutAll>() {
             sessions.sign_out_all();
+            return Ok(json(&Done {}));
+        }
+        if call.is::<route::StopService>() {
+            call.request::<route::StopService>()?;
+            self.app.end(Ending::Stop)?;
+            return Ok(json(&Done {}));
+        }
+        if call.is::<route::RestartService>() {
+            call.request::<route::RestartService>()?;
+            // Checked first: what cannot start again is not stopped.
+            let app = self.app.clone();
+            tokio::task::spawn_blocking(move || app.prepare_restart())
+                .await
+                .map_err(|_| ErrorCode::Internal)??;
+            self.app.end(Ending::Restart)?;
             return Ok(json(&Done {}));
         }
         if call.is::<route::DescribeApi>() {
@@ -542,7 +558,10 @@ impl Call {
         let backend: &dyn Backend = self.app.backend.as_ref();
         let after = self.query.after;
         by_route!(self, {
-            GetService => |()| backend.service(),
+            GetService => |()| backend.service().map(|service| ServiceInfo {
+                update: self.app.program.state(),
+                ..service
+            }),
             UnlockKeys => |request| {
                 let _turn = self.passphrase_turn()?;
                 backend.unlock_keys(&request)
