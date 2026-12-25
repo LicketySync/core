@@ -27,7 +27,7 @@
 //! The connection has checked the ciphertext hash before the engine sees the
 //! chunk, so every later failure is a writer fault of the record that names
 //! it, judged for that record alone: the stored length the record names,
-//! then, for a key holder, `open_chunk` against the plaintext hash at that
+//! then, for a key holder, `chunk_contents` against the plaintext hash at that
 //! position of the record's sealed metadata. A failure marks the pair (hash,
 //! record) corrupt, so the hash is not fetched again for that record (else a
 //! pass would ask for it forever), and raises an issue naming the record. The
@@ -68,7 +68,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use licketysync_keys::chunk::{ChunkKeys, PlainHash, cipher_hash, open_chunk};
+use licketysync_keys::chunk::{ChunkKeys, PlainHash, chunk_contents, cipher_hash};
 use licketysync_keys::{CipherHash, FolderId, RecordHash};
 
 use crate::runtime::Storage;
@@ -143,6 +143,9 @@ pub(crate) struct ChunkBook {
     /// none.
     #[cfg(test)]
     pub(crate) refreshes: u64,
+    /// The times a chunk was opened, for the test of what one costs.
+    #[cfg(test)]
+    opened: usize,
 }
 
 impl ChunkBook {
@@ -445,9 +448,17 @@ impl ChunkBook {
     }
 
     /// Judges `blob`, whose ciphertext hash is `hash`, for every wanted record
-    /// naming it (module documentation). Returns whether at least one record
-    /// is satisfied, and the findings for the Issues list. The book's lacking
-    /// set is brought up to date by the next refresh.
+    /// naming it (module documentation): each position by the stored length the
+    /// record names, then, for a key holder, by the seal and the plaintext hash.
+    /// The plaintext hashes of an opaque record are not to be trusted (4.7 item
+    /// 5), so its chunks, as a sealed holder's, count with their stored length.
+    /// Returns whether at least one record is satisfied, and the findings for
+    /// the Issues list. The book's lacking set is brought up to date by the next
+    /// refresh.
+    ///
+    /// One chunk can be named at every position of a file (zeros) and by every
+    /// version of it, so it is opened once, its plaintext hash compared with
+    /// each position's, and each record's size is added up once.
     pub(crate) fn judge(
         &mut self,
         hash: CipherHash,
@@ -455,7 +466,9 @@ impl ChunkBook {
         keys: Option<&ChunkKeys>,
     ) -> (bool, Vec<Finding>) {
         let pairs = self.naming.get(&hash).cloned().unwrap_or_default();
-        let mut satisfied = false;
+        // Opened for the first position that needs it.
+        let mut contents: Option<Option<(PlainHash, u64)>> = None;
+        let mut satisfied = BTreeSet::new();
         let mut findings = Vec::new();
         for (record, i) in pairs {
             if self.corrupt.contains(&(hash, record)) {
@@ -468,18 +481,40 @@ impl ChunkBook {
             else {
                 continue;
             };
-            if let Some(len) = judge_position(p, blob, keys) {
+            let stored_len = u64::from(p.stored_len);
+            let whole = usize::try_from(p.stored_len) == Ok(blob.len());
+            let len = match (keys, p.plain) {
+                _ if !whole => None,
+                (Some(keys), Some(plain)) => {
+                    let opened = contents.get_or_insert_with(|| {
+                        #[cfg(test)]
+                        {
+                            self.opened += 1;
+                        }
+                        let (plain, len) = chunk_contents(keys, blob).ok()?;
+                        Some((plain, u64::try_from(len).ok()?))
+                    });
+                    opened
+                        .filter(|(real, _)| bool::from(real.ct_eq(&plain)))
+                        .map(|(_, len)| len)
+                }
+                _ => Some(stored_len),
+            };
+            if let Some(len) = len {
                 p.verified = Some(len);
-                self.advanced.insert(record);
-                satisfied = true;
-                findings.extend(self.check_size(&record));
+                satisfied.insert(record);
             } else {
                 self.corrupt.insert((hash, record));
                 findings.push(Finding::Corrupt(record));
             }
         }
+        for record in &satisfied {
+            findings.extend(self.check_size(record));
+        }
         self.dirty = true;
-        (satisfied, findings)
+        let any = !satisfied.is_empty();
+        self.advanced.append(&mut satisfied);
+        (any, findings)
     }
 
     /// The reassembly check of a file record whose every position verified.
@@ -499,24 +534,6 @@ impl ChunkBook {
     #[allow(dead_code, reason = "read by the unit tests")]
     pub(crate) fn corrupt(&self) -> &BTreeSet<(CipherHash, RecordHash)> {
         &self.corrupt
-    }
-}
-
-/// One position judged for its record: the stored length the record names,
-/// then, for a key holder, the seal and the plaintext hash. The plaintext
-/// length (or the stored length, for a sealed holder and for an opaque
-/// record, whose plaintext hashes are not to be trusted, 4.7 item 5) when it
-/// passes.
-fn judge_position(p: &Position, blob: &[u8], keys: Option<&ChunkKeys>) -> Option<u64> {
-    if usize::try_from(p.stored_len).ok()? != blob.len() {
-        return None;
-    }
-    match (keys, p.plain) {
-        (Some(keys), Some(plain)) => {
-            let raw = open_chunk(keys, blob, &plain).ok()?;
-            u64::try_from(raw.len()).ok()
-        }
-        _ => Some(u64::from(p.stored_len)),
     }
 }
 
@@ -594,6 +611,63 @@ mod tests {
         // Its file can be written at once; the other's never.
         assert_eq!(book.take_ready(), [RecordHash([1; 32])]);
         assert_eq!(book.take_ready(), []);
+    }
+
+    /// The bug: a chunk was opened once for each position naming it, so that
+    /// one message with a chunk of zeros could cost 32 768 openings a version.
+    #[test]
+    fn a_chunk_named_at_many_positions_is_opened_once() {
+        let keys = write_key(1).chunk_keys();
+        let s = seal_chunk(&keys, &[0u8; 700]).unwrap();
+        let len = s.stored.len() as u32;
+        let wrong = PlainHash([7; 32]);
+        let zeros = (s.cipher_hash, len, s.plain_hash);
+        let mut wanted: Vec<_> = (1..=20)
+            .map(|r| want(r, &vec![zeros; 300], 210_000))
+            .collect();
+        // Between them, records that are wrong at each or one of their
+        // positions.
+        wanted.insert(
+            5,
+            want(21, &vec![(s.cipher_hash, len, wrong); 300], 210_000),
+        );
+        let mut mixed = vec![zeros; 300];
+        mixed[7].2 = wrong;
+        wanted.insert(9, want(22, &mixed, 210_000));
+        let mut book = ChunkBook::new(BTreeSet::new());
+        let folder = FolderId([1; 32]);
+        let storage = FakeStorage::default();
+        book.refresh(&folder, wanted, BTreeSet::new(), Some(&keys), &storage);
+        let (satisfied, findings) = book.judge(s.cipher_hash, &s.stored, Some(&keys));
+        assert!(satisfied);
+        let corrupt = [21, 22].map(|r| Finding::Corrupt(RecordHash([r; 32])));
+        assert_eq!(findings, corrupt);
+        assert_eq!(book.opened, 1);
+        book.mark_stored(s.cipher_hash);
+        let ready: Vec<_> = (1..=20).map(|r| RecordHash([r; 32])).collect();
+        assert_eq!(book.take_ready(), ready);
+    }
+
+    /// A record that names a chunk with a plaintext hash it does not have is
+    /// corrupt alone, whether it is judged before the right one or after.
+    #[test]
+    fn a_false_plaintext_hash_blames_its_record_alone_in_either_order() {
+        let keys = write_key(1).chunk_keys();
+        let s = seal_chunk(&keys, &[9u8; 700]).unwrap();
+        let len = s.stored.len() as u32;
+        for (right, wrong) in [(1, 2), (2, 1)] {
+            let name = |record, plain| want(record, &[(s.cipher_hash, len, plain)], 700);
+            let wanted = vec![name(right, s.plain_hash), name(wrong, PlainHash([7; 32]))];
+            let mut book = ChunkBook::new(BTreeSet::new());
+            let folder = FolderId([1; 32]);
+            let storage = FakeStorage::default();
+            book.refresh(&folder, wanted, BTreeSet::new(), Some(&keys), &storage);
+            let (satisfied, findings) = book.judge(s.cipher_hash, &s.stored, Some(&keys));
+            assert!(satisfied);
+            assert_eq!(findings, [Finding::Corrupt(RecordHash([wrong; 32]))]);
+            book.mark_stored(s.cipher_hash);
+            assert_eq!(book.take_ready(), [RecordHash([right; 32])]);
+        }
     }
 
     /// The bug: a key holder judged the chunk of an opaque record against

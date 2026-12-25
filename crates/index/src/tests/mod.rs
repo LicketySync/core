@@ -32,6 +32,7 @@
 
 mod bounds;
 mod cleanups;
+mod crowds;
 mod digests;
 mod fuzz_seeds;
 mod heads;

@@ -1422,7 +1422,7 @@ log n)` for paths of at most `L` bytes, `L` ≤ 4 096, since its steps compare p
 long prefix, and a lookup per ancestor directory, whatever lies beneath it; for any record, the
 ancestor lookups cost `O(L)` work for a path of `L` bytes, its ancestor tags computed in one pass
 with one keyed hasher finalized before each `/` is fed in, or the held tree deletes kept in a trie
-by path), unverified,
+by path, and one search for each directory that has a tree delete), unverified,
 so every signature a device verifies either stores a record it did not hold, drops one it held,
 notes a stale copy or forgotten record that a write holder will name in a
 cleanup, or closes the connection (or, when the device's own index store cannot take the record,
@@ -1583,7 +1583,11 @@ for are held (no per-file bound, which could make a sealed peer drop a live vers
 the sealed peer shows the count in
 its Status, `protocol.md` §4.4, "Stale copies at a sealed peer, and their bound"); this costs
 storage, time and bandwidth, not per-connection memory, and lengthens every later open of the folder
-on every peer by one signature verification per record held, the same cost class. Enforced by `net`,
+on every peer by one signature verification per record held, the same cost class. Past 32 concurrent
+versions of a path, those that a record covers there and those that cover it are found by search
+(tested by counting the versions read), with an entry kept for the dot and each of the at most 32
+vector entries of every version there; a tree delete's vector entries are always kept so. A chunk
+received is opened once to judge it, however many places name it (tested). Enforced by `net`,
 `protocol`, `index` and `engine`; the flood test is in `sim`.
 
 **TM-23. No `unwrap`, `expect`, `panic` or unchecked index on untrusted input.**

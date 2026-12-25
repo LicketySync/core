@@ -65,6 +65,14 @@ changed and why.
 - Engine: a conflict copy that is put back has its own time, not 1970.
 - Sim: a random run with links fails if a file that a link hid is deleted, and a power cut can leave other
   bytes under the stamp a file had.
+- Index, engine: judging a chunk or a new version from a peer takes less work where much is held
+  (TM-22).
+  - A received chunk was decrypted once for each place that names it, so a chunk of zeros in a large
+    file cost thousands of decryptions. It is now decrypted once to judge it.
+  - Each record that arrived at a path was compared with every version there. Past 32 versions,
+    those it covers and those that cover it are found by search. A cap on the versions of a path was
+    the other choice; it would drop a version somebody wrote. The tree deletes at a directory above
+    it are searched the same way, however few there are.
 - Net: a dial shows who makes it only to the peer it means to reach (the threat model's 3.1;
   `protocol.md` 3.7). On QUIC and TCP a dialer sent its certificate, which carries its lasting
   network identity, to whoever answered at the address, and compared identities only afterwards. A

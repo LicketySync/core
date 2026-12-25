@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 
 use licketysync_keys::{DeviceId, RecordHash};
 use licketysync_protocol::limits::MAX_PATH_BYTES;
+use licketysync_protocol::record::{Dot, Vector};
 use proptest::prelude::*;
 
 use crate::bypath::ByPath;
@@ -324,16 +325,27 @@ const LOOKUPS: [&str; 9] = [
 proptest! {
     #![proptest_config(super::proptest_config(256))]
 
-    /// 4.4 step 3: the trie of held tree deletes finds, for any path, the
-    /// tree deletes held at the path itself and at each of its ancestor
-    /// directories, deepest first, after any sequence of tree deletes held
-    /// and dropped, whichever of them share components; dropping one at a
-    /// directory loses none at the directories beneath or above it; and once
-    /// every one is dropped the trie is as new.
+    /// 4.4 step 3: the trie of held tree deletes finds, for any path and dot,
+    /// a tree delete that covers the dot, held at the path itself or at an
+    /// ancestor directory, the deepest such, after any sequence of tree
+    /// deletes held and dropped, whichever of them share components; dropping
+    /// one at a directory loses none at the directories beneath or above it;
+    /// and once every one is dropped the trie is as new.
     #[test]
-    fn the_trie_of_tree_deletes_finds_those_at_and_above_a_path(
+    fn the_trie_of_tree_deletes_finds_the_deepest_at_or_above_a_path_that_covers(
         ops in proptest::collection::vec((any::<bool>(), 0usize..TREE_DIRS.len(), 0u8..3), 1..60),
+        dot in (0u8..3, 1u64..5),
     ) {
+        // Which counters of which devices each covers follows from its hash.
+        let vector = |hash: &RecordHash| {
+            let entries = (0..3).map(|d| (d, u64::from(hash.0[0] + 2 * hash.0[1] + d) % 5));
+            let entries = entries.filter(|(_, c)| *c > 0);
+            Vector::from_sorted(
+                entries.map(|(d, counter)| Dot { device: dev(d), counter }).collect(),
+            )
+            .unwrap()
+        };
+        let dot = Dot { device: dev(dot.0), counter: dot.1 };
         let mut dirs = Dirs::default();
         let mut held: BTreeSet<(&str, RecordHash)> = BTreeSet::new();
         for (hold, di, n) in ops {
@@ -343,27 +355,40 @@ proptest! {
             let hash = RecordHash(h);
             if hold {
                 held.insert((dir, hash));
-                dirs.insert(dir, hash);
+                dirs.insert(dir, hash, &vector(&hash));
             } else {
                 held.remove(&(dir, hash));
-                dirs.remove(dir, &hash);
+                dirs.remove(dir, &hash, &vector(&hash));
             }
             for path in LOOKUPS {
                 // The definition: the path itself and every directory above
                 // it, deepest first, each with the tree deletes held there.
                 let parts: Vec<&str> = path.split('/').collect();
-                let want: Vec<BTreeSet<RecordHash>> = (1..=parts.len())
-                    .rev()
-                    .map(|k| parts[..k].join("/"))
-                    .map(|at| held.iter().filter(|(d, _)| *d == at).map(|(_, h)| *h).collect::<BTreeSet<_>>())
-                    .filter(|set| !set.is_empty())
-                    .collect();
-                let got: Vec<BTreeSet<RecordHash>> = dirs.at_and_above(path).into_iter().cloned().collect();
-                prop_assert_eq!(&got, &want, "at {}", path);
+                let covering = |except: Option<&RecordHash>| -> BTreeSet<RecordHash> {
+                    (1..=parts.len())
+                        .rev()
+                        .map(|k| parts[..k].join("/"))
+                        .map(|at| {
+                            held.iter()
+                                .filter(|(d, h)| {
+                                    *d == at && Some(h) != except && vector(h).covers(&dot)
+                                })
+                                .map(|(_, h)| *h)
+                                .collect::<BTreeSet<_>>()
+                        })
+                        .find(|set| !set.is_empty())
+                        .unwrap_or_default()
+                };
+                for except in [None, dirs.covering(path, &dot, None)] {
+                    let want = covering(except.as_ref());
+                    let got = dirs.covering(path, &dot, except.as_ref());
+                    prop_assert_eq!(got.is_some(), !want.is_empty(), "at {}", path);
+                    prop_assert!(got.is_none_or(|h| want.contains(&h)), "at {}", path);
+                }
             }
         }
         for (dir, hash) in core::mem::take(&mut held) {
-            dirs.remove(dir, &hash);
+            dirs.remove(dir, &hash, &vector(&hash));
         }
         prop_assert_eq!(format!("{dirs:?}"), format!("{:?}", Dirs::default()));
     }
@@ -407,19 +432,21 @@ fn the_ancestor_lookup_of_a_4096_byte_path_walks_it_once() {
     let path: String = "a/".repeat(MAX_PATH_BYTES / 2 - 1) + "zz";
     assert_eq!(path.len(), MAX_PATH_BYTES);
     let parts: Vec<&str> = path.split('/').collect();
+    let dot = Dot {
+        device: dev(1),
+        counter: 5,
+    };
+    let vector = Vector::from_sorted(vec![dot]).unwrap();
     for k in 1..parts.len() {
         let dir = parts[..k].join("/");
         let mut h = [0u8; 32];
         h[..4].copy_from_slice(&u32::try_from(k).unwrap().to_be_bytes());
-        dirs.insert(&dir, RecordHash(h));
+        dirs.insert(&dir, RecordHash(h), &vector);
     }
     dirs.walked.set(0);
-    let found = dirs.at_and_above(&path);
-    assert_eq!(
-        found.len(),
-        parts.len() - 1,
-        "every ancestor's tree delete, deepest first"
-    );
+    let mut deepest = [0u8; 32];
+    deepest[..4].copy_from_slice(&u32::try_from(parts.len() - 1).unwrap().to_be_bytes());
+    assert_eq!(dirs.covering(&path, &dot, None), Some(RecordHash(deepest)));
     assert!(
         dirs.walked.get() <= MAX_PATH_BYTES + 1,
         "walked {} bytes of a {}-byte path",
@@ -429,8 +456,8 @@ fn the_ancestor_lookup_of_a_4096_byte_path_walks_it_once() {
     // A path that leaves the trie stops the walk there.
     dirs.walked.set(0);
     assert!(
-        dirs.at_and_above(&format!("b/{}", "a/".repeat(2000)))
-            .is_empty()
+        dirs.covering(&format!("b/{}", "a/".repeat(2000)), &dot, None)
+            .is_none()
     );
     assert_eq!(dirs.walked.get(), 2, "one component");
     // Removing them all leaves an empty trie.
@@ -438,9 +465,9 @@ fn the_ancestor_lookup_of_a_4096_byte_path_walks_it_once() {
         let dir = parts[..k].join("/");
         let mut h = [0u8; 32];
         h[..4].copy_from_slice(&u32::try_from(k).unwrap().to_be_bytes());
-        dirs.remove(&dir, &RecordHash(h));
+        dirs.remove(&dir, &RecordHash(h), &vector);
     }
-    assert!(dirs.at_and_above(&path).is_empty());
+    assert!(dirs.covering(&path, &dot, None).is_none());
     assert_eq!(format!("{dirs:?}"), format!("{:?}", Dirs::default()));
 }
 

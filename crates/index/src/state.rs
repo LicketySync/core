@@ -29,6 +29,7 @@ use licketysync_protocol::exchange::Prefix;
 use licketysync_protocol::record::{Applied, Dot, Kind, Meta, Record, Vector, Verdict};
 
 use crate::bypath::ByPath;
+use crate::crowds::Crowds;
 use crate::dirs::Dirs;
 use crate::store::{BaseSlot, ChangeSet, PeerState, StoredMeta};
 use crate::trie::Trie;
@@ -166,6 +167,10 @@ impl core::fmt::Debug for Meter {
     }
 }
 
+/// The most records at a path tag that are read one by one for each record
+/// that arrives there; past it, [`Crowds`] finds what it asks for.
+pub(crate) const CROWD: usize = 32;
+
 /// The state of one folder's index.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct State {
@@ -178,6 +183,9 @@ pub(crate) struct State {
     /// `(tag, fingerprint)` named by held index records at that tag: how
     /// many.
     named_at: BTreeMap<(PathTag, RecordHash), u32>,
+    /// The versions at each path tag with more than [`CROWD`] records, for
+    /// what covers them and what they cover without reading each.
+    crowds: Crowds,
     /// Fingerprint → the `(cleanup, group)` that forget it.
     forgets: BTreeMap<RecordHash, BTreeSet<(RecordHash, u32)>>,
     /// `because` → the `(cleanup, group)` it is the `because` of.
@@ -229,6 +237,10 @@ pub(crate) struct State {
     /// for the test of what holding a tree delete costs.
     #[cfg(test)]
     pub(crate) beneath_read: Meter,
+    /// The records read one by one at a path tag, for the test of what one
+    /// more record costs there.
+    #[cfg(test)]
+    pub(crate) tag_read: Meter,
     pub(crate) notes_at: BTreeMap<PathTag, BTreeSet<RecordHash>>,
     pub(crate) next_note: u64,
 }
@@ -393,31 +405,17 @@ impl State {
     }
 
     /// A held tree delete at or above `path` whose vector covers `dot`
-    /// (4.4, "Tree deletes"), other than `except`: the deepest first, found
+    /// (4.4, "Tree deletes"), other than `except`: the deepest, found
     /// in one pass down the trie of tree deletes along the path, `O(L)` work
-    /// for a path of `L` bytes (4.4 step 3), stopping at the first that
-    /// covers it.
+    /// for a path of `L` bytes and one search for each of its directories
+    /// with a tree delete (4.4 step 3).
     pub(crate) fn covering_tree_delete(
         &self,
         path: &str,
         dot: &Dot,
         except: Option<&RecordHash>,
     ) -> Option<RecordHash> {
-        self.tree_dirs
-            .at_and_above(path)
-            .into_iter()
-            .find_map(|set| {
-                set.iter()
-                    .find(|h| {
-                        Some(*h) != except
-                            && self
-                                .held
-                                .get(h)
-                                .and_then(Held::meta)
-                                .is_some_and(|m| m.vector.covers(dot))
-                    })
-                    .copied()
-            })
+        self.tree_dirs.covering(path, dot, except)
     }
 
     /// The held applied records at or beneath `dir` that `vector` covers: per
@@ -444,10 +442,40 @@ impl State {
     /// A held applied record at `tag`, not a tree delete, whose vector covers
     /// `dot`.
     pub(crate) fn covering_at_tag(&self, tag: &PathTag, dot: &Dot) -> Option<RecordHash> {
-        self.at_tag.get(tag).into_iter().flatten().find_map(|h| {
+        if self.is_crowded(tag) {
+            return self.crowds.covering(tag, dot);
+        }
+        self.versions_at(tag)
+            .find(|(_, m)| m.vector.covers(dot))
+            .map(|(h, _)| h)
+    }
+
+    /// The held applied records at `tag`, no tree delete, that `vector`
+    /// covers.
+    fn covered_at_tag(&self, tag: &PathTag, vector: &Vector) -> Vec<RecordHash> {
+        if self.is_crowded(tag) {
+            return self.crowds.covered(*tag, vector).collect();
+        }
+        self.versions_at(tag)
+            .filter(|(_, m)| vector.covers(&m.dot))
+            .map(|(h, _)| h)
+            .collect()
+    }
+
+    /// The applied records held at `tag`, no tree delete, each read.
+    fn versions_at(&self, tag: &PathTag) -> impl Iterator<Item = (RecordHash, &Meta)> {
+        let at = self.at_tag.get(tag).into_iter().flatten();
+        at.filter_map(|h| {
+            #[cfg(test)]
+            self.tag_read.add(1);
             let m = self.held.get(h)?.meta()?;
-            (!m.tree && m.vector.covers(dot)).then_some(*h)
+            (!m.tree).then_some((*h, m))
         })
+    }
+
+    /// Whether [`Crowds`] keeps the versions at `tag`.
+    fn is_crowded(&self, tag: &PathTag) -> bool {
+        self.at_tag.get(tag).is_some_and(|at| at.len() > CROWD)
     }
 
     /// What the groups whose `because` is `hash` name, held or not.
@@ -510,14 +538,7 @@ impl State {
             if meta.tree {
                 out.extend(self.covered_beneath(&meta.path, &meta.vector));
             } else {
-                for h in self.at_tag.get(&tag).into_iter().flatten() {
-                    if let Some(m) = self.held.get(h).and_then(Held::meta)
-                        && !m.tree
-                        && meta.vector.covers(&m.dot)
-                    {
-                        out.insert(*h);
-                    }
-                }
+                out.extend(self.covered_at_tag(&tag, &meta.vector));
             }
         }
         out.remove(&record.hash());
@@ -547,14 +568,15 @@ impl State {
         }
         match (record.path_tag(), applied.and_then(Applied::meta)) {
             (Some(_), Some(meta)) if meta.tree => self.covers_beneath(&meta.path, &meta.vector),
-            (Some(tag), Some(meta)) => self.at_tag.get(&tag).into_iter().flatten().any(|h| {
-                *h != hash
-                    && self
-                        .held
-                        .get(h)
-                        .and_then(Held::meta)
-                        .is_some_and(|m| !m.tree && meta.vector.covers(&m.dot))
-            }),
+            // Stopping at the first: a forged record's signature is checked
+            // only after this.
+            (Some(tag), Some(meta)) if self.is_crowded(&tag) => {
+                let mut covered = self.crowds.covered(tag, &meta.vector);
+                covered.any(|h| h != hash)
+            }
+            (Some(tag), Some(meta)) => self
+                .versions_at(&tag)
+                .any(|(h, m)| h != hash && meta.vector.covers(&m.dot)),
             _ => false,
         }
     }
@@ -651,14 +673,57 @@ impl State {
                 self.by_path
                     .insert(m.dot.device, m.path.as_bytes(), hash, m.dot.counter);
                 if m.tree {
-                    self.tree_dirs.insert(&m.path, hash);
+                    self.tree_dirs.insert(&m.path, hash, &m.vector);
                 }
             } else {
                 let w = held.applied().map_or(0, Applied::forget_before);
                 *self.watermarks.entry(w).or_insert(0) += 1;
             }
         }
+        let tag = held.record.path_tag();
         self.held.insert(hash, held);
+        if let Some(tag) = tag {
+            self.crowd_grew(&tag, &hash);
+        }
+    }
+
+    /// `hash` came to be held at `tag`: the crowd there takes it in, or, when
+    /// it makes one, every record there.
+    fn crowd_grew(&mut self, tag: &PathTag, hash: &RecordHash) {
+        for (h, m) in Self::crowd_change(&self.at_tag, &self.held, tag, hash) {
+            #[cfg(test)]
+            self.tag_read.add(1);
+            self.crowds.insert(tag, &h, m);
+        }
+    }
+
+    /// `hash` is held at `tag` and about to be dropped: the crowd there
+    /// lets it go, or, when it is one no more, every record there.
+    fn crowd_shrinks(&mut self, tag: &PathTag, hash: &RecordHash) {
+        for (h, m) in Self::crowd_change(&self.at_tag, &self.held, tag, hash) {
+            #[cfg(test)]
+            self.tag_read.add(1);
+            self.crowds.remove(tag, &h, m);
+        }
+    }
+
+    /// The versions that join or leave the crowd at `tag` with `hash`, one of
+    /// the records there: all, at the size that makes a crowd, and otherwise it
+    /// alone, without a look at the others.
+    fn crowd_change<'a>(
+        at_tag: &'a BTreeMap<PathTag, BTreeSet<RecordHash>>,
+        held: &'a BTreeMap<RecordHash, Held>,
+        tag: &PathTag,
+        hash: &'a RecordHash,
+    ) -> impl Iterator<Item = (RecordHash, &'a Meta)> {
+        let at = at_tag.get(tag);
+        let all = at.filter(|at| at.len() == CROWD + 1);
+        let one = at.filter(|at| at.len() > CROWD + 1).map(|_| hash);
+        all.into_iter()
+            .flatten()
+            .chain(one)
+            .filter_map(|h| Some((*h, held.get(h)?.meta()?)))
+            .filter(|(_, m)| !m.tree)
     }
 
     /// Stops holding `hash`. A record that is a base stays, kept only as a
@@ -686,6 +751,9 @@ impl State {
     }
 
     fn raw_unhold(&mut self, hash: &RecordHash) -> Option<Held> {
+        if let Some(tag) = self.held.get(hash)?.record.path_tag() {
+            self.crowd_shrinks(&tag, hash);
+        }
         let held = self.held.remove(hash)?;
         // Only its own entry: a number another record holds stays with that record.
         if self.by_seq.get(&held.seq) == Some(hash) {
@@ -718,7 +786,7 @@ impl State {
             if let Some(m) = held.meta() {
                 self.by_path.remove(&m.dot.device, m.path.as_bytes(), hash);
                 if m.tree {
-                    self.tree_dirs.remove(&m.path, hash);
+                    self.tree_dirs.remove(&m.path, hash, &m.vector);
                 }
                 remove_from_set(&mut self.paths, &m.path, hash);
             } else {

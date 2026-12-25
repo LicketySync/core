@@ -322,6 +322,26 @@ pub fn open_chunk(
     stored: &[u8],
     expected: &PlainHash,
 ) -> Result<SecretBytes, ChunkError> {
+    let (raw, plain) = open_unchecked(keys, stored)?;
+    if !bool::from(plain.ct_eq(expected)) {
+        return Err(ChunkError::PlainHashMismatch);
+    }
+    Ok(raw)
+}
+
+/// The plaintext hash and length of a stored chunk, by every step of
+/// [`open_chunk`] but its last: for a chunk that several records name, opened
+/// once and then compared with what each expects, by [`PlainHash::ct_eq`].
+///
+/// # Errors
+///
+/// The [`ChunkError`] of the first failing step.
+pub fn chunk_contents(keys: &ChunkKeys, stored: &[u8]) -> Result<(PlainHash, usize), ChunkError> {
+    open_unchecked(keys, stored).map(|(raw, plain)| (plain, raw.len()))
+}
+
+/// [`open_chunk`] up to the plaintext hash, which the caller must compare.
+fn open_unchecked(keys: &ChunkKeys, stored: &[u8]) -> Result<(SecretBytes, PlainHash), ChunkError> {
     let (nonce, ct) = stored
         .split_first_chunk::<{ sizes::NONCE }>()
         .filter(|_| (MIN_STORED_LEN..=MAX_STORED_LEN).contains(&stored.len()))
@@ -357,10 +377,8 @@ pub fn open_chunk(
         match Compression::from_code(code).ok_or(ChunkError::UnsupportedCompression(code))? {
             Compression::None => Zeroizing::new(payload.to_vec()),
         };
-    if !bool::from(keys.plain_hash(&raw).ct_eq(expected)) {
-        return Err(ChunkError::PlainHashMismatch);
-    }
-    Ok(raw)
+    let plain = keys.plain_hash(&raw);
+    Ok((raw, plain))
 }
 
 /// Seals an arbitrary padded plaintext the way [`seal_chunk`] does, without
@@ -701,5 +719,22 @@ mod tests {
         ] {
             assert_ne!(e.to_string(), "");
         }
+    }
+
+    /// What a chunk holds is told whatever a record expects, and by the same
+    /// steps: a chunk that does not open tells nothing.
+    #[test]
+    fn a_chunks_contents_are_the_hash_and_length_it_was_sealed_from() {
+        let keys = test_keys();
+        let sealed = seal_chunk(&keys, &[5; 700]).unwrap();
+        let (plain, len) = chunk_contents(&keys, &sealed.stored).unwrap();
+        assert!(bool::from(plain.ct_eq(&sealed.plain_hash)));
+        assert_eq!(len, 700);
+        let mut changed = sealed.stored;
+        changed[30] ^= 1;
+        assert_eq!(
+            chunk_contents(&keys, &changed).unwrap_err(),
+            ChunkError::Open
+        );
     }
 }

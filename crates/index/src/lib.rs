@@ -46,8 +46,10 @@
 //! - Beneath them, private: the set-digest trie and its cache (`trie`); per
 //!   device, the applied records by path with their least counters, which
 //!   judge a tree delete without a walk, `O(L log n)` a query for paths of
-//!   `L` bytes (`bypath`); and the held tree deletes in a trie of path
-//!   components, which finds those above a path in `O(L)` work (`dirs`).
+//!   `L` bytes (`bypath`); the held tree deletes in a trie of path
+//!   components, which finds those above a path in `O(L)` work (`dirs`); and the
+//!   versions of each path with very many, found by what they cover
+//!   (`crowds`).
 //!
 //! Every record from a peer is untrusted: nothing is charged to anyone before
 //! its signature verifies (TM-9, section 5 "No blame before a signature"),
@@ -62,6 +64,8 @@
 //! is a parameter.
 
 mod bypath;
+mod covers;
+mod crowds;
 mod dirs;
 mod index;
 mod open;
