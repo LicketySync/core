@@ -133,6 +133,15 @@ error_codes! {
     ChangedElsewhere = "changed-elsewhere", 409, None,
         "These settings were changed somewhere else in the meantime, so nothing was applied.",
         "Look at the current settings, then make your change again.";
+    /// The settings file has a mistake, is gone or cannot be read; the
+    /// message says which.
+    SettingsFile = "settings-file", 409, None,
+        "The file with your settings cannot be used, so nothing was changed.",
+        "Put that right, or an empty file in its place to choose again. Then try again.";
+    /// Another program keeps the settings file.
+    SettingsManaged = "settings-managed", 409, None,
+        "Your settings are in a file that LicketySync only reads, because it is a link or cannot be written.",
+        "Change them in that file, then restart LicketySync.";
     /// The first-run setup is not answered.
     SetupUnanswered = "setup-unanswered", 409, None,
         "LicketySync first needs to know how it may connect to your other devices.",

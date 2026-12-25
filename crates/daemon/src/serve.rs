@@ -181,6 +181,7 @@ mod unix {
     use crate::registry::{self, Registry};
     use crate::run::RunDir;
     use crate::service::{Backend, random_secret};
+    use crate::settings;
     use crate::signals::HeldSignals;
     use crate::syncing::{NotSyncing, Syncing};
 
@@ -289,6 +290,7 @@ mod unix {
             changes: changes.clone(),
             computer: computer(),
             places,
+            settings_file: settings::file::place(&options.data_dir),
             keys,
             clock: Arc::new(SystemClock),
             random: Arc::new(SystemRandom),
@@ -297,6 +299,9 @@ mod unix {
         };
         let registry = Registry::open(&options.data_dir, parts)
             .map_err(|e| ServeError::Store(e.to_string()))?;
+        if let Some(trouble) = registry.settings_trouble() {
+            say(format_args!("settings: {trouble}"));
+        }
         Ok(Arc::new(registry))
     }
 

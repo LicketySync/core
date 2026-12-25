@@ -20,6 +20,26 @@ changed and why.
   - Deleting a file while another version of it, written on this device, is not on its disk is now
     a deletion for the other devices too, unless that would take the other version. It was refused, and
     waited until that version came.
+- Daemon: a device's settings are in a text file that people can read, edit and copy, no longer in the
+  service's store (`spec/settings-file.md`; TM-25). On Linux it is `~/.config/licketysync/settings.ini`;
+  on macOS and with `--data-dir` it is in the data directory.
+  - A save changes only the lines concerned, so comments stay. The store keeps the old and the new text
+    first: a save that a crash cuts short is finished, and is not taken for an edit.
+  - An edit by hand counts at the next start or the next change, which is then refused so that nobody
+    overwrites what they have not seen.
+  - A file with a mistake is not used: the last right settings stay, and a connection whose line does
+    not clearly leave it on goes off, or a misspelled `off` would leave it on. Changes are refused with
+    the line and the file (`settings-file`) until it is mended; the page and `status` do not show it by
+    themselves yet.
+  - A file from another computer does not answer the setup, and one that others could change, by its
+    permissions or in a synced folder, is not used; what it says of connections answers nothing even
+    once that is mended. The file's directory cannot become a folder.
+  - A link, or a file the person cannot write, belongs to a program that manages such files, so it is
+    read and never replaced (`settings-managed`).
+  - `default` stands for what it meant when it was chosen: a later release whose default allows more has
+    to ask again.
+- Daemon: a folder's name is kept only if the person typed it. The name of the directory was kept as if
+  they had, and would have hidden a name that syncs with the folder.
 - Fs, engine: the engine's changes go to real files (`fs::disk`, Unix so far; TM-4, TM-35). `FolderDisk`
   is the engine's disk interface over the writer, the resolver and the scan: it passes the same checks
   as the simulated disk, and two engines sync two directories through it in the tests. The daemon does

@@ -33,6 +33,8 @@ pub mod polkit;
 pub mod prompt;
 #[cfg(unix)]
 pub mod registry;
+#[cfg(unix)]
+mod replace;
 pub mod run;
 pub mod serve;
 #[cfg(unix)]

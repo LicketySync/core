@@ -266,6 +266,7 @@ fn registry_with(
         changes: changes.clone(),
         computer: "tower".to_owned(),
         places,
+        settings_file: dir.join("data/settings.ini"),
         keys,
         clock: Arc::new(clock.clone()),
         guard: Guard::new(Box::new(prompt), Arc::new(clock.clone())),
@@ -1184,7 +1185,7 @@ async fn every_change_of_the_service_is_told() {
         folder_id: "id".to_owned(),
         tier: Tier::Read,
         addresses: Vec::new(),
-        book: FolderBook::new("Photos", None, &HAS).unwrap(),
+        book: FolderBook::new(Some("Photos"), None, &HAS).unwrap(),
     };
     first.insert(FolderRef::new(77).unwrap(), record).unwrap();
     drop(first);
@@ -2638,7 +2639,7 @@ async fn settings_and_folders_outlive_the_service() {
         folder_id: "id".to_owned(),
         tier: Tier::Read,
         addresses: Vec::new(),
-        book: FolderBook::new("Photos", None, &HAS).unwrap(),
+        book: FolderBook::new(Some("Photos"), None, &HAS).unwrap(),
     };
     first.insert(number, record).unwrap();
     drop(first);

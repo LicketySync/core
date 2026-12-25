@@ -18,12 +18,15 @@ use licketysync_api::folders::{DirectoryRefusal, FolderRef};
 use licketysync_fs::listing::Listing;
 
 use crate::service::Answer;
+use crate::settings::file::steps;
 
 /// The directories the rules are about.
 #[derive(Clone, Debug)]
 pub struct Places {
     /// The service's own.
     data_dir: PathBuf,
+    /// The file with its settings, whose directory is its own too.
+    settings_file: Option<PathBuf>,
     /// The person's home directory; without one nothing is known of the
     /// others, and a browser chooses no place.
     home: Option<PathBuf>,
@@ -47,11 +50,36 @@ impl Places {
         }
         Self {
             data_dir,
+            settings_file: None,
             home,
             settings,
             #[cfg(test)]
             pause: None,
         }
+    }
+
+    /// Keeps folders away from the settings file too, whose name and contents
+    /// a folder would give to others to change.
+    pub(crate) fn set_settings_file(&mut self, path: PathBuf) {
+        self.settings_file = Some(path);
+    }
+
+    /// The settings file's directory, and then each one that links lead on to
+    /// from there. One that cannot be found is left out: the file is not read
+    /// from there either.
+    fn settings_places(&self) -> Vec<Option<Place>> {
+        let files = self.settings_file.iter().flat_map(|file| steps(file));
+        files.map(|file| Place::find(file.parent()?).ok()).collect()
+    }
+
+    /// Whether the settings file is in one of these folders, which look at
+    /// their disks to be told.
+    pub(crate) fn shares_settings<'a>(&self, roots: impl IntoIterator<Item = &'a Path>) -> bool {
+        let settings = self.settings_places();
+        roots
+            .into_iter()
+            .filter_map(|root| Place::find(root).ok())
+            .any(|root| settings.iter().flatten().any(|dir| dir.lies_in(&root)))
     }
 
     /// Checks a directory for a folder: `create` when it may be missing,
@@ -93,8 +121,12 @@ impl Places {
             pause.wait();
             pause.wait();
         }
+        let data = Place::find(&self.data_dir).map_err(|_| ErrorCode::StoreFailed)?;
+        let mut own = self.settings_places();
+        let linked = own.split_off(own.len().min(1));
         Ok(Rules {
-            data: Place::find(&self.data_dir).map_err(|_| ErrorCode::StoreFailed)?,
+            own: own.into_iter().flatten().chain([data]).collect(),
+            linked: linked.into_iter().flatten().collect(),
             private: match browser.then(|| self.private()) {
                 None => Private::Anything,
                 Some(Ok((home, settings))) => Private::KeepOut { home, settings },
@@ -121,6 +153,15 @@ impl Places {
         let home = self.home.as_deref()?;
         Some(Place::find(home).map_or_else(|_| home.to_owned(), |place| place.real))
     }
+}
+
+/// A path without links, what is missing at its end too, or as it is when it
+/// leads nowhere.
+pub(crate) fn real(path: &Path) -> PathBuf {
+    Place::find(path)
+        .map(|place| place.real)
+        .or_else(|_| std::path::absolute(path))
+        .unwrap_or_else(|_| path.to_owned())
 }
 
 /// A place for a folder that was checked, held so that the directory used is
@@ -193,7 +234,12 @@ impl Chosen {
 
 /// [`Places`], looked up.
 pub(crate) struct Rules {
-    data: Place,
+    /// The service's own directories.
+    own: Vec<Place>,
+    /// Where a link in the place of the settings file leads. A folder that is
+    /// or holds one would give the file to others to change; one beneath it
+    /// does not.
+    linked: Vec<Place>,
     private: Private,
     roots: Vec<(FolderRef, Place)>,
 }
@@ -231,12 +277,12 @@ impl Rules {
     /// to the others.
     ///
     /// # Errors
-    /// `bad-path` in the service's own directory, or when it cannot be told
+    /// `bad-path` in the service's own directories, or when it cannot be told
     /// where this one is; for a browser `needs-command-line`.
     pub(crate) fn check_listing(&self, dir: BorrowedFd<'_>) -> Answer<()> {
         let place = Dir::of(dir).and_then(|dir| Place::at(&dir, Vec::new()));
         let place = place.map_err(|_| ErrorCode::BadPath)?;
-        if place.lies_in(&self.data) {
+        if self.own.iter().any(|own| place.lies_in(own)) {
             return Err(ErrorCode::BadPath.into());
         }
         let fits = match &self.private {
@@ -254,7 +300,9 @@ impl Rules {
     }
 
     fn judge(&self, place: &Place) -> Answer<()> {
-        if place.touches(&self.data) {
+        if self.own.iter().any(|own| place.touches(own))
+            || self.linked.iter().any(|dir| dir.lies_in(place))
+        {
             return Err(ErrorCode::BadPath.into());
         }
         let fits = match &self.private {

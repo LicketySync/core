@@ -220,7 +220,8 @@ The page loads nothing from any other host.
 {"code": "path-in-use", "message": "...", "fix": "...", "page": "path-in-use", "details": {}}
 ```
 
-`code` is stable; `message` and `fix` are plain sentences built into the program; `page`, when there
+`code` is stable; `message` and `fix` are plain sentences built into the
+program, to which §7.2's two add the settings file's path and what is wrong with it; `page`, when there
 is one, is the name of a Troubleshooting page, which the client turns into a link to show and
 nothing fetches; `details` holds what a code adds, such as `confirm-needed`'s `consequences` and
 `confirm`. No error repeats a key, code, token or passphrase.
@@ -232,7 +233,7 @@ nothing fetches; `details` holds what a code adds, such as `confirm-needed`'s `c
 | 403 | `wrong-origin` (Host, Origin or Sec-Fetch-Site), `not-allowed-here` (the other listener's), `needs-command-line`, `needs-protection`, `wrong-passphrase`, `prompt-refused` (refused or timed out) |
 | 404, 405 | `not-found`, `wrong-method` (`OPTIONS` included) |
 | 408, 413, 431 | `too-slow`, `too-large` |
-| 409 | `confirm-needed`, `changed-elsewhere`, `setup-unanswered`, `path-in-use`, `folder-exists`, `key-not-held` (a tier above this device's), `key-not-higher` (`raise` with another folder's key or no higher one), `key-store-missing`, `key-store-locked`, `keyring-entry-left` (the passphrase is set, but the platform may still have the old store key), `sealed-folder`, `not-offered` (an issue's action), `prompt-open` |
+| 409 | `confirm-needed`, `changed-elsewhere`, `settings-file`, `settings-managed` (§7.2), `setup-unanswered`, `path-in-use`, `folder-exists`, `key-not-held` (a tier above this device's), `key-not-higher` (`raise` with another folder's key or no higher one), `key-store-missing`, `key-store-locked`, `keyring-entry-left` (the passphrase is set, but the platform may still have the old store key), `sealed-folder`, `not-offered` (an issue's action), `prompt-open` |
 | 429 | `too-many`: any limit of §9, the engine's limit on folders, or a prompt too soon after a refusal |
 | 500, 501, 503 | `internal`, `store-failed`; `not-supported`, `no-page` (§8); `stopping` |
 
@@ -342,6 +343,12 @@ days and the change brake, and each connectivity setting but LAN discovery and d
   make or join a folder until it is answered. `ask` lists the settings still to ask about: every
   shown one at first, and after an update only those the release added or made unconfirmed.
 - Until `answered` is true, every route that makes or joins a folder answers `setup-unanswered`.
+- **The file.** The device's settings are in a text file that a person can edit
+  (`settings-file.md`), and what is changed there counts after the next start or the next change. A
+  `PATCH` answers `changed-elsewhere` when it finds such an edit, `settings-file` while the file has a
+  mistake, is gone, cannot be read or written, or is open to others, and `settings-managed` when it would have to change a file that
+  the service only reads; the message says what is wrong and where the file is. The clients do not
+  show a wrong, changed or managed file by themselves yet.
 - **Reset.** Every connectivity setting at `default`: the page stages it, the command line's
   `settings reset` applies it.
 - **To every folder.** `POST /settings/{setting}/apply-to-folders` † sets that switch to default in
@@ -373,6 +380,8 @@ say the same.
   whose key is not in the key store is a `problem` without one; `raise` takes any key of that folder
   then. Otherwise the key must hold the one that is here: a read key's folder ID proves nothing of
   its data key (`keys.md` §1.3), and one that does not is `bad-key`.
+- **Name.** What the person typed as they added the folder or later; without that, the name of its
+  directory. Clients send `name` only when the person typed one.
 - **Making** takes `path`, `name`, `create` (make the directory if it is missing) and any switches
   changed from default. **Joining** adds `key`: a key string, 24 words or a link. Confirming is
   needed only when the directory already holds files; the consequences say how many, and what
@@ -384,7 +393,9 @@ say the same.
   links before it are followed (`/home` is one on some systems). Directories are compared by file
   ID, not by name. Another folder's root is `path-in-use`; a folder may lie inside another, which
   then skips it. A directory that is the service's data directory, holds it or lies in it is
-  `bad-path`, or the key store would sync.
+  `bad-path`, or the key store would sync. So is one that touches the settings file's directory
+  in that way, and one that is or holds a directory its links lead on to: others could change the
+  settings there.
 - **From the browser**, `needs-command-line` answers a `path` that is the home directory or holds
   it, or that lies in a hidden directory (a component starting with `.`) or is one, or that is,
   holds or lies in one where programs keep the person's settings: `$XDG_CONFIG_HOME`, `~/.config`,

@@ -98,6 +98,12 @@ struct Made {
     waiting: Vec<PathStatus>,
 }
 
+impl Made {
+    fn name(&self) -> String {
+        self.book.shown_name(Path::new(&self.path))
+    }
+}
+
 /// The made-up devices: ID, name, how connected, bytes free.
 const DEVICES: [(&str, &str, Option<Connection>, u64); 4] = [
     (
@@ -411,7 +417,7 @@ fn busy_scene(state: &mut State, now: u64) {
         ),
     ];
     for (number, name, mut folder) in folders {
-        name.clone_into(&mut folder.book.name);
+        folder.book.name = Some(name.to_owned());
         if let Some(number) = FolderRef::new(number) {
             state.folders.insert(number, folder);
         }
@@ -509,7 +515,7 @@ impl State {
         };
         Folder {
             r#ref: number,
-            name: made.book.name.clone(),
+            name: made.name(),
             tier: made.tier,
             state,
             by: (state == FolderState::Paused).then_some(PausedBy::Person),
@@ -681,7 +687,7 @@ impl Backend for StandIn {
         let books = state
             .folders
             .iter()
-            .map(|(number, made)| (*number, &made.book));
+            .map(|(number, made)| (*number, made.name(), &made.book));
         confirming.require(turns_on(&state.book, id, books), 0)?;
         for made in state.folders.values_mut() {
             made.book.reset_switch(id);
@@ -734,9 +740,7 @@ impl Backend for StandIn {
         if !exists && request.create != Some(true) {
             return Err(ErrorCode::BadPath.into());
         }
-        let default_name = path.rsplit('/').next().unwrap_or(path);
-        let name = request.name.as_deref().unwrap_or(default_name);
-        let book = FolderBook::new(name, request.switches.as_ref(), &HAS)?;
+        let book = FolderBook::new(request.name.as_deref(), request.switches.as_ref(), &HAS)?;
         // Some of the made-up directories have files in them.
         let files = if exists && there != Some("Desktop") {
             37
@@ -801,7 +805,7 @@ impl Backend for StandIn {
     fn unlink(&self, folder: FolderRef, confirming: &Confirming) -> Answer<Done> {
         let mut state = self.state();
         let made = state.folder(folder)?;
-        confirming.require(unlinks(folder, &made.book, Some(made.files)), 0)?;
+        confirming.require(unlinks(folder, &made.name(), Some(made.files)), 0)?;
         state.folders.remove(&folder);
         state.issues.retain(|_, issue| issue.r#ref != Some(folder));
         drop(state);

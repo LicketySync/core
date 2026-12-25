@@ -1675,6 +1675,17 @@ on a connection they do not allow the folder is treated as paused (`protocol.md`
   coordinating value) makes that setting unconfirmed, acting as off, on every device that keeps it
   at default, and the app asks once about it, as for a new setting; a change that allows less
   applies at once, and the release says so.
+- **The settings file** (`settings-file.md`). A person may change the settings in `settings.ini`.
+  One that is there before the setup is answered, or is new to a data directory, may come from
+  another computer and answers nothing. A wrong one opens nothing, and a setting it does not clearly
+  leave on is off. One that other users or, in a synced folder, a write key can change is not taken
+  in, and its lines answer nothing after that is mended. Residuals: a program that may write the
+  person's files can turn a setting on there without the API's token; it could as well make itself
+  start at every sign-in. So can what the person has bring in later changes, such as an update of
+  their dotfiles: it counts as their edit. What others changed and then closed again between two
+  looks is not seen. And where the way to the file goes through a directory that is a link in a
+  place that others can change, a synced folder too once links sync, they can choose which of the
+  person's files is read.
 - **What it never does, and what it shows.** The recommended set never makes the device a relay, a
   DHT server, or a coordinator for anyone but the devices of its own folders, and on a phone it
   turns no coordinating on. What it shows is section 5's ("What the recommended set shows"): at the

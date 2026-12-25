@@ -25,6 +25,7 @@ use unicode_normalization::UnicodeNormalization;
 use zeroize::Zeroizing;
 
 use crate::clock::{NoRandomness, Random};
+use crate::replace::Placed;
 
 mod files;
 mod format;
@@ -39,7 +40,7 @@ pub use platform::{Asking, NoPlatformKeys, PlatformKeys, Unavailable};
 #[cfg(target_os = "linux")]
 pub use secret_service::SecretService;
 
-use files::{Files, Placed};
+use files::Files;
 use format::{Contents, Sealed, Source};
 
 /// What went wrong with the key store. Nothing has changed, but for

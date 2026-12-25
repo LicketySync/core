@@ -40,7 +40,9 @@ use crate::keystore::{Asking, KeyStore, KeyStoreError, drawn};
 use crate::places::{Chosen, Places};
 use crate::prompt::Guard;
 use crate::service::{Answer, Backend, Caller, Confirming, check_room, issues, page};
-use crate::settings::{Book, FolderBook, Has, MAX_NAME, turns_on, unlinks};
+use crate::settings::file::NotWritten;
+use crate::settings::kept::{Kept, Looked, Save, Trouble};
+use crate::settings::{Book, FolderBook, Has, turns_on, unlinks};
 use crate::sharing::{COUNTED, files_there, read_key, shown_tier, tier_from, tier_of, write_out};
 use crate::store::{OpenError, SqliteStorage};
 use crate::syncing::{OpenFolder, OpenFolders, SeenDevice, Syncing};
@@ -50,7 +52,7 @@ pub(crate) const LOOK_AGAIN: Duration = Duration::from_secs(5);
 
 /// The store's name in the data directory.
 const STORE: &str = "service.db";
-/// The settings' key in it.
+/// The key in it of what is kept of the settings and their file.
 const SETTINGS: &[u8] = b"settings";
 /// What a folder's key starts with; its number follows, as 16 hex digits.
 const FOLDER: &[u8] = b"folder/";
@@ -59,7 +61,8 @@ const FOLDER: &[u8] = b"folder/";
 const PROTOCOL: &str = "1";
 
 /// The settings that do something in this release. No file syncs, so none is
-/// kept in an archive or held back.
+/// kept in an archive or held back. Before `archive` is on, a last right
+/// settings file must be read again: its `archive-days` was not looked at.
 pub(crate) const HAS: Has = Has {
     connectivity: &[SettingId::LanDiscovery, SettingId::DirectConnections],
     archive: false,
@@ -83,6 +86,12 @@ pub struct Record {
     pub book: FolderBook,
 }
 
+impl Record {
+    fn name(&self) -> String {
+        self.book.shown_name(&self.path)
+    }
+}
+
 /// What the registry stands on.
 pub struct Parts {
     /// Told what changes.
@@ -91,6 +100,9 @@ pub struct Parts {
     pub computer: String,
     /// Where a folder may be.
     pub places: Places,
+    /// Where the settings file is on the first start with this data
+    /// directory.
+    pub settings_file: PathBuf,
     /// The folders' keys.
     pub keys: KeyStore,
     /// For how often the keyring is looked at.
@@ -108,6 +120,10 @@ pub struct Registry {
     parts: Parts,
     /// When the keyring was last looked at for the key store's key.
     looked: Mutex<Option<Duration>>,
+    /// Held by whatever changes the settings, from its look at their file to
+    /// the end. Taken before `state`, which is not held while the file is read
+    /// or written.
+    settling: Mutex<()>,
     /// Held by whatever changes which folders and keys there are, from its
     /// last look at them to the end. Always taken before `state`, which is
     /// never held while the disk or the person may take long.
@@ -117,7 +133,11 @@ pub struct Registry {
 
 struct State {
     store: Box<dyn Storage + Send>,
-    settings: Book,
+    settings: Kept,
+    /// Whether the store has them so.
+    noted: bool,
+    /// Why the settings file is not used, if it is not.
+    trouble: Option<Trouble>,
     folders: BTreeMap<FolderRef, Record>,
 }
 
@@ -162,7 +182,7 @@ impl State {
         let unreadable = |_| RegistryError::Unreadable;
         let settings = match store.get(SETTINGS).map_err(unreadable)? {
             Some(bytes) => body::read(&bytes).map_err(|_| RegistryError::Unreadable)?,
-            None => Book::default(),
+            None => Kept::default(),
         };
         let mut folders = BTreeMap::new();
         for (key, bytes) in store.scan(FOLDER).map_err(unreadable)? {
@@ -173,24 +193,36 @@ impl State {
         Ok(Self {
             store,
             settings,
+            noted: true,
+            trouble: None,
             folders,
         })
     }
 
-    /// Keeps new settings and changed folders, `None` for one that goes, all
-    /// of it or nothing.
-    fn keep(
-        &mut self,
-        settings: Option<Book>,
-        folders: BTreeMap<FolderRef, Option<Record>>,
-    ) -> Answer<()> {
-        let written = self.write(settings.as_ref(), &folders);
+    /// The settings in force.
+    const fn book(&self) -> &Book {
+        &self.settings.book
+    }
+
+    /// Writes what is kept of the settings, or leaves the store as it was.
+    fn note(&mut self, settings: &Kept) -> Answer<()> {
+        let written = body::write(settings).and_then(|bytes| {
+            self.store.put(SETTINGS, &bytes).map_err(store_failed)?;
+            self.store.commit().map_err(store_failed)
+        });
+        self.noted = written.is_ok();
+        written.map_err(|code| {
+            self.store.rollback();
+            code.into()
+        })
+    }
+
+    /// Keeps changed folders, `None` for one that goes, all of it or nothing.
+    fn keep(&mut self, folders: BTreeMap<FolderRef, Option<Record>>) -> Answer<()> {
+        let written = self.write(&folders);
         if let Err(code) = written {
             self.store.rollback();
             return Err(code.into());
-        }
-        if let Some(settings) = settings {
-            self.settings = settings;
         }
         for (number, record) in folders {
             match record {
@@ -201,15 +233,7 @@ impl State {
         Ok(())
     }
 
-    fn write(
-        &mut self,
-        settings: Option<&Book>,
-        folders: &BTreeMap<FolderRef, Option<Record>>,
-    ) -> Result<(), ErrorCode> {
-        if let Some(settings) = settings {
-            let bytes = body::write(settings)?;
-            self.store.put(SETTINGS, &bytes).map_err(store_failed)?;
-        }
+    fn write(&mut self, folders: &BTreeMap<FolderRef, Option<Record>>) -> Result<(), ErrorCode> {
         for (number, record) in folders {
             let key = folder_key(*number);
             match record {
@@ -271,7 +295,7 @@ fn summary(number: FolderRef, record: &Record, held: Held, connected: u64) -> Fo
     };
     Folder {
         r#ref: number,
-        name: record.book.name.clone(),
+        name: record.name(),
         tier: match held {
             Held::Key(tier) => tier,
             Held::Locked | Held::Gone => record.tier,
@@ -310,16 +334,6 @@ fn read_folder_id(text: &str) -> Option<FolderId> {
     Some(FolderId(id))
 }
 
-/// A directory's name as a folder's, made to fit where it does not.
-fn name_of(path: &Path) -> String {
-    let name = path.file_name().unwrap_or(path.as_os_str());
-    let name = name.to_string_lossy();
-    name.chars()
-        .filter(|letter| !letter.is_control())
-        .take(MAX_NAME)
-        .collect()
-}
-
 /// Another copy of a key.
 fn copy(key: &FolderKey) -> Result<FolderKey, KeyError> {
     key.lowered(key.tier())
@@ -349,20 +363,147 @@ impl Registry {
     ///
     /// # Errors
     /// [`RegistryError`].
-    pub fn open(data_dir: &Path, parts: Parts) -> Result<Self, RegistryError> {
+    pub fn open(data_dir: &Path, mut parts: Parts) -> Result<Self, RegistryError> {
         let store = SqliteStorage::open(&data_dir.join(STORE)).map_err(RegistryError::Store)?;
+        let mut state = State::load(Box::new(store))?;
+        let settings = state.settings.clone();
+        let settings = settings.at(data_dir, parts.settings_file.clone());
+        if settings != state.settings {
+            // The file's place, for good. If the disk is full, the next start
+            // chooses again.
+            let _ = state.note(&settings);
+            state.settings = settings;
+        }
+        parts
+            .places
+            .set_settings_file(state.settings.path().to_owned());
         let registry = Self {
             parts,
             looked: Mutex::default(),
+            settling: Mutex::default(),
             changing: Mutex::default(),
-            state: Mutex::new(State::load(Box::new(store))?),
+            state: Mutex::new(state),
         };
+        registry.settle(registry.look_at_settings());
         registry.tell(&registry.state());
         Ok(registry)
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Reads the settings file. The state is not held meanwhile.
+    fn look_at_settings(&self) -> Looked {
+        let (settings, roots) = {
+            let state = self.state();
+            (state.settings.clone(), state.roots())
+        };
+        settings.look(&HAS, || {
+            let roots = roots.iter().map(|(_, path)| path.as_path());
+            self.parts.places.shares_settings(roots)
+        })
+    }
+
+    /// Puts in force what a look at the settings file found, and answers
+    /// whether that changed anything. If it cannot be noted, the next look
+    /// tries again.
+    fn settle(&self, looked: Looked) -> bool {
+        let mut state = self.state();
+        if !state.noted || looked.kept != state.settings {
+            let _ = state.note(&looked.kept);
+        }
+        let changed = looked.kept.book != *state.book();
+        state.settings = looked.kept;
+        state.trouble = looked.trouble;
+        changed
+    }
+
+    /// Why the settings file is not used, if it is not, and what is in force.
+    /// No path is in it: it is for the log.
+    #[must_use]
+    pub fn settings_trouble(&self) -> Option<String> {
+        let state = self.state();
+        let trouble = state.trouble.as_ref()?;
+        let closed: Vec<_> = state.book().closed().map(SettingId::as_str).collect();
+        let mut words = format!("{trouble}. The last good settings stay in force");
+        if !closed.is_empty() {
+            words += ", but until the file is right these are off: ";
+            words += &closed.join(", ");
+        }
+        Some(words + ".")
+    }
+
+    /// Before a change, in the caller's turn: takes in what a person changed
+    /// in the settings file, and answers whether another program keeps it.
+    ///
+    /// # Errors
+    /// `changed-elsewhere` if that changed the settings, `settings-file` while
+    /// the file is not used.
+    fn settle_first(&self) -> Answer<bool> {
+        let looked = self.look_at_settings();
+        let managed = looked.managed;
+        let changed = self.settle(looked);
+        if changed {
+            self.settings_changed();
+        }
+        let state = self.state();
+        match &state.trouble {
+            Some(trouble) => Err(state.settings.refusal(trouble)),
+            None if changed => Err(ErrorCode::ChangedElsewhere.into()),
+            None => Ok(managed),
+        }
+    }
+
+    /// Changes the settings and their file, in the caller's turn: the store
+    /// first, which keeps the file before too, so that the next start
+    /// finishes what a crash cuts short.
+    fn save_settings(&self, request: &ChangeSettings) -> Answer<()> {
+        let managed = self.settle_first()?;
+        let (old, Save { mut kept, writes }) = {
+            let mut state = self.state();
+            let book = state.book().changed(request, &HAS)?;
+            let save = state.settings.save(book, &HAS)?;
+            if save.writes && managed {
+                return Err(state.settings.managed());
+            }
+            state.note(&save.kept)?;
+            (state.settings.clone(), save)
+        };
+        let written = if writes { kept.write() } else { Ok(()) };
+        let mut state = self.state();
+        if let Err(why) = written {
+            // Should this fail too, the next look tries again; without one, the
+            // next start finishes the save.
+            let _ = state.note(&old);
+            return Err(match why {
+                NotWritten::Changed => ErrorCode::ChangedElsewhere.into(),
+                NotWritten::Io => ErrorCode::StoreFailed.into(),
+                NotWritten::Unusable(why) => old.refusal(&Trouble::Unusable(why)),
+            });
+        }
+        if writes {
+            // Only what the file was before goes. If that fails, the next look
+            // tries again.
+            let _ = state.note(&kept);
+        }
+        state.settings = kept;
+        Ok(())
+    }
+
+    /// Says that the settings are others, to what syncs and to clients.
+    fn settings_changed(&self) {
+        let folders: Vec<_> = {
+            let state = self.state();
+            self.tell(&state);
+            state.folders.keys().copied().collect()
+        };
+        self.parts.changes.mark(Changed::Settings, None);
+        self.parts.changes.mark(Changed::Service, None);
+        // What a folder's switches and archive days do follows the device's.
+        for folder in folders {
+            self.parts.changes.mark(Changed::Folder, Some(folder));
+        }
     }
 
     /// Adds a folder whose keys are in the key store.
@@ -372,7 +513,7 @@ impl Registry {
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn insert(&self, number: FolderRef, record: Record) -> Answer<()> {
         let folders = BTreeMap::from([(number, Some(record))]);
-        self.state().keep(None, folders)?;
+        self.state().keep(folders)?;
         self.parts.changes.mark(Changed::Folders, None);
         Ok(())
     }
@@ -382,7 +523,7 @@ impl Registry {
         let Some(device) = self.parts.keys.device_seed() else {
             return;
         };
-        let on = |book: &FolderBook, id| book.is_on(id, &state.settings);
+        let on = |book: &FolderBook, id| book.is_on(id, state.book());
         let open = state.folders.iter().filter_map(|(number, record)| {
             let id = read_folder_id(&record.folder_id)?;
             Some(OpenFolder {
@@ -397,7 +538,7 @@ impl Registry {
         });
         self.parts.syncing.open(OpenFolders {
             device,
-            name: state.settings.device_name(&self.parts.computer).to_owned(),
+            name: state.book().device_name(&self.parts.computer).to_owned(),
             folders: open.collect(),
         });
     }
@@ -487,7 +628,7 @@ impl Registry {
             return Err(undone(e));
         }
         let mut state = self.state();
-        if let Err(e) = state.keep(None, BTreeMap::from([(number, Some(record))])) {
+        if let Err(e) = state.keep(BTreeMap::from([(number, Some(record))])) {
             drop(state);
             let _ = self.parts.keys.erase(&folder_id);
             return Err(e);
@@ -533,7 +674,7 @@ impl Registry {
             let before = std::mem::replace(&mut record.book, book);
             before.name != record.book.name
         };
-        state.keep(None, BTreeMap::from([(number, Some(record))]))?;
+        state.keep(BTreeMap::from([(number, Some(record))]))?;
         self.tell(&state);
         drop(state);
         self.parts.changes.mark(Changed::Folder, Some(number));
@@ -602,12 +743,12 @@ impl Backend for Registry {
         Ok(ServiceInfo {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             platform: std::env::consts::OS.to_owned(),
-            device_name: state.settings.device_name(&self.parts.computer).to_owned(),
+            device_name: state.book().device_name(&self.parts.computer).to_owned(),
             device_id: self.parts.keys.device_id().map(|id| id.to_string()),
             key_store: self.parts.keys.state(),
             key_store_lock: self.parts.keys.lock(),
             prompt,
-            setup_answered: state.settings.is_answered(),
+            setup_answered: state.book().is_answered(),
             stand_in: None,
         })
     }
@@ -623,33 +764,27 @@ impl Backend for Registry {
     }
 
     fn settings(&self) -> Answer<Settings> {
-        Ok(self.state().settings.view(&HAS, &self.parts.computer))
+        Ok(self.state().book().view(&HAS, &self.parts.computer))
     }
 
     fn apply_settings(&self, request: &ChangeSettings) -> Answer<Settings> {
-        let mut state = self.state();
-        let new = state.settings.changed(request, &HAS)?;
-        state.keep(Some(new), BTreeMap::new())?;
-        self.tell(&state);
-        let view = state.settings.view(&HAS, &self.parts.computer);
-        let folders: Vec<_> = state.folders.keys().copied().collect();
-        drop(state);
-        self.parts.changes.mark(Changed::Settings, None);
-        self.parts.changes.mark(Changed::Service, None);
-        // What a folder's switches and archive days do follows the device's.
-        for folder in folders {
-            self.parts.changes.mark(Changed::Folder, Some(folder));
-        }
-        Ok(view)
+        let _turn = self.settling.lock().unwrap_or_else(PoisonError::into_inner);
+        self.save_settings(request)?;
+        self.settings_changed();
+        self.settings()
     }
 
     fn apply_to_folders(&self, id: SettingId, confirming: &Confirming) -> Answer<Done> {
         if !(HAS.connectivity.contains(&id) && id.is_folder_switch()) {
             return Err(ErrorCode::NotFound.into());
         }
+        // What the folders would follow is not known while the file is wrong.
+        let _turn = self.settling.lock().unwrap_or_else(PoisonError::into_inner);
+        self.settle_first()?;
         let mut state = self.state();
-        let books = state.folders.iter().map(|(n, record)| (*n, &record.book));
-        confirming.require(turns_on(&state.settings, id, books), 0)?;
+        let folders = state.folders.iter();
+        let books = folders.map(|(n, record)| (*n, record.name(), &record.book));
+        confirming.require(turns_on(state.book(), id, books), 0)?;
         let mut changed = BTreeMap::new();
         for (number, record) in &state.folders {
             let mut record = record.clone();
@@ -658,7 +793,7 @@ impl Backend for Registry {
             }
         }
         let folders: Vec<_> = changed.keys().copied().collect();
-        state.keep(None, changed)?;
+        state.keep(changed)?;
         self.tell(&state);
         drop(state);
         for folder in folders {
@@ -692,7 +827,7 @@ impl Backend for Registry {
     ) -> Answer<AddedFolder> {
         let (link, roots) = {
             let state = self.state();
-            state.settings.check_answered()?;
+            state.book().check_answered()?;
             check_room(state.folders.len())?;
             let link = request.key.as_ref().map(read_key).transpose()?;
             Self::admit(&state, link.as_ref().map(|link| &link.key))?;
@@ -703,11 +838,7 @@ impl Backend for Registry {
         let path = Path::new(&request.path);
         let browser = caller.is_browser();
         let mut chosen = self.parts.places.check(path, create, browser, roots)?;
-        let name = match &request.name {
-            Some(name) => name.clone(),
-            None => name_of(chosen.path()),
-        };
-        let book = FolderBook::new(&name, request.switches.as_ref(), &HAS)?;
+        let book = FolderBook::new(request.name.as_deref(), request.switches.as_ref(), &HAS)?;
         self.open_keys()?;
         if let Some(dir) = chosen.open()? {
             let there = dir.count_files(COUNTED).map_err(|_| ErrorCode::BadPath)?;
@@ -734,7 +865,7 @@ impl Backend for Registry {
             summary(number, record, self.held(record), connected),
             record.path.display().to_string(),
             record.folder_id.clone(),
-            &state.settings,
+            state.book(),
             &HAS,
         ))
     }
@@ -795,7 +926,7 @@ impl Backend for Registry {
             let mut state = self.state();
             // What else changed meanwhile stays.
             record.book = state.folder(folder)?.book.clone();
-            state.keep(None, BTreeMap::from([(folder, Some(record))]))
+            state.keep(BTreeMap::from([(folder, Some(record))]))
         });
         if let Err(e) = changed {
             let _ = match old {
@@ -814,7 +945,7 @@ impl Backend for Registry {
         let id = {
             let state = self.state();
             let record = state.folder(folder)?;
-            confirming.require(unlinks(folder, &record.book, None), 0)?;
+            confirming.require(unlinks(folder, &record.name(), None), 0)?;
             read_folder_id(&record.folder_id)
         };
         // The key first (TM-6): if the rest fails, the folder says that its
@@ -827,7 +958,7 @@ impl Backend for Registry {
             erased => Ok(erased?),
         };
         let mut state = self.state();
-        let removed = state.keep(None, BTreeMap::from([(folder, None)]));
+        let removed = state.keep(BTreeMap::from([(folder, None)]));
         self.tell(&state);
         drop(state);
         self.parts.changes.mark(Changed::Folders, None);

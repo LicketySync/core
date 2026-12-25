@@ -25,7 +25,9 @@ Licensed under the Mozilla Public License 2.0.
   again), [`spec/protocol.md`](spec/protocol.md) (wire protocol, handshake,
   messages, index records and how peers exchange them),
   [`spec/local-api.md`](spec/local-api.md) (how the command line and the web GUI
-  talk to the service, and how a browser signs in) and
+  talk to the service, and how a browser signs in),
+  [`spec/settings-file.md`](spec/settings-file.md) (the file with a device's
+  settings, and what happens when a person edits it) and
   [`spec/allowed-hosts.txt`](spec/allowed-hosts.txt) (the host allow-list).
 - Findings for work ahead: [`docs/ignore-files.md`](docs/ignore-files.md) (ignore files: rules
   and starter list).

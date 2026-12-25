@@ -119,6 +119,7 @@ impl Rig {
             changes: Changes::new(),
             computer: "tower".to_owned(),
             places: Places::new(data.clone(), home, None),
+            settings_file: self.settings_file(),
             keys,
             random,
             syncing: Box::new(self.sync.clone()),
@@ -145,6 +146,10 @@ impl Rig {
 
     fn path(&self, name: &str) -> String {
         self.dir.0.join("home").join(name).display().to_string()
+    }
+
+    fn settings_file(&self) -> PathBuf {
+        self.dir.0.join("config/settings.ini")
     }
 
     fn ask(&self, name: &str, key: Option<&str>) -> AddFolder {
@@ -401,7 +406,7 @@ fn of_two_requests_for_one_place_or_folder_the_first_counts() {
     let (mut first, mut second, mut music) = (choose("Photos"), choose("Photos"), choose("Music"));
     let insert = |chosen: &mut Chosen, byte| {
         let key = FolderKey::from_key_string(&key(byte, KeyTier::Write)).unwrap();
-        let book = FolderBook::new("Photos", None, &HAS).unwrap();
+        let book = FolderBook::new(Some("Photos"), None, &HAS).unwrap();
         registry.insert_chosen(chosen, key, Vec::new(), book)
     };
     let photos = insert(&mut first, 1).unwrap();
@@ -425,7 +430,7 @@ fn a_request_that_comes_too_late_leaves_the_first_ones_directory() {
         (&mut second, Some(ErrorCode::PathInUse)),
     ] {
         let key = registry.make_key().unwrap();
-        let book = FolderBook::new("New", None, &HAS).unwrap();
+        let book = FolderBook::new(Some("New"), None, &HAS).unwrap();
         let inserted = registry.insert_chosen(chosen, key, Vec::new(), book);
         assert_eq!(code(inserted), expected);
         assert!(path.is_dir());
@@ -777,20 +782,6 @@ fn an_inspected_key_is_not_kept() {
     assert_eq!(registry.parts.keys.with_key(&id, |_| ()).unwrap(), None);
 }
 
-#[test]
-fn the_name_of_a_directory_becomes_the_folders_and_fits() {
-    let long = "x".repeat(100);
-    for (path, name) in [
-        ("/home/me/Photos", "Photos"),
-        ("/home/me/two\nlines", "twolines"),
-        ("/", "/"),
-        (long.as_str(), &long[..MAX_NAME]),
-    ] {
-        assert_eq!(name_of(Path::new(path)), name);
-        FolderBook::new(&name_of(Path::new(path)), None, &HAS).unwrap();
-    }
-}
-
 fn show(tier: Tier, form: KeyForm) -> ShowKey {
     ShowKey {
         tier,
@@ -1007,7 +998,7 @@ fn record(name: &str) -> Record {
         folder_id: "id".to_owned(),
         tier: Tier::Read,
         addresses: Vec::new(),
-        book: FolderBook::new(name, None, &HAS).unwrap(),
+        book: FolderBook::new(Some(name), None, &HAS).unwrap(),
     }
 }
 
@@ -1056,16 +1047,22 @@ fn a_change_that_cannot_be_kept_changes_nothing() {
     let full = Arc::new(AtomicBool::new(false));
     let mut state = State::load(Box::new(Failing(open(), full.clone()))).unwrap();
     let one = |n, record| BTreeMap::from([(number(n), record)]);
-    state.keep(None, one(1, Some(record("One")))).unwrap();
+    // Nor with the next change that can be.
+    let settings = state.store.get(SETTINGS).unwrap();
+    full.store(true, Ordering::Relaxed);
+    let other = Kept::default().at(&dir.0, dir.0.join("other.ini"));
+    assert!(state.note(&other).is_err());
+    state.keep(one(1, Some(record("One")))).unwrap();
+    assert_eq!(state.store.get(SETTINGS).unwrap(), settings);
 
     for change in [one(1, None), one(2, Some(record("Two")))] {
         full.store(true, Ordering::Relaxed);
-        let error = state.keep(None, change).unwrap_err();
+        let error = state.keep(change).unwrap_err();
         assert_eq!(error.code, ErrorCode::StoreFailed);
         assert_eq!(state.folders, BTreeMap::from([(number(1), record("One"))]));
     }
     // The next commit takes nothing along that failed before.
-    state.keep(None, one(3, Some(record("Three")))).unwrap();
+    state.keep(one(3, Some(record("Three")))).unwrap();
     drop(state);
     let state = State::load(Box::new(open())).unwrap();
     let kept: Vec<_> = state.folders.keys().map(|n| n.get()).collect();
@@ -1079,8 +1076,10 @@ fn a_store_of_an_older_release_still_reads() {
     drop(registry(&dir.0, &Changes::new()));
     let path = dir.0.join("data").join(STORE);
     let mut store = SqliteStorage::open(&path).unwrap();
-    let book = br#"{"revision":4,"answered":true,"connectivity":{"lan-discovery":"default"},
-        "device_name":"Attic","archive_days":7,"advanced":true}"#;
+    let book =
+        br#"{"book":{"revision":4,"answered":true,"connectivity":{"lan-discovery":"default"},
+        "defaults":{"lan-discovery":"on"},"device_name":"Attic","archive_days":7,"advanced":true},
+        "file":{"data_dir":"/d","path":"/s","text":"advanced = on","before":{"text":null}}}"#;
     store.put(SETTINGS, book).unwrap();
     let folder = br#"{"path":"/a","folder_id":"id","tier":"write","book":{"name":"A",
         "paused":true,"revision":2,"switches":{"lan-discovery":"off"},
@@ -1097,22 +1096,24 @@ fn a_store_of_an_older_release_still_reads() {
         brake: true,
         ..HAS
     };
-    let view = state.settings.view(&all, "tower");
+    let view = state.book().view(&all, "tower");
     assert!(view.setup.answered && view.advanced.value);
     assert_eq!(view.archive_days.unwrap().value, 7);
     assert_eq!(view.device_name.value, "Attic");
     let first = &state.folders.get(&number(1)).unwrap().book;
-    assert_eq!((first.name.as_str(), first.paused), ("A", true));
+    assert_eq!((first.name.as_deref(), first.paused), (Some("A"), true));
     let second = &state.folders.get(&number(2)).unwrap().book;
-    assert_eq!(*second, FolderBook::new("B", None, &HAS).unwrap());
+    assert_eq!(*second, FolderBook::new(Some("B"), None, &HAS).unwrap());
 
     let mut store = state.store;
-    store.put(SETTINGS, br#"{"answered":true}"#).unwrap();
+    store
+        .put(SETTINGS, br#"{"book":{"answered":true}}"#)
+        .unwrap();
     store.commit().unwrap();
     let state = State::load(store).unwrap();
-    assert!(state.settings.is_answered());
+    assert!(state.book().is_answered());
     let default = Book::default().view(&all, "tower");
-    let view = state.settings.view(&all, "tower");
+    let view = state.book().view(&all, "tower");
     assert_eq!(view.connectivity, default.connectivity);
     assert_eq!(view.archive_days, default.archive_days);
 
@@ -1266,6 +1267,256 @@ fn what_syncs_hears_of_every_change_to_the_name_and_the_switches() {
     let confirmed = rig.confirming(asked.unwrap_err().details.confirm);
     registry.apply_to_folders(direct, &confirmed).unwrap();
     assert_eq!(told().1, [(false, true)]);
+}
+
+/// A name from a directory would hide the one that syncs with the folder.
+#[test]
+fn a_folders_name_is_kept_only_when_the_person_typed_it() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    let photos = rig.add(&registry, &rig.ask("Photos", None)).unwrap();
+    let typed = AddFolder {
+        name: Some("Songs".to_owned()),
+        ..rig.ask("Music", None)
+    };
+    let music = rig.add(&registry, &typed).unwrap();
+    let kept = |folder| registry.state().folders[&folder].book.name.clone();
+    assert_eq!(kept(photos), None);
+    assert_eq!(kept(music).as_deref(), Some("Songs"));
+    let shown = |folder| registry.folder(folder).unwrap().folder.name;
+    assert_eq!(
+        (shown(photos), shown(music)),
+        ("Photos".into(), "Songs".into())
+    );
+    let asked = registry.unlink(photos, &rig.confirming(None)).unwrap_err();
+    let what = asked.details.consequences.unwrap();
+    assert!(what[0].message.starts_with("\"Photos\" stops"));
+    let change = ChangeFolder {
+        revision: 1,
+        name: Some("Pictures".to_owned()),
+        switches: None,
+        brake: None,
+        archive_days: None,
+    };
+    registry.change_folder(photos, &change).unwrap();
+    assert_eq!(kept(photos).as_deref(), Some("Pictures"));
+}
+
+fn name_device(registry: &Registry, name: &str) -> Answer<Settings> {
+    registry.apply_settings(&ChangeSettings {
+        revision: registry.settings().unwrap().revision,
+        connectivity: None,
+        device_name: Some(name.to_owned()),
+        archive_days: None,
+        advanced: None,
+    })
+}
+
+#[test]
+fn the_settings_are_in_their_file_and_an_edit_there_goes_first() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    let photos = rig.add(&registry, &rig.ask("Photos", None)).unwrap();
+    let file = rig.settings_file();
+    name_device(&registry, "desk").unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("\ndevice-name = desk\n"), "{text}");
+
+    // Edited while the service runs: taken in at the next change, which is
+    // refused, and what syncs hears of it.
+    let edit = text.replace("lan-discovery = default", "lan-discovery = off");
+    std::fs::write(&file, &edit).unwrap();
+    let refused = code(name_device(&registry, "attic"));
+    assert_eq!(refused, Some(ErrorCode::ChangedElsewhere));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), edit);
+    let told = || rig.sync.switches.lock().unwrap().clone();
+    assert_eq!(told(), ("desk".to_owned(), vec![(false, true)]));
+    name_device(&registry, "attic").unwrap();
+
+    // A comment stops nobody.
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("# mine\n{text}")).unwrap();
+    name_device(&registry, "den").unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.starts_with("# mine\n"));
+    drop(registry);
+
+    // Edited while it does not run.
+    let edit = text.replace("direct-connections = default", "direct-connections = off");
+    std::fs::write(&file, &edit).unwrap();
+    let registry = rig.open();
+    assert_eq!(told(), ("den".to_owned(), vec![(false, false)]));
+    assert_eq!(registry.settings_trouble(), None);
+    assert_eq!(registry.folder(photos).unwrap().folder.name, "Photos");
+}
+
+#[test]
+fn a_wrong_settings_file_stops_changes_until_it_is_mended() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    rig.add(&registry, &rig.ask("Photos", None)).unwrap();
+    let file = rig.settings_file();
+    let text = std::fs::read_to_string(&file).unwrap();
+    let wrong = text.replace("lan-discovery = default", "lan-discovery = no");
+    std::fs::write(&file, &wrong).unwrap();
+    for _ in 0..2 {
+        let refused = name_device(&registry, "attic").unwrap_err();
+        assert_eq!(refused.code, ErrorCode::SettingsFile);
+        assert!(refused.message.starts_with("Line "), "{}", refused.message);
+        assert!(refused.message.contains(&file.display().to_string()));
+        // What the folders would follow is not known either.
+        let lan = SettingId::LanDiscovery;
+        let refused = registry.apply_to_folders(lan, &rig.confirming(None));
+        assert_eq!(code(refused), Some(ErrorCode::SettingsFile));
+    }
+    let told = || rig.sync.switches.lock().unwrap().1.clone();
+    assert_eq!(told(), [(false, true)]);
+    drop(registry);
+    let registry = rig.open();
+    let trouble = registry.settings_trouble().unwrap();
+    // The log takes it, so it names no path.
+    assert!(
+        trouble.starts_with("Line ")
+            && !trouble.contains('/')
+            && trouble.ends_with("until the file is right these are off: lan-discovery."),
+        "{trouble}"
+    );
+    assert_eq!(told(), [(false, true)]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), wrong);
+    std::fs::write(&file, &text).unwrap();
+    assert_eq!(
+        code(name_device(&registry, "den")),
+        Some(ErrorCode::ChangedElsewhere)
+    );
+    name_device(&registry, "den").unwrap();
+    assert_eq!(told(), [(true, true)]);
+    std::fs::remove_file(&file).unwrap();
+    drop(registry);
+    assert_eq!(
+        rig.open().settings_trouble().unwrap(),
+        "settings.ini is gone. The last good settings stay in force."
+    );
+}
+
+#[test]
+fn a_settings_file_that_is_a_link_is_read_and_left() {
+    let rig = Rig::new();
+    drop(rig.open());
+    let (file, dots) = (rig.settings_file(), rig.dir.0.join("dots"));
+    std::fs::create_dir(&dots).unwrap();
+    std::fs::set_permissions(&dots, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    std::fs::rename(&file, dots.join("ls.ini")).unwrap();
+    // By way of a link in a third directory.
+    let links = rig.dir.0.join("links");
+    std::fs::create_dir(&links).unwrap();
+    std::fs::set_permissions(&links, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    std::os::unix::fs::symlink(dots.join("ls.ini"), links.join("ls.ini")).unwrap();
+    std::os::unix::fs::symlink(links.join("ls.ini"), &file).unwrap();
+    let registry = rig.open();
+    let refused = name_device(&registry, "attic").unwrap_err();
+    assert_eq!(refused.code, ErrorCode::SettingsManaged);
+    assert!(refused.message.contains(&file.display().to_string()));
+    // What the file says already can be confirmed.
+    let same = ChangeSettings {
+        revision: registry.settings().unwrap().revision,
+        connectivity: Some(vec![SettingChange {
+            id: SettingId::LanDiscovery,
+            state: SettingState::Default,
+        }]),
+        device_name: None,
+        archive_days: None,
+        advanced: None,
+    };
+    registry.apply_settings(&same).unwrap();
+
+    // None of the directories can be a folder.
+    let data = rig.dir.0.join("data");
+    std::fs::create_dir(data.join("sub")).unwrap();
+    let own = [
+        rig.dir.0.join("config"),
+        links,
+        dots.clone(),
+        data.join("sub"),
+        data,
+        rig.dir.0.clone(),
+    ];
+    for dir in own {
+        let ask = AddFolder {
+            path: dir.display().to_string(),
+            ..rig.ask("", None)
+        };
+        assert_eq!(code(rig.add(&registry, &ask)), Some(ErrorCode::BadPath));
+    }
+
+    // One beneath the file cannot change it.
+    let beneath = dots.join("pictures");
+    std::fs::create_dir(&beneath).unwrap();
+    let ask = AddFolder {
+        path: beneath.display().to_string(),
+        ..rig.ask("", None)
+    };
+    rig.add(&registry, &ask).unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("{text}device-name = desk\n")).unwrap();
+    let refused = code(name_device(&registry, "attic"));
+    assert_eq!(refused, Some(ErrorCode::ChangedElsewhere));
+
+    // One that is a folder by then is no place to take settings from.
+    let photos = rig.dir.0.join("home/Photos");
+    rig.add(&registry, &rig.ask("Photos", None)).unwrap();
+    std::fs::write(photos.join("ls.ini"), "lan-discovery = off\n").unwrap();
+    for (path, mode) in [(photos.clone(), 0o700), (photos.join("ls.ini"), 0o600)] {
+        std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    }
+    std::fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(photos.join("ls.ini"), &file).unwrap();
+    let refused = name_device(&registry, "attic").unwrap_err();
+    assert!(
+        refused.message.contains("synced folder"),
+        "{}",
+        refused.message
+    );
+    assert_eq!(rig.sync.switches.lock().unwrap().1, [(true, true); 2]);
+}
+
+/// A full disk under the store, or under the file.
+#[test]
+fn settings_that_cannot_be_saved_stay_as_they_were() {
+    let rig = Rig::new();
+    drop(rig.open());
+    let registry = rig.open();
+    let before = registry.settings().unwrap();
+    let text = std::fs::read(rig.settings_file()).unwrap();
+    let fails = Arc::new(AtomicBool::new(true));
+    {
+        let mut state = registry.state();
+        let store = SqliteStorage::open(&rig.dir.0.join("other.db")).unwrap();
+        state.store = Box::new(Failing(store, fails.clone()));
+    }
+    let failed = code(name_device(&registry, "attic"));
+    assert_eq!(failed, Some(ErrorCode::StoreFailed));
+    assert_eq!(registry.settings().unwrap(), before);
+    assert_eq!(std::fs::read(rig.settings_file()).unwrap(), text);
+
+    // The store may say something else then, until a look can note it.
+    fails.store(false, Ordering::SeqCst);
+    assert!(!registry.state().noted);
+    registry.settle(registry.look_at_settings());
+    assert!(registry.state().noted);
+    let kept = registry.state().store.get(SETTINGS).unwrap().unwrap();
+    let kept: Kept = body::read(&kept).unwrap();
+    assert_eq!(kept, registry.state().settings);
+    // A directory where the next file is to be made.
+    let new = rig.dir.0.join("config/settings.ini.new");
+    std::fs::create_dir(&new).unwrap();
+    let failed = code(name_device(&registry, "attic"));
+    assert_eq!(failed, Some(ErrorCode::StoreFailed));
+    assert_eq!(registry.settings().unwrap(), before);
+    let kept = registry.state().store.get(SETTINGS).unwrap().unwrap();
+    let kept: Kept = body::read(&kept).unwrap();
+    assert_eq!(kept, registry.state().settings);
+    std::fs::remove_dir(&new).unwrap();
+    name_device(&registry, "attic").unwrap();
 }
 
 /// Nothing is archived or held back while no file syncs, so a person is not
