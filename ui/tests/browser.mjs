@@ -7,8 +7,9 @@
 //   ui/build.sh
 //   cargo build -p licketysync-daemon --features stand-in --example stand_in
 //   STAND_IN=target/debug/examples/stand_in node --test ui/tests/browser.mjs
+// CHROME is the browser's program, if it is not google-chrome.
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { chrome, standIn } from "./chrome.mjs";
@@ -20,6 +21,11 @@ after(() => browser.close());
 // Which button of each setting is chosen: the default, or a level after it.
 const chosen = (page) => page.run(`return [...document.querySelectorAll(".setting")]
   .map((s) => [...s.querySelectorAll("input")].findIndex((i) => i.checked))`);
+
+// What reaches past the right edge of a window 360 pixels wide.
+const tooWide = (page) => page.run(`return [...document.querySelectorAll("main *")]
+  .filter((e) => e.checkVisibility() && e.getBoundingClientRect().right > 361)
+  .map((e) => e.className || e.tagName).slice(0, 5)`);
 
 async function signedIn(t, ...options) {
   const service = await standIn(...options);
@@ -575,12 +581,21 @@ test("nothing is wider than a small phone", async (t) => {
       await page.click("Choose…");
       await page.until(`document.querySelector(".entry")`, "places");
     }
-    const wide = await page.run(`
-      const all = [...document.querySelectorAll("main *")].filter((e) => e.checkVisibility());
-      return all.filter((e) => e.getBoundingClientRect().right > 361)
-        .map((e) => e.className || e.tagName).slice(0, 5)`);
-    assert.deepEqual(wide, [], view);
+    assert.deepEqual(await tooWide(page), [], view);
   }
+});
+
+test("a folder's state stays beside its icon on a small phone", async (t) => {
+  const { page } = await signedIn(t);
+  await page.size(360, 740);
+  const seen = await page.run(`return [...document.querySelectorAll(".state")].map((state) => {
+    const [icon, words] = [...state.children].map((e) => e.getBoundingClientRect());
+    const line = parseFloat(getComputedStyle(state).lineHeight);
+    return { beside: words.left >= icon.right && words.top < icon.bottom,
+      long: words.height > 1.5 * line };
+  })`);
+  assert.ok(seen.some((state) => state.long), "one needs a second line");
+  assert.ok(seen.every((state) => state.beside));
 });
 
 test("a long list of waiting files is cut, by the service and on the page", async (t) => {
@@ -773,4 +788,134 @@ test("the real service keeps what is chosen, and shows no setting that does noth
     assert.deepEqual(await chosen(tab), [0, 0]);
   }
   assert.deepEqual(page.problems, []);
+});
+
+// The settings file of the real service (settings-file.md), and a person's
+// next change on the page, before which the service reads the file.
+const settingsFile = (service) => join(service.data, "settings.ini");
+async function answered(t) {
+  const { service, page } = await signedIn(t, "--real");
+  await page.click("Yes, use the recommended settings");
+  await page.says("No folders yet");
+  return { service, page, file: settingsFile(service) };
+}
+async function changeName(page, name) {
+  await page.click("Settings");
+  await page.until(`document.querySelector(".setting")`, "the settings");
+  await page.fill("This device's name", name);
+  await page.click("Apply");
+}
+// Whether each group of fields is locked: the device's, and each connection's.
+const locks = (page) => page.run(`return [...document.querySelectorAll(".fields, .setting fieldset")]
+  .map((fields) => fields.disabled)`);
+
+test("a wrong settings file is shown with its line, and can be put back", async (t) => {
+  const { page, file } = await answered(t);
+  const good = readFileSync(file, "utf8");
+  const wrong = good.replace(/^direct-connections = .*$/m, "direct-connections = offf");
+  assert.notEqual(wrong, good);
+  writeFileSync(file, wrong);
+  await changeName(page, "Attic");
+  await page.says("The line says: direct-connections = offf");
+  await page.says("Until this is fixed");
+  await page.says(`The file: ${file}`);
+  assert.deepEqual(await locks(page), [true, true, true]);
+  // On the other views too, with the way there, and on a small phone.
+  await page.size(360, 740);
+  await page.click("Folders");
+  await page.click("See what to do");
+  await page.until(`document.querySelector(".setting")`, "the settings");
+  assert.deepEqual(await tooWide(page), []);
+  await page.click("Check again");
+  await page.says("The settings file is still not right.");
+  assert.equal(readFileSync(file, "utf8"), wrong, "the service leaves it as it is");
+  await page.click("Put the last good settings back");
+  await page.until(`!document.querySelector(".note-bad")`, "no problem any more");
+  assert.deepEqual(await locks(page), [false, false, false]);
+  assert.equal(readFileSync(file, "utf8"), good);
+  assert.equal(readFileSync(`${file}.wrong`, "utf8"), wrong);
+});
+
+test("what was changed in the settings file is shown until it was seen", async (t) => {
+  const { service, page, file } = await answered(t);
+  const edited = readFileSync(file, "utf8").replace(/^direct-connections = .*$/m, "direct-connections = off");
+  writeFileSync(file, edited);
+  await changeName(page, "Attic");
+  await page.says("was Recommended, now Off");
+  // The person's own change is kept, not applied.
+  await page.says("Your changes are still here.");
+  await page.says("1 change not applied yet.");
+  assert.equal(readFileSync(file, "utf8"), edited);
+  assert.deepEqual(await chosen(page), [0, 1]);
+  await page.click("Folders");
+  await page.click("See what changed");
+  await page.click("OK, I have seen it");
+  await page.until(`!document.body.innerText.includes("was Recommended")`, "the list gone");
+  await page.click("Apply");
+  await page.says("Applied.");
+  assert.match(readFileSync(file, "utf8"), /^device-name = Attic$/m);
+  const other = await browser.tab(await service.newLink());
+  await other.until(`document.querySelector(".empty")`, "the folders");
+  await other.click("Settings");
+  await other.until(`document.querySelector(".setting")`, "the settings");
+  assert.equal(await other.run(`return document.querySelector(".note-sun")`), null);
+});
+
+test("a settings file that another program keeps is only read", async (t) => {
+  const { service, page, file } = await answered(t);
+  const kept = join(service.home, "kept.ini");
+  renameSync(file, kept);
+  symlinkSync(kept, file);
+  const text = readFileSync(kept, "utf8");
+  await changeName(page, "Attic");
+  await page.says(`Your settings are managed in ${file}`);
+  assert.deepEqual(await locks(page), [true, true, true]);
+  assert.equal(readFileSync(kept, "utf8"), text);
+  writeFileSync(kept, text.replace(/^lan-discovery = .*$/m, "lan-discovery = off"));
+  await page.click("Check again");
+  await page.says("was Recommended, now Off");
+  assert.deepEqual(await chosen(page), [1, 0]);
+});
+
+test("the setup waits for a wrong settings file, and confirms a right one", async (t) => {
+  const { service, page } = await signedIn(t, "--real");
+  const file = settingsFile(service);
+  assert.ok(!existsSync(file));
+  const wrong = "lan-discovery = maybe\n";
+  writeFileSync(file, wrong, { mode: 0o600 });
+  await page.click("Yes, use the recommended settings");
+  await page.says("First, your settings file needs a look.");
+  await page.click("Set this file aside");
+  await page.until(`document.querySelector(".setup-answers")`, "the question again");
+  assert.ok(!existsSync(file));
+  assert.equal(readFileSync(`${file}.wrong`, "utf8"), wrong);
+  writeFileSync(file, "lan-discovery = on\ndirect-connections = off\n", { mode: 0o600 });
+  await page.click("Yes, use the recommended settings");
+  await page.says("Your settings file says");
+  await page.click("Use these settings");
+  await page.says("No folders yet");
+  await page.click("Settings");
+  await page.until(`document.querySelector(".setting")`, "the settings");
+  assert.deepEqual(await chosen(page), [2, 1], "on, and off");
+});
+
+test("the setup confirms a settings file that another program keeps only as it is", async (t) => {
+  const { service, page } = await signedIn(t, "--real");
+  const kept = join(service.home, "kept.ini");
+  writeFileSync(kept, "lan-discovery = on\n", { mode: 0o600 });
+  symlinkSync(kept, settingsFile(service));
+  await page.click("Yes, use the recommended settings");
+  await page.says("Your settings file has no line that counts for these");
+  await page.says("direct-connections = default");
+  const says = await page.run(`return document.body.innerText`);
+  assert.ok(!says.includes("Yes, use the recommended") && !says.includes("Use these settings"));
+  const text = "lan-discovery = on\ndirect-connections = off\n";
+  writeFileSync(kept, text);
+  await page.click("Check again");
+  await page.click("Use these settings");
+  await page.says("No folders yet");
+  assert.equal(readFileSync(kept, "utf8"), text);
+  await page.click("Settings");
+  await page.until(`document.querySelector(".setting")`, "the settings");
+  assert.deepEqual(await chosen(page), [2, 1], "on, and off");
 });

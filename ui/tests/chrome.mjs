@@ -168,7 +168,7 @@ export async function standIn(...options) {
     service.on("exit", () => failed(new Error(`The stand-in stopped: ${text}`)));
   });
   return {
-    link, home,
+    link, home, data,
     // Another link, as `licketysync open` would get one.
     async newLink() {
       const place = (name) => text.match(new RegExp(`^${name}: +(.+)$`, "m"))[1];

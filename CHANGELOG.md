@@ -57,6 +57,9 @@ changed and why.
   - The setup offers what a file says that was there first, and `settings confirm` accepts that
     without a page. A file that only another program changes is confirmed as it is, or the setup names
     the lines it lacks; the page locks its settings.
+- Page: on a small phone the words of a folder's state stay beside their icon where they need a second
+  line; they began below it. The browser tests now cover a settings file that is wrong, was changed or
+  belongs to another program, and the setup with one that was there first.
 - Daemon: a device's settings are in a text file that people can read, edit and copy, no longer in the
   service's store (`spec/settings-file.md`; TM-25). On Linux it is `~/.config/licketysync/settings.ini`;
   on macOS and with `--data-dir` it is in the data directory.
