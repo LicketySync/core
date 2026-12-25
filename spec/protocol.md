@@ -2067,30 +2067,64 @@ back if its content does.
 
 - **What can be given up.** A version `V` of a file, with chunks, live at its path `p`, whose
   content this device does not have. A device **has the content** of a version when every chunk its
-  record names is here, stored or in a file on its disk that was checked against the record. Any
-  write holder can give up any such version, whoever wrote it. A read holder cannot, since it cannot
-  sign.
-- **Who decides.** Only the person, for the versions they are shown. Once `GIVE_UP_DELAY` (1 day)
-  has passed, by the wall clock, since a stored reading taken when this device first held `V`'s
-  record without its content (a clock now behind the reading starts the delay again), the path's
-  status offers it; where `V` keeps this device from writing `p`, an issue does. The offer says that
-  `V` comes back if a device turns up that has it, and to look in the archive first, since restoring
-  the file from there ends the wait. It names the devices that may still have `V`: those that have
-  not answered `CHUNK_NOT_FOUND` (4.6) for a chunk of it on a bound connection (3.3) since then, as
-  far as this device remembers: it keeps such answers only while the folder is open, at most
-  `MAX_PEER_STATES` of them in all for the folder, the oldest forgotten first, and a device whose
-  answer it does not have is named. Even one that has may have a file that it cannot read just now.
-  An answer from an unattributed peer (3.3), and anything a Status says, counts for no device. A
-  chunk that arrives counts whoever sent it, since its hash is checked. Nothing below rests on these
-  answers or on the delay.
+  record names is here, stored or in a file on its disk, and all of them, with the size, were
+  checked against that record: a chunk that serves another record can be wrong for this one (4.6).
+  Any write holder can give up any such version, whoever wrote it. A read holder cannot, since it
+  cannot sign.
+- **By itself, to let a save through.** Nobody is asked. When a version `V` that this device wrote
+  keeps it from writing `p`, and its disk shows a change at `p` that it has not recorded (a save, a
+  deletion or a rename waits), the file at `p` is compared with `V` as it is read for the save: one
+  that is `V` gives the device the content, and there is nothing to give up. Otherwise the device
+  gives `V` up once:
+  1. `GIVE_UP_DELAY` (1 day) has passed since it first held `V`'s record without its content and
+     since a chunk of `V` last arrived;
+  2. a round has ended caught up (4.5), since the folder opened, on a connection that is still open;
+  3. nothing else holds the write back ("What is written", below);
+  4. looked for once 1 to 3 hold, none of the files that its archive took from `p`, or as a conflict
+     copy of it, is `V` (one that is gives the device the content). Each file of a fitting size is
+     read once for all the versions sought, up to the first chunk that fits none, and not again for
+     the same version while it is unchanged and the folder is open; one that cannot be read counts
+     as not `V`;
+  5. then a **last ask** (4.6) for `V` has ended without a chunk of it. It is left out when `V`
+     lacks no chunk that a peer could send, those it has being wrong for its record.
+  Several versions of its own that keep it from writing `p` each have to meet these, share one last
+  ask and are given up with the one write. An ask serves only the write made as it ends: when that
+  cannot be made, its result is dropped, and the path is asked for again no sooner than
+  `GIVE_UP_WAIT` later. The path's status says that a save waits for `V`, and afterwards that `V` is
+  set aside. Where `V` holds back no save, the device goes on waiting for it, without an issue.
+- **By hand.** Once `GIVE_UP_DELAY` has passed since `V`'s record was first held without its
+  content, the path's status, on any write holder, offers to give `V` up, except under (a) below. It
+  says that `V` comes back if a device turns up that has it, and names the devices that may still
+  have it: those that have not answered `CHUNK_NOT_FOUND` for a chunk of it on a bound connection
+  (3.3) since then, as far as this device remembers: it keeps such answers only while the folder is
+  open, at most `MAX_PEER_STATES` of them in all for the folder, the oldest forgotten first. An
+  unattributed peer's answer counts for no device here, nor does anything a Status says.
+- **When an issue asks.** In two cases only, both while a save waits at `p`. (a) The versions of
+  this device's own live at `p` that its disk does not show, set aside or not, are more than
+  `MAX_GIVEN_UP`: no write can list them all, so nothing is offered, and the issue names what helps,
+  saving the file under another name or sharing the folder again. (b) The save has waited
+  `GIVE_UP_ISSUE` (7 days) all the same, and the folder has been open on a connection for twice
+  `GIVE_UP_WAIT` in all since the save's first wait (so that a device back from a week away tries
+  first), as when a peer sends `V` a chunk a day: the issue names each version that holds the save
+  back, and offers to give up those whose content is not here.
+- **The readings** these spans run from are of the wall clock, and are stored: when `V` was first
+  held without its content; when a chunk of it last arrived, for a version of this device's own; and
+  the save's first wait, with the time connected since, both dropped when the change at `p` is
+  recorded or gone. A reading that is ahead of the clock is set to the clock's time, and its span
+  starts again. `GIVE_UP_WAIT` and the time connected run on the monotonic clock.
+- **What this rests on.** Not on the answers or the spans, which only make it unlikely that a
+  version is set aside which could simply have been fetched ("Why it is safe" 15 (iv)). So the last
+  ask goes to connections, attributed or not, and claims nothing about any device. A chunk that
+  arrives counts whoever sent it, since its hash is checked.
 - **What is written.** After checking again that the content is not here, the device writes `p` as
   its disk shows it, by the rules for any write: a version when a file or directory is there, even
   if its content is unchanged, and a tombstone when nothing is. The record lists `V` in `given_up`.
   One write gives up at most `MAX_GIVEN_UP` (32) versions, counting this device's own versions live
-  at `p`; the others wait for a later write. In the same commit `V`, if it is a base here, its file
-  gone, stops being one, so that it is not in `S`. Giving up waits while the disk does not show what
-  is at `p` (it is hidden, unreadable, ignored or held by the change brake), and while another
-  version that keeps this device from writing `p` is neither set aside nor given up with it.
+  at `p` that it has to list; the others wait for a later write. In the same commit `V`, if it is a
+  base here, its file gone, stops being one, so that it is not in `S`. Giving up waits while the
+  disk does not show what is at `p` (it is hidden, unreadable, ignored or held by the change brake),
+  and while another version that keeps this device from writing `p` is neither set aside nor given
+  up with it.
 - **What every record lists.** An entry of `given_up` is a version's dot, `device_id` and `counter`,
   and a `floor`: the record covers nothing that device wrote above the floor, up to and including
   that counter. A record **accounts for** a dot when it has that dot or covers it (by the rule under
@@ -2123,13 +2157,13 @@ back if its content does.
 - **Set aside.** A version is **set aside** while an applied record held live at its path lists its
   dot. An entry whose dot is not that of a live version of a file with chunks there sets nothing
   aside. So which versions are set aside, what covers what, and the display order depend on the
-  records held alone. By 3, an ordinary save can set a version aside too, one the person was not
-  asked about: a version that a restored device wrote before its restore, when the save is made from
-  what that device wrote after it (8d). Without the entry the save would replace it unseen. Seldom,
-  one can be a version that nobody lost: a tree delete is in no `S`, so a version written after one
-  does not show what it was made after. It returns to its place, or is replaced, with the next save
-  made with it on the disk. The entry can outlast it, and then costs only that the directory is
-  deleted path by path.
+  records held alone. By 3, an ordinary save can set a version aside too, one that nobody gave up: a
+  version that a restored device wrote before its restore, when the save is made from what that
+  device wrote after it (8d). Without the entry the save would replace it unseen. Seldom, one can be
+  a version that nobody lost: a tree delete is in no `S`, so a version written after one does not
+  show what it was made after. It returns to its place, or is replaced, with the next save made with
+  it on the disk. The entry can outlast it, and then costs only that the directory is deleted path
+  by path.
 - **While the content is not here**, the version stays a head in the index and its views, marked set
   aside. The engine passes over it: the first other head sits at the path (with none but tombstones,
   the path is empty), and it waits for nothing, shows no conflict for it, keeps no file or directory
@@ -2414,26 +2448,30 @@ over it.
     peer only for a name (11), which says no more than coverage (10). While `V` is held its chunks
     are kept (4.7 item 1), and a device that has `V` on its disk moves it at most from the path to a
     conflict copy. A device that lacked `V`'s record takes it when offered, since nothing held
-    replaces it. (iv) *This rests on no answer and no clock.* What peers said, and how long the
-    device waited, decide only when the person is asked. A device that is away, however long, a peer
-    that says it lacks what it has, and a file that cannot be read cost nothing but the wait: when
-    one of them serves the content, `V` is a head with content everywhere. A device restored from a
-    backup that holds `V` offers it like any other. (v) *Nor does it take the versions before `V`.*
-    Let `B` be a version that `V` replaced, on the disk of a device that was away. If `i` wrote `B`,
-    and nothing in the `S` of `W` accounts for it, its counter is above the floor, and by (ii), read
-    for `B`'s dot, a record built on `W` covers `B` only when it is made from `B` or from something
-    that replaced it. If `W`'s own device wrote `B`, before its restore, `V`'s vector gives a dot of
-    that device at or above `B`'s, and `W` lists it (rule 4), short of a full list. If a third
-    device wrote `B`, `W`'s vector covers it only through what was in `W`'s `S`, or by 8d. So only
-    `V`, or a cleanup group `because` of it, can drop `B`'s record, and then the file is written
-    again, or written at a path of its own, or kept in the archive with a warning, before another
-    head takes its place ("The file on the disk may be the newest there is"). (vi) *What can still
-    take `V`* is what can take any version: a later write by someone who had it, a tree delete whose
-    writer held neither its record nor one that lists it (8a), the failures of A1 and A2 (8b, 8c),
-    8d, and a dishonest write holder (`threat-model.md` §3.6). An entry only takes records out of
-    what its record covers, so 10 stands too, and coverage stays a function of the two records. An
-    entry for a version nobody lost moves it behind the other heads and stops the wait for it, and
-    drops nothing.
+    replaces it. (iv) *This rests on no answer and no clock.* What peers said, how long the device
+    waited and what its clock showed decide only when `V` is given up, never what the record then
+    covers; (i) to (iii) hold for a version given up at any moment, by any write holder, by several
+    at once, each for versions of its own or the same one, and again after every restore. A wrong
+    clock, a restart or a lie can make it come too early, and `V` is then a conflict copy where it
+    could have been fetched first. A device that is away, however long, a peer that says it lacks
+    what it has, and a file that cannot be read cost nothing but the wait: when one of them serves
+    the content, `V` is a head with content everywhere. A device restored from a backup that holds
+    `V` offers it like any other. (v) *Nor does it take the versions before `V`.* Let `B` be a
+    version that `V` replaced, on the disk of a device that was away. If `i` wrote `B`, and nothing
+    in the `S` of `W` accounts for it, its counter is above the floor, and by (ii), read for `B`'s
+    dot, a record built on `W` covers `B` only when it is made from `B` or from something that
+    replaced it. If `W`'s own device wrote `B`, before its restore, `V`'s vector gives a dot of that
+    device at or above `B`'s, and `W` lists it (rule 4), short of a full list. If a third device
+    wrote `B`, `W`'s vector covers it only through what was in `W`'s `S`, or by 8d. So only `V`, or
+    a cleanup group `because` of it, can drop `B`'s record, and then the file is written again, or
+    written at a path of its own, or kept in the archive with a warning, before another head takes
+    its place ("The file on the disk may be the newest there is"). (vi) *What can still take `V`* is
+    what can take any version: a later write by someone who had it, a tree delete whose writer held
+    neither its record nor one that lists it (8a), the failures of A1 and A2 (8b, 8c), 8d, and a
+    dishonest write holder (`threat-model.md` §3.6). An entry only takes records out of what its
+    record covers, so 10 stands too, and coverage stays a function of the two records. An entry for
+    a version nobody lost moves it behind the other heads and stops the wait for it, and drops
+    nothing.
 
 - **Signature**: `Sign(folder_sk, "licketysync/v1/sig/index", body)` for an index record and
   `Sign(folder_sk, "licketysync/v1/sig/cleanup", body)` for a cleanup (`keys.md` §0.2), by any write
@@ -3284,6 +3322,24 @@ enum ChunkStatus { CHUNK_UNSPECIFIED = 0; CHUNK_OK = 1; CHUNK_NOT_FOUND = 2; CHU
   patience. So a peer that holds a request and never answers, refuses it or disconnects delays the
   hash by its turn, and cannot keep it from a peer that holds it, whether that peer's pass waits or
   has filled its room, short of the residuals threat model TM-22 states.
+- **The last ask** (to come; the requester's own rule; nothing on the wire). Passes may not reach a
+  chunk for days in a large download, and one that waits is not started by a new record. So before a
+  device gives versions up by itself (4.4), it asks for them outside the passes, one ask for each
+  path: for each version to be given up there, the first chunk it lacks, in `cipher_hash` order, of
+  every connection the folder is open on, those opened meanwhile included. Such a request goes ahead
+  of the connection's pass, as soon as there is room in flight and no backoff; it is asked again
+  after a `CHUNK_BUSY`; it changes no pass's position or state; and other connections' requests for
+  the hash, and hashes kept, do not hold it back. A connection has one request for a hash
+  outstanding at most: one already sent by a pass, or by another path's ask, serves the ask too, and
+  a pass skips a hash that an ask has outstanding there. The ask ends when every connection now open
+  has answered `CHUNK_NOT_FOUND` for each version, and at the latest `GIVE_UP_WAIT` (1 h) after it
+  began, whatever connection opened since. Later asks wait for a connection that let one run out so
+  only for twice the chunk patience (120 s, longer than any backoff), until it sends a chunk this
+  device lacked. So a silent peer delays a long queue of saves by an hour once for each connection
+  it makes, and for each such chunk it sends, and one that was only busy can still send what it has.
+  A chunk that arrives for one of its versions ends it with nothing given up, since `GIVE_UP_DELAY`
+  then runs again; so does the last open connection's end. A folder asks for at most `MAX_LAST_ASK`
+  (64) versions at a time, the save that has waited longest first.
 - On receipt the requester first checks that `data` is at most 4 325 416 bytes (longer is
   **malformed**, before any hash is computed), then `H("licketysync/v1/hash/chunk", data) = cipher_hash`.
   A mismatch is **forged** (section 5): the sender delivered bytes that are not the chunk it named.
@@ -3688,7 +3744,10 @@ not the only way to build it.
 | `PEER_NAMES_WINDOW` (the window of `MAX_PEER_NAMES`, by the write holder's wall clock, 4.4, 4.5) | 30 days |
 | `MAX_REPLACES` (names in an index record's `replaces`, 4.4) | 64 |
 | `MAX_GIVEN_UP` (versions a record lists as set aside, 4.4, "Giving up a version"; to come) | 32 |
-| `GIVE_UP_DELAY` (how long a device lacks a version before it offers to give it up, 4.4; to come) | 1 day |
+| `GIVE_UP_DELAY` (how long a device lacks a version before it gives it up, or offers to, 4.4; to come) | 1 day |
+| `GIVE_UP_WAIT` (how long a last ask waits for connections that do not answer, 4.6; to come) | 1 h |
+| `MAX_LAST_ASK` (versions a folder asks for outside the passes at a time, 4.6; to come) | 64 |
+| `GIVE_UP_ISSUE` (how long a save waits for a lost version before an issue asks, 4.4; to come) | 7 days |
 | `MAX_NAME_BYTES` (the last component of a conflict copy's name, 4.4) | 255 |
 | `MAX_CLEANUP_ENTRIES` (names in one cleanup record, 4.4) | 16 384 |
 | `MAX_CLEANUP_GROUPS` (groups in one cleanup record, 4.4) | 1 024 |
@@ -4215,19 +4274,60 @@ interval in section 5's constants is a vector.
    `mtime_ns` and a tombstone with the latest; the first other head at the path on a device that
    lacks the version, the same heads in the index of one that has it; the status that says so;
    `bytes_needed` without V at a key holder, with it at a sealed peer; a directory deleted where
-   only a base has an entry (path by path). The offer: none just before `GIVE_UP_DELAY`, one just
-   after, across a restart and with the clock set back (the delay again). A peer that answers
-   `CHUNK_NOT_FOUND` for chunks it has (V kept, and shown once it serves them), and an unattributed
-   peer's `CHUNK_NOT_FOUND` (the device still named as one that may have V). Property tests (a) to
-   (e) and (k) run with versions given up at random, by random devices, contents lost, devices away
-   and restored; and (q): a device that has held a version listed in any `given_up` drops it only
-   for a version or tombstone from which a chain of records, each in the `S` of the one before,
-   leads back to it, a tree delete that covers it, or a cleanup `because` of either, short of 8a to
-   8d and of an entry pushed out of a full list (15 (ii)), which the test recognises from the
-   generated history, not from the loss; (r) the content of a file on a disk leaves it only for a
-   head linked to it by such a chain, to a conflict copy, or to the archive with the warning, short
-   of the same; (s) a record accounts for all that the records in its `S` account for, pruning
-   apart.
+   only a base has an entry (path by path). **By itself**: a save over V goes out with V given up
+   and no issue, a deletion and a rename too; nothing is written while the disk shows no change at
+   the path, V keeps nobody from writing, or it is another device's; V's content in the file at the
+   path (only the index was restored; used at once), in the archive, and in an archived conflict
+   copy (used after the day, before any ask), nothing given up; in the archive a file of V's size
+   that differs, and one that cannot be read; each condition failing alone: just before
+   `GIVE_UP_DELAY` and just after, across a restart; a chunk of V having come since; no connection;
+   none with a round caught up since the folder opened; the clock set back past each stored reading
+   (its span again), V first held, and the save made, under a clock two years ahead (the save goes
+   out a day after the clock is right, and with a peer that sends V a chunk a day the issue comes 7
+   days after), and the clock a year ahead (2 and 5 still hold it back); the connection whose round
+   ended caught up closed, another without such a round open (nothing asked). A version under the
+   device's ID made of chunks it has, with a wrong size, or with a wrong `plain_hash`, and one whose
+   last missing chunks arrived wrong for it (given up after a day, with no ask). The archive's reads
+   counted: 32 versions that match one archived file but for the last chunk (one read of it, none
+   again until it changes). **The last ask**: V's record pushed while the peer's pass waits after a
+   `CHUNK_NOT_FOUND` (asked); a pass a million hashes from V's (asked at once); a peer that said it
+   lacked the chunk before, and has fetched it since (sent, nothing given up); half of V at each of
+   two peers; a peer that is silent, one always busy, and one that drops only this request (given up
+   at `GIVE_UP_WAIT`, not before, the wall clock set a day ahead and back meanwhile), silent ones
+   connecting one after another (no longer), and 128 paths with one silent peer (one `GIVE_UP_WAIT`
+   and 120 s in all; as much again when it reconnects), a peer that was silent for one ask and has
+   the next version, in a backoff of 64 s as the next ask begins (V sent, nothing given up), and one
+   that has sent another chunk since and takes five minutes for V's (the same); one peer that
+   answers `CHUNK_NOT_FOUND` at once while another sends V half an hour later (nothing given up), a
+   peer that connects during the ask and has V, and one that has V and is busy at first (asked
+   again, V sent); the only connection ending (nothing given up); 65 versions at 65 paths (64, then
+   the last), and two at one path, one of them not past the delay (nothing written), then both (one
+   write); a pass's position and state, and the order of what it asks, the same with the ask and
+   without, but for the hash the ask has outstanding; a pass's request for the hash unanswered as
+   the ask begins, and the reverse (one request, one reply, the connection open); 64 saves that the
+   change brake holds and a 65th free (the 65th goes out, the 64 are asked for only once released);
+   a write that the brake stops as the ask ends (the answers dropped, asked again after
+   `GIVE_UP_WAIT`, and V sent by a peer that has it by then). Two devices, each giving up its own
+   version at the path, at the same time; a device restored and giving up 32 times over at one path
+   (written each time), then a 33rd lost (issue (a) at once, no offer). **By hand**: the offer, none
+   just before `GIVE_UP_DELAY`, one just after, for V by any device. **Issue (b)**: a folder open
+   half an hour a day with a silent peer (it comes after 7 days, the time connected kept across
+   restarts); a file saved again every day while the first save waits (7 days after the first); V
+   lost for two months and then a save (none, the save goes out); one 7 days after the save for a
+   peer that sends V a chunk a day; none then with no connection, nor for a save made just before 8
+   days without one (it goes out within `GIVE_UP_WAIT` of a round, a silent peer connected too); one
+   that names a version whose content is here but has no place, without offering to give it up. A
+   peer that answers `CHUNK_NOT_FOUND` for chunks it has (V kept, and shown once it serves them),
+   and an unattributed peer's `CHUNK_NOT_FOUND` (it answers the last ask, and the device is still
+   named as one that may have V). Property tests (a) to (e) and (k) run with versions given up at
+   random, by random devices, contents lost, devices away and restored; and (q): a device that has
+   held a version listed in any `given_up` drops it only for a version or tombstone from which a
+   chain of records, each in the `S` of the one before, leads back to it, a tree delete that covers
+   it, or a cleanup `because` of either, short of 8a to 8d and of an entry pushed out of a full list
+   (15 (ii)), which the test recognises from the generated history, not from the loss; (r) the
+   content of a file on a disk leaves it only for a head linked to it by such a chain, to a conflict
+   copy, or to the archive with the warning, short of the same; (s) a record accounts for all that
+   the records in its `S` account for, pruning apart.
 8. **Exchange** (index for digests and serving, protocol for the decoder vectors, engine for the
    rest; connection vectors unless noted): set digests of an empty subtree (zeros), a leaf of one
    and of 64 records, a node over 65, 65 records at one tag (node form at its 64-nibble prefix, its
@@ -4923,17 +5023,17 @@ same thing there.
 **A version nobody has any more** (to come). A laptop saves `report.txt`, tells the others that
 there is a new version, and is restored from an old backup before anyone fetched the content. Every
 device now waits for a version that none of them can send, and the laptop may not save the file,
-since its save would pass for one made from that version. After a day the laptop asks the person
-whether to stop waiting. It cannot know that the content is gone: a computer that is switched off
-may have it. So stopping deletes nothing. The laptop saves the file as it stands, with a note,
-"version so-and-so is set aside, and I had nothing newer than this one before it", and later saves
-carry the note on. The devices then sync the file as if that version were not there, but remember
-it, and show that they do. If a computer turns up that has it, even years later, it appears as a
-conflict copy beside the file, or as the file itself if that was deleted. A device whose disk still
-shows the version before the lost one, while the laptop went on from an even older one, keeps that
-too, as a file of its own. The price is about 4 KB for each such version, more for a large file, and
-any part of its content that was fetched. An encrypted NAS cannot read the note and shows that
-something is still missing.
+since its save would pass for one made from that version. When the person changes the file, the
+laptop stops waiting by itself, once a day has passed and no computer it can reach sends the
+content. It cannot know that the content is gone: a computer that is switched off may have it. So
+stopping deletes nothing. The laptop saves the file as it stands, with a note, "version so-and-so is
+set aside, and I had nothing newer than this one before it", and later saves carry the note on. The
+devices then sync the file as if that version were not there, but remember it, and show that they
+do. If a computer turns up that has it, even years later, it appears as a conflict copy beside the
+file, or as the file itself if that was deleted. A device whose disk still shows the version before
+the lost one, while the laptop went on from an even older one, keeps that too, as a file of its own.
+The price is about 4 KB for each such version, more for a large file, and any part of its content
+that was fetched. An encrypted NAS cannot read the note and shows that something is still missing.
 
 **What can still go wrong, and how it shows.** Every case below keeps the file, as a conflict copy,
 a reappearing file or a file in the archive; the few that can let one version replace another it

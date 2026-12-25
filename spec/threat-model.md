@@ -136,7 +136,9 @@ SNTP, a time server a DHCP server names, or a fake cell tower's NITZ), so that t
 genuine watermark early, and, a year or more ahead, one at the greatest counter it holds, which
 makes every device forget every deletion in the folder at once and undoes the deletions still on
 their way, bringing deleted files back wherever a copy survives and losing none (no guard; TM-40,
-`protocol.md` §4.4, "A wrong clock, or a faked one"); and **delay forgetting** by cutting a write
+`protocol.md` §4.4, "A wrong clock, or a faked one"); **make a device give up early**, to come, by
+setting its clock ahead and cutting off the peer that has a version it lost, which costs a conflict
+copy, or delay it by setting the clock back (TM-40); and **delay forgetting** by cutting a write
 holder off and later letting through, together, the deletions it missed, so that it holds them young
 and signs nothing past them for a year, again each time, which costs storage and never a file, and
 matters only where no other write holder signs (`protocol.md` §4.4, "What holds forgetting back").
@@ -251,7 +253,11 @@ peers it connects to, and folder IDs (no Hello carries a clock).
 It can ask any peer for any chunk by its ciphertext hash; tell that two chunks are identical
 (convergent encryption, section 5); withhold data, go offline, or serve slowly (delaying a chunk
 another peer holds by at most the chunk patience per connection ahead of the honest holder,
-and the 31 s hold, TM-22); store far more than
+and the 31 s hold, TM-22); to come, hold back a save that waits for a lost version: an hour by
+silence, again with each new connection or useful chunk, and until the issue after 7 days by sending
+a chunk of it a day, where it has some, or, as the only peer, by ending no round (`protocol.md`
+§4.4, "Giving up a version"), as a reader can; learn from a request out of hash order, and a new
+version of the file after it, that its writer probably gave a version up; store far more than
 asked; **keep stale copies and replay them**: a sealed peer cannot tell an old version from a
 concurrent one, so it keeps every version no signed record or cleanup names, and a hostile holder of
 the sealed key (or the read key) that kept the folder's history can replay every genuine old version
@@ -1515,7 +1521,11 @@ connection; a reconcile pass sends at most
 only as it is sent, a requester keeps one `CHUNK_BUSY` backoff timer per connection and no state per
 hash after `CHUNK_NOT_FOUND`; a hash asked of several connections follows `protocol.md` §4.6,
 "Several connections": it goes to another connection only once every connection holding it was asked
-at least the chunk patience ago (two `STATUS_INTERVAL`s, 60 s) or a chunk for it arrived, one ask
+at least the chunk patience ago (two `STATUS_INTERVAL`s, 60 s) or a chunk for it arrived (but, to
+come, in a last ask, `protocol.md` §4.6, one chunk each of at most 64 versions a folder is asked of
+every connection at once, which can bring one copy of it per connection, all but the first dropped,
+and keeps one bit per version and connection; beside it a device stores a few clock readings for
+each version it lacks and each save that waits), one ask
 time kept per connection and dropped by its refusal or disconnect, and then round the connections in
 the order the device made them, from the one after the connection asked last, one made since the
 round began or passed by it waiting for the next round. A connection whose pass waits for a trigger
@@ -2504,22 +2514,23 @@ decides which writer is refused. Since no device has that content, no other hone
 earlier or later, delete or rename ends the refusal (a version beats a tombstone, and no device's
 `S` holds it): only the content arriving, a write holder's record that covers or names it (the
 forger relenting, for example), a tree delete above the path by a device that never held its record
-(`protocol.md` §4.4, "Why it is safe" 8a), sharing the folder again, or, to come, the person on that
-device giving the version up (`protocol.md` §4.4, "Giving up a version"), which sets it aside and
-replaces nothing; the forger can do the same again, one record and one more question to the person
-each time, up to 32 at a path, past which the path stays refused; and it can take the places in a
-file's list with invented versions, which give way to those that a writer holds, so that a version
-nobody here holds yet can then be replaced unlisted, as the forger could replace it itself. A forged
-head with more than 32 withheld versions beneath it stays at the path or beside it, comes back as
-the file after a delete, and ends only when the folder is shared again. Giving up rests on nothing a
-peer says: no answer, a lying one included, makes a device drop a version it has, and a write holder
-that lists a version nobody lost moves it behind the path's other heads and stops the devices that
-lack it from waiting for it, which their status for the path says. It can still delete what its disk
-shows at the path, or a directory above it, and that version stays with the directories it needs;
-only while a tree delete of the path itself would cover that version, through a later record under
-the device's ID at the path or beneath it, or another version whose content is still to come, while
-its join has more than 32 entries, or, to come, while a base or live record there has an entry in
-`given_up`, does the path stay on the other devices,
+(`protocol.md` §4.4, "Why it is safe" 8a), sharing the folder again, or, to come, that device giving
+the version up, by itself after a day where a save waits for it (`protocol.md` §4.4, "Giving up a
+version"), which sets it aside and replaces nothing; the forger can do the same again, up to 32 at a
+path, past which the path stays refused, one record for about a day's delay each time, or, sending a
+chunk of that version a day, until the issue asks after 7 days and the person gives it up; and it
+can take the places in a file's list with invented versions, which give way to those that a writer
+holds, so that a version nobody here holds yet can then be replaced unlisted, as the forger could
+replace it itself. A forged head with more than 32 withheld versions beneath it stays at the path or
+beside it, comes back as the file after a delete, and ends only when the folder is shared again.
+Giving up rests on nothing a peer says: no answer, a lying one included, makes a device drop a
+version it has, and a write holder that lists a version nobody lost moves it behind the path's other
+heads and stops the devices that lack it from waiting for it, which their status for the path says.
+It can still delete what its disk shows at the path, or a directory above it, and that version stays
+with the directories it needs; only while a tree delete of the path itself would cover that version,
+through a later record under the device's ID at the path or beneath it, or another version whose
+content is still to come, while its join has more than 32 entries, or, to come, while a base or live
+record there has an entry in `given_up`, does the path stay on the other devices,
 what was beneath it gone (`protocol.md` §4.4, "A tree delete").
 Another device keeps the file it has at the path while the content of the version now shown there is
 awaited, for ever if it is withheld. A version still to come, and a later record of its device
@@ -2529,8 +2540,9 @@ holds. That is within §3.6: a
 write holder can write over or delete the file anyway, other devices can still write the path, and
 counter exhaustion, already accepted, is worse. The modification time is only ever compared, never
 subtracted, and a value the local file system cannot set is an issue raised against the record,
-never a panic (TM-23). A device's clock enters the index in two places only, and neither orders
-versions nor decides by itself what another device holds. First, a new record's counter is at least
+never a panic (TM-23). A device's clock enters the index in two places only, to come three, and none
+orders versions or decides by itself what another device holds. First, a new record's counter is at
+least
 its writer's wall clock, up to `CLOCK_FLOOR_MAX` (the clock floor, which keeps a device restored
 from a backup from reusing counters, a protection of the writer's own that no other device checks),
 so counters roughly follow time and rank a vector's entries when it is pruned.
@@ -2565,20 +2577,23 @@ browser, phase 6, whose `performance.now()` may pause while the device sleeps) c
 a sleep (`protocol.md` §4.4, "When a write holder signs one"); and, once deletions stop, a folder
 keeps the watermark-only and case-(c) cleanups of its last year, since no write holder signs only to
 forget them, until a watermark that the next deletion, or a cleanup with a `because`, brings, all
-of which costs storage and never a file. No Hello carries a clock, no device refuses a peer or a
-record for its clock, and no store is kept closed for one. Counters have a fixed ceiling,
-`MAX_COUNTER`, 10 000 years after 1970, which every read and write holder checks alike and with no
-clock; it cannot stop a write holder that signs a counter just below it from exhausting the folder's
-counters, a dishonest writer's stated residual (section 3.6). Sealed peers read no counter and no
-watermark, and forget deletions only by a write holder's cleanup. The one door-keeping decision that
-reads the clock is the LAN beacon window: a listener matches a beacon's folder hashes only for the
-minutes within 5 of its own; no key expires. Everything else the local clock serves is advisory:
-lease lengths, the daily discovery hash (looked up for the neighbouring days too), protocol
-timeouts, per-peer state's age, the window that bounds the names a write holder issues for one peer,
-the change brake's window and settle time, and the informational `written_at` field, which is what
-a key holder's views show as a version's
-write time, never its
-counter. Stops a clock from ordering versions, from deciding whether two conflict and from having a
+of which costs storage and never a file. Third, to come, a device's clock decides, with other
+conditions, when it gives up a version of its own that holds back a save (`protocol.md` §4.4,
+"Giving up a version"). A clock ahead does it early, which costs a conflict copy when the version
+could still have been fetched; one set back again and again starts the day, and the issue's 7 days,
+anew, and only the path's status then says that the save waits. No Hello carries a clock, no device
+refuses a peer or a record for its clock, and no store is kept closed for one. Counters have a fixed
+ceiling, `MAX_COUNTER`, 10 000 years after 1970, which every read and write holder checks alike and
+with no clock; it cannot stop a write holder that signs a counter just below it from exhausting the
+folder's counters, a dishonest writer's stated residual (section 3.6). Sealed peers read no counter
+and no watermark, and forget deletions only by a write holder's cleanup. The one door-keeping
+decision that reads the clock is the LAN beacon window: a listener matches a beacon's folder hashes
+only for the minutes within 5 of its own; no key expires. Everything else the local clock serves is
+advisory: lease lengths, the daily discovery hash (looked up for the neighbouring days too),
+protocol timeouts, per-peer state's age, the window that bounds the names a write holder issues for
+one peer, the change brake's window and settle time, and the informational `written_at` field, which
+is what a key holder's views show as a version's write time, never its counter. Stops a clock from
+ordering versions, from deciding whether two conflict and from having a
 peer or a record refused, and stops the clock of a device without the write key from moving what
 any device forgets; a write holder's clock wrong by the same amount all year counts the year right.
 Does not stop a write holder's clock, read when it signs, from bringing forgetting forward: a

@@ -39,10 +39,16 @@ changed and why.
     over it carries the list on. Otherwise the next save would count as made from the lost version.
     Each entry also keeps the record from replacing the versions just before the lost one that its
     writer never had: listing the lost version alone let the second save replace them.
+  - Nobody is asked. A save that waits for a lost version goes out by itself after a day, once the
+    device has asked every peer connected for the content and none sent it. Asking the person was
+    the other choice, but it protects nothing: the answer cannot be known, and a wrong guess costs a
+    conflict copy. An issue comes only when a save has waited 7 days all the same, or when more than
+    32 versions block the file.
   - A device that still shows the version before the lost one writes it again, since the device that
     gave up may have had only an older one.
   - A full list keeps a path from being written only where more than 32 versions of the device's own
-    are there: entries for versions that the writer does not hold give way first. Refusing the write would have let two forged records freeze a file.
+    are there: entries for versions that the writer does not hold give way first. Refusing the write
+    would have let two forged records freeze a file.
   - The proof found an older gap, now stated (8d): a device restored from a backup that saves a file
     before it meets its own later version of it can lead another device to replace that version,
     which goes to the archive.
