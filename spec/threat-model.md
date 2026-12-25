@@ -633,8 +633,10 @@ as errors (TM-3, TM-23, rust-libp2p 2026 QUIC panic). Among what it can still do
 built (TM-22's residuals (b), (h) and (i)): from two sources, which one host on the LAN or one IPv6
 host with its usual /56 or /48 has on its own, hold the pending slots of an address class on a
 transport with connections that never finish their handshake, locking that class's inbound peers on
-that transport out for the handshake timeout (5 s) at a time; and have the system keep, for a while,
-data it never read on TCP connections already closed. On QUIC a small frame keeps one datagram, no
+that transport out for the handshake timeout (5 s) at a time; from two sources too, hold the 6
+inbound slots an address class has for peers that proved no key, so that other peers of that class
+cannot dial the device while it keeps renewing them; and have the system keep, for a while, data it
+never read on TCP connections already closed. On QUIC a small frame keeps one datagram, no
 longer a read of 64 KiB, but no total is stated for a connection yet (TM-22 (h)). On iOS it can do
 nothing to the transport, because there is none yet: `net` has no memory limit there and
 refuses to start until it has one (TM-22's residual (d): required before 1.0, fixed in phase 4).
@@ -1391,11 +1393,18 @@ keeps busy; from then on the conversation's own deadlines end it (`HELLO_TIMEOUT
 class, counted as in (b), at most 6 inbound connections are held whose peer has proved no key to a
 folder; the service tells `net` of each peer that has. So strangers hold at most 12 of the 20
 inbound slots, those on the internet none of the LAN's 6, and a peer that has proved a key keeps its
-slot (tested, but for the 50 s). The limit of 6 bounds strangers, not peers that have proved a key.
-And `net`'s admission behaviour keeps at most 4 established inbound connections from one source,
-counted as in (b) (tested on QUIC: a fifth from one host is refused and another host connects);
-`max_established_incoming` (20) is below `max_established_total` (32), so the device's own dials
-keep 12 slots (tested). A connection counts until it is closed, so a close ends too: on TCP, where
+slot (tested, but for the 50 s). And `net`'s admission behaviour keeps at most 4 established inbound
+connections from one source, counted as in (b) (tested on QUIC: a fifth from one host is refused and
+another host connects). Stated residuals: holding a class's 6 takes 2 sources, which (b) says how
+cheaply one host has, and such a host keeps other peers of the class, known devices whose connection
+ended among them, from connecting to the device for as long as it renews its connections, and their
+LAN discovery then dials it less and less often (`protocol.md` §3.7), while the device's own dials
+to them work; of more than 6 honest devices of a class that connect at once, those past the sixth
+are refused until one before them has proved its key; and the limit of 6 bounds strangers only, so a
+peer that holds a key to a folder, of any tier, can with 5 sources, as cheap, and 10 identities hold
+all 20 inbound slots, which leaves only the device's own dials. `max_established_incoming` (20) is
+below `max_established_total` (32), so the device's own dials keep 12 slots (tested). A connection
+counts until it is closed, so a close ends too: on TCP, where
 it first sends what waits, at most 2 s after it began (`close_timeout`), whether or not the peer
 reads (tested: every inbound slot, held by peers that do not read, is free again once `net` closes
 them), and on QUIC at once. What the system still holds of a TCP connection after that counts in no
@@ -1409,7 +1418,7 @@ they get 4 slots and a stranger behind the same address can take them; and a por
 masquerades (some routers, a container's userland proxy) makes every internet source one LAN source. A
 source on another link whose address lies in a LAN interface's prefix, such as a VPN's, also counts as
 on-link: a folder with direct connections off may open with it, for a peer that proves its key.
-**Required before 1.0**; phase 1 item "established lockout": what remains includes a bound on what
+**Required before 1.0**; phase 1 item "established lockout": what remains is a bound on what
 the system keeps of a closed TCP connection for a peer that takes a little now and then, and on
 macOS and Windows. Stops resource
 exhaustion through unbounded streams, connections and
@@ -1597,8 +1606,14 @@ on every peer by one signature verification per record held, the same cost class
 versions of a path, those that a record covers there and those that cover it are found by search
 (tested by counting the versions read), with an entry kept for the dot and each of the at most 32
 vector entries of every version there; a tree delete's vector entries are always kept so. A chunk
-received is opened once to judge it, however many places name it (tested). Enforced by `net`,
-`protocol`, `index` and `engine`; the flood test is in `sim`.
+received is opened once to judge it, however many places name it (tested).
+**What one message can still cost.** Some work grows with what the folder holds, not with the
+message, and can slow a device. After each page of records that changed something, and after each
+chunk stored, the engine computes the state of all the folder's chunks again. After such a page it
+also reads and sorts every version of each path the page changed, and compares its conflict copies
+with one another; a write key can make a path with very many. A `ChunkRequest` looks at every place
+that names the chunk, 32 768 for each version of the largest file of zeros. **Required before 1.0**:
+a bound on each. Enforced by `net`, `protocol`, `index` and `engine`; the flood test is in `sim`.
 
 **TM-23. No `unwrap`, `expect`, `panic` or unchecked index on untrusted input.**
 `clippy::unwrap_used`, `expect_used` and `panic` are denied workspace-wide, `indexing_slicing` warns

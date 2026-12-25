@@ -18,6 +18,9 @@ changed and why.
     choice; it needs a changed copy of yamux.
   - While LAN discovery is off, the daemon reads the network interfaces itself, so that devices on
     the same network are still told from the internet's.
+- Specs: the threat model names more known limits that can slow or block syncing (TM-22): who can
+  hold the places for incoming connections, and some messages that cost more the more a folder
+  holds. Whoever relies on LicketySync can then weigh them.
 - Daemon: `examples/folder_open.rs` measures what opening a folder costs, with the signature checks
   timed apart (`cargo run --release -p licketysync-daemon --example folder_open -- make DIR 100000`,
   then `open` in place of `make`). TM-9's times came from Ed25519. Every open verifies every stored
