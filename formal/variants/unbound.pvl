@@ -1,4 +1,5 @@
-(* unbound: tls-unbound and quic-unbound, no session value in the transcript.
+(* unbound: TCP or QUIC with no session value in the transcript, to show
+   what the binding prevents.
    Typed attacker: see README.md, "Variants". *)
 set ignoreTypes = false.
 const PROTO, EMPTY: bitstring.

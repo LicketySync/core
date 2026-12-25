@@ -134,7 +134,7 @@ let Conn(devsk: skey, libid: ident, tier: bitstring, fid: bitstring,
   out(c, tenc(k, (M_HELLO, hello)));
   in(c, m1: bitstring);
   let (=M_HELLO, phello: bitstring) = tdec(k, m1) in
-  let (ppk: spkey, plib2: ident, psuites: suites, pext: extt, pn: nonce) = phello in
+  let (ppk: spkey, plib2: ident, psuites: suites, pext: extt, phn: nonce) = phello in
   if plib2 = plib then
   if ppk <> devpk then
   let th = H((L_TRANSCRIPT, protocol(pname), kind(), b,

@@ -29,6 +29,8 @@ Licensed under the Mozilla Public License 2.0.
   [`spec/settings-file.md`](spec/settings-file.md) (the file with a device's
   settings, and what happens when a person edits it) and
   [`spec/allowed-hosts.txt`](spec/allowed-hosts.txt) (the host allow-list).
+- Formal model: [`formal/`](formal/README.md) (a ProVerif model of the handshake and
+  the folder keys, what it proves and what it leaves out).
 - Findings for work ahead: [`docs/ignore-files.md`](docs/ignore-files.md) (ignore files: rules
   and starter list).
 - How work is done: [`CONTRIBUTING.md`](CONTRIBUTING.md) and the CI in `.github/workflows/`.

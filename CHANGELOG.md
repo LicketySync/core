@@ -5,6 +5,24 @@ changed and why.
 
 ## Unreleased
 
+- Specs: only a connection bound to its TLS session (`tls-exporter`) names the device at its other
+  end (`protocol.md` §3.3; TM-33). A formal model of the handshake found that on a Noise path, where
+  someone who forges both devices' libp2p identities can sit between them, the forger can answer
+  ACCEPTED, and the rounds after it, for a peer that never opened a folder, and one that also holds
+  any key to the folder can pass off its own folder proof as the other device's. A connection on
+  such a path is now from an unattributed peer: its folders sync, but it records no peer ID or
+  address, admits no punch, counts as no direct connection, records nothing about the device, and
+  will carry no promise to keep a copy for "Free up space". TM-33 names both parts, and a test item
+  lists what to check.
+- Formal model: a ProVerif 2.05 model of the handshake and the folder keys (`formal/`), run in five
+  variants by `formal/run.sh` against the expected results in `formal/expected/`. With the TLS
+  exporter binding, an accepted DeviceProof or FolderProof comes from the device it names, on this
+  connection, in the other role; no Hello field changes unseen; no key passes its tier; and no
+  record is accepted without the folder's signature. What it leaves out, privacy first, is in its
+  README.
+- Specs: the threat model says that synced files carry no Mark of the Web on Windows and no
+  quarantine mark on macOS, so neither warns before opening them as it does for a download, and that
+  some Windows files act when Explorer only shows the folder (section 3.6).
 - Net: a dial shows who makes it only to the peer it means to reach (the threat model's 3.1;
   `protocol.md` 3.7). On QUIC and TCP a dialer sent its certificate, which carries its lasting
   network identity, to whoever answered at the address, and compared identities only afterwards. A

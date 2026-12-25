@@ -246,13 +246,14 @@ relayed connection lasts:
   before a round with the peer completed) opens no new relayed session to that peer for a backoff:
   1 minute, doubled after each refused or cut session up to 1 hour, and back to 1 minute after a
   session that completed a round;
-- once a direct connection to the same peer is open, brought by a punch or found otherwise, and the
-  relayed connection's folders are open on it, the side closes the relayed connection with
-  `Close(SHUTDOWN)`.
+- once a direct connection to the same peer is open on a bound path (3.3), brought by a punch or
+  found otherwise, and the relayed connection's folders are open on it, the side closes the
+  relayed connection with `Close(SHUTDOWN)`.
 
 **Admitting a punch's requester.** From phase 2, a device coordinates punches for others only if its
 person turned that on, for anyone, or only for the devices of its own folders: those with one of
-its folders open on the connection that carries the reservation or the request, the only
+its folders open on the connection that carries the reservation or the request, a bound one
+(3.3), the only
 connections where it offers the punch's relay protocol, and only two devices that have the same
 one of its folders open with it; and it takes part in one only as its folders' settings allow
 (TM-25). At admission only the folders whose own
@@ -260,11 +261,12 @@ settings allow a punch through the coordinator in the middle count, on each side
 direct-connections switch on and its hole-punch level allowing that coordinator (both must allow).
 The device to be reached takes a punch only from a requester that is a **peer of** such a folder (a
 device that has opened that folder with it, as the folder's per-peer state shows by the requester's
-libp2p peer ID, 4.5), or from one that first proves, over the coordinator's circuit, that it holds a
-key to such a folder; in that proof every other folder is treated as paused (3.5, step 2), and the
-public-relays switches play no part in it. The proof is this protocol's handshake up to the folder
-proof, as 3.2 to 3.5 define it, on a stream that only the device to be reached opens, and only for a
-requester it does not know: Hello and DeviceProof each way, then the requester's FolderProofs, of
+libp2p peer ID, 4.5), or from one that first proves, over the coordinator's circuit between two
+native ends (a bound path, 3.3), that it holds a key to such a folder; in that proof every other
+folder is treated as paused (3.5, step 2), and the public-relays switches play no part in it. The
+proof is this protocol's handshake up to the folder proof, as 3.2 to 3.5 define it, on a stream
+that only the device to be reached opens, and only for a requester it does not know: Hello and
+DeviceProof each way, then the requester's FolderProofs, of
 which the device to be reached, on a circuit it
 takes for punch-only, looks at 4 and answers each one past the fourth REJECTED, unexamined and up to
 `MAX_PROOFS_PER_CONNECTION` as on any connection, so that a requester that takes the circuit for a
@@ -394,6 +396,24 @@ who dialled, which stops less.
   authenticated remote identity at the listener. Simultaneous dials make two connections, each with
   its own dialer and `th`; where a hole punch makes one connection of two dials, the dialer is the
   side that takes the dialer's role in the security upgrade.
+- **Only a bound path names a device.** On a `tls-exporter` path, and on the simulator's channel,
+  which nothing can relay and no build but the simulator's reports, the DeviceProof ties everything
+  after it to the device that signed it. On any other path, the Noise paths today, someone who holds
+  both devices' libp2p identities can pass the proofs through and then speak for either side: with
+  any key to a folder it can send its own FolderProof as the other device's, and with no key it can
+  answer ACCEPTED, and the rounds after it, for a peer that never opened the folder
+  (`threat-model.md` TM-33). So a connection on such a path is from an **unattributed peer**. Its
+  folders open and sync as usual, since every record is signed and every chunk checked, but it is
+  never taken as the device's, which means exactly this: its per-peer state (4.5) is kept apart from
+  that of the device's bound connections and holds no libp2p peer ID; it keeps no address for later
+  dials (3.7); it counts as no direct connection to the device (3.1, relayed connections; 3.7, which
+  folders a discovery dial proves); a coordinator counts no folder open on it (3.1); it proves no
+  key for a punch (3.1: on a `noise-circuit` the device to be reached opens no admission stream, and
+  the requester is not admitted); the device's name, when it was first and last seen, what it keeps
+  and which folders it holds are not recorded from it; nothing it reports counts in a status shown
+  about the device or about where a file is kept; and, from phase 5, no hold message (asking whether
+  it keeps a file, or asking for, answering or releasing a promise to keep a copy) is sent or
+  honoured on it, so it carries no promise to keep one, on which "Free up space" deletes.
 - Each side derives `channel_kind` and `binding` from its own transport and never from anything the
   peer says; no message carries either. Two sides that differ compute different `th`, and the
   DeviceProof fails (`Close(PROOF_REJECTED)`).
@@ -762,7 +782,8 @@ candidate keeps (in the handshake, each it kept when the attempt began); it prov
 every beacon whose tag matches (3.5), and if none does it ends the handshake or the connection,
 sending nothing of its own but the transport's close, and the dial with it: a replayed beacon cannot
 steer the dial to another device, nor have the dial tell another device who dialed. To a peer it is
-already connected with, it proves only the folders not open on an on-link direct connection with it;
+already connected with, it proves only the folders not open on an on-link direct connection with it
+on a bound path (3.3);
 `net` allows at most two established connections per peer (`max_established_per_peer`), which bounds
 such second connections. The folder proof, not the beacon, decides whether a folder opens
 (`threat-model.md` TM-32). An address whose discovery dial fails to connect, matches no tag or opens
@@ -773,8 +794,8 @@ candidates heard on it and ends the dials that run on it, so that no address hea
 dialed on the next, once the change is seen (`threat-model.md` TM-22). A dial the device gives up
 itself, because its link went down or its last folder was turned off, leaves its address's backoff
 as it was, but counts among the 16 of its minute, and among the 4 until its attempt under way ends.
-A device keeps a peer's address for later dials only once a folder has opened on a connection to it,
-so a beacon alone never adds one.
+A device keeps a peer's address for later dials only once a folder has opened on a connection to it
+on a bound path (3.3), so a beacon alone never adds one.
 
 **Which folders open.** A side cannot tell a connection that a LAN discovery dial made from another
 direct connection whose peer address is on-link, by the test above for the interface the connection
@@ -2603,7 +2624,8 @@ message FolderStatus {
   Without state for a peer a round starts by reconciling, and, from phase 2, a punch through a
   coordinator no longer knows the peer by its peer ID, so it is admitted only once it proves a key
   (3.1); that
-  is the whole cost of dropping it.
+  is the whole cost of dropping it. An unattributed peer's state (3.3) is kept apart from that of
+  the device's bound connections, by device ID, holds no peer ID, and counts toward the same limits.
 - **Rounds.** A side that holds the folder's verification key sends a round when the folder opens on
   the connection and when it owes one (below); one that lacks the key starts none until it arrives
   (3.5); no round of a folder paused for a store failure starts, and resuming owes one on every
@@ -4344,6 +4366,18 @@ interval in section 5's constants is a vector.
     IPv6 address no firewall stops, a folder with direct connections off is not proven and its proof
     is answered REJECTED, whatever its LAN discovery switch, and one with direct connections on
     opens.
+17. **Unattributed peers** (3.3; engine with `net`'s transport, for each Noise kind against
+    `tls-exporter`): a folder opened on a Noise path syncs both ways; it leaves the per-peer state
+    of the device's bound connections and its libp2p peer ID as they were, and a recorded peer ID is
+    kept when the same device later opens the folder on a Noise path, then dropped when the bound
+    state ages out; it adds no address for later dials, no device name, first or last time seen,
+    what the device keeps, or folder it holds; it closes no relayed connection and a discovery dial
+    still proves the folders open on it; a coordinator for its own folders refuses a reservation or
+    a request on it; a requester known only from it is not admitted for a punch, and a key proof on
+    a `noise-circuit` admits nobody; its state and bound states share one pool of `MAX_PEER_STATES`,
+    the one longest without a round evicted first; nothing it reports counts in a status shown about
+    the device or about where a file is kept; from phase 5, no hold message on it is sent or
+    honoured. The simulator's channel counts as bound.
 
 ## 9. The index in plain words
 

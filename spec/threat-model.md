@@ -461,6 +461,16 @@ Unicode NFC, which readers do not check and which are then paths distinct from t
 identified, since records name only a device ID their signer chooses, never shown as an author, and
 nothing records who changed what.
 
+**Files that harm when opened.** A writer can put any file in the folder, programs and scripts
+included, ready to run where the permission bits allow (TM-35). Files arrive without the mark a
+download gets (the Mark of the Web on Windows, `com.apple.quarantine` on macOS), so Windows, Office
+and Gatekeeper treat them as the person's own and give no warning; and some act unopened: a `.url`,
+`.lnk`, `.library-ms`, `.searchConnector-ms` or `desktop.ini` can make Explorer reach an address it
+names just by showing the folder, which can send the hash of the person's Windows sign-in to the
+writer. A person who shares a folder with people they do not fully trust should take its files as
+files from them. The same holds for honest files: one downloaded with the mark on one device
+arrives without it on the others.
+
 Cannot: be removed except by the others unlinking and sharing again by hand (TM-42); make honest
 peers that meet hold different records, because set digests over record hashes find every difference
 and the exchange sends what each side lacks (TM-41, Kleppmann 2022); roll back a peer that has
@@ -1165,7 +1175,8 @@ public relay or a hole-punch coordinator, its per-requester counters, in tables 
 peer IDs and source addresses, sized above its caps in all, whose entries with a live circuit or
 reservation are never evicted (TM-25); a device's own punch counters, per coordinator in a table
 of a fixed size and in all (TM-25); the devices the service has seen, at most 256, each with its last
-name and the folders here it proved a key to; and LAN discovery's listener (`protocol.md` §3.7), whose tables
+name and the folders here it proved a key to on a bound path (`protocol.md` §3.3); and LAN
+discovery's listener (`protocol.md` §3.7), whose tables
 hold token buckets for 512 source addresses, at most 21 184 beacons it has handled, each kept 11
 minutes with its salt and at most four addresses, 16 dial candidates of at most 4 beacons each and
 backoffs for 256 addresses, about 2 MiB of entries in all. Before its buckets it spends on each
@@ -1869,11 +1880,13 @@ over circuit relay v2). From phase 2:
   - the levels are cumulative: each allows the coordinators of the levels before it;
   - a **peer of a shared folder** is a device that has opened a folder with this device, any folder
     this device still holds, as that folder's per-peer state shows by the libp2p peer ID the
-    device's DeviceProof bound (`protocol.md` §4.5): a lookup by peer ID over the per-peer states,
+    device's DeviceProof bound on a bound path (`protocol.md` §3.3, §4.5; TM-33): a lookup by peer
+    ID over the per-peer states,
     one entry per state, so at most `MAX_PEER_STATES` entries per folder, each going with its state
     (90 days without a round, eviction, or the folder unlinked; TM-22);
   - a device this device is **connected to directly** is one with which it has a direct, not
-    relayed, connection open now that this device dialed, or on which a folder is open; a device
+    relayed, connection open on a bound path (`protocol.md` §3.3) now that this device dialed, or
+    on which a folder is open; a device
     that dialed in and opened nothing does not count, and at this level a device does not dial a
     coordinator only to punch through it;
   - a device this device **knows** is one whose peer ID and addresses it learned from a source its
@@ -1915,7 +1928,8 @@ over circuit relay v2). From phase 2:
   and replaces one whose coordinator goes away.
 - **Known peers or key holders.** The device to be reached takes a punch only from a requester that
   is a peer of a folder whose settings allow the punch (above), or one that first proves, over the
-  coordinator's circuit, that it holds a key to such a folder: the sync protocol's handshake up to
+  coordinator's circuit between two native ends (a bound path, `protocol.md` §3.3), that it holds
+  a key to such a folder: the sync protocol's handshake up to
   the folder
   proof, on a stream that only the device to be reached opens, and only for a requester it does not
   know, at most about 16 KB of Hellos and DeviceProofs, the folder proofs and no record, within the
@@ -2253,6 +2267,13 @@ passes their Hellos, DeviceProofs and FolderProofs through unchanged.
   who blocks UDP and raw TCP can force (TM-1), and the other with its WebSocket listener on. The
   forger then reads that session as a sealed peer reads the folder (section 5), and can delay, drop
   or inject frames; it cannot read contents or names, or forge a record, a cleanup or a chunk.
+  Two more things follow, shown by the formal model (`formal/README.md`, finding 3). Such a forger,
+  with or without a key, can answer ACCEPTED, and the rounds after it, for a peer that never opened
+  a folder, so that the folder looks open, and even up to date, with a peer that has nothing; and
+  one that also holds any key to a folder, a sealed one included, can send its own FolderProof as
+  the other device's, at any tier, so that a device takes the other honest device for a holder of
+  that folder. So a connection on a Noise path is from an unattributed peer, whose folders sync but
+  which names no device (`protocol.md` §3.3).
 
 It must be active on the connection: forging an identity opens no recorded session.
 

@@ -68,7 +68,7 @@ twenty and `noise` under an hour.
 | `tls-exporter` | `tls-exporter` | the exporter | kept |
 | `recorded` | `tls-exporter` | the exporter | given to the attacker as each session starts |
 | `compat` | `tls-exporter` | the exporter | kept; the attacker also picks each connection's protocol name and each Hello's unknown fields (compatibility design, CV1 and R3) |
-| `unbound` | `tls-unbound`, `quic-unbound` | empty | kept |
+| `unbound` | none: TCP or QUIC without the exporter, to show what it prevents | empty | kept |
 | `noise` | `noise-*` | the dialer's libp2p identity | kept, so that a false result comes from the binding |
 
 Handing over the session secrets as each session starts is stronger than
@@ -155,25 +155,26 @@ and file content are sent encrypted, so Q1 catches a change that exposes a key.
    binding. A recording also shows what a sealed peer sees (the folder ID, the
    verification key, device names), as `threat-model.md` §5 says; the model
    has no query for those.
-3. **Without the binding (`tls-unbound`, `quic-unbound`, and the Noise paths)
-   the relay of TM-33 works, and goes further than the threat model says.**
-   ProVerif's trace has the attacker end one transport session with each of
-   two honest devices, pass their Hellos and DeviceProofs across unchanged,
-   and have each accept the other on a session the other never had. From then
-   on the attacker reads and can inject frames on both sessions. TM-33 says
-   so. What it does not say: an attacker that also holds **any** key to a
-   folder, even a sealed one, can send its own FolderProof for that folder
-   under the relayed DeviceProof (Q3c). The device then records the other
-   honest device as a holder of that folder, at any tier the attacker reports,
-   though that device never proved it on this connection (in the model every
-   honest device holds every folder's key, so that the same works for a device
-   with no key to it is argued, not shown). Since the attacker holds both
-   sessions' keys, it can also answer ACCEPTED for a peer that never accepted
-   (Q3f). It gains no key, reads no file and forges no record. The false
-   holder record feeds the per-peer state, which §3.1 uses to admit a known
-   peer for a hole punch. 1.0 rules this out for TCP, QUIC and native
-   circuits, which must be `tls-exporter`; for the Noise paths it stays, and
-   TM-33's residual should name it.
+3. **Without the binding (`unbound`, and the Noise paths) the relay of TM-33
+   works, and reaches past the DeviceProof.** ProVerif's trace has the
+   attacker end one transport session with each of two honest devices, pass
+   their Hellos and DeviceProofs across unchanged, and have each accept the
+   other on a session the other never had. From then on the attacker reads and
+   can inject frames on both sessions. Further: an attacker that also holds
+   **any** key to a folder, even a sealed one, can send its own FolderProof
+   for that folder under the relayed DeviceProof (Q3c). The device then
+   records the other honest device as a holder of that folder, at any tier the
+   attacker reports, though that device never proved it on this connection (in
+   the model every honest device holds every folder's key, so that the same
+   works for a device with no key to it is argued, not shown). Since the
+   attacker holds both sessions' keys, it can also answer ACCEPTED for a peer
+   that never accepted (Q3f). It gains no key, reads no file and forges no
+   record. TCP, QUIC and native circuits are `tls-exporter`, where this fails.
+   On the Noise paths TM-33 names both parts, and `protocol.md` §3.3 takes a
+   connection there for an unattributed peer, which names no device: its
+   folders sync, but it counts for nothing that relies on which device is at
+   the other end, such as a hole punch or a promise to keep a copy. The model
+   does not check that rule.
 4. **The tier a peer reports is not checked**, as `keys.md` §4 says: the
    attacker opens folder 3 with its own device key and reports `write` (Q3e).
    An honest device's reported tier does reach its peer unchanged (Q3c) on a
@@ -188,8 +189,8 @@ and file content are sent encrypted, so Q1 catches a change that exposes a key.
    and the unknown Hello fields in the attacker's hands every result holds,
    since the transcript covers the protocol name and both Hellos whole.
 7. **No mismatch between the specs and the model was found**, within what is
-   modelled, besides the gap in TM-33 of finding 3. The unbound and Noise
-   results rest on the typed-attacker assumption above.
+   modelled. The unbound and Noise results rest on the typed-attacker
+   assumption above.
 
 ## Not modelled
 
