@@ -611,7 +611,8 @@ proof_key   = BLAKE3_keyed(payload_key, folder_id || th)                  # 32 b
   reflected back to its sender. The payload names the tier the prover reports, and says whether the
   prover needs the folder's verification key (§1.4); nothing checks the tier,
   and it is shown marked "reported", like a device name, and relied on only to tell how soon a
-  change of the greatest watermark owes a round on the connection (`protocol.md` §3.5), since
+  change of the greatest watermark, or, to come, a record that sets a version aside, owes a round on
+  the connection (`protocol.md` §3.5), since
   nothing else in the protocol gives a peer more for a higher tier: records and chunks are verified
   by signature and hash whoever sends them, and only a key holder can open what it receives.
 - Every tier holds `ak` (write and read holders derive it from `dk`), so every holder computes the

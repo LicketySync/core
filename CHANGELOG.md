@@ -24,6 +24,25 @@ changed and why.
   record again; for 100 000 files on all eight threads of a laptop that is 1.3 s of 7 s with
   ML-DSA-65. The rest rebuilds the folder's state in memory, and reads and checks every chunk
   stored. The open takes about 1.3 GB of memory at its peak.
+- Specs: how a folder stops waiting for a version whose content nobody seems to have, before it is
+  built (`protocol.md` §4.4, "Giving up a version" and "Why it is safe" 15; TM-40). After a restore
+  from a backup, a device could refuse for ever to save a file, since it lacked a version it had
+  written itself, and every other device waited for that version.
+  - The version is set aside, not replaced: a signed list in the file's next record (`given_up`)
+    says not to wait for it, and it returns as a conflict copy if its content ever turns up.
+    Replacing it was the other choice, but no device can tell that nobody has a content: one that is
+    switched off, or wrong, would have lost the last copy.
+  - A record does not replace what it lists, whatever its version vector says, and what is saved
+    over it carries the list on. Otherwise the next save would count as made from the lost version.
+    Each entry also keeps the record from replacing the versions just before the lost one that its
+    writer never had: listing the lost version alone let the second save replace them.
+  - A device that still shows the version before the lost one writes it again, since the device that
+    gave up may have had only an older one.
+  - A full list keeps a path from being written only where more than 32 versions of the device's own
+    are there: entries for versions that the writer does not hold give way first. Refusing the write would have let two forged records freeze a file.
+  - The proof found an older gap, now stated (8d): a device restored from a backup that saves a file
+    before it meets its own later version of it can lead another device to replace that version,
+    which goes to the archive.
 - Specs: only a connection bound to its TLS session (`tls-exporter`) names the device at its other
   end (`protocol.md` §3.3; TM-33). A formal model of the handshake found that on a Noise path, where
   someone who forges both devices' libp2p identities can sit between them, the forger can answer

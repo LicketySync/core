@@ -497,8 +497,9 @@ Verification by the receiver, for each FolderProof, in order:
    REJECTED.
 4. Parse `ProofPayload`: `tier` is 1, 2 or 3 and `folder_key` 1 or 2; failure → REJECTED. Nothing
    checks the tier: it is the
-   prover's report, shown, and relied on only to tell how soon a change of the greatest watermark
-   owes a round on the connection (below; 4.5, "Round owed").
+   prover's report, shown, and relied on only to tell how soon a change of the greatest watermark,
+   or, to come, a record with an entry in `given_up`, owes a round on the connection (below; 4.5,
+   "Round owed").
 5. The peer's Hello `suites` includes the folder's suite; otherwise REJECTED.
 6. A proof that would open more than `MAX_OPEN_FOLDERS_PER_CONNECTION` (64) folders on this
    connection is answered REJECTED (the prover opens the rest on another connection). Otherwise
@@ -556,7 +557,8 @@ open-folder bound was reached. The prover does not try the folder again on that 
 reported tier is shown, and relied on for one thing only: a read or write holder whose greatest
 watermark rises and expires a record, or falls, owes a round at once on each connection where the
 folder is open to a peer that reports the read or write tier, and toward one that reports the
-sealed tier at most once per `WATERMARK_INTERVAL` (4.5, "Round owed"). Nothing else in
+sealed tier at most once per `WATERMARK_INTERVAL`; so, to come, does one whose record with an entry
+in `given_up` drops another (4.5, "Round owed"). Nothing else in
 this protocol gives a peer more for a higher tier, since index records and chunks are verified by
 signature and hash whoever sends them, and only a key holder can open what it receives. A read or
 sealed holder may report write, and a write holder sealed: a false report changes what the other
@@ -1038,11 +1040,18 @@ message SealedMeta {
   repeated VectorEntry vector = 10;  // the version vector: 0 ..= MAX_VECTOR_ENTRIES (32) entries, ascending by device_id, no device twice, every counter below `counter`
   bool   deleted              = 11;  // a tombstone, or with `tree` a tree delete; the record then has no chunks
   bool   tree                 = 12;  // a tree delete of the path and of everything beneath it (below); requires deleted, kind 2 and size 0
+  repeated GivenUp given_up   = 13;  // to come; the versions of this path that are set aside, which it does not cover ("Giving up a version", below): 0 ..= MAX_GIVEN_UP (32) entries, ascending by device_id, then counter, no device and counter twice, every counter below `counter`; empty in a tree delete
 }
 
 message VectorEntry {
   bytes  device_id = 1;      // 32
   uint64 counter   = 2;      // 1 ..= MAX_COUNTER
+}
+
+message GivenUp {            // to come
+  bytes  device_id = 1;      // 32; with `counter`, the dot of the version set aside
+  uint64 floor     = 2;      // below `counter`; 0 is allowed
+  uint64 counter   = 3;      // 1 ..= MAX_COUNTER
 }
 ```
 
@@ -1144,7 +1153,9 @@ records of its device that its writer never saw.
   writer's rule.
 
 **Coverage.** Record `V` **covers** record `U` when `V`'s vector gives `U`'s device a counter at
-least `U`'s counter: `V.vector[U.device_id] ≥ U.counter`, a device absent from a vector counting 0.
+least `U`'s counter: `V.vector[U.device_id] ≥ U.counter`, a device absent from a vector counting 0,
+and no entry of `V`'s `given_up` for that device has `floor < U.counter ≤ counter` (to come; "Giving
+up a version", below).
 Two records **conflict**, or are **concurrent**, when neither covers the other. Coverage reads the
 seal, so only read and write holders judge it; sealed peers judge by names instead (below). It holds
 only between applied records (step 7): a record whose seal does not open or fails a check of step 7
@@ -1260,7 +1271,7 @@ that a version still arriving whose only change is its mode or time stays a conf
   fault**, one whose seal fails a check of step 7 other than the check of `kind`: those checks are
   fixed for major 1 (section 6), so every release judges such a record a fault and none applies it;
   and then, up to `MAX_REPLACES` (64) in all, the fingerprints of the **stale copies** at `p`'s tag
-  that `d` knows of and that the new vector covers: records that a peer offered `d` in an exchange
+  that `d` knows of and that the new record covers: records that a peer offered `d` in an exchange
   and that `d` found replaced by what it holds (4.5, "Stale copies"). Shared writer faults that do
   not fit go, in the same commit, into a cleanup group `because` the new record (case (a), below),
   and a stale copy left over into the cleanup at the round's end. The rule that a write holder names
@@ -1307,16 +1318,17 @@ that a version still arriving whose only change is its mode or time stays a conf
   that `d` holds at or beneath its path and that is neither a base nor the twin of one**: a file
   still arriving, the newer version of one it has, a conflict copy with no place on its disk; nor
   one whose join is over `MAX_VECTOR_ENTRIES` while it holds such a version, since the tombstones
-  that go with it (below) could. It writes a tombstone at `P` instead, and deletes what is gone from
-  its disk beneath `P` path by path, by the same rule. Each covers only what was on the disk at its
-  own path or directory, so the version that had not arrived stays live, and its file comes with the
-  directories it needs. A subdirectory that the arriving file brings back before `d` has looked at
-  it stays too. The rest of the deletion does not wait for the version, with one exception. A path
-  at which a version `d` wrote is not on its disk refuses a tombstone ("What becomes of a conflict
-  copy"). `d` deletes it by a tree delete of that path instead, be it a file's: a tree delete is in
-  no `S`, so its dot goes into no later write at the path. Where the rule above forbids that tree
-  delete too, the path stays on the other devices until the refusal ends, and what is gone beneath it
-  is deleted path by path.
+  that go with it (below) could; nor, to come, one while a base or a live record there has an
+  entry in `given_up`, since a tree delete carries no list ("Giving up a version", below). It
+  writes a tombstone at `P` instead, and deletes what is gone from its disk beneath `P` path by
+  path, by the same rule. Each covers only what was on the disk at its own path or directory, so the
+  version that had not arrived stays live, and its file comes with the directories it needs. A
+  subdirectory that the arriving file brings back before `d` has looked at it stays too. The rest of
+  the deletion does not wait for the version, with one exception. A path at which a version `d`
+  wrote is not on its disk refuses a tombstone ("What becomes of a conflict copy"). `d` deletes it
+  by a tree delete of that path instead, be it a file's: a tree delete is in no `S`, so its dot goes
+  into no later write at the path. Where the rule above forbids that tree delete too, the path stays
+  on the other devices until the refusal ends, and what is gone beneath it is deleted path by path.
 
   Opaque records are never bases or twins, so they are in neither. When the pruned vector leaves
   some base or twin beneath `P` uncovered, `d` then writes a tombstone at its path (as above, `S`
@@ -1983,7 +1995,8 @@ verification below.
   either ("Bases"), up to 32, so writing the path resolves its conflict, and contents are never
   merged.
   The **display order** of a path's heads is: heads that are not tombstones first, and among those
-  directories before files (a directory's children need it at the path); tombstones last,
+  directories before files (a directory's children need it at the path); then versions set aside
+  ("Giving up a version", below); tombstones last,
   whose kind is not compared; then, within each of these groups, the greater `mtime_ns` first; then
   the smaller `record_hash` first (so tombstones too have one order). The first head in
   display order sits at the path; when every head is a tombstone, the path is deleted. Every other
@@ -2015,24 +2028,25 @@ verification below.
   their record hashes share their first four bytes): another device's write leaves it a head, a
   conflict. A device does not write or rename a path, nor delete it by a tombstone, while a version
   it wrote at the path is
-  a head that is not on its disk: one that is the record of no base there, unless it is a twin of
-  the version shown (holding that version's content, which a write covers with that version's base)
-  and that one is on the disk; a copy with no place, or a version whose content it lacks, is such a
-  version while it is the record of no base there. That write's dot would let every record built on
-  it cover the version unseen ("Coverage"; "Why it is safe" 3). The refusal lasts until the content
-  arrives, another device with the version on its disk writes, deletes or renames over it, or
-  another device puts it at the path (by a delete or rename of the path, or a write there with an
-  earlier modification time) or frees its name (a write over a shared name promotes the copy that
-  holds it). For a version whose content no device has (every copy of it lost, or a record forged
-  under the device's ID with its content withheld), no other honest device's write, delete or rename
-  ends it, since a version beats a tombstone and no device's `S` holds it: only its content
-  arriving, a write holder's record that covers or names it (the forger relenting, for example), a
-  tree delete above the path by a device that never held its record ("Why it is safe" 8a), or the
-  folder shared again does. A device that holds the record writes no tree delete that covers the
-  version while it is not on its disk ("A tree delete", above), so a copy with no place outlives the
-  directory and comes to the path.
-  Contents are never merged, so every overlap of two concurrent edits leaves one such file, and the
-  index grows with these live files, one record each, never with history.
+  a head that is not on its disk: one that is the record of no base there and is not set aside
+  ("Giving up a version", below), unless it is a twin of the version shown (holding that version's
+  content, which a write covers with that version's base) and that one is on the disk; a copy with
+  no place, or a version whose content it lacks, is such a version while it is the record of no base
+  there. That write's dot would let every record built on it cover the version unseen ("Coverage";
+  "Why it is safe" 3). The refusal lasts until the content arrives, this device gives the version up
+  ("Giving up a version", below), another device with the version on its disk writes, deletes or
+  renames over it, or another device puts it at the path (by a delete or rename of the path, or a
+  write there with an earlier modification time) or frees its name (a write over a shared name
+  promotes the copy that holds it). For a version whose content no device has (every copy of it
+  lost, or a record forged under the device's ID with its content withheld), no other honest
+  device's write, delete or rename ends it, since a version beats a tombstone and no device's `S`
+  holds it: only its content arriving, a write holder's record that covers or names it (the forger
+  relenting, for example), a tree delete above the path by a device that never held its record ("Why
+  it is safe" 8a), the folder shared again, or giving the version up does. A device that holds the
+  record writes no tree delete that covers the version while it is not on its disk ("A tree delete",
+  above), so a copy with no place outlives the directory and comes to the path. Contents are never
+  merged, so every overlap of two concurrent edits leaves one such file, and the index grows with
+  these live files, one record each, never with history.
 - So a device restored from an old backup, which still holds an old head, makes its next edit cover
   that old head and not the later versions it never held: every peer that holds the later versions
   then holds two heads, a conflict, and nothing is lost silently. A version it wrote and no longer
@@ -2042,17 +2056,127 @@ verification below.
   records by the sealed-peer rule, which is all they need to store, serve and garbage-collect: a
   chunk that no held record names is freed (4.6).
 
+**Giving up a version** (to come). A version can lose its content: the device that wrote it was
+restored from a backup, or its disk failed, before any other device had fetched it. Its record stays
+a head that every device waits for, and the device that wrote it may not write the path ("What
+becomes of a conflict copy"). No device can find out that nobody has the content: one that is
+switched off says nothing, and one that answers can be wrong or lie. So giving a version up claims
+only that this folder stops waiting for it. **The version is set aside, never replaced**: its record
+stays held, no record written to give it up, or built on that one, covers or names it, and it comes
+back if its content does.
+
+- **What can be given up.** A version `V` of a file, with chunks, live at its path `p`, whose
+  content this device does not have. A device **has the content** of a version when every chunk its
+  record names is here, stored or in a file on its disk that was checked against the record. Any
+  write holder can give up any such version, whoever wrote it. A read holder cannot, since it cannot
+  sign.
+- **Who decides.** Only the person, for the versions they are shown. Once `GIVE_UP_DELAY` (1 day)
+  has passed, by the wall clock, since a stored reading taken when this device first held `V`'s
+  record without its content (a clock now behind the reading starts the delay again), the path's
+  status offers it; where `V` keeps this device from writing `p`, an issue does. The offer says that
+  `V` comes back if a device turns up that has it, and to look in the archive first, since restoring
+  the file from there ends the wait. It names the devices that may still have `V`: those that have
+  not answered `CHUNK_NOT_FOUND` (4.6) for a chunk of it on a bound connection (3.3) since then, as
+  far as this device remembers: it keeps such answers only while the folder is open, at most
+  `MAX_PEER_STATES` of them in all for the folder, the oldest forgotten first, and a device whose
+  answer it does not have is named. Even one that has may have a file that it cannot read just now.
+  An answer from an unattributed peer (3.3), and anything a Status says, counts for no device. A
+  chunk that arrives counts whoever sent it, since its hash is checked. Nothing below rests on these
+  answers or on the delay.
+- **What is written.** After checking again that the content is not here, the device writes `p` as
+  its disk shows it, by the rules for any write: a version when a file or directory is there, even
+  if its content is unchanged, and a tombstone when nothing is. The record lists `V` in `given_up`.
+  One write gives up at most `MAX_GIVEN_UP` (32) versions, counting this device's own versions live
+  at `p`; the others wait for a later write. In the same commit `V`, if it is a base here, its file
+  gone, stops being one, so that it is not in `S`. Giving up waits while the disk does not show what
+  is at `p` (it is hidden, unreadable, ignored or held by the change brake), and while another
+  version that keeps this device from writing `p` is neither set aside nor given up with it.
+- **What every record lists.** An entry of `given_up` is a version's dot, `device_id` and `counter`,
+  and a `floor`: the record covers nothing that device wrote above the floor, up to and including
+  that counter. A record **accounts for** a dot when it has that dot or covers it (by the rule under
+  "Coverage", which needs only the dot, so the version's own record need not be held). The floor,
+  worked out afresh for every entry, new or carried on, is the greatest counter below the version's
+  that a record in `S` accounts for, for that device, or 0: a write covers what is in its `S` and
+  what that covered, and no version between those and the one given up. The writer may never have
+  had such a version, and another device may have it. A version or tombstone written at `p` lists,
+  never a dot that a record in its `S`, or a tombstone held live at `p`, accounts for:
+  1. the versions given up with it;
+  2. every dot that a record in its `S` lists;
+  3. every version held live at `p`, not a tombstone, that its vector would cover if it listed
+     nothing;
+  4. of this device's own dots: (a) those of every version held live at `p`, tombstones apart; (b)
+     those that a version given up with it, or set aside at `p`, gives in its vector, except one
+     that an entry above already keeps the record from covering. A dot of kind (b) stands for a
+     version that this device wrote, lost in its restore, and another device may have;
+  5. as far as there is room, the other dots that records held live at `p` list: first those of this
+     device, then those its vector would cover if it listed nothing, then the rest, each in the
+     order of `given_up`.
+
+  When 1 to 4 are more than `MAX_GIVEN_UP` (32), those whose version is not held live at `p` are
+  left out first, from the last in the order of `given_up`, as many as must be. If the rest are
+  still too many, `S` takes fewer records, the last in its order left out first, down to none, and
+  the list is worked out again each time; a record left out stays a head beside the write. So no
+  list keeps a device from writing a path but one of its own versions, more than 32 of them, as when
+  a version of its own is missing. A new record can drop one that covered an older version which an
+  entry keeps the new one from covering: that version is then live again wherever it is offered, and
+  the commit owes a round (4.5, "Round owed").
+- **Set aside.** A version is **set aside** while an applied record held live at its path lists its
+  dot. An entry whose dot is not that of a live version of a file with chunks there sets nothing
+  aside. So which versions are set aside, what covers what, and the display order depend on the
+  records held alone. By 3, an ordinary save can set a version aside too, one the person was not
+  asked about: a version that a restored device wrote before its restore, when the save is made from
+  what that device wrote after it (8d). Without the entry the save would replace it unseen. Seldom,
+  one can be a version that nobody lost: a tree delete is in no `S`, so a version written after one
+  does not show what it was made after. It returns to its place, or is replaced, with the next save
+  made with it on the disk. The entry can outlast it, and then costs only that the directory is
+  deleted path by path.
+- **While the content is not here**, the version stays a head in the index and its views, marked set
+  aside. The engine passes over it: the first other head sits at the path (with none but tombstones,
+  the path is empty), and it waits for nothing, shows no conflict for it, keeps no file or directory
+  for it, and leaves it out of `bytes_needed` (4.5). The path's status on every read and write
+  holder says that a version is set aside and not here, whoever listed it. A device keeps the record
+  and the chunks it has of it, since several devices may each hold a part, serves them, and goes on
+  asking its peers for the rest (4.6). No tree delete takes it from a device that holds it or a
+  record that lists it ("A tree delete", above): what is beneath the directory is deleted path by
+  path.
+- **The file on the disk may be the newest there is.** A device can hold `V` while its disk still
+  shows the version `B` that `V` replaced, and the device that gave `V` up may have had an older
+  one, or none. So where `B` is a base, no live record, and nothing held covers or names it but
+  versions set aside whose content is not here, and cleanup groups `because` of one, a write holder
+  writes the file as a version before anything takes its place, unless a head that is not set aside
+  has the same content. The `S` of that write is `B` and its twins alone, so it replaces no other
+  head. That version is one more head, a conflict copy or the file, and several devices that write
+  it write twins. Where a version of the device's own that `B` does not account for is live at the
+  path, that write could replace or hide the other version; the device writes the file instead as a
+  version at the path it has, or would have, as a conflict copy, with `S` empty, an ordinary file
+  from then on ("What becomes of a conflict copy"). A read holder cannot write, nor can a write
+  holder where the copy has no place, or where it may not write that path either: the file then goes
+  to the archive, even where that is off, and is kept there, with a warning, as under "The archived
+  copies and the warning", until something held other than those covers or names `B`.
+- **When the content is here**, on any device, by a peer that returns or a file restored, the
+  version is a head like any other, last before the tombstones: a conflict copy beside the file at
+  the path, or, at a deleted path, the file again. The next write made with it on the disk covers
+  it, and that ends it.
+- **What it costs.** `V`'s record, about 4 KB, more for a large file, and the chunks of it that
+  devices have, are kept for as long as its content does not turn up. A sealed peer cannot read
+  `given_up`: it goes on asking for `V`'s chunks and counts them in its `bytes_needed`; and it freed
+  the version that `V` replaced when `V`'s record came, as for any version. A tombstone that lists
+  `V` is forgotten like any other, a year or more later (expiry, above), and `V` is then waited for
+  again until it is given up again. An older version of `V`'s device above the floor, already
+  replaced through `V`, can come back as a conflict copy when a device returns with it.
+
 **Why it is safe.** These are the proofs that the rules above keep their promises; the index crate's
 property tests check each (section 8, item 7). Items 1 to 9 are about read and write holders, which
 judge by vectors; items 10 to 13 about names, cleanups and sealed peers; item 14 about the
-watermark. A record `R` **knows** a record `U` when `R`'s writer, as it wrote `R`, held `U`, kept it
-as a base, or held a record that knew `U` (at any time before, so records since dropped count). Two
-assumptions, which honest devices meet and whose failures are stated at the end: **A1**, each device
-ID is used by one device, which writes one record at a time; **A2**, a device's high-water mark
-never falls below a counter it has used, or held as an applied record. Under A1 and A2 a dot names
-one record, and a device's records are ordered by their counters. Write holders are trusted to build
-vectors by the rules above (`threat-model.md` §3.6); one that does not can make its records cover
-anything, which a write holder can do anyway by writing over it.
+watermark; item 15 about giving up a version. A record `R` **knows** a record `U` when `R`'s writer,
+as it wrote `R`, held `U`, kept it as a base, or held a record that knew `U` (at any time before, so
+records since dropped count). Two assumptions, which honest devices meet and whose failures are
+stated at the end: **A1**, each device ID is used by one device, which writes one record at a time;
+**A2**, a device's high-water mark never falls below a counter it has used, or held as an applied
+record. Under A1 and A2 a dot names one record, and a device's records are ordered by their
+counters. Write holders are trusted to build vectors by the rules above (`threat-model.md` §3.6);
+one that does not can make its records cover anything, which a write holder can do anyway by writing
+over it.
 
 1. *A record's counter is above that of every record it knows.* If `R` knows `U`, `R`'s writer held
    `U` or a record `W` that knows `U`, so its `hw` was at least `U.counter`, or at least
@@ -2136,7 +2260,13 @@ anything, which a write holder can do anyway by writing over it.
    vector carries such a counter deletes the new record beneath its directory. The new record is
    replaced as by a later edit, and its file goes to the archive. Once the device holds any record
    carrying its later counters, which index sync brings at once, its high-water mark is past them
-   and the residual is closed.
+   and the residual is closed. (d) A device restored from a backup, its clock right, writes a path
+   before it has met a peer that holds the record of a version `V` it wrote there after that backup.
+   It does not know `V`, so nothing refuses the write, whose counter is above `V`'s; nor does
+   anything where it holds a version made from `V` whose content is not on its disk. A record that a
+   device that does not know `V` either writes over that write then covers `V`, unseen, and `V`'s
+   file goes to the archive. A device that holds `V`'s record, or one that lists it, lists it in
+   what it writes instead, unless 32 others fill the list ("Giving up a version", to come).
 9. *A local write never replaces a version whose content its device has not had on its disk,
    short of 8a for a tree delete.* `S`, and a tree delete's join, are built from bases, their twins
    and archived versions alone (above), and a twin's content is its base's: the display order showed
@@ -2154,7 +2284,7 @@ anything, which a write holder can do anyway by writing over it.
    covers such a `V` is written; a `V` not held yet is the residual of 8a. Its names are the
    fingerprints of `S` (for a tree delete, of records at its own path that its vector covers) and of
    stale copies the new
-   vector covers, so they add nothing. So a version that arrived but whose content had not reached
+   record covers, so they add nothing. So a version that arrived but whose content had not reached
    the disk when the person changed or deleted the file stays live beside the write: a conflict, or,
    against a delete, a file that comes back. The old file stays on disk until the new content is in
    place (4.7), so the base and the disk agree. This needs A1 and A2, as 3 does: two records under
@@ -2171,7 +2301,7 @@ anything, which a write holder can do anyway by writing over it.
 10. *A name says no more than coverage.* A write holder names only records whose signatures it has
     verified: in `replaces`, the bases, twins and archived versions its write covers (a tree
     delete's at its own path among them, their devices mandatory in its prune) and stale copies its
-    new vector covers; in a cleanup, records that a held record at their file ID covers or a held
+    new record covers; in a cleanup, records that a held record at their file ID covers or a held
     tree delete covers (`because` that record), or tombstones, tree deletes and cleanups at or below
     the watermark that the cleanup itself carries (`because` empty, case (c)). A group applies only
     while its `because` record is held, or is empty, and then every applied record it names is
@@ -2259,6 +2389,51 @@ anything, which a write holder can do anyway by writing over it.
     reads no watermark, keeps what 11 and 12 say. Only a dishonest write holder can sign a watermark
     that its holding does not justify, and what that forgets comes back wherever a copy survives, as
     a deleted file, never as a lost one (`threat-model.md` §3.6).
+15. *Giving up a version takes it from no device.* Let `V`, with the dot `(i, c)`, be given up at
+    path `p` by the record `W`. (i) *`W` neither covers nor names `V`.* It lists `V`, which ends
+    coverage, and names only records in its `S`, where `V` is not, and records it covers (10). (ii)
+    *Nor does a record built on `W` without `V`'s content.* First, a record accounts for every dot
+    that a record in its `S` accounts for, pruning apart: an entry is left out when `S` accounts for
+    its dot, and otherwise its floor is at or above every counter below it that `S` accounts for. So
+    a write replaces what it was made from, and items 3 to 7 stand. Now let `R` be a version or
+    tombstone at `p` that covers `V`. If a record in its `S` accounts for `V`, take that record and
+    repeat: the line ends at `V` itself, whose content, or that of a version made from it, was then
+    on a writer's disk, an ordinary later write (3), or at a record whose `S` does not account for
+    `V`. Let that one be `R`. If it lists nothing for `V` because a tombstone held at `p` accounts
+    for `V`, that deletion replaced `V`: take it as the record and repeat. Otherwise no record in
+    its `S` lists `V`, or `R` would (rule 2), short of a full list, below, so some `B` in its `S` is
+    itself a record of `i` with a counter above `c` that neither covers nor lists `V`. An honest `i`
+    that held `V` live writes no such record, since rule 4 lists `V` unless `S` accounts for it. So
+    `i` did not hold `V`, restored from a backup (8d); and `R`'s writer did not hold `V` live, or
+    `R` would list it (rule 3), nor a live record that lists it, unless there was no room (rule 5).
+    That is 8d, and it needs no giving up. Pruning only removes entries of the vector, and a smaller
+    `S` only covers less. A full list leaves out only versions that its writer does not hold live,
+    and takes 32 others there: given up, lost by restored devices, or listed by a dishonest write
+    holder, which could as well replace `V` itself. (iii) *So every device that has `V` keeps it.* A
+    read or write holder drops a version only for a record that covers or names it (6), and a sealed
+    peer only for a name (11), which says no more than coverage (10). While `V` is held its chunks
+    are kept (4.7 item 1), and a device that has `V` on its disk moves it at most from the path to a
+    conflict copy. A device that lacked `V`'s record takes it when offered, since nothing held
+    replaces it. (iv) *This rests on no answer and no clock.* What peers said, and how long the
+    device waited, decide only when the person is asked. A device that is away, however long, a peer
+    that says it lacks what it has, and a file that cannot be read cost nothing but the wait: when
+    one of them serves the content, `V` is a head with content everywhere. A device restored from a
+    backup that holds `V` offers it like any other. (v) *Nor does it take the versions before `V`.*
+    Let `B` be a version that `V` replaced, on the disk of a device that was away. If `i` wrote `B`,
+    and nothing in the `S` of `W` accounts for it, its counter is above the floor, and by (ii), read
+    for `B`'s dot, a record built on `W` covers `B` only when it is made from `B` or from something
+    that replaced it. If `W`'s own device wrote `B`, before its restore, `V`'s vector gives a dot of
+    that device at or above `B`'s, and `W` lists it (rule 4), short of a full list. If a third
+    device wrote `B`, `W`'s vector covers it only through what was in `W`'s `S`, or by 8d. So only
+    `V`, or a cleanup group `because` of it, can drop `B`'s record, and then the file is written
+    again, or written at a path of its own, or kept in the archive with a warning, before another
+    head takes its place ("The file on the disk may be the newest there is"). (vi) *What can still
+    take `V`* is what can take any version: a later write by someone who had it, a tree delete whose
+    writer held neither its record nor one that lists it (8a), the failures of A1 and A2 (8b, 8c),
+    8d, and a dishonest write holder (`threat-model.md` §3.6). An entry only takes records out of
+    what its record covers, so 10 stands too, and coverage stays a function of the two records. An
+    entry for a version nobody lost moves it behind the other heads and stops the wait for it, and
+    drops nothing.
 
 - **Signature**: `Sign(folder_sk, "licketysync/v1/sig/index", body)` for an index record and
   `Sign(folder_sk, "licketysync/v1/sig/cleanup", body)` for a cleanup (`keys.md` §0.2), by any write
@@ -2283,7 +2458,8 @@ anything, which a write holder can do anyway by writing over it.
   known file can show by its chunk lengths (`keys.md` §3.2);
   that a record with no chunks is a deletion, a tree delete, a directory or an empty file, without
   telling which; the size class of the sealed part, a power of two from 256 bytes, which grows with
-  the path's length, the number of chunks and the number of devices in the vector, coarsely; and of
+  the path's length, the number of chunks, the number of devices in the vector and, to come, the
+  number of versions in `given_up`, coarsely; and of
   a cleanup, which records went together, at a deletion or a cleanup, and, from a group with an
   empty `because` (case (c)), which names only records a watermark has expired, that the index
   records it names were deletions, tombstones or tree deletes, dated below a watermark (not that
@@ -2387,7 +2563,8 @@ its cause; the causes are named here in **bold**.
    tombstone, tree delete and cleanup held at or below the new `H`, and, when it drops any, owes a
    round on every connection where the folder is open to a peer that reports the read or write
    tier, and toward one that reports the sealed tier at most once per `WATERMARK_INTERVAL`, as
-   does a commit that lowers `H` ("Expiry by the watermark"; 4.5, "Round owed"); a write holder
+   does a commit that lowers `H` ("Expiry by the watermark"; 4.5, "Round owed") and, to come, one
+   whose record with an entry in `given_up` drops another ("Round owed" says when); a write holder
    keeps, with each tombstone, tree delete and cleanup it comes to hold, its arrival.
    An opaque record moves neither the high-water mark nor `H`.
 7. **Seal** (read and write holders): open `sealed` (`keys.md` §3.4). A seal that will not open,
@@ -2398,6 +2575,9 @@ its cause; the causes are named here in **bold**.
    `device_id` that is not 32 bytes, a counter of 0 or above `MAX_COUNTER`, a cleanup's
    `forget_before` that is not below its counter, a vector of more than 32
    entries, not ascending, with a device twice or with a counter that is not below the record's,
+   more than `MAX_GIVEN_UP` entries in `given_up`, or any in a tree delete, or one not ascending or
+   repeated, with a `device_id` that is not 32 bytes, a floor not below its counter or a counter not
+   below the record's,
    `tree` without `deleted`, `deleted` with chunks, a tree delete whose `kind` is not 2 or whose
    `size` is not 0, a `kind` this release does not know, a directory (`kind` 2) with chunks, a file
    (`kind` 1) that is not a tombstone with `size > 0` and no chunks, or a `plain_hashes` count
@@ -2647,8 +2827,9 @@ message FolderStatus {
      `MAX_RECONCILE_PASSES` passes none of which was quiet, ends all the same, with a log line, and
      the side owes a round, which waits its interval (below) and whose records will differ less; a
      caught-up round owes none unless its side issued a cleanup at its end, or a commit of its
-     raised `H` and expired a record or lowered `H`, toward a peer that reports the sealed tier at
-     most once per `WATERMARK_INTERVAL` (Round owed, below), so a peer's stale copies or forgotten
+     raised `H` and expired a record or lowered `H`, or, to come, dropped a record for one with an
+     entry in `given_up`, toward a peer that reports the sealed tier at most once per
+     `WATERMARK_INTERVAL` (Round owed, below), so a peer's stale copies or forgotten
      records cost one re-sending per round and never a storm of rounds. When the round ends, unless
      it skipped a record (in which case the cursor stays where it was, and the round, never caught
      up, owes another), the cursor becomes the `through` of the last page of the Since reply, or,
@@ -2796,7 +2977,8 @@ message FolderStatus {
   or holds something that replaces or has expired, every record the peer held with a local sequence
   at most `s`. A record it judged replaced by a deletion that later expires is no longer replaced,
   and a deletion it ignored as expired by an `H` that later falls is expired no longer: the commit
-  that expires the deletion, or lowers `H`, owes a round (Round owed, below; toward a peer that
+  that expires the deletion, or lowers `H`, owes a round, as does, to come, one whose record with an
+  entry in `given_up` drops the record it judged by (Round owed, below; toward a peer that
   reports the sealed tier, within `WATERMARK_INTERVAL`), which finds the record whatever the cursor
   says, since every round ends with the check of the digests. A push whose epoch is not the epoch of
   this side's cursor for the peer is not counted, stops the counting until the next round, and owes
@@ -2812,14 +2994,17 @@ message FolderStatus {
   watermark"): a version that the expired deletion replaced, which the peer offered and this side
   ignored as obsolete, is no longer replaced, and a deletion that the peer offered and this side
   ignored as expired is expired no longer, and the next round's check finds either, since the two
-  sides' digests differ where the peer holds it. On a connection to a peer that reports the sealed
-  tier, such a commit sets the flag at most once per `WATERMARK_INTERVAL`: the side keeps, per
-  folder per such connection, the monotonic time at which a
-  change of `H` last set the flag there, and a change within `WATERMARK_INTERVAL` of it sets the
+  sides' digests differ where the peer holds it. So does, to come, a commit at a read or write
+  holder in which a record with an entry in `given_up` (4.4, "Giving up a version") drops one that
+  accounts for a counter of the entry's device above its floor and up to its counter: a version that
+  the dropped record covered, and this side ignored, may be replaced no longer. On a connection to a
+  peer that reports the sealed tier, any such commit sets the flag at most once per
+  `WATERMARK_INTERVAL`: the side keeps, per folder per such connection, the monotonic time at which
+  one last set the flag there, and a change within `WATERMARK_INTERVAL` of it sets the
   flag once that interval has passed. A sealed peer judges by names alone, so what such a round
   mends arises only between read and write holders; toward a sealed peer the round names, in a
   case-(c) cleanup (4.4, "Cleanup"), the records the peer still holds that this side has expired,
-  and brings any version it offered that this side ignored and a change of `H` has left live, each
+  and brings any version it offered that this side ignored and such a commit has left live, each
   within about a day, while one such round a day bounds what case (c) costs (4.4, "How many"). Once
   no request of its own is outstanding for the folder, no round of its own is under way (a round
   under way runs to its end first, so that every round finishes however often the flag is set), and
@@ -2904,7 +3089,9 @@ message FolderStatus {
     refuses a record for its clock. Between rounds, a rise of `H` can leave live again at one side a
     version that the other pushed and it ignored while it held the deletion that the rise expired,
     and a fall of `H` (a dishonest write holder's name, 4.4) can leave one side without a deletion
-    that the other pushed and it ignored as expired; each owes a round (Round owed), which brings
+    that the other pushed and it ignored as expired; and, to come, a record with an entry in
+    `given_up` can drop one that covered a version the entry keeps it from covering, and leave that
+    version live again likewise; each owes a round (Round owed), which brings
     the record, at once toward a peer that reports the read or write tier, and within
     `WATERMARK_INTERVAL` toward one that reports the sealed tier, as a read or write holder may
     falsely do.
@@ -2978,7 +3165,7 @@ message FolderStatus {
   issue that names no one, which the engine words as a hint that the device was restored or cloned
   and that a cloned disk image must not run beside the device it was cloned from (`keys.md` §8.1).
   Its edits cover the bases on its disk, which makes a conflict rather than a silent loss when
-  others hold later versions (4.4, "Why it is safe" 9).
+  others hold later versions (4.4, "Why it is safe" 9), short of the residual 8d there.
 - Status is sent every `STATUS_INTERVAL` (30 s, through the clock trait) and on change, for open
   folders only; a change in `chunks_stored` alone sends at most one Status per second per folder per
   connection. It is advisory and never changes what a peer will accept. A Status that the send queue
@@ -3176,8 +3363,9 @@ not the only way to build it.
    4.5 gives the words: at `EQUAL`, or after a quiet pass, which ran to its end, skipped no record
    and brought this side no record it then held. A round that ends otherwise, or one at whose end
    this side issued a cleanup, owes another, as does a commit that raises `H` and expires a record
-   or lowers `H` (toward a peer that reports the sealed tier, at most once per
-   `WATERMARK_INTERVAL`; 4.5, "Round owed"), and a round that skipped a record (the folder paused,
+   or lowers `H`, or, to come, drops a record for one with an entry in `given_up` (toward a peer
+   that reports the sealed tier, at most once per `WATERMARK_INTERVAL`; 4.5, "Round owed"), and a
+   round that skipped a record (the folder paused,
    or a store failure) moves no cursor and has no quiet pass, so that the engine can treat a reply
    whose records it skipped as void. The protocol crate's `RoundCompleted` carries which; "a round
    completed on every connection" becomes "the last round on every connection where the folder is
@@ -3194,7 +3382,9 @@ not the only way to build it.
    of every live record they hold, every head of a conflict included, and of opaque records too,
    which they keep so that they can serve them to a release that reads them, and whose chunks they
    can check only against the ciphertext hash and `stored_len`, since their plaintext hashes are not
-   to be trusted (selective sync, a phase 5 refinement, chooses among this set).
+   to be trusted (selective sync, a phase 5 refinement, chooses among this set). The chunks of a
+   version set aside stay in this set, but not in a key holder's `bytes_needed` (4.4, "Giving up a
+   version").
 6. **Writing.**
    - *Bases.* The engine names a path's bases to the index (4.4, "Bases"): the record it applies
      when it puts a version's content in place or removes the path, each conflict copy's record when
@@ -3256,8 +3446,9 @@ not the only way to build it.
      records, followed, for a key holder, by each path's heads by hash in display order.
    - *Tree deletes.* A scan that finds a directory gone, with everything beneath it, writes one tree
      delete of that directory (after the change brake, item 9), unless that would cover a live
-     version whose content is not on the disk: then a tombstone at the directory, and what is gone
-     beneath it path by path (4.4, "A tree delete"). The tree delete has as its vector the join of
+     version whose content is not on the disk, or, to come, a base or live record there has an entry
+     in `given_up`: then a tombstone at the directory, and what is gone beneath it path by path
+     (4.4, "A tree delete"). The tree delete has as its vector the join of
      the bases
      beneath it, their twins and the archived versions there, its names the first 32 of those at the
      directory's own path (4.4, "The vector and names of a new record"); the index then writes a
@@ -3280,9 +3471,11 @@ not the only way to build it.
      write neither.
    - *The watermark.* On a read or write holder, the index keeps its held tombstones, tree deletes
      and cleanups ordered by counter (4.4, "Finding what expires"), and tells the engine when a
-     commit raised `H` and expired a record, or lowered `H`, so that the engine owes a round on
-     every connection where the folder is open, toward a peer that reports the sealed tier at most
-     once per `WATERMARK_INTERVAL` (4.5, "Round owed"). On a write holder, each entry also keeps the
+     commit raised `H` and expired a record, or lowered `H`, or, to come, dropped a record for one
+     with an entry in `given_up` (4.5, "Round owed"), so that the engine owes a round on every
+     connection where the folder is open, toward a peer that reports the sealed tier at most once
+     per `WATERMARK_INTERVAL` (4.5, "Round owed").
+     On a write holder, each entry also keeps the
      record's arrival, from the clock reading the engine hands the index with each commit, as it
      hands the clock for counters, and the index keeps the wall-clock reading of the last watermark
      it signed with the folder's metadata, the engine the monotonic reading of one signed since the
@@ -3413,14 +3606,14 @@ not the only way to build it.
   (`threat-model.md` TM-9). *Close* is for what only the sender can be blamed for: it forwarded
   bytes that do not parse or do not verify, or broke the protocol's order or bounds. *Set aside and
   keep* (the item is not acted on, and the connection stays open) is for differences in what two
-  peers hold, and is the only sense of "set aside" in this file: a duplicate, an obsolete or expired
-  record (one that a watermark held has passed), a stale copy, a cleanup group waiting for its
-  `because`, a cursor of another epoch, a digest that differs, a proof for a folder that is not
-  here, a chunk the holder lacks. *Issue against the record* is for what a valid signature covers:
-  the body is what a write holder signed, the sender merely carried it, so the issue names the
-  record (by hash, and by path where the seal opened), never a device, the item is kept
-  opaque or marked corrupt, and the connection stays open. Every outcome raises an issue or a log
-  line that names the cause; none drops the item without trace.
+  peers hold, and is the only sense of "set aside" in this section (a *version* set aside is 4.4's):
+  a duplicate, an obsolete or expired record (one that a watermark held has passed), a stale copy, a
+  cleanup group waiting for its `because`, a cursor of another epoch, a digest that differs, a proof
+  for a folder that is not here, a chunk the holder lacks. *Issue against the record* is for what a
+  valid signature covers: the body is what a write holder signed, the sender merely carried it, so
+  the issue names the record (by hash, and by path where the seal opened), never a device, the item
+  is kept opaque or marked corrupt, and the connection stays open. Every outcome raises an issue or
+  a log line that names the cause; none drops the item without trace.
 - **No blame before a signature.** No writer-fault outcome may be reached on a record whose
   signature has not verified; a signature failure is always forged. Every procedure in this file and
   in `keys.md` verifies the signature before any step whose failure is charged to the signer, and
@@ -3451,7 +3644,7 @@ not the only way to build it.
 | **Empty push** (the sender dropped pushes, 3.1) | Stop counting the peer's pushes; owe a round: it starts once no round is under way and no sooner than `INDEX_RESYNC_INTERVAL` after the previous owed round (4.5); keep |
 | **Writer fault**: a seal that will not open, bad padding (non-zero, or past the least power of two that holds the metadata), malformed path, a path whose tag is not the record's `path_tag`, unknown kind, a directory with chunks, a file that is not a tombstone with `size > 0` and no chunks, a counter of 0 or above `MAX_COUNTER` (the counter ceiling), a cleanup's `forget_before` not below its counter, or hash-count mismatch (step 7 lists every check); a chunk with a correct ciphertext hash whose length, seal, padding, compression or plaintext hash fails, judged per record that names it | Issue naming the record, never a device; hold the record opaque (not applied; it covers nothing, goes only by a name, which the next write at its path gives it unless the fault is only an unknown kind, and moves neither the high-water mark nor the greatest watermark) or mark the chunk corrupt for that record; keep |
 | `CHUNK_BUSY` | An ordinary answer: the requester sends no chunk request on that connection for `CHUNK_BUSY_BACKOFF` (one timer per connection) and may ask other peers (4.6); keep |
-| `CHUNK_NOT_FOUND` | An ordinary answer: no state is kept for the hash; the pass to that peer goes on, and the requester asks other peers for the chunk; the next pass to that peer waits for a greater `chunks_stored` in its Status or a completed round with it, and at least 1 s (4.6); keep |
+| `CHUNK_NOT_FOUND` | An ordinary answer: no state is kept for the hash (to come: while the folder is open, which devices so answered for a version still lacking, 4.4, "Giving up a version"); the pass to that peer goes on, and the requester asks other peers for the chunk; the next pass to that peer waits for a greater `chunks_stored` in its Status or a completed round with it, and at least 1 s (4.6); keep |
 | A record under this device's own device ID with a counter above its high-water mark (`counter > hw`; 4.5, "Durability before transmission") | Hold and apply as any record; the high-water mark rises to it; a new index epoch; informational issue naming no one; keep |
 | A device's next counter would pass `MAX_COUNTER` (4.4, "The counter ceiling") | Write nothing more in the folder; issue saying the folder must be shared again; keep syncing what others write |
 | **Library failure**: this device's own cryptography library cannot hold the peer's key or sign (it is out of memory) | In the handshake, `Close(UNSPECIFIED)`. In a write, a round's end or a watermark, nothing of it is kept: everything is signed before anything is staged, the write reports the failure, and the cleanups are tried again at the next round's end. A log line, naming no peer |
@@ -3491,9 +3684,11 @@ not the only way to build it.
 | `MARK_SLACK` (a stored high-water mark this far above what the records held and the clock floor justify is corrupt, 4.4 "Opening a folder") | 86 400 000 000 (1 day of microseconds) |
 | `TOMBSTONE_HORIZON` (the deletion horizon: how long a write holder holds a tombstone, tree delete or cleanup, by its wall clock since it arrived there, before it signs a watermark that expires it, 4.4; the same for every write holder) | 365 days |
 | `WATERMARK_CHECK_INTERVAL` (the longest a write holder goes between two checks for a watermark while a folder is open, by monotonic time; it also checks when the folder opens and when the device resumes from sleep, 4.4) | 1 hour |
-| `WATERMARK_INTERVAL` (the least time between two watermarks a write holder signs in a folder: within one opening by monotonic time, which counts time asleep, whatever the wall clock reads; across openings by its wall clock, from the last signing's stored reading, a reading earlier than that one counting as passed, 4.4; also, by monotonic time, the least time between two rounds that a change of the greatest watermark owes toward a peer that reports the sealed tier, 4.5) | 1 day |
+| `WATERMARK_INTERVAL` (the least time between two watermarks a write holder signs in a folder: within one opening by monotonic time, which counts time asleep, whatever the wall clock reads; across openings by its wall clock, from the last signing's stored reading, a reading earlier than that one counting as passed, 4.4; also, by monotonic time, the least time between two rounds that a change of the greatest watermark, or, to come, a record with an entry in `given_up`, owes toward a peer that reports the sealed tier, 4.5) | 1 day |
 | `PEER_NAMES_WINDOW` (the window of `MAX_PEER_NAMES`, by the write holder's wall clock, 4.4, 4.5) | 30 days |
 | `MAX_REPLACES` (names in an index record's `replaces`, 4.4) | 64 |
+| `MAX_GIVEN_UP` (versions a record lists as set aside, 4.4, "Giving up a version"; to come) | 32 |
+| `GIVE_UP_DELAY` (how long a device lacks a version before it offers to give it up, 4.4; to come) | 1 day |
 | `MAX_NAME_BYTES` (the last component of a conflict copy's name, 4.4) | 255 |
 | `MAX_CLEANUP_ENTRIES` (names in one cleanup record, 4.4) | 16 384 |
 | `MAX_CLEANUP_GROUPS` (groups in one cleanup record, 4.4) | 1 024 |
@@ -3558,6 +3753,10 @@ own time, and `CLOCK_AHEAD_WARNING`, whose check of a stored high-water mark is 
   ignored the field would hold deletions that its peers have forgotten, and one that read it
   otherwise would expire others, so both would split peers; the field and the empty cleanup belong
   to major 1's baseline, from before any release, and a change to them needs a new major.
+- `given_up` (4.4, "Giving up a version") belongs to major 1's baseline too: it is in place before
+  1.0, read by a release before any writes it, since one that skipped it would replace what an entry
+  protects; and what an entry keeps its record from covering, which versions it sets aside, and
+  where they come in the display order, never change within major 1.
 - The twin rule (4.4, "Bases") never changes within major 1: which records hold one content (the
   kinds and `plain_hashes`, tombstones of any kind, never a tree delete), and that a twin is
   concurrent with its base and, for the base at the path, not ahead of it in display order, and
@@ -3958,6 +4157,77 @@ interval in section 5's constants is a vector.
    record at `MAX_COUNTER` is accepted with no report, and so is one of `MAX_COUNTER` beside a
    greatest held counter of `MAX_COUNTER` − 5, within `MARK_SLACK` (the device writing nothing
    more), while one of `MAX_COUNTER` + 1 is reported corrupt (connection-free vectors).
+   **Giving up a version** (to come; 4.4; the engine for what the disk shows and what is fetched): D
+   writes V over V0, its record travels and its content does not, and D's disk is back at V0. D may
+   not write the path; D gives V up (V listed, neither covered nor named, V0 covered); D saves
+   again, and so do two other devices, one after the other (each lists V, none covers it); a device
+   E that was away all the while with V on its disk returns (V a conflict copy on every device, no
+   file of E's in its archive), the same with V only at a sealed peer, and with V in two parts at
+   two peers; the next save made with the copy on the disk covers V. The same with nothing at the
+   path (a tombstone that lists V; the path empty everywhere; the file back when E returns); with
+   the directory above deleted afterwards (path by path, no tree delete, V still set aside); with V
+   written by another device; with V a base whose file is gone (no longer a base, not covered); with
+   V's content arriving just before the commit (nothing is given up); **with D having saved U over
+   V0 after its restore, before it met V's record** (`S` is U, whose dot is above V's: V listed, not
+   covered, E's file kept), and with U saved over by J, which holds V's record (J lists V) and by
+   one that does not (V covered: 8d), and by one that holds, beside U, a tombstone listing V but not
+   V's record (J lists V); D giving up V at one path while V' at another is missing too (that path
+   still refused); D lacking two versions of its own at the path, one given up (refused until both
+   are); D or J holding W but not yet V's record when it saves (V listed all the same); W a
+   tombstone, a concurrent file edited beside it, then saved over (V listed throughout). **The
+   version before**: J's disk shows V0 when W, made from an older version, or a tombstone, arrives
+   (V0 written again, a head beside W), with two such devices (twins, one copy), on a read holder
+   (in the archive with the warning, with the archive off too), on a write holder that lacks another
+   version of its own there, or has it on the disk (V0 written as a file of its own beside, the
+   other version neither covered nor listed; in the archive with the warning, with the archive off
+   too, where the copy has no place or J lacks a version of its own at the copy's path as well),
+   beside a live head X with V0 a conflict copy (X not covered), and where W covers V0 (nothing
+   written); D's disk back at V00, older than V0, D giving V up and saving twice before J returns
+   with V0 (V0 not covered by either save, a conflict copy); V0 by another device than V. V made
+   elsewhere from D's own V0, D restored to V00 giving V up and another device saving over that
+   before E returns with V0 (V0 kept); V0 named by a cleanup group `because` of V (V0 written again
+   all the same, and a read holder's copy kept in the archive); V0 a stale copy when D gives V up
+   and saves (neither save names V0). V made by K from D's V0 and given up by J, D restored to V00
+   and saving, another device saving over that, V0 back (kept, by rule 4 (b) with V already set
+   aside); 32 entries under D's own ID that name versions which do not exist, on a live record
+   outside `S`, with D's V set aside (V listed, 4 before 5); more dots under 5 than places (its
+   order). **Entries that end**: V edited into Y elsewhere, D then saving with W and Y on its disk
+   (V not listed), the same with V's record held nowhere there, and F returning with V (nothing
+   comes back); a commit that drops Y's record for one with an entry over V, and over a version
+   older than V (a round owed at once toward a read or write holder, once per `WATERMARK_INTERVAL`
+   toward a sealed peer); a file deleted on one device while saved on another, 40 times over (no
+   tombstone listed, the path still written); the same with the deleter's file never saved over, a
+   third device's concurrent file at the path, and the edit's content always late, 40 times over (no
+   entry stays); two records with V's dot (both set aside); an entry's floor over a base with an
+   entry of its own. A tombstone that lists V, expired (V waited for again). `given_up` naming the
+   record of another path, a directory, a tombstone, a version replaced or one never held (nothing
+   set aside); 32 entries, and 33, a device of 31 bytes, a floor at its counter, a counter at the
+   record's, unsorted, repeated, or in a tree delete (writer faults); 32 entries naming versions
+   that do not exist, on a live record outside `S` (the path still written); a conflict whose heads
+   list 40 versions between them (those not held live left out first, from the last in the order of
+   `given_up`; with all 40 held live, `S` smaller, exactly the last in its order left out and still
+   a head); **a forged head shown at the path that lists 32 versions which do not exist, and a
+   version of the same device below its counter, its content withheld** (every device writes,
+   deletes and renames the path, the withheld version listed each time; the same with 33 withheld:
+   written with `S` empty, the forged head a conflict copy); 33 versions of the device's own there,
+   none on its disk (not written); 33 versions by other devices given up at once (32 with the first
+   write, the last with the next). The display order of a file, a version set aside with a later
+   `mtime_ns` and a tombstone with the latest; the first other head at the path on a device that
+   lacks the version, the same heads in the index of one that has it; the status that says so;
+   `bytes_needed` without V at a key holder, with it at a sealed peer; a directory deleted where
+   only a base has an entry (path by path). The offer: none just before `GIVE_UP_DELAY`, one just
+   after, across a restart and with the clock set back (the delay again). A peer that answers
+   `CHUNK_NOT_FOUND` for chunks it has (V kept, and shown once it serves them), and an unattributed
+   peer's `CHUNK_NOT_FOUND` (the device still named as one that may have V). Property tests (a) to
+   (e) and (k) run with versions given up at random, by random devices, contents lost, devices away
+   and restored; and (q): a device that has held a version listed in any `given_up` drops it only
+   for a version or tombstone from which a chain of records, each in the `S` of the one before,
+   leads back to it, a tree delete that covers it, or a cleanup `because` of either, short of 8a to
+   8d and of an entry pushed out of a full list (15 (ii)), which the test recognises from the
+   generated history, not from the loss; (r) the content of a file on a disk leaves it only for a
+   head linked to it by such a chain, to a conflict copy, or to the archive with the warning, short
+   of the same; (s) a record accounts for all that the records in its `S` account for, pruning
+   apart.
 8. **Exchange** (index for digests and serving, protocol for the decoder vectors, engine for the
    rest; connection vectors unless noted): set digests of an empty subtree (zeros), a leaf of one
    and of 64 records, a node over 65, 65 records at one tag (node form at its 64-nibble prefix, its
@@ -4552,13 +4822,13 @@ it deleted a folder; from a cleanup that names nothing, which only carries a wat
 device with the write key forgot
 deletions then, so, when that device's clock is right, that some deletion reached it a year or more
 before; and the size class of each version's sealed part (256, 512, 1 024 or 2 048 bytes and up),
-which says only whether its name, its pieces and the devices that wrote it together fit a small
-class or a large one. It does not see names, dates, device IDs inside versions, sizes beyond the
-rounding, or whether a version is a deletion, short of those old deletions and those folder
-deletions. From the sizes of a version's pieces, someone who already has a copy of a file can try to
-tell whether that file is in the folder: the pieces are cut at places only key holders can compute,
-which makes it harder, but published attacks show that this is no full defence against someone who
-knows some of the folder's files (`keys.md` §3.2).
+which says only whether its name, its pieces, the devices that wrote it and, to come, the versions
+it sets aside together fit a small class or a large one. It does not see names, dates, device IDs
+inside versions, sizes beyond the rounding, or whether a version is a deletion, short of those old
+deletions and those folder deletions. From the sizes of a version's pieces, someone who already has
+a copy of a file can try to tell whether that file is in the folder: the pieces are cut at places
+only key holders can compute, which makes it harder, but published attacks show that this is no full
+defence against someone who knows some of the folder's files (`keys.md` §3.2).
 
 - It replaces a version only when a newer one names it, and otherwise keeps both. A NAS that was
   off while a file went V1 → V2 → V3 holds V1, receives V3, which names V2, and keeps both. The next
@@ -4650,11 +4920,28 @@ unknown kind may be a newer release's, which updating shows, or a faulty one tha
 which stays beside the saved file. Every device on one release that holds the same entries shows the
 same thing there.
 
+**A version nobody has any more** (to come). A laptop saves `report.txt`, tells the others that
+there is a new version, and is restored from an old backup before anyone fetched the content. Every
+device now waits for a version that none of them can send, and the laptop may not save the file,
+since its save would pass for one made from that version. After a day the laptop asks the person
+whether to stop waiting. It cannot know that the content is gone: a computer that is switched off
+may have it. So stopping deletes nothing. The laptop saves the file as it stands, with a note,
+"version so-and-so is set aside, and I had nothing newer than this one before it", and later saves
+carry the note on. The devices then sync the file as if that version were not there, but remember
+it, and show that they do. If a computer turns up that has it, even years later, it appears as a
+conflict copy beside the file, or as the file itself if that was deleted. A device whose disk still
+shows the version before the lost one, while the laptop went on from an even older one, keeps that
+too, as a file of its own. The price is about 4 KB for each such version, more for a large file, and
+any part of its content that was fetched. An encrypted NAS cannot read the note and shows that
+something is still missing.
+
 **What can still go wrong, and how it shows.** Every case below keeps the file, as a conflict copy,
 a reappearing file or a file in the archive; the few that can let one version replace another it
 should not have, as if it were newer, say so, and the replaced file then goes to the archive:
 
 - more than 32 writers on one file while a device was away (a conflict copy, above);
+- a version given up as lost whose content turns up after all (a conflict copy, or, if the file was
+  deleted since, the file again: "A version nobody has any more", above);
 - a folder deleted while records at its own path from more than 32 devices are there (identical
   folders made apart, or conflict copies, files at its name): the deletion takes 32 of them, and the
   rest come back, as the folder, empty of what was deleted, or as a file and its conflict copies,
@@ -4672,6 +4959,9 @@ should not have, as if it were newer, say so, and the replaced file then goes to
 - two machines that share one device ID (cloned from one disk image), or a device restored from a
   backup while its clock reads too early, either of which can let one device's edit replace
   another's as if it were newer (the replaced file goes to the archive);
+- a device restored from a backup that saves a file before it has met a device with the later
+  version it once wrote itself: an edit made elsewhere from that save can replace that version (it
+  goes to the archive);
 - a NAS sent an old deletion on purpose drops a file that came back after the deletion was
   forgotten, until a device with the write key meets it; devices that can read the folder keep the
   file (above);
