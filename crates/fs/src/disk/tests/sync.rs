@@ -121,7 +121,7 @@ impl Device {
     fn new(n: u8, key: FolderKey) -> Self {
         let scratch = Scratch::new();
         let id = FolderKey::from(write_key()).folder_id();
-        FolderDisk::mark(&id, &scratch.root(), POLICY, &system_clock()).unwrap();
+        FolderDisk::mark(&marker_of(id), &scratch.root(), POLICY).unwrap();
         let host = Host {
             id: PeerId::new(n.into()),
             now: Instant::ZERO,

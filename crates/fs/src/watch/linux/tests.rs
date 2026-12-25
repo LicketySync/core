@@ -25,7 +25,7 @@ use proptest::prelude::*;
 use super::*;
 use crate::name::NamePolicy;
 use crate::resolver::Create;
-use crate::resolver::scratch::Scratch;
+use crate::resolver::scratch::{self, Scratch};
 use crate::resolver::tests::{as_root, no_fork};
 use crate::scan::scan;
 use crate::watch::pending::{LONGEST, LONGEST_REST, QUIET};
@@ -698,7 +698,7 @@ fn a_folder_lost_during_a_scan_leaves_the_others_on_their_timer() {
     let other = Folder(8);
     let s = Scratch::new();
     s.dir("x");
-    let root = Arc::new(Root::open(&s.root(), NamePolicy::native()).unwrap());
+    let root = Arc::new(scratch::open(&s.root(), NamePolicy::native()).unwrap());
     rig.w.open(other, Arc::clone(&root), rig.now);
     let found = scan(&root, &|_: &IndexPath, _: Kind| false).unwrap();
     rig.w.scanned(other, &Area::WHOLE, Ok(&found), rig.now);
@@ -950,7 +950,7 @@ fn a_folder_closed_or_opened_again_is_not_called_lost() {
         let mut rig = Rig::new(&["a"], AMPLE);
         rig.answer(&Area::WHOLE, |s| s.try_remove(HIDDEN_DIR));
         if open {
-            let root = Root::open(&rig.s.root(), NamePolicy::native()).unwrap();
+            let root = scratch::open(&rig.s.root(), NamePolicy::native()).unwrap();
             rig.w.open(FOLDER, Arc::new(root), rig.now);
         } else {
             rig.w.close(FOLDER);
@@ -972,7 +972,7 @@ fn a_late_scan_of_the_old_root_does_not_lose_the_folder_opened_again() {
     rig.w.scanned(FOLDER, &Area::WHOLE, Err(&e), rig.now);
     assert_eq!(rig.named(), []);
     assert_eq!(std::mem::take(&mut rig.lost), [Lost::Removed]);
-    rig.root = Arc::new(Root::open(&rig.s.root(), NamePolicy::native()).unwrap());
+    rig.root = Arc::new(scratch::open(&rig.s.root(), NamePolicy::native()).unwrap());
     rig.w.open(FOLDER, Arc::clone(&rig.root), rig.now);
     rig.w
         .scanned(FOLDER, &Area::listing(at("a")), Err(&e), rig.now);
@@ -1319,7 +1319,7 @@ fn tm_4_no_watch_goes_through_a_symbolic_link() {
 fn a_directory_reached_by_two_paths_keeps_its_first_watch() {
     let mut rig = Rig::ready(&["a"]);
     let other = Folder(8);
-    let root = Arc::new(Root::open(&rig.s.root(), NamePolicy::native()).unwrap());
+    let root = Arc::new(scratch::open(&rig.s.root(), NamePolicy::native()).unwrap());
     rig.w.open(other, root, rig.now);
     let scan = scan(&rig.root, &|_: &IndexPath, _: Kind| false).unwrap();
     rig.w.scanned(other, &Area::WHOLE, Ok(&scan), rig.now);

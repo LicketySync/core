@@ -5,8 +5,9 @@
 //! What a crash or an error leaves, and how it is cleared ([`Writer::open`],
 //! [`Writer::settle`]). Whatever is found is untrusted.
 
-use std::collections::BTreeSet;
-use std::io::{ErrorKind, Read as _};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read as _;
+use std::ops::Bound;
 
 use licketysync_protocol::limits::MAX_PATH_BYTES;
 
@@ -16,6 +17,29 @@ use super::{
 };
 use crate::name::{IndexPath, Name};
 use crate::resolver::{Create, Dir, Kind, Onto, ResolveError, Time};
+
+/// A held file: its names, and what its notes say of its return and its path.
+#[derive(Clone)]
+struct Found {
+    file: Name,
+    note: Name,
+    done: Name,
+    back: bool,
+    path: Option<IndexPath>,
+}
+
+/// The held files not settled, by number: what is known of each, if its notes
+/// could be read, and how it is reported.
+type Waiting = BTreeMap<u64, (Option<Found>, Stuck)>;
+
+/// What became of one.
+#[derive(PartialEq, Eq)]
+enum Tried {
+    Settled,
+    /// Its note cannot be read, or a newer one of its path has to go first.
+    Waits,
+    Refused,
+}
 
 /// The path that a readable note says, if there is one.
 fn origin_of(path: Option<IndexPath>) -> Origin {
@@ -32,30 +56,46 @@ impl Writer {
         Some((number, self.name(text).ok()?))
     }
 
-    /// Removes the staged files, and the staged directories, which are empty;
-    /// how many names there this module did not make.
-    pub(super) fn clear_staged(&self) -> Result<usize, WriteError> {
+    /// Finds the staged files, and the staged directories, which are empty, for
+    /// [`Writer::clear_left`]; how many names there this module did not make.
+    pub(super) fn find_staged(&mut self) -> Result<usize, WriteError> {
         let tmp = self.own(TMP)?;
         let mut unknown = 0;
         for raw in tmp.entries()? {
             let raw = raw?;
             let name = self.numbered(&raw, 't').map(|(_, name)| name);
-            let kind = name.as_ref().map(|name| tmp.stat(name));
-            match (name, kind) {
-                (Some(name), Some(Ok(Some(e)))) if e.kind == Kind::File => {
-                    tmp.remove_file(&name)?;
+            let found = name.and_then(|name| Some((tmp.stat(&name).ok()??, name)));
+            match found {
+                Some((e, name)) if e.kind == Kind::File || tmp.is_empty(&name).unwrap_or(true) => {
+                    self.left.push_back((name, Some(e.id)));
                 }
-                (Some(name), Some(Ok(Some(_)))) => match tmp.remove_dir(&name) {
-                    Ok(()) => {}
-                    Err(ResolveError::Io(e)) if e.kind() == ErrorKind::DirectoryNotEmpty => {
-                        unknown += 1;
-                    }
-                    Err(e) => return Err(e.into()),
-                },
                 _ => unknown += 1,
             }
         }
         Ok(unknown)
+    }
+
+    /// Removes what [`Writer::find_staged`] found. The first that cannot be
+    /// removed ends it, and is tried last the next time: each could wait for
+    /// another program.
+    fn clear_left(&mut self) {
+        let Ok(tmp) = self.own(TMP) else { return };
+        for _ in 0..self.left.len() {
+            let Some((name, id)) = self.left.pop_front() else {
+                return;
+            };
+            let removed = match tmp.stat(&name) {
+                Ok(Some(e)) if id.is_some_and(|id| e.id != id) => Ok(()),
+                Ok(Some(e)) if e.kind == Kind::File => tmp.remove_file(&name),
+                Ok(Some(_)) => tmp.remove_dir(&name),
+                Ok(None) => Ok(()),
+                Err(e) => Err(e),
+            };
+            if removed.is_err() {
+                self.left.push_back((name, id));
+                return;
+            }
+        }
     }
 
     /// Settles every held file, which only a crash or an error leaves: back
@@ -65,46 +105,128 @@ impl Writer {
     ///
     /// # Errors
     /// The refusal to open or list the directory of held files; one file's
-    /// failure is in [`Settled::stuck`].
+    /// failure is in [`Settled::stuck`], and what an earlier run left staged and
+    /// cannot be removed is counted in [`Settled::left`].
     pub fn settle(&mut self, now: Time) -> Result<Settled, WriteError> {
+        self.clear_left();
         let dir = self.own(HELD)?;
         let (numbers, unknown) = self.held_numbers(&dir)?;
-        let mut settled = Settled {
-            unknown,
-            ..Settled::default()
-        };
         // A later one has a higher number, in a later run too.
         if let Some(last) = numbers.last() {
             self.next = self.next.max(last.saturating_add(1));
         }
+        let mut settled = Settled {
+            unknown,
+            left: self.left.len(),
+            ..Settled::default()
+        };
+        let mut waiting = self.find_held(&dir, numbers)?;
+        let mut before = std::mem::take(&mut self.refused);
+        let known: BTreeSet<u64> = before.iter().copied().collect();
         // The newest first: it is the one to go back, if two have one path.
-        for number in numbers.into_iter().rev() {
+        let fresh = waiting
+            .keys()
+            .rev()
+            .filter(|number| !known.contains(number));
+        let fresh: Vec<u64> = fresh.copied().collect();
+        let mut refused = Vec::new();
+        for number in fresh {
+            if self.try_one(number, &mut waiting, now, &mut settled) != Tried::Settled {
+                refused.push(number);
+            }
+        }
+        // Each refusal can cost a wait for another program: of the files refused
+        // before, one more ends the tries.
+        let (mut waits, mut ended) = (Vec::new(), false);
+        while !ended && let Some(number) = before.pop_front() {
+            match self.try_one(number, &mut waiting, now, &mut settled) {
+                Tried::Settled => {}
+                Tried::Waits => waits.push(number),
+                Tried::Refused => {
+                    refused.push(number);
+                    ended = true;
+                }
+            }
+        }
+        // What they waited for may be settled by now.
+        waits.sort_unstable_by(|a, b| b.cmp(a));
+        waits.retain(|&number| {
+            if ended {
+                return true;
+            }
+            let tried = self.try_one(number, &mut waiting, now, &mut settled);
+            ended = tried == Tried::Refused;
+            tried != Tried::Settled
+        });
+        before.extend(waits);
+        before.extend(refused);
+        self.refused = before;
+        settled.stuck = waiting
+            .into_values()
+            .rev()
+            .map(|(_, stuck)| stuck)
+            .collect();
+        Ok(settled)
+    }
+
+    /// The held files `numbers`, each with what its notes say, and how it is
+    /// reported if it stays.
+    fn find_held(&self, dir: &Dir, numbers: BTreeSet<u64>) -> Result<Waiting, WriteError> {
+        let mut waiting = Waiting::new();
+        for number in numbers {
             let (file, note, done) = self.held_names(number)?;
-            let mut stuck = |origin, error| {
-                let held = file.as_str().to_owned();
-                settled.stuck.push(Stuck {
-                    held,
-                    origin,
-                    error,
-                });
-            };
-            let (back, path) = match self.read_notes(&dir, &note, &done) {
-                Ok(read) => read,
+            let read = match self.read_notes(dir, &note, &done) {
                 // No file waits for it.
-                Err(_) if matches!(dir.stat(&file), Ok(None)) => (false, None),
-                Err(e) => {
-                    stuck(Origin::Unknown, e);
-                    continue;
-                }
+                Err(_) if matches!(dir.stat(&file), Ok(None)) => Ok((false, None)),
+                read => read,
             };
-            // Not `?`: what was settled so far must be told.
-            let dir = match self.own(HELD) {
-                Ok(dir) => dir,
-                Err(e) => {
-                    stuck(origin_of(path), e);
-                    continue;
+            let held = file.as_str().to_owned();
+            let (found, origin, error) = match read {
+                Ok((back, path)) => {
+                    let origin = origin_of(path.clone());
+                    let found = Found {
+                        file,
+                        note,
+                        done,
+                        back,
+                        path,
+                    };
+                    (Some(found), origin, WriteError::Unsettled)
                 }
+                Err(e) => (None, Origin::Unknown, e),
             };
+            let stuck = Stuck {
+                held,
+                origin,
+                error,
+            };
+            waiting.insert(number, (found, stuck));
+        }
+        Ok(waiting)
+    }
+
+    /// Settles the held file `number` of those `waiting`, and takes it from them,
+    /// or notes why not.
+    fn try_one(
+        &mut self,
+        number: u64,
+        waiting: &mut Waiting,
+        now: Time,
+        settled: &mut Settled,
+    ) -> Tried {
+        let Found {
+            file,
+            note,
+            done,
+            back,
+            path,
+        } = match waiting.get(&number) {
+            None => return Tried::Settled,
+            Some((None, _)) => return Tried::Waits,
+            Some((Some(found), _)) => found.clone(),
+        };
+        // Not `?`: what was settled so far must be told.
+        let done = self.own(HELD).and_then(|dir| {
             let origin = path.as_ref().map_or(file.as_str(), IndexPath::as_str);
             let held = Held {
                 dir,
@@ -116,15 +238,22 @@ impl Writer {
                 to: None,
                 was: None,
             };
-            if let Err(e) = self.settle_one(&held, path.as_ref(), back, &mut settled) {
-                settled.stuck.push(Stuck {
-                    held: held.file.as_str().to_owned(),
-                    origin: origin_of(path),
-                    error: e,
-                });
-            }
+            let after = (Bound::Excluded(number), Bound::Unbounded);
+            let newer = waiting.range(after).map(|(_, (_, stuck))| &stuck.origin);
+            self.settle_one(&held, path.as_ref(), back, newer, settled)
+        });
+        let Err(error) = done else {
+            waiting.remove(&number);
+            return Tried::Settled;
+        };
+        let tried = match error {
+            WriteError::Unsettled => Tried::Waits,
+            _ => Tried::Refused,
+        };
+        if let Some((_, stuck)) = waiting.get_mut(&number) {
+            stuck.error = error;
         }
-        Ok(settled)
+        tried
     }
 
     /// The numbers in use in `held`, and how many names there this module did
@@ -176,11 +305,12 @@ impl Writer {
         Ok(())
     }
 
-    fn settle_one(
+    fn settle_one<'a>(
         &mut self,
         held: &Held,
         path: Option<&IndexPath>,
         back: bool,
+        mut newer: impl Iterator<Item = &'a Origin>,
         settled: &mut Settled,
     ) -> Result<(), WriteError> {
         let id = match held.dir.stat(&held.file) {
@@ -227,8 +357,7 @@ impl Writer {
                         // A newer one of this path, or of one that is not
                         // known, has yet to go back.
                         let this = Origin::Path(path.clone());
-                        let newer = |s: &Stuck| s.origin == this || s.origin == Origin::Unknown;
-                        if settled.stuck.iter().any(newer) {
+                        if newer.any(|origin| *origin == this || *origin == Origin::Unknown) {
                             return Err(WriteError::Unsettled);
                         }
                         match held.dir.move_new(&held.file, &dir, &name, Onto::Shared) {

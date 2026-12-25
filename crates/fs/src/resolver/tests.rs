@@ -33,7 +33,7 @@ use rustix::fs::{FileType, Mode};
 use rustix::io::Errno;
 
 use super::common::Bounds;
-use super::scratch::Scratch;
+use super::scratch::{self, Scratch};
 use super::unix::{DIRECTORY, DeviceNumber, Meta, meta_from_stat};
 use super::*;
 use crate::name::{HIDDEN_DIR, IndexPath, Name, NameError, NamePolicy};
@@ -51,8 +51,8 @@ fn name(s: &str) -> Name {
 /// The root at `dir` twice: as it opens, and switched to the walk. On Linux
 /// the first resolves by `openat2`; elsewhere both walk.
 pub(crate) fn roots(dir: &Path) -> [Root; 2] {
-    let first = Root::open(dir, POLICY).unwrap();
-    let mut walking = Root::open(dir, POLICY).unwrap();
+    let first = scratch::open(dir, POLICY).unwrap();
+    let mut walking = scratch::open(dir, POLICY).unwrap();
     force_walk(&mut walking);
     [first, walking]
 }
@@ -648,7 +648,7 @@ fn tm_4_hidden_directory_aliases_on_a_folding_file_system() {
     eprintln!("swept {looked} names; this kernel folds {aliases} onto {HIDDEN_DIR}");
     assert!(aliases > 0, "the casefold directory folds nothing");
     // The hidden directory removed and made again while the roots are open.
-    fs::remove_dir(folder.join(HIDDEN_DIR)).unwrap();
+    fs::remove_dir_all(folder.join(HIDDEN_DIR)).unwrap();
     fs::create_dir(folder.join(".LicketySync")).unwrap();
     for root in &both {
         let got = root.parent(&ip("tmp0/x"), Create::Directories);
@@ -788,7 +788,7 @@ fn a_hidden_directory_of_another_user_is_refused() {
     );
     let bind = OsStr::new("--bind");
     let _m = Mount::new(&[bind, foreign.as_os_str()], &s.at(HIDDEN_DIR)).unwrap();
-    let got = Root::open(&s.root(), POLICY);
+    let got = scratch::open(&s.root(), POLICY);
     assert!(matches!(got, Err(OpenError::HiddenNotOwned)), "{got:?}");
 }
 
@@ -937,7 +937,7 @@ fn a_component_is_checked_for_its_mount_and_the_hidden_directory() {
 #[test]
 fn a_root_makes_its_hidden_directory_and_holds_it() {
     let s = Scratch::new();
-    let root = Root::open(&s.root(), POLICY).unwrap();
+    let root = scratch::open(&s.root(), POLICY).unwrap();
     let made = fs::symlink_metadata(s.at(HIDDEN_DIR)).unwrap();
     assert!(made.is_dir());
     assert_eq!(made.mode() & 0o777, 0o700);
@@ -946,7 +946,7 @@ fn a_root_makes_its_hidden_directory_and_holds_it() {
     assert_eq!(hidden.stat(&name("marker")).unwrap().unwrap().size, 1);
     // A second root takes the one that is there.
     fs::set_permissions(s.at(HIDDEN_DIR), Permissions::from_mode(0o755)).unwrap();
-    let again = Root::open(&s.root(), POLICY).unwrap();
+    let again = scratch::open(&s.root(), POLICY).unwrap();
     // A looser mode, as a copy may leave, is narrowed.
     assert_eq!(
         fs::symlink_metadata(s.at(HIDDEN_DIR)).unwrap().mode() & 0o7777,
@@ -954,7 +954,7 @@ fn a_root_makes_its_hidden_directory_and_holds_it() {
     );
     // A tighter one is left as it is.
     fs::set_permissions(s.at(HIDDEN_DIR), Permissions::from_mode(0o500)).unwrap();
-    drop(Root::open(&s.root(), POLICY).unwrap());
+    drop(scratch::open(&s.root(), POLICY).unwrap());
     assert_eq!(
         fs::symlink_metadata(s.at(HIDDEN_DIR)).unwrap().mode() & 0o7777,
         0o500
@@ -993,8 +993,8 @@ fn a_hidden_directory_removed_or_replaced_makes_the_root_refuse() {
         ));
         assert!(matches!(root.hidden_dir(), Err(ResolveError::RootChanged)));
     }
-    let root = Root::open(&s.root(), POLICY).unwrap();
-    fs::remove_dir(s.at(HIDDEN_DIR)).unwrap();
+    let root = scratch::open(&s.root(), POLICY).unwrap();
+    fs::remove_dir_all(s.at(HIDDEN_DIR)).unwrap();
     fs::create_dir(s.at(HIDDEN_DIR)).unwrap();
     assert!(matches!(root.hidden_dir(), Err(ResolveError::RootChanged)));
     assert!(matches!(
@@ -1003,7 +1003,7 @@ fn a_hidden_directory_removed_or_replaced_makes_the_root_refuse() {
     ));
     assert!(!s.at("p").exists());
     // Opened again, it takes the new one.
-    let reopened = Root::open(&s.root(), POLICY).unwrap();
+    let reopened = scratch::open(&s.root(), POLICY).unwrap();
     assert!(reopened.parent(&ip("p/x"), Create::Directories).is_ok());
 }
 
@@ -1012,29 +1012,29 @@ fn a_root_opens_only_with_a_hidden_directory_of_its_own() {
     let linked = Scratch::new();
     symlink(linked.outside(), linked.at(HIDDEN_DIR)).unwrap();
     assert!(matches!(
-        Root::open(&linked.root(), POLICY),
+        scratch::open(&linked.root(), POLICY),
         Err(OpenError::Hidden)
     ));
     assert!(linked.outside_is_empty());
     let file = Scratch::new();
     fs::write(file.at(HIDDEN_DIR), b"").unwrap();
     assert!(matches!(
-        Root::open(&file.root(), POLICY),
+        scratch::open(&file.root(), POLICY),
         Err(OpenError::Hidden)
     ));
     // A file is no root, nor is nothing.
-    let not_dir = Root::open(&file.at(HIDDEN_DIR), POLICY);
+    let not_dir = scratch::open(&file.at(HIDDEN_DIR), POLICY);
     assert!(
         matches!(&not_dir, Err(OpenError::Io(e)) if e.raw_os_error() == Some(Errno::NOTDIR.raw_os_error()))
     );
-    let missing = Root::open(&file.at("missing"), POLICY);
+    let missing = scratch::open(&file.at("missing"), POLICY);
     assert!(matches!(&missing, Err(OpenError::Io(e)) if e.kind() == ErrorKind::NotFound));
     // A root where the hidden directory cannot be made. Skipped where the
     // tests run with privileges that write anyway.
     let locked = Scratch::new();
     fs::set_permissions(locked.root(), Permissions::from_mode(0o500)).unwrap();
     if fs::create_dir(locked.at("probe")).is_err() {
-        let got = Root::open(&locked.root(), POLICY);
+        let got = scratch::open(&locked.root(), POLICY);
         assert!(
             matches!(&got, Err(OpenError::Io(e)) if e.kind() == ErrorKind::PermissionDenied),
             "{got:?}"
@@ -1049,7 +1049,7 @@ fn the_root_itself_is_reached_through_a_link() {
     let s = Scratch::new();
     fs::write(s.at("f"), b"x").unwrap();
     symlink(s.root(), s.base.join("link")).unwrap();
-    let root = Root::open(&s.base.join("link"), POLICY).unwrap();
+    let root = scratch::open(&s.base.join("link"), POLICY).unwrap();
     assert_eq!(root.policy(), POLICY);
     let (dir, f) = root.parent(&ip("f"), Create::No).unwrap();
     assert_eq!(dir.stat(&f).unwrap().unwrap().size, 1);
@@ -1102,7 +1102,7 @@ fn a_file_is_examined_and_opened_as_it_was_found() {
         ));
     }
     // A second name: the link count says so, and the file is changed.
-    let root = Root::open(&s.root(), POLICY).unwrap();
+    let root = scratch::open(&s.root(), POLICY).unwrap();
     let (dir, f) = root.parent(&ip("d/f"), Create::No).unwrap();
     let before = dir.stat(&f).unwrap().unwrap();
     fs::hard_link(s.at("d/f"), s.base.join("other-name")).unwrap();
@@ -1246,8 +1246,8 @@ fn a_directory_lists_its_raw_names() {
 #[test]
 fn a_path_from_another_policy_is_judged_by_the_roots() {
     let s = Scratch::new();
-    let linux = Root::open(&s.root(), NamePolicy::Linux).unwrap();
-    let windows = Root::open(&s.root(), NamePolicy::Windows).unwrap();
+    let linux = scratch::open(&s.root(), NamePolicy::Linux).unwrap();
+    let windows = scratch::open(&s.root(), NamePolicy::Windows).unwrap();
     assert_eq!(windows.policy(), NamePolicy::Windows);
     for p in ["d/CON", "CON/x"] {
         let con = NamePolicy::Linux.index_path(p).unwrap();
@@ -1269,7 +1269,7 @@ fn a_path_from_another_policy_is_judged_by_the_roots() {
 fn a_name_from_another_policy_is_judged_by_the_directory_policy() {
     let s = Scratch::new();
     fs::write(s.at("CON"), b"c").unwrap();
-    let windows = Root::open(&s.root(), NamePolicy::Windows).unwrap();
+    let windows = scratch::open(&s.root(), NamePolicy::Windows).unwrap();
     let (dir, _) = windows.parent(&ip("x"), Create::No).unwrap();
     let con = NamePolicy::Linux.name("CON").unwrap();
     let refused = [

@@ -23,7 +23,7 @@ use proptest::prelude::*;
 use super::*;
 use crate::name::NamePolicy;
 use crate::resolver::fault::steps;
-use crate::resolver::scratch::Scratch;
+use crate::resolver::scratch::{self, Scratch};
 use crate::watch::pending::{LONGEST, MAX_AREAS, QUIET};
 use crate::watch::rig::{
     Change, FOLDER, Step, Tested, World, a_late_step, a_step, at, failed, run, run_late,
@@ -1013,7 +1013,7 @@ fn folders_are_reported_on_apart() {
     let mut rig = Rig::ready(&["a"]);
     let other = Scratch::new();
     other.dir("b");
-    let root = Root::open(&other.root(), NamePolicy::native()).unwrap();
+    let root = scratch::open(&other.root(), NamePolicy::native()).unwrap();
     rig.world.set(|w| w.refuse = Some(Refusal::Disk));
     rig.w.open(Folder(8), Arc::new(root), rig.now);
     assert_eq!(rig.unwatched(), []);

@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::resolver::Create;
-use crate::resolver::scratch::Scratch;
+use crate::resolver::scratch::{self, Scratch};
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use crate::resolver::tests::unmarked_roots;
 use crate::resolver::tests::{as_root, roots};
@@ -433,7 +433,7 @@ fn a_name_in_another_unicode_form_is_skipped_never_absent() {
     s.dir("a\u{301}");
     s.file("a\u{301}/x", b"");
     s.file("plain", b"");
-    let root = Root::open(&s.root(), NamePolicy::Macos).unwrap();
+    let root = scratch::open(&s.root(), NamePolicy::Macos).unwrap();
     let scan = scan(&root, &nothing).unwrap();
     let ip = |p: &str| NamePolicy::Macos.index_path(p).unwrap();
     assert_eq!(
@@ -469,7 +469,7 @@ fn two_forms_of_one_name_on_the_disk_are_a_collision() {
     let s = Scratch::new();
     s.raw_file("", "e\u{301}".as_bytes());
     s.raw_file("", "\u{e9}".as_bytes());
-    let root = Root::open(&s.root(), NamePolicy::Macos).unwrap();
+    let root = scratch::open(&s.root(), NamePolicy::Macos).unwrap();
     let scan = scan(&root, &nothing).unwrap();
     assert_eq!(scan.found(), []);
     assert_eq!(scan.skipped().len(), 2);

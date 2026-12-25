@@ -35,7 +35,7 @@ mod windows;
 use crate::resolver::fault;
 #[cfg(windows)]
 use crate::resolver::fault::Errno;
-use crate::resolver::scratch::Scratch;
+use crate::resolver::scratch::{self, Scratch};
 #[cfg(unix)]
 use crate::resolver::tests::{as_root, flatten};
 
@@ -63,7 +63,7 @@ fn ip(s: &str) -> IndexPath {
 }
 
 fn root(scratch: &Scratch) -> Arc<Root> {
-    Arc::new(Root::open(&scratch.root(), POLICY).unwrap())
+    Arc::new(scratch::open(&scratch.root(), POLICY).unwrap())
 }
 
 /// Where the archived files went.
@@ -814,6 +814,113 @@ fn an_archive_that_is_a_link_is_never_followed() {
     assert!(scratch.outside_is_empty());
 }
 
+/// Another program that has a leftover open would otherwise keep the folder
+/// shut for as long as it likes.
+#[test]
+fn tm_35_a_leftover_that_cannot_be_removed_does_not_keep_the_folder_shut() {
+    let scratch = Scratch::new();
+    recover(&scratch);
+    for name in ["tmp/t0", "tmp/t1", "tmp/t2"] {
+        scratch.file(&hidden(name), b"left");
+    }
+    scratch.dir(&hidden("tmp/t3"));
+    let removals = Rc::new(Cell::new(0));
+    let count = Rc::clone(&removals);
+    let refuse = move |op| match op {
+        fault::Op::Remove => {
+            count.set(count.get() + 1);
+            Err(Errno::ACCESS)
+        }
+        _ => Ok(()),
+    };
+    let (mut writer, settled) = fault::with(refuse, || Writer::open(root(&scratch), NOW)).unwrap();
+    assert_eq!((settled.left, settled.unknown), (4, 0));
+    // Each may take a while: one at a time.
+    assert_eq!(removals.get(), 1);
+    // And another first the next time, or one held for good would keep all.
+    let refuse = |op| match op {
+        fault::Op::Remove => Err(Errno::ACCESS),
+        _ => Ok(()),
+    };
+    let mut first = BTreeSet::new();
+    for _ in 0..4 {
+        first.insert(writer.left[0].0.as_str().to_owned());
+        assert_eq!(fault::with(refuse, || writer.settle(NOW)).unwrap().left, 4);
+    }
+    assert_eq!(first.len(), 4);
+    // The name of one that is still there is not given out.
+    let mut new = staged(&mut writer, b"new").unwrap();
+    writer
+        .put(
+            &ip("f"),
+            &mut new,
+            ATTRIBUTES,
+            None,
+            Versioning::TrashCan,
+            NOW,
+        )
+        .unwrap();
+    assert_eq!(scratch.read("f").unwrap(), b"new");
+
+    // The one that cannot go does not keep the others.
+    let first = Cell::new(true);
+    let refuse = move |op| match op {
+        fault::Op::Remove if first.replace(false) => Err(Errno::ACCESS),
+        _ => Ok(()),
+    };
+    assert_eq!(fault::with(refuse, || writer.settle(NOW)).unwrap().left, 4);
+    // Nor is what else has the name by now taken for one.
+    scratch.rename(&hidden("tmp/t3"), "aside");
+    scratch.dir(&hidden("tmp/t3"));
+    assert_eq!(writer.settle(NOW).unwrap().left, 0);
+    assert!(scratch.is_dir(&hidden("tmp/t3")));
+    assert_eq!(scratch.files_beneath(&hidden("tmp")), [""; 0]);
+}
+
+#[test]
+fn what_could_not_be_removed_after_a_failed_change_is_removed_later() {
+    let scratch = Scratch::new();
+    let (mut writer, _) = Writer::open(root(&scratch), NOW).unwrap();
+    let refuse = |op| match op {
+        fault::Op::Rename | fault::Op::Link | fault::Op::Remove => Err(Errno::ACCESS),
+        _ => Ok(()),
+    };
+    let new = staged(&mut writer, b"new").unwrap().unwrap();
+    fault::with(refuse, || {
+        writer.discard(new).unwrap_err();
+        writer.make_dir(&ip("d"), None).unwrap_err();
+        let placed = writer.place_dir(&ip("d"), None, None, Versioning::TrashCan, NOW);
+        placed.unwrap_err();
+    });
+    // Nor what fails before it is whole.
+    let mut new = staged(&mut writer, b"new").unwrap();
+    for failing in [fault::Op::SyncFile, fault::Op::Describe] {
+        let refuse = move |op| match op {
+            fault::Op::Remove => Err(Errno::ACCESS),
+            op if op == failing => Err(Errno::IO),
+            _ => Ok(()),
+        };
+        fault::with(refuse, || {
+            if failing == fault::Op::SyncFile {
+                let placed = writer.put(
+                    &ip("f"),
+                    &mut new,
+                    ATTRIBUTES,
+                    None,
+                    Versioning::TrashCan,
+                    NOW,
+                );
+                placed.unwrap_err();
+            } else {
+                writer.make_dir(&ip("d"), None).unwrap_err();
+            }
+        });
+    }
+    assert_eq!(writer.left.len(), 5);
+    assert_eq!(writer.settle(NOW).unwrap().left, 0);
+    assert!(Scratch::is_empty_at(&scratch.at(&hidden("tmp"))));
+}
+
 #[test]
 fn recovery_leaves_what_it_did_not_make() {
     let scratch = Scratch::new();
@@ -1293,7 +1400,7 @@ fn only_the_directory_expected_gets_another_mode() {
     assert_eq!(scratch.mode("d"), 0o3755);
     // Swapped in the last moment: refused through the directory's descriptor.
     let (dir, name) = root.parent(&ip("d"), Create::No).unwrap();
-    let got = dir.change_dir_mode(&name, &before, 0o777);
+    let got = dir.change_dir_mode(&name, &before, 0o777, root.marker());
     assert!(matches!(got, Err(ResolveError::Changed)), "{got:?}");
 }
 
@@ -2891,6 +2998,149 @@ fn an_older_file_waits_for_a_newer_one_that_is_stuck() {
         Some(&b"newer"[..]),
         "{first:?}"
     );
+}
+
+/// Each held file that a program has open costs a wait: many would cost as many
+/// at every scan. Nor does one refused for good keep the others from settling.
+#[test]
+fn one_more_refusal_ends_the_tries_of_files_refused_before() {
+    let scratch = Scratch::new();
+    let (mut writer, _) = Writer::open(root(&scratch), NOW).unwrap();
+    // Another folder's, for as long as it is one.
+    for dir in ["n", "n/.licketysync"] {
+        scratch.dir(dir);
+    }
+    for (n, path) in ["f0", "f1", "f2", "n/f"].iter().enumerate() {
+        scratch.file(&hidden(&format!("held/h{n}")), b"old");
+        scratch.file(&hidden(&format!("held/h{n}.note")), path.as_bytes());
+    }
+    let mut settle = |refuse: bool| {
+        let tries = Rc::new(Cell::new(0));
+        let count = Rc::clone(&tries);
+        let hook = move |op| {
+            count.set(count.get() + usize::from(op == fault::Op::Rename));
+            let refused = refuse && op == fault::Op::Rename;
+            if refused { Err(Errno::ACCESS) } else { Ok(()) }
+        };
+        let settled = fault::with(hook, || writer.settle(NOW)).unwrap();
+        let stuck = settled.stuck.iter().map(|s| s.held.clone()).collect();
+        let stuck: Vec<String> = stuck;
+        (tries.get(), stuck.join(" "), settled.put_back.len())
+    };
+    let all = "h3 h2 h1 h0".to_owned();
+    assert_eq!(settle(true), (3, all.clone(), 0));
+    assert_eq!(settle(true), (0, all.clone(), 0));
+    assert_eq!(settle(true), (1, all, 0));
+    assert_eq!(settle(false), (2, "h3 h2".to_owned(), 2));
+    assert_eq!(settle(false), (1, "h3".to_owned(), 1));
+}
+
+/// Else it would be told as stuck, though nothing refuses it any more.
+#[test]
+fn older_files_of_a_path_settle_with_the_newer_one_they_waited_for() {
+    let scratch = Scratch::new();
+    let (mut writer, _) = Writer::open(root(&scratch), NOW).unwrap();
+    for n in 0..3 {
+        scratch.file(&hidden(&format!("held/h{n}")), format!("{n}").as_bytes());
+        scratch.file(&hidden(&format!("held/h{n}.note")), b"f");
+    }
+    // While the newest is refused, no other is; it is the last to be tried again.
+    for _ in 0..3 {
+        let tries = Rc::new(Cell::new(0));
+        let count = Rc::clone(&tries);
+        let hook = move |op| match op {
+            fault::Op::Rename => {
+                count.set(count.get() + 1);
+                Err(Errno::ACCESS)
+            }
+            _ => Ok(()),
+        };
+        let settled = fault::with(hook, || writer.settle(NOW)).unwrap();
+        assert_eq!(tries.get(), 1);
+        let [newest, older @ ..] = &settled.stuck[..] else {
+            panic!("{settled:?}")
+        };
+        assert_eq!(older.len(), 2);
+        let waits = |s: &Stuck| matches!(s.error, WriteError::Unsettled);
+        assert!(!waits(newest), "{newest:?}");
+        assert!(older.iter().all(waits));
+    }
+    assert_eq!(writer.refused, [1, 0, 2]);
+    // One that is gone is no refusal, and whatever the order all settle.
+    writer.refused = [9, 0, 1, 2].into();
+    let settled = writer.settle(NOW).unwrap();
+    assert!(settled.stuck.is_empty(), "{settled:?}");
+    assert_eq!(settled.put_back, [ip("f")]);
+    assert_eq!(settled.archived.len(), 2);
+    assert_eq!(scratch.read("f").unwrap(), b"2");
+}
+
+/// Only an empty one can be removed, and the removal finds that out.
+#[test]
+#[cfg(unix)]
+fn a_staged_directory_that_cannot_be_listed_is_removed() {
+    let scratch = Scratch::new();
+    recover(&scratch);
+    scratch.dir(&hidden("tmp/t0"));
+    scratch.chmod(&hidden("tmp/t0"), 0);
+    let (_, settled) = Writer::open(root(&scratch), NOW).unwrap();
+    assert_eq!((settled.left, settled.unknown), (0, 0));
+    assert!(!scratch.is_dir(&hidden("tmp/t0")));
+}
+
+/// The directory's file `folder` could be the marker of a renamed hidden one, so
+/// while it changes the directory is refused; that must not read as gone. On
+/// Windows only a file with a list of this program's could be one.
+#[test]
+#[cfg(unix)]
+fn a_held_file_goes_back_beside_a_file_that_keeps_changing() {
+    let scratch = Scratch::new();
+    let (mut writer, _) = Writer::open(root(&scratch), NOW).unwrap();
+    scratch.dir("d");
+    scratch.file("d/folder", &[b'x'; 133]);
+    scratch.chmod("d/folder", 0o644);
+    scratch.file(&hidden("held/h0"), b"old");
+    scratch.file(&hidden("held/h0.note"), b"d/f");
+    let hook = scratch::rewriting(&scratch.at("d/folder"));
+    let settled = fault::while_read(hook, || writer.settle(NOW)).unwrap();
+    assert!(settled.archived.is_empty(), "{settled:?}");
+    assert_eq!(settled.stuck.len(), 1);
+    assert_eq!(writer.settle(NOW).unwrap().put_back, [ip("d/f")]);
+}
+
+/// What went back or to the archive before the hidden directory is gone must be
+/// known: a path not told would read as deleted.
+#[test]
+#[cfg(unix)]
+fn what_was_settled_is_told_when_the_next_try_cannot_begin() {
+    let scratch = Rc::new(Scratch::new());
+    let (mut writer, _) = Writer::open(root(&scratch), NOW).unwrap();
+    for n in 0..2 {
+        scratch.file(&hidden(&format!("held/h{n}")), b"old");
+        scratch.file(
+            &hidden(&format!("held/h{n}.note")),
+            format!("f{n}").as_bytes(),
+        );
+    }
+    let refuse = |op| {
+        let refused = op == fault::Op::Rename;
+        if refused { Err(Errno::ACCESS) } else { Ok(()) }
+    };
+    let first = fault::with(refuse, || writer.settle(NOW)).unwrap();
+    assert_eq!(first.stuck.len(), 2);
+    let folder = Rc::clone(&scratch);
+    let hook = move |op| {
+        if op == fault::Op::Remove && Scratch::present(&folder.at(".licketysync")) {
+            folder.rename(".licketysync", "elsewhere");
+        }
+        Ok(())
+    };
+    let settled = fault::with(hook, || writer.settle(NOW)).unwrap();
+    assert_eq!(settled.put_back, [ip("f1")]);
+    let [stuck] = &settled.stuck[..] else {
+        panic!("{settled:?}")
+    };
+    assert_eq!(stuck.origin, Origin::Path(ip("f0")));
 }
 
 /// The same when the newer one's note cannot be read for a moment: it may be

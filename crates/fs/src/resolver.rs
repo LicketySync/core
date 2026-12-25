@@ -5,9 +5,12 @@
 //! The one way into a folder's disk (TM-4).
 //!
 //! A [`Root`] holds the folder's root directory open, and its hidden
-//! directory `.licketysync`, which [`Root::open`] makes (mode `0o700`)
-//! wherever it is pointed when it is missing, and narrows to `0o700` when it
-//! has a looser mode. The hidden directory must be this user's
+//! directory `.licketysync`, which [`Root::mark`] makes (mode `0o700`) when the
+//! person chooses the folder, with this device's [`Marker`] in it.
+//! [`Root::open`] changes nothing in a directory without that marker
+//! ([`OpenError::Unmarked`]): it may be another of the person's, which someone
+//! else gave the name. One that has it is narrowed to `0o700` when it has a
+//! looser mode. The hidden directory must be this user's
 //! ([`OpenError::HiddenNotOwned`]; this fails closed where a file system
 //! invents or remaps owners, such as an NFS export's `nobody`, or CIFS or FUSE
 //! mounted without `uid=`), and no one else may write it
@@ -34,7 +37,12 @@
 //!   ([`ResolveError::NestedFolder`]);
 //! - the folder's own hidden directory under another name, by its file ID
 //!   ([`ResolveError::HiddenDirectory`]): a file system can give it one the
-//!   name policy does not know.
+//!   name policy does not know;
+//! - a directory that holds a marker of this device's, which is an earlier hidden
+//!   directory that someone gave another name, or another folder's that someone
+//!   moved here (the same refusal): the archive in it is not the folder's to
+//!   sync. A folder's ID alone does not make one, or a peer's file could keep a
+//!   directory from being synced.
 //!
 //! The last component is reached only through the parent's descriptor, by
 //! [`Dir::stat`], which never follows it, and [`Dir::open_file`], which
@@ -115,6 +123,7 @@ use std::io;
 use crate::name::NameError;
 
 mod common;
+mod marker;
 // `cfg(test)` alone, as below.
 #[cfg(test)]
 pub(crate) mod fault;
@@ -135,12 +144,13 @@ mod unix;
 #[cfg(windows)]
 pub(crate) mod windows;
 
+pub use marker::Marker;
 #[cfg(unix)]
-pub(crate) use unix::write::{Group, describe, read_at, sync_file, without_group, write_at};
+pub(crate) use unix::write::{Group, Kept, describe, read_at, sync_file, without_group, write_at};
 #[cfg(unix)]
 pub use unix::{Dir, Entries, Root};
 #[cfg(windows)]
-pub(crate) use windows::write::{Group, describe, sync_file, write_at};
+pub(crate) use windows::write::{Group, Kept, describe, sync_file, write_at};
 #[cfg(windows)]
 pub use windows::{Dir, Entries, Root};
 
@@ -275,7 +285,8 @@ pub enum ResolveError {
     /// A directory on the way is another folder's root: it holds
     /// `.licketysync`.
     NestedFolder,
-    /// A component is the folder's own hidden directory by another name.
+    /// A component is the folder's own hidden directory by another name, or an
+    /// earlier one or another folder's: it holds a [`Marker`] of this device's.
     HiddenDirectory,
     /// [`Dir::open_file`] found something other than the file its caller
     /// expected: it was replaced or changed since it was examined.
@@ -348,6 +359,9 @@ pub enum OpenError {
     /// be narrowed (a file system whose modes come from its mount, such as
     /// vfat or exFAT, refuses).
     HiddenWritable,
+    /// The root's `.licketysync` does not hold this device's [`Marker`]. It is
+    /// left as it is.
+    Unmarked,
     /// The root could not be opened or examined.
     Io(io::Error),
 }
@@ -361,6 +375,9 @@ impl fmt::Display for OpenError {
             }
             Self::HiddenWritable => {
                 f.write_str("others can write the folder's .licketysync, and it cannot be narrowed")
+            }
+            Self::Unmarked => {
+                f.write_str("the folder's .licketysync is not the one this device made for it")
             }
             Self::Io(e) => write!(f, "{e}"),
         }

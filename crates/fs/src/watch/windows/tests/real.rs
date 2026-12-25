@@ -47,7 +47,7 @@ impl Beneath {
 fn watched(s: &Scratch, bytes: usize) -> (WindowsWatcher, Arc<Root>) {
     let mut w = WindowsWatcher::on(Box::new(System::with_room(bytes)));
     assert!(w.signal().is_none());
-    let root = Arc::new(Root::open(&s.root(), NamePolicy::native()).unwrap());
+    let root = Arc::new(scratch::open(&s.root(), NamePolicy::native()).unwrap());
     w.open(FOLDER, Arc::clone(&root), Duration::ZERO);
     assert!(w.signal().is_some());
     assert_eq!(w.poll(QUIET), [named(Area::WHOLE)]);
@@ -114,7 +114,7 @@ fn a_renamed_root_is_lost_by_the_timer() {
 #[test]
 fn the_signal_is_ready_only_while_something_may_wait() {
     let s = Scratch::new();
-    let root = Root::open(&s.root(), NamePolicy::native()).unwrap();
+    let root = scratch::open(&s.root(), NamePolicy::native()).unwrap();
     let mut system = System::new();
     assert!(!system.is_ready());
     system.open(FOLDER, &root).unwrap();
@@ -175,7 +175,7 @@ fn a_directory_renamed_in_case_alone_is_known_by_its_new_name() {
 #[test]
 fn a_renamed_root_is_lost_though_nothing_is_reported() {
     let s = Scratch::new();
-    let root = Root::open(&s.root(), NamePolicy::native()).unwrap();
+    let root = scratch::open(&s.root(), NamePolicy::native()).unwrap();
     let mut system = System::new();
     system.open(FOLDER, &root).unwrap();
     system.end(FOLDER);

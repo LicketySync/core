@@ -486,11 +486,23 @@ the machine, time the chunker's table loads through a shared cache and so learn 
 byte values of the files it cuts (section 5). In a folder whose directories another account can
 write, as a group's shared folder may be, that account can change, rename and delete what is in
 them, as it could without this program, and use a file whose record, which a write holder signs,
-opens it to every account (mode `0o777`, say).
+opens it to every account (mode `0o777`, say). There it can also give `.licketysync` another name,
+which pauses the folder. On Windows, for as long as it likes, an account can keep a file that it may
+open, if only to look at, from being replaced, moved or removed; in a directory that it may list
+keep everything from being added, replaced or deleted, or all beneath it from being scanned; and,
+when that directory is the folder's own, keep the folder from opening; each attempt ends within
+seconds, and the changes elsewhere in the folder go on. If it holds an old or a new file in the
+instant of the change, nothing is at the path until it lets go: the old file is then in
+`.licketysync/held/`, and goes back or to the archive. Where the person's own permissions once let
+it into `.licketysync` there, a file that it holds in it keeps the folder from opening too, and one
+in the archive can stay open to it (TM-35 (f)).
 
 Cannot: by swapping names or links in such a folder, have the service follow a link out of it,
 change the permissions of a file or directory other than the one it is placing, or replace a file
-it did not expect (TM-4, TM-35); read what is in `.licketysync`, the archive included (TM-35);
+it did not expect (TM-4, TM-35); by giving another directory the name `.licketysync`, have the
+service change it or act on what it holds, or by giving the real one another name have its archive
+synced, unless the hidden directory was once open to that account, whose marker it may then have read
+(TM-35); read what is in `.licketysync`, the archive included (TM-35);
 have a request acted on without the token, which only the local user's CLI and web UI hold
 and which every request needs, with TM-21's exceptions (Dorsey 2018); succeed with a rebound
 hostname, because the Host header is checked against the listener's own address and the Origin
@@ -2221,43 +2233,52 @@ and section 3.6 says what that leaves.
 **TM-35. Writes are atomic beneath the root, and destruction is reversible by default.** A file is
 downloaded to a temporary file beneath the folder root (resolved by TM-4), verified against its
 record, then renamed into place; replaced and deleted files go to the archive (Trash can, phones
-included), which keeps them 30 days by default, a setting; the copies a device moves there because
-a path's records became
-unreadable stay, past that retention and with versioning off, with a warning, until a version the
-device reads covers theirs, a head that does not cover it leaving them there (`protocol.md` §4.4,
-"A path with no heads"); a scan that finds the folder's marker (the file `.licketysync/folder`,
-which holds the folder's ID) gone or another's, the path unmounted or the folder empty pauses the
-folder; nothing from a peer is placed at a path of more than 128 levels, which scans could not bear
-(TM-22); a scan that finds more than the
-threshold of the folder's files deleted, or files unchanged for an hour rewritten, within an hour
-puts those changes on the folder's brake list: it announces none of them, and places nothing at
+included), which keeps them 30 days by default, a setting; the copies a device moves there because a
+path's records became unreadable stay, past that retention and with versioning off, with a warning,
+until a version the device reads covers theirs, a head that does not cover it leaving them there
+(`protocol.md` §4.4, "A path with no heads"); a scan that finds the folder's marker (below) gone or
+another's, the path unmounted or the folder empty pauses the folder; nothing from a peer is placed
+at a path of more than 128 levels, which scans could not bear (TM-22); a scan that finds more than
+the threshold of the folder's files deleted, or files unchanged for an hour rewritten, within an
+hour puts those changes on the folder's brake list: it announces none of them, and places nothing at
 those paths, until the person confirms or undoes them, and the rest of the folder keeps syncing (the
-change brake, `protocol.md` §4.7 item 9). No timeout, restart or peer ends a brake list. The
-brake does not stop up to the threshold each hour, deletions of files the device made within the
-hour, changes in a folder of fewer than 10 files, a threshold raised by junk files added first, or
-a fresh count after a restart; the other devices' archives keep those. Changes
-that arrive from peers are applied without a brake, however many: the archive is what keeps them.
-This is what limits a write
+change brake, `protocol.md` §4.7 item 9). No timeout, restart or peer ends a brake list. The brake
+does not stop up to the threshold each hour, deletions of files the device made within the hour,
+changes in a folder of fewer than 10 files, a threshold raised by junk files added first, or a fresh
+count after a restart; the other devices' archives keep those. Changes that arrive from peers are
+applied without a brake, however many: the archive is what keeps them. This is what limits a write
 holder's power to destroy (section 3.2): the archive keeps every file a remote change replaced or
 deleted, on each device whose versioning is on, and the brake keeps a device from announcing a mass
 deletion or rewrite of its own that it did not mean, such as ransomware's or a runaway script's;
-neither stops a write holder who deletes on purpose,
-and what they limit is how much is lost for good. Unlinking a folder keeps its archive as ordinary
-files (`keys.md` §7.3), so what a removed person destroyed can still be restored after the others
-share again (TM-42). Stops partial files appearing as complete and limits what a hostile or mistaken
-writer can destroy. A rename into place may use a `renameat2` flag only with a fallback that keeps the
-same guarantee. ZFS before 2.2 and NFS answer `RENAME_NOREPLACE` and `RENAME_EXCHANGE` with `EINVAL`,
-many FUSE file systems and some SMB ones refuse at least `RENAME_EXCHANGE`, and some sandboxes answer
-`ENOSYS` or `EPERM`. The fallback for a no-replace rename keeps its no-overwrite guarantee: a hard
-link, then an unlink of the temporary name, as the daemon's store does (two steps, so a crash can
-leave both names). It runs beneath the folder's root through the TM-4 directory handle (`linkat` and
-`unlinkat`, never `AT_SYMLINK_FOLLOW`), after the temporary file's identity is checked again. Where a
-hard link fails too (FAT and exFAT, some SMB and FUSE mounts), placement fails with a plain notice
-and never falls back to a replace. Two moves use a plain rename instead, since a link and an unlink
-there could remove a file saved between the two, or cannot be made: a file moved out of its path to a
-name within `.licketysync` that was just seen free, where only this program names anything; and a
+neither stops a write holder who deletes on purpose, and what they limit is how much is lost for
+good. Unlinking a folder keeps its archive as ordinary files (`keys.md` §7.3), so what a removed
+person destroyed can still be restored after the others share again (TM-42). Stops partial files
+appearing as complete and limits what a hostile or mistaken writer can destroy. A rename into place
+may use a `renameat2` flag only with a fallback that keeps the same guarantee. ZFS before 2.2 and
+NFS answer `RENAME_NOREPLACE` and `RENAME_EXCHANGE` with `EINVAL`, many FUSE file systems and some
+SMB ones refuse at least `RENAME_EXCHANGE`, and some sandboxes answer `ENOSYS` or `EPERM`. The
+fallback for a no-replace rename keeps its no-overwrite guarantee: a hard link, then an unlink of
+the temporary name, as the daemon's store does (two steps, so a crash can leave both names). It runs
+beneath the folder's root through the TM-4 directory handle (`linkat` and `unlinkat`, never
+`AT_SYMLINK_FOLLOW`), after the temporary file's identity is checked again. Where a hard link fails
+too (FAT and exFAT, some SMB and FUSE mounts), placement fails with a plain notice and never falls
+back to a replace. Two moves use a plain rename instead, since a link and an unlink there could
+remove a file saved between the two, or cannot be made: a file moved out of its path to a name
+within `.licketysync` that was just seen free, where only this program names anything; and a
 directory, whose rename replaces nothing but an empty directory. An exchange has no atomic fallback,
 so placement must not depend on one.
+
+The marker is the file `.licketysync/folder`. It holds the folder's ID and two random values that
+are otherwise only in this device's store: one for all its folders, and one for this folder. Anyone
+who can write in the folder can give another directory the name `.licketysync`, so nothing in one is
+changed, believed or narrowed to this user before its marker is found to be this device's for this
+folder. The one exception is when the person chooses the folder: a `.licketysync` that is empty, or
+holds only a marker cut short, is then narrowed and gets its marker. A directory under any other
+name with a marker of this device's, for whatever folder, is a `.licketysync` that was renamed or
+moved: its archive is never synced, and it is never changed. Whoever read a marker while the hidden
+directory was open to others, by the person's own change of its permissions or as (d) says, can make
+a directory that passes for it. One renamed after a crash in the instant before its marker got its
+name is not recognised.
 
 A file or directory gets its permissions before it appears at its path. From a record come the nine
 permission bits only: never set-user-ID, set-group-ID or sticky, and never an owner. A record

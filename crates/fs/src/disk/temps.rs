@@ -125,8 +125,8 @@ impl Temps {
 mod tests {
     use super::*;
     use crate::name::NamePolicy;
-    use crate::resolver::scratch::Scratch;
-    use crate::resolver::{Root, Time};
+    use crate::resolver::Time;
+    use crate::resolver::scratch::{self, Scratch};
     use std::sync::Arc;
 
     /// Every three writes of up to six bytes against a map of the bytes.
@@ -134,7 +134,7 @@ mod tests {
     fn the_parts_written_are_the_bytes_written() {
         const SIZE: usize = 6;
         let scratch = Scratch::new();
-        let root = Root::open(&scratch.root(), NamePolicy::native()).unwrap();
+        let root = scratch::open(&scratch.root(), NamePolicy::native()).unwrap();
         let now = Time { secs: 0, nanos: 0 };
         let (mut writer, _) = Writer::open(Arc::new(root), now).unwrap();
         let mut temp = Temp {

@@ -12,8 +12,8 @@
 //!   the policy refuses is one this device cannot store: it is kept on the
 //!   disk and never read as deleted.
 //! - [`resolver`]: the one way into a folder's disk. A [`Root`] holds the
-//!   folder's root open, and its hidden directory, which it makes when it
-//!   is missing; [`Root::parent`] reaches the [`Dir`] that holds a path's
+//!   folder's root open, and its hidden directory, which it knows by a
+//!   [`Marker`]; [`Root::parent`] reaches the [`Dir`] that holds a path's
 //!   last component one directory at a time, never through a symbolic link,
 //!   into another folder or into the hidden directory, nor across a mount
 //!   point (by mount ID on Linux 5.8 and later, by device elsewhere).
@@ -49,10 +49,11 @@ pub mod watch;
 pub mod writer;
 
 #[cfg(unix)]
-pub use disk::{Clock, FolderDisk, MarkError, system_clock};
+pub use disk::{Clock, FolderDisk, system_clock};
 pub use name::{HIDDEN_DIR, IndexPath, Name, NameError, NamePolicy};
 pub use resolver::{
-    CROSSES_MOUNTS, Create, Dir, Entries, Entry, FileId, Kind, OpenError, ResolveError, Root, Time,
+    CROSSES_MOUNTS, Create, Dir, Entries, Entry, FileId, Kind, Marker, OpenError, ResolveError,
+    Root, Time,
 };
 pub use scan::{Area, Change, Depth, Found, Ignore, Scan, Skip, Skipped, change, scan, scan_area};
 pub use watch::hint::{Folder, Lost, Notice, Signal, Watcher};

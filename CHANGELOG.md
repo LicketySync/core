@@ -56,12 +56,38 @@ changed and why.
   anyone and readable on the way: a mark by which it could be known again on another network. A
   dialer now keeps no ticket, and no listener gives one, the WebTransport one included. The cost is a
   full handshake each time, which a device that connects seldom and stays connected hardly notices.
+- Fs: another account on the computer can no longer stop a folder for good, or turn its hidden directory
+  against it (TM-35). It needed only to be able to write in the folder, or on Windows to open a file
+  there. What it can still do on Windows, while it holds a file or directory open, is in
+  `threat-model.md` §3.7.
+  - Windows: a program that asked to be told before a file is moved, removed or given another access
+    list (an oplock), and never answered, kept the folder's writer waiting for good. Such a call now ends
+    after a second and the file counts as in use. Every call that can wait has a thread of its own, as
+    only a thread's call can be ended.
+  - Windows: a program that opened a new file before it was placed, and shared no removal, kept it from
+    its place, and after a crash kept the whole folder from opening. The writer's own handle, on a new
+    directory too, now refuses such programs, and a leftover that cannot be removed is tried again later
+    (`Settled::left`) while the folder works.
+  - Windows: while a program had a directory open and shared no writing, each file to be replaced in it
+    vanished from its path, as neither the new one nor the old one could be put there. The writer now
+    holds the directory open for writing before it moves the old file, or refuses the change.
+  - Windows: each file that such programs kept held cost a wait at every attempt to settle them. Files
+    that were refused before are now tried one at a time, until one is refused again.
+  - The hidden directory could be given another name, and then its archive was synced as the person's
+    files; or another directory given its name, and then that one's permissions were changed and the notes
+    in it believed. The marker now also holds two values that only this device knows (`Marker`), one for
+    all its folders and one for each. It is checked before anything is changed, and a directory that
+    holds it under another name, or was moved there from another folder, is skipped. The folder's ID
+    alone would not do: anyone with the folder's key knows it. Whoever could read the hidden directory
+    before may know the values too (`threat-model.md` §3.7).
+  - `Root::open` no longer makes the hidden directory: only `Root::mark` does, when the person chooses
+    the folder.
 - Fs, engine: the engine's changes go to real files (`fs::disk`, Unix so far; TM-4, TM-35). `FolderDisk`
   is the engine's disk interface over the writer, the resolver and the scan: it passes the same checks
   as the simulated disk, and two engines sync two directories through it in the tests. The daemon does
   not use it yet: deletions that come from another device must pass the change brake first.
-  - A folder is told by a marker, the file `.licketysync/folder` with the folder's ID, written when the
-    person chooses the directory. Without its own marker, or once its path leads elsewhere, a folder is
+  - A folder is told by a marker, the file `.licketysync/folder`, written when the person chooses the
+    directory. Without its own marker, or once its path leads elsewhere, a folder is
     gone and nothing in it is reported or answered as deleted: an empty mount point would otherwise
     delete every file on every device. Such a directory is left as it is.
   - A deletion is reported only after two scans that agree and a look. A file that could not be put back

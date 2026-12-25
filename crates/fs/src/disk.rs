@@ -12,8 +12,9 @@
 //! drive that hangs keeps no other waiting. Requests and reports take turns.
 //!
 //! **Which folder.** [`FolderDisk::mark`] marks a directory as a folder's, once,
-//! when the person chooses it; the marker is the file `folder` in the hidden
-//! directory and holds the folder's ID. Without its own marker a folder is
+//! when the person chooses it; the [`Marker`] is the file `folder` in the hidden
+//! directory and holds the folder's ID and values that only this device knows.
+//! Without it nothing in the directory is changed, and the folder is
 //! gone ([`Trouble::Gone`]), never empty: an empty mount point must not read as
 //! every file deleted. Before each request and each scan, the path must
 //! still lead to the root that is held open; before each scan and change, and
@@ -77,7 +78,9 @@ use licketysync_engine::disk::{
 use licketysync_keys::{FolderId, RecordHash};
 
 use crate::name::{IndexPath, NamePolicy};
-use crate::resolver::{Entry, Kind, OpenError, ResolveError, Root, Time, read_at, sync_file};
+use crate::resolver::{
+    Entry, Kind, Marker, OpenError, ResolveError, Root, Time, read_at, sync_file,
+};
 use crate::scan::{Area, scan_area};
 use crate::writer::{Attributes, NotPlaced, Old, Origin, Placed, Settled, Versioning, Why};
 use crate::writer::{WriteError, Writer};
@@ -92,9 +95,6 @@ mod tests;
 use news::{News, Told};
 use sight::{Here, Sight, sight, stamp};
 use temps::Temps;
-
-/// The marker's name in the hidden directory.
-const MARKER: &str = "folder";
 
 /// How many levels a path may have for something to be placed there. A record
 /// of 4 KB can name 2 048, and every scan of those costs their square (TM-22).
@@ -118,59 +118,6 @@ pub fn system_clock() -> Clock {
             nanos: since.subsec_nanos(),
         })
     })
-}
-
-/// Why a directory cannot be marked as a folder's.
-#[derive(Debug)]
-#[non_exhaustive]
-pub enum MarkError {
-    /// It is another folder's.
-    AnotherFolder,
-    /// It cannot be opened as a folder's root.
-    Open(OpenError),
-    /// The marker cannot be read or written.
-    Write(WriteError),
-}
-
-impl fmt::Display for MarkError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::AnotherFolder => f.write_str("this directory belongs to another folder"),
-            Self::Open(e) => write!(f, "{e}"),
-            Self::Write(e) => write!(f, "{e}"),
-        }
-    }
-}
-
-impl std::error::Error for MarkError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::AnotherFolder => None,
-            Self::Open(e) => Some(e),
-            Self::Write(e) => Some(e),
-        }
-    }
-}
-
-/// A marker's content: `folder`'s ID in hexadecimal.
-fn marker(folder: &FolderId) -> Vec<u8> {
-    folder.to_string().into_bytes()
-}
-
-/// Whether the marker beneath `root` is `folder`'s; `None` when there is none.
-fn is_marked(root: &Root, folder: &FolderId) -> Result<Option<bool>, ResolveError> {
-    let hidden = root.hidden_dir()?;
-    let name = root.policy().name(MARKER);
-    let name = name.map_err(ResolveError::Unstorable)?;
-    let Some(entry) = hidden.stat(&name)? else {
-        return Ok(None);
-    };
-    let want = marker(folder);
-    if entry.kind != Kind::File || entry.size != want.len() as u64 || !hidden.is_ours(&name)? {
-        return Ok(Some(false));
-    }
-    let file = hidden.open_file(&name, &entry)?;
-    Ok(Some(read_at(&file, 0, want.len())? == want))
 }
 
 /// What is not forgotten when the folder closes, before a restart.
@@ -215,6 +162,7 @@ enum Said {
 /// One folder's files on this device's disk (module documentation).
 pub struct FolderDisk {
     folder: FolderId,
+    marker: Marker,
     path: PathBuf,
     policy: NamePolicy,
     clock: Clock,
@@ -261,7 +209,7 @@ fn trouble_of(e: &OpenError) -> Trouble {
     match e {
         OpenError::HiddenNotOwned | OpenError::HiddenWritable => Trouble::NotPrivate,
         OpenError::Io(e) if e.kind() == ErrorKind::ReadOnlyFilesystem => Trouble::ReadOnly,
-        OpenError::Hidden | OpenError::Io(_) => Trouble::Gone,
+        OpenError::Hidden | OpenError::Unmarked | OpenError::Io(_) => Trouble::Gone,
     }
 }
 
@@ -322,15 +270,16 @@ fn about(action: &Action) -> Option<(&str, bool)> {
 }
 
 impl FolderDisk {
-    /// `folder`'s files beneath `path`, a directory that was
-    /// [marked](FolderDisk::mark) as its. Nothing is done before the first
-    /// [`FolderDisk::poll`].
+    /// The files beneath `path` of `marker`'s folder, a directory that was
+    /// [marked](FolderDisk::mark) with it.
+    /// Nothing is done before the first [`FolderDisk::poll`].
     ///
     /// Only one may exist for a folder at a time ([`Writer`]).
     #[must_use]
-    pub fn new(folder: FolderId, path: PathBuf, policy: NamePolicy, clock: Clock) -> Self {
+    pub fn new(marker: Marker, path: PathBuf, policy: NamePolicy, clock: Clock) -> Self {
         Self {
-            folder,
+            folder: marker.folder(),
+            marker,
             path,
             policy,
             clock,
@@ -344,30 +293,14 @@ impl FolderDisk {
         }
     }
 
-    /// Marks the directory `path` as `folder`'s, since the person chose it:
+    /// Marks the directory `path` as its folder's, since the person chose it:
     /// not for a folder that was there before and has lost its marker, whose
     /// files would read as deleted. One already marked so stays as it is.
     ///
     /// # Errors
-    /// See [`MarkError`].
-    pub fn mark(
-        folder: &FolderId,
-        path: &Path,
-        policy: NamePolicy,
-        clock: &Clock,
-    ) -> Result<(), MarkError> {
-        let root = Arc::new(Root::open(path, policy).map_err(MarkError::Open)?);
-        let marked = |root| is_marked(root, folder).map_err(|e| MarkError::Write(e.into()));
-        match marked(&root)? {
-            Some(true) => Ok(()),
-            Some(false) => Err(MarkError::AnotherFolder),
-            None => {
-                let writer = Writer::open(root, clock());
-                let (mut writer, _) = writer.map_err(MarkError::Write)?;
-                let kept = writer.keep_own(MARKER, &marker(folder));
-                kept.map_err(MarkError::Write)
-            }
-        }
+    /// See [`Root::mark`].
+    pub fn mark(marker: &Marker, path: &Path, policy: NamePolicy) -> Result<(), OpenError> {
+        Root::mark(path, policy, marker).map(drop)
     }
 
     /// Does the next thing there is to do, and returns what the engine is to
@@ -468,12 +401,8 @@ impl FolderDisk {
 
     fn try_open(&mut self) -> Result<(), Trouble> {
         // An empty mount point stays empty.
-        let root = Root::open_again(&self.path, self.policy).map_err(|e| trouble_of(&e))?;
-        let gone = |_| Trouble::Gone;
-        if is_marked(&root, &self.folder).map_err(gone)? != Some(true) {
-            return Err(Trouble::Gone);
-        }
-        let root = Arc::new(root);
+        let root = Root::open(&self.path, self.policy, &self.marker);
+        let root = Arc::new(root.map_err(|e| trouble_of(&e))?);
         let (writer, settled) = Writer::open(Arc::clone(&root), (self.clock)())
             .map_err(|e| trouble_in(&e).unwrap_or(Trouble::Gone))?;
         let mut open = Open {
@@ -515,9 +444,9 @@ impl FolderDisk {
     /// Whether the folder still has its marker.
     fn is_own(&mut self) -> bool {
         let Some(open) = &self.open else { return false };
-        let trouble = match is_marked(&open.root, &self.folder) {
-            Ok(Some(true)) => return true,
-            Ok(_) => None,
+        let trouble = match open.root.is_marked() {
+            Ok(true) => return true,
+            Ok(false) => None,
             Err(e) => trouble_in(&e.into()),
         };
         // One that cannot be read is none, as after a start.

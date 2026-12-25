@@ -8,8 +8,8 @@
 
 use super::*;
 use crate::resolver::windows::tests::{
-    MOVE, READ, WRITE, attributes, give_away, hold, icacls, is_file_mine_alone, is_mine_alone,
-    let_everyone_in, list_of, names_everyone, set_attributes, short_name,
+    MOVE, READ, WRITE, attributes, give_away, hold, hold_dir, icacls, is_file_mine_alone,
+    is_mine_alone, let_everyone_in, list_of, names_everyone, set_attributes, short_name,
 };
 
 const TRASH: Versioning = Versioning::TrashCan;
@@ -166,7 +166,7 @@ fn a_note_that_others_could_have_written_is_none() {
             _ => let_everyone_in(&scratch.at(&held)),
         }
         if how == 4 {
-            Root::open(&scratch.root(), POLICY).unwrap();
+            scratch::open(&scratch.root(), POLICY).unwrap();
             let_everyone_in(&scratch.at(&held));
             let root = root(&scratch);
             let held = POLICY.name(HELD).unwrap();
@@ -410,4 +410,138 @@ fn a_file_whose_note_is_held_elsewhere_waits() {
     drop(held);
     assert_eq!(writer.settle(NOW).unwrap().put_back, [ip("f")]);
     assert_eq!(scratch.read("f").unwrap(), b"old");
+}
+
+/// Who may open the file to be could otherwise keep it from its place, its
+/// removal and the folder from opening again.
+#[test]
+fn tm_35_no_program_holds_a_staged_file_in_its_place() {
+    let scratch = Scratch::new();
+    scratch.dir("shared");
+    let_everyone_in(&scratch.at("shared"));
+    let mut writer = writer(&scratch);
+    let mut new = staged(&mut writer, b"new").unwrap();
+    let at = scratch.at(&hidden("tmp/t0"));
+    let caught = Rc::new(RefCell::new(Vec::new()));
+    let kept = Rc::clone(&caught);
+    let attempts = Rc::new(Cell::new(0));
+    let count = Rc::clone(&attempts);
+    let hook = move |_| {
+        if Scratch::present(&at) {
+            count.set(count.get() + 1);
+            kept.borrow_mut().extend(hold(&at, false, READ | WRITE));
+        }
+        Ok(())
+    };
+    fault::with(hook, || {
+        writer.put(&ip("shared/f"), &mut new, ATTRIBUTES, None, TRASH, NOW)
+    })
+    .unwrap();
+    assert!(attempts.get() > 0 && caught.borrow().is_empty());
+    assert_eq!(scratch.read("shared/f").unwrap(), b"new");
+}
+
+/// A crash leaves the staged file without the handle that keeps others off.
+#[test]
+fn tm_35_a_leftover_that_a_program_holds_does_not_keep_the_folder_shut() {
+    let scratch = Scratch::new();
+    recover(&scratch);
+    scratch.file(&hidden("tmp/t0"), b"left");
+    scratch.dir(&hidden("tmp/t1"));
+    let held = [
+        hold(&scratch.at(&hidden("tmp/t0")), false, READ | WRITE).unwrap(),
+        hold_dir(&scratch.at(&hidden("tmp/t1")), READ | WRITE).unwrap(),
+    ];
+    let (mut writer, settled) = Writer::open(root(&scratch), NOW).unwrap();
+    assert_eq!(settled.left, 2);
+    place(&mut writer, "f");
+    drop(held);
+    assert_eq!(writer.settle(NOW).unwrap().left, 0);
+    assert!(Scratch::is_empty_at(&scratch.at(&hidden("tmp"))));
+}
+
+/// Who may only read a directory could otherwise keep all from being put in it,
+/// and have each file that was to be replaced vanish from it.
+#[test]
+fn tm_35_a_held_directory_loses_no_file() {
+    let scratch = Scratch::new();
+    scratch.dir("d");
+    scratch.file("d/f", b"old");
+    let mut writer = writer(&scratch);
+    let expect = entry(&writer.root, "d/f").unwrap();
+    let mut new = staged(&mut writer, b"new").unwrap();
+    let mut put = |writer: &mut Writer| {
+        let placed = writer.put(&ip("d/f"), &mut new, ATTRIBUTES, Some(&expect), TRASH, NOW);
+        placed.map(drop)
+    };
+    for shares in [READ, READ | MOVE] {
+        let _held = hold_dir(&scratch.at("d"), shares).unwrap();
+        let refused = put(&mut writer);
+        assert!(matches!(refused, Err(WriteError::Io(_))), "{refused:?}");
+        let refused = writer.remove(&ip("d/f"), &expect, TRASH, NOW);
+        assert!(matches!(refused, Err(WriteError::Io(_))), "{refused:?}");
+        let refused = writer.place_dir(&ip("d/f"), None, Some(&expect), TRASH, NOW);
+        assert!(matches!(refused, Err(WriteError::Io(_))), "{refused:?}");
+        assert_eq!(scratch.read("d/f").unwrap(), b"old");
+    }
+    // Nor once the change has begun.
+    let at = scratch.at("d");
+    let hook = move |op| {
+        assert!(op != fault::Op::Rename || hold_dir(&at, READ).is_err());
+        Ok(())
+    };
+    fault::with(hook, || put(&mut writer)).unwrap();
+    assert_eq!(scratch.read("d/f").unwrap(), b"new");
+}
+
+/// As for a staged file.
+#[test]
+fn tm_35_no_program_holds_a_staged_directory_in_its_place() {
+    let scratch = Scratch::new();
+    scratch.dir("shared");
+    let_everyone_in(&scratch.at("shared"));
+    scratch.file("shared/f", b"old");
+    let mut writer = writer(&scratch);
+    let tmp = scratch.at(&hidden("tmp"));
+    let caught = Rc::new(RefCell::new(Vec::new()));
+    let kept = Rc::clone(&caught);
+    let attempts = Rc::new(Cell::new(0));
+    let count = Rc::clone(&attempts);
+    let hook = move |op| {
+        let staged = (0..3).map(|n| tmp.join(format!("t{n}")));
+        for at in staged.filter(|at| op == fault::Op::Rename && Scratch::is_dir_at(at)) {
+            count.set(count.get() + 1);
+            kept.borrow_mut().extend(hold_dir(&at, READ | WRITE));
+        }
+        Ok(())
+    };
+    let expect = entry(&writer.root, "shared/f").unwrap();
+    fault::with(hook, || {
+        writer.make_dir(&ip("shared/d"), None).unwrap();
+        let placed = writer.place_dir(&ip("shared/f"), None, Some(&expect), TRASH, NOW);
+        placed.unwrap();
+    });
+    assert!(attempts.get() > 1 && caught.borrow().is_empty());
+    assert!(scratch.is_dir("shared/d") && scratch.is_dir("shared/f"));
+    assert!(Scratch::is_empty_at(&scratch.at(&hidden("tmp"))));
+}
+
+/// A deletion puts nothing in the directory, so it needs no right to; nor does a
+/// new directory need the right to add files.
+#[test]
+fn a_file_is_deleted_where_none_may_be_added() {
+    let scratch = Scratch::new();
+    scratch.dir("d");
+    scratch.file("d/f", b"old");
+    let mut writer = writer(&scratch);
+    icacls(&scratch.at("d"), &["/deny", "*S-1-1-0:(WD)"]);
+    let expect = entry(&writer.root, "d/f").unwrap();
+    let refused = writer.place_dir(&ip("d/f"), None, Some(&expect), TRASH, NOW);
+    assert!(matches!(refused, Err(WriteError::Denied)), "{refused:?}");
+    assert_eq!(scratch.read("d/f").unwrap(), b"old");
+    writer.remove(&ip("d/f"), &expect, TRASH, NOW).unwrap();
+    assert!(!Scratch::present(&scratch.at("d/f")));
+    writer
+        .place_dir(&ip("d/sub"), None, None, TRASH, NOW)
+        .unwrap();
 }

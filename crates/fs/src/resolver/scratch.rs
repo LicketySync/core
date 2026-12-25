@@ -25,15 +25,55 @@ use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicUsize, Ordering};
-#[cfg(unix)]
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use rustix::io::Errno;
 
-use crate::name::HIDDEN_DIR;
+use licketysync_keys::FolderId;
+
+use super::{Marker, OpenError, Root};
+use crate::name::{HIDDEN_DIR, NamePolicy};
 
 pub(crate) mod change;
+
+/// The marker's path beneath the root.
+pub(crate) const MARK: &str = ".licketysync/folder";
+
+/// The tests' device's value in its markers, and their folders' own.
+pub(crate) const DEVICE: [u8; 16] = [0xc3; 16];
+pub(crate) const OWN: [u8; 16] = [0xb2; 16];
+
+/// The marker of the tests' folders.
+pub(crate) fn marker() -> Marker {
+    marker_of(FolderId([0xd1; 32]))
+}
+
+/// The marker of another.
+pub(crate) fn marker_of(folder: FolderId) -> Marker {
+    Marker::new(folder, DEVICE, OWN)
+}
+
+/// What the file of [`marker`] holds.
+pub(crate) fn mark() -> String {
+    let [folder, device, own] = [("d1", 32), ("c3", 16), ("b2", 16)].map(|(s, n)| s.repeat(n));
+    format!("1 {folder} {device} {own}\n")
+}
+
+/// The root at `path` as this device's own: a hidden directory that the test
+/// put there has the marker, as far as it can be written, and one that is
+/// missing is made.
+pub(crate) fn open(path: &Path, policy: NamePolicy) -> Result<Root, OpenError> {
+    let hidden = path.join(HIDDEN_DIR);
+    match fs::symlink_metadata(&hidden) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Root::mark(path, policy, &marker()),
+        Ok(found) if found.is_dir() => {
+            let _ = fs::write(path.join(MARK), mark());
+            Root::open(path, policy, &marker())
+        }
+        _ => Root::open(path, policy, &marker()),
+    }
+}
 
 /// Opens what is at `path` itself, a directory or a link too, to ask about it.
 #[cfg(windows)]
@@ -553,5 +593,15 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.base);
+    }
+}
+
+/// Gives the file at `path` another time at each call.
+pub(crate) fn rewriting(path: &Path) -> impl FnMut() + use<> {
+    let file = File::options().write(true).open(path).unwrap();
+    let mut time = UNIX_EPOCH;
+    move || {
+        time += Duration::from_secs(1);
+        file.set_modified(time).unwrap();
     }
 }

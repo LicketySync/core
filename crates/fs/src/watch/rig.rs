@@ -23,7 +23,7 @@ use super::TIMED_SCAN;
 use super::hint::{Folder, Lost, Notice, Watcher};
 use super::pending::{LONGEST, QUIET, beneath, key};
 use crate::name::{IndexPath, NamePolicy};
-use crate::resolver::scratch::Scratch;
+use crate::resolver::scratch::{self, Scratch};
 use crate::resolver::{Entry, FileId, Kind, ResolveError, Root, Time};
 use crate::scan::{Area, Depth, Scan, parent_of, scan, scan_area};
 
@@ -84,7 +84,7 @@ pub(super) struct Rig<W, S> {
 impl<W: Tested, S: World> Rig<W, S> {
     /// The folder in `s`, opened and not scanned yet.
     pub(super) fn over(s: Scratch, mut w: W, world: S, guard: impl std::any::Any) -> Self {
-        let root = Arc::new(Root::open(&s.root(), NamePolicy::native()).unwrap());
+        let root = Arc::new(scratch::open(&s.root(), NamePolicy::native()).unwrap());
         w.open(FOLDER, Arc::clone(&root), Duration::ZERO);
         Self {
             s,

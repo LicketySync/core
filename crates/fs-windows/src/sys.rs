@@ -19,7 +19,9 @@ use std::os::windows::io::{
     AsHandle as _, AsRawHandle as _, BorrowedHandle, FromRawHandle as _, OwnedHandle,
 };
 use std::ptr;
-use std::sync::OnceLock;
+use std::sync::{OnceLock, mpsc};
+use std::thread;
+use std::time::Duration;
 
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
@@ -32,9 +34,9 @@ use windows_sys::Wdk::Storage::FileSystem::{
 use windows_sys::Wdk::System::SystemServices::{FILE_FS_DEVICE_INFORMATION, FILE_REMOTE_DEVICE};
 use windows_sys::Win32::Foundation::{
     ERROR_DELETE_PENDING, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_FUNCTION,
-    ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, ERROR_NOT_SUPPORTED, ERROR_SHARING_VIOLATION,
-    HANDLE, NTSTATUS, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, RtlNtStatusToDosError,
-    STATUS_DELETE_PENDING, STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE,
+    ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, ERROR_NOT_SUPPORTED, ERROR_OPERATION_ABORTED,
+    ERROR_SHARING_VIOLATION, HANDLE, NTSTATUS, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE,
+    RtlNtStatusToDosError, STATUS_DELETE_PENDING, STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE,
     STATUS_OPLOCK_BREAK_IN_PROGRESS, UNICODE_STRING,
 };
 use windows_sys::Win32::Security::{
@@ -58,7 +60,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     GetVolumeInformationByHandleW, READ_CONTROL, SYNCHRONIZE, SetFileInformationByHandle,
     VOLUME_NAME_NONE, WRITE_DAC,
 };
-use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+use windows_sys::Win32::System::IO::{CancelSynchronousIo, IO_STATUS_BLOCK};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use crate::layout::{
@@ -102,7 +104,9 @@ pub enum Access {
     Flush,
     /// To set its attributes.
     Mark,
-    /// To write a file just made, and say what it is and who may use it.
+    /// To write a file just made, and say what it is and who may use it. It has
+    /// the right to remove it too, so that until it is closed no other program
+    /// can open the file without letting others move and remove it.
     Write,
 }
 
@@ -121,7 +125,7 @@ impl Access {
                 Self::Change => DELETE,
                 Self::Flush => FILE_WRITE_DATA,
                 Self::Mark => FILE_WRITE_ATTRIBUTES,
-                Self::Write => FILE_GENERIC_READ | FILE_GENERIC_WRITE | WRITE_DAC,
+                Self::Write => FILE_GENERIC_READ | FILE_GENERIC_WRITE | WRITE_DAC | DELETE,
             }
     }
 
@@ -189,7 +193,15 @@ pub fn create_file(
     security: &Descriptor,
 ) -> io::Result<OwnedHandle> {
     one_name(name)?;
-    call(at, name, Access::Write, FILE_CREATE, Some(security))
+    call(at, name, Access::Write, FILE_CREATE, Some(security)).map_err(|e| {
+        // What the system says when a directory has the name.
+        let refused = e.kind() == io::ErrorKind::PermissionDenied;
+        if refused && open(at, name, Access::Look).is_ok() {
+            io::ErrorKind::AlreadyExists.into()
+        } else {
+            e
+        }
+    })
 }
 
 /// Opens the file `file` once more, whatever its name leads to now, for
@@ -548,7 +560,8 @@ pub fn descriptor(file: BorrowedHandle<'_>) -> io::Result<Descriptor> {
 /// is in it.
 ///
 /// # Errors
-/// The system's refusal.
+/// The system's refusal, and as [`rename`] when a program asked to be told first
+/// and does not answer.
 pub fn restrict(file: BorrowedHandle<'_>, security: &Descriptor) -> io::Result<()> {
     let what = DACL_SECURITY_INFORMATION
         | if security.is_protected() {
@@ -557,12 +570,15 @@ pub fn restrict(file: BorrowedHandle<'_>, security: &Descriptor) -> io::Result<(
             UNPROTECTED_DACL_SECURITY_INFORMATION
         };
     let mut security = aligned(&security.to_give());
-    // SAFETY: `file` is open, and `security` is live, aligned and a whole
-    // descriptor, which the call only reads.
-    let done = unsafe {
-        SetKernelObjectSecurity(file.as_raw_handle(), what, security.as_mut_ptr().cast())
-    };
-    done_or_error(done)
+    let file = file.try_clone_to_owned()?;
+    in_time(PATIENCE, move || {
+        // SAFETY: `file` is open, and `security` is live, aligned and a whole
+        // descriptor, which the call only reads.
+        let done = unsafe {
+            SetKernelObjectSecurity(file.as_raw_handle(), what, security.as_mut_ptr().cast())
+        };
+        done_or_error(done)
+    })
 }
 
 /// Whom the system would let use a file, or a `directory`, made in the
@@ -608,15 +624,64 @@ pub fn passed_on(above: &Descriptor, directory: bool) -> io::Result<Descriptor> 
     Descriptor::whole(whole).ok_or_else(|| io::ErrorKind::InvalidData.into())
 }
 
+/// How long a move, a removal or a change of who may use a file waits for a
+/// program that asked to be told first (an oplock on the file's handles). One
+/// that means to get out of the way does so at once.
+const PATIENCE: Duration = Duration::from_secs(1);
+
+/// How long until a call that was told to end is told again.
+const AGAIN: Duration = Duration::from_millis(20);
+
+/// Does `call`, one call to the system, but ends it when it takes longer than
+/// `patience`: anyone who may open a file could have it wait for good. That is a
+/// sharing violation, as in [`open`]. It has a thread of its own, since ending a
+/// thread's call would else end its next one if the first was done by then.
+fn in_time(
+    patience: Duration,
+    call: impl FnOnce() -> io::Result<()> + Send + 'static,
+) -> io::Result<()> {
+    let (tell, told) = mpsc::sync_channel(1);
+    let caller = thread::Builder::new().spawn(move || {
+        // Nobody waits for it once the other end is gone.
+        let _ = tell.send(call());
+    })?;
+    let mut wait = patience;
+    let done = loop {
+        match told.recv_timeout(wait) {
+            Ok(done) => break done,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // SAFETY: `caller` is a thread's open handle. It makes no call
+                // but the one to end; that there is none now is no harm.
+                unsafe { CancelSynchronousIo(caller.as_raw_handle()) };
+                wait = AGAIN;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                break Err(io::Error::other("the call was not made"));
+            }
+        }
+    };
+    // It has nothing left to do.
+    let _ = caller.join();
+    done.map_err(|e| {
+        if e.raw_os_error() == Some(ERROR_OPERATION_ABORTED.cast_signed()) {
+            io::Error::from_raw_os_error(ERROR_SHARING_VIOLATION.cast_signed())
+        } else {
+            e
+        }
+    })
+}
+
 /// Moves the open file or directory `file`, opened to change it, to `name` in
 /// the directory `to`, never over anything there.
 ///
 /// # Errors
 /// `InvalidInput` when `name` is not one name, `AlreadyExists` when anything
 /// has it, or the system's refusal, as when another program has the file, or
-/// anything in the directory, open and shares no removal.
+/// anything in the directory, open and shares no removal, or asked to be told
+/// first and does not answer within a second.
 pub fn rename(file: BorrowedHandle<'_>, to: BorrowedHandle<'_>, name: &str) -> io::Result<()> {
     one_name(name)?;
+    let (file, to) = (file.try_clone_to_owned()?, to.try_clone_to_owned()?);
     let whole = rename_to(to.as_raw_handle().expose_provenance(), name)
         .ok_or(io::ErrorKind::InvalidFilename)?;
     let length = size(whole.len().max(size_of::<FILE_RENAME_INFORMATION>()))?;
@@ -627,24 +692,28 @@ pub fn rename(file: BorrowedHandle<'_>, to: BorrowedHandle<'_>, name: &str) -> i
             .max(size_of::<FILE_RENAME_INFORMATION>().div_ceil(8)),
         0,
     );
-    let mut io = IO_STATUS_BLOCK::default();
-    // SAFETY: `file` is open and synchronous; `buffer` is live, aligned as a
-    // FILE_RENAME_INFORMATION, and at least `length` long, and the length in
-    // it ends the name within it; the handle in it, `to`, is open.
-    let status = unsafe {
-        NtSetInformationFile(
-            file.as_raw_handle(),
-            &raw mut io,
-            buffer.as_ptr().cast(),
-            length,
-            FileRenameInformation,
-        )
-    };
-    if status < 0 {
-        Err(refusal(status))
-    } else {
-        Ok(())
-    }
+    in_time(PATIENCE, move || {
+        let mut io = IO_STATUS_BLOCK::default();
+        // SAFETY: `file` is open and synchronous; `buffer` is live, aligned as a
+        // FILE_RENAME_INFORMATION, and at least `length` long, and the length in
+        // it ends the name within it; the handle in it, `to`, is open.
+        let status = unsafe {
+            NtSetInformationFile(
+                file.as_raw_handle(),
+                &raw mut io,
+                buffer.as_ptr().cast(),
+                length,
+                FileRenameInformation,
+            )
+        };
+        // Open until here.
+        drop(to);
+        if status < 0 {
+            Err(refusal(status))
+        } else {
+            Ok(())
+        }
+    })
 }
 
 /// Removes the open file or empty directory `file`, opened to change it, also
@@ -652,14 +721,15 @@ pub fn rename(file: BorrowedHandle<'_>, to: BorrowedHandle<'_>, name: &str) -> i
 /// has it open; on a file system that cannot do that, once all have closed it.
 ///
 /// # Errors
-/// The system's refusal, `DirectoryNotEmpty` among them.
+/// The system's refusal, `DirectoryNotEmpty` among them, and as [`rename`] when a
+/// program asked to be told first and does not answer.
 pub fn remove(file: BorrowedHandle<'_>) -> io::Result<()> {
     let at_once = FILE_DISPOSITION_INFO_EX {
         Flags: FILE_DISPOSITION_FLAG_DELETE
             | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
             | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
     };
-    match set(file, &at_once) {
+    match set_in_time(file, at_once) {
         Err(e) if is_unsupported(&e) => remove_once_closed(file),
         removed => removed,
     }
@@ -683,7 +753,7 @@ fn remove_once_closed(file: BorrowedHandle<'_>) -> io::Result<()> {
     };
     // None at all would mean to leave them.
     mark(attributes & !READ_ONLY | FILE_ATTRIBUTE_NORMAL)?;
-    let removed = set(file, &FILE_DISPOSITION_INFO { DeleteFile: 1 });
+    let removed = set_in_time(file, FILE_DISPOSITION_INFO { DeleteFile: 1 });
     let _ = mark(attributes);
     removed
 }
@@ -737,6 +807,12 @@ unsafe impl Setting for FILE_DISPOSITION_INFO {
 // SAFETY: as above.
 unsafe impl Setting for FILE_DISPOSITION_INFO_EX {
     const CLASS: FILE_INFO_BY_HANDLE_CLASS = FileDispositionInfoEx;
+}
+
+/// [`set`], [in time](in_time).
+fn set_in_time<T: Setting + Send + 'static>(file: BorrowedHandle<'_>, to: T) -> io::Result<()> {
+    let file = file.try_clone_to_owned()?;
+    in_time(PATIENCE, move || set(file.as_handle(), &to))
 }
 
 fn set<T: Setting>(file: BorrowedHandle<'_>, to: &T) -> io::Result<()> {

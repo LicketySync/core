@@ -73,6 +73,8 @@ pub(crate) enum Op {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     List,
     Remove,
+    /// The hidden directory is about to be made this user's alone.
+    Narrow,
 }
 
 /// A change made to the disk, or a wait for changes to be on it, by inode
@@ -145,6 +147,7 @@ thread_local! {
     static REFUSE_FLAGS: Cell<bool> = const { Cell::new(false) };
     #[cfg(unix)]
     static RUN_OUT: Cell<bool> = const { Cell::new(false) };
+    static LOOKED: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     static LATE: Cell<Option<Late>> = const { Cell::new(None) };
     static BLIND: Cell<bool> = const { Cell::new(false) };
     static FOREIGN: Cell<Option<u64>> = const { Cell::new(None) };
@@ -183,6 +186,24 @@ pub(crate) fn with<T>(
     let done = body();
     HOOK.set(None);
     done
+}
+
+/// Runs `body` with `hook` called each time after a file that may be a marker is
+/// looked at, and before it is opened.
+pub(crate) fn while_read<T>(hook: impl FnMut() + 'static, body: impl FnOnce() -> T) -> T {
+    LOOKED.set(Some(Box::new(hook)));
+    let done = body();
+    LOOKED.set(None);
+    done
+}
+
+/// Such a file was looked at.
+pub(crate) fn looked() {
+    LOOKED.with_borrow_mut(|hook| {
+        if let Some(hook) = hook {
+            hook();
+        }
+    });
 }
 
 /// Runs `body` with one change of a name made but answered with an error, as a

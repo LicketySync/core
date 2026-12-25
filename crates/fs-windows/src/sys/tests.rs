@@ -22,13 +22,15 @@ use windows_sys::Win32::Foundation::ERROR_IO_PENDING;
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED,
 };
-use windows_sys::Win32::System::IO::{DeviceIoControl, OVERLAPPED};
+use windows_sys::Win32::System::IO::{DeviceIoControl, GetOverlappedResult, OVERLAPPED};
 
 use super::changes::{Changes, Signal, Taken};
 use super::*;
 use crate::layout::{Action, Change};
+use crate::security::private;
 
 const FSCTL_REQUEST_BATCH_OPLOCK: u32 = 0x0009_0008;
+const FSCTL_REQUEST_OPLOCK: u32 = 0x0009_0240;
 const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00a4;
 const MOUNT_POINT: u32 = 0xa000_0003;
 
@@ -479,4 +481,157 @@ fn a_name_is_found_as_its_directory_lists_it() {
     let short = listed("SOMEDI~1");
     assert!(short.is_none() || short.as_deref() == Some("Some Directory"));
     assert!(listed_as(top.as_handle(), "a\\b").is_err());
+}
+
+/// A program that asked to be told before the file at `at` is moved or removed,
+/// or who may use it is changed. It needs no more than a look at the file.
+struct Holder {
+    file: File,
+    told: &'static mut OVERLAPPED,
+}
+
+// SAFETY: nothing here is bound to the thread that made it: the handle is the
+// process's, and only the system uses the request's event, which is none.
+unsafe impl Send for Holder {}
+
+impl Holder {
+    fn of(at: &Path) -> Self {
+        /// `FILE_READ_ATTRIBUTES` and `SYNCHRONIZE`.
+        const LOOK: u32 = 0x0010_0080;
+        // Version 1, 12 bytes long; to keep what was read, and the names of the
+        // file open; a request.
+        static ASKED: [u32; 3] = [1 | (12 << 16), 1 | 2, 1];
+        let file = OpenOptions::new()
+            .access_mode(LOOK)
+            .custom_flags(FILE_FLAG_OVERLAPPED)
+            .open(at)
+            .unwrap();
+        // The system writes to both whenever the request ends, so they are never
+        // freed.
+        let told: &'static mut OVERLAPPED = Box::leak(Box::default());
+        let answer: &'static mut [u32; 6] = Box::leak(Box::default());
+        // SAFETY: `file` is open, and the buffers live for good.
+        let done = unsafe {
+            DeviceIoControl(
+                file.as_raw_handle(),
+                FSCTL_REQUEST_OPLOCK,
+                ASKED.as_ptr().cast(),
+                12,
+                answer.as_mut_ptr().cast(),
+                24,
+                ptr::null_mut(),
+                &raw mut *told,
+            )
+        };
+        let granted = done_or_error(done).unwrap_err();
+        assert_eq!(granted.raw_os_error(), Some(ERROR_IO_PENDING.cast_signed()));
+        Self { file, told }
+    }
+
+    /// Waits until it is told, and gets out of the way.
+    fn answer(self) {
+        let mut length = 0;
+        // SAFETY: `file` is open, and `told` is of its request.
+        let done = unsafe {
+            GetOverlappedResult(
+                self.file.as_raw_handle(),
+                &raw const *self.told,
+                &raw mut length,
+                1,
+            )
+        };
+        done_or_error(done).unwrap();
+    }
+}
+
+type Ask = fn(&Path) -> io::Result<()>;
+
+/// What asks a [`Holder`] first, on the file `f` in a directory.
+const ASKING: [(&str, Ask); 3] = [
+    ("restrict", |dir| {
+        let file = open(directory(dir, false).as_handle(), "f", Access::Restrict)?;
+        restrict(file.as_handle(), &private(&user()?, false))
+    }),
+    ("rename", |dir| {
+        let dir = directory(dir, false);
+        let file = open(dir.as_handle(), "f", Access::Change)?;
+        rename(file.as_handle(), dir.as_handle(), "g")
+    }),
+    ("remove", |dir| {
+        let file = open(directory(dir, false).as_handle(), "f", Access::Change)?;
+        remove(file.as_handle())
+    }),
+];
+
+/// Any account that may look at a file could otherwise stop the folder's one
+/// writer for good.
+#[test]
+fn a_program_that_never_answers_keeps_no_change_waiting() {
+    for (what, ask) in ASKING {
+        let s = Scratch::new(&format!("no-answer-{what}"));
+        fs::write(s.0.join("f"), b"as it was").unwrap();
+        let holder = Holder::of(&s.0.join("f"));
+        let (tell, told) = mpsc::channel();
+        let dir = s.0.clone();
+        std::thread::spawn(move || {
+            let _ = tell.send(ask(&dir).map_err(|e| e.raw_os_error()));
+        });
+        let refused = told.recv_timeout(Duration::from_secs(30));
+        let refused = refused.unwrap_or_else(|_| panic!("{what} waits for the holder"));
+        let busy = Some(ERROR_SHARING_VIOLATION.cast_signed());
+        assert_eq!(refused, Err(busy), "{what}");
+        assert_eq!(fs::read(s.0.join("f")).unwrap(), b"as it was", "{what}");
+        drop(holder);
+        ask(&s.0).unwrap();
+        assert_eq!(s.0.join("f").exists(), what == "restrict", "{what}");
+    }
+}
+
+/// One that gets out of the way when it is told stops nothing.
+#[test]
+fn a_program_that_answers_is_waited_for() {
+    let s = Scratch::new("answer");
+    fs::write(s.0.join("f"), b"").unwrap();
+    let holder = Holder::of(&s.0.join("f"));
+    let other = std::thread::spawn(move || holder.answer());
+    let top = directory(&s.0, false);
+    let file = open(top.as_handle(), "f", Access::Change).unwrap();
+    let gone = FILE_DISPOSITION_INFO { DeleteFile: 1 };
+    in_time(Duration::from_secs(30), move || {
+        set(file.as_handle(), &gone)
+    })
+    .unwrap();
+    other.join().unwrap();
+    assert!(!s.0.join("f").exists());
+}
+
+/// Or it could keep a new file from its place, and the folder from opening
+/// again (`threat-model.md` TM-35).
+#[test]
+fn a_file_being_written_opens_only_to_who_lets_it_be_removed() {
+    let s = Scratch::new("being-written");
+    let mine = private(&user().unwrap(), false);
+    let new = create_file(directory(&s.0, false).as_handle(), "f", &mine).unwrap();
+    let share = |shares| {
+        OpenOptions::new()
+            .read(true)
+            .share_mode(shares)
+            .open(s.0.join("f"))
+    };
+    // To read and to write; and to remove too.
+    let refused = share(1 | 2).unwrap_err().raw_os_error();
+    assert_eq!(refused, Some(ERROR_SHARING_VIOLATION.cast_signed()));
+    share(1 | 2 | 4).unwrap();
+    drop(new);
+    share(1 | 2).unwrap();
+}
+
+/// A name that a directory has counts as taken, so that the next is tried.
+#[test]
+fn a_file_is_not_made_where_a_directory_is() {
+    let s = Scratch::new("made-at-a-directory");
+    fs::create_dir(s.0.join("d")).unwrap();
+    let mine = private(&user().unwrap(), false);
+    let refused = create_file(directory(&s.0, false).as_handle(), "d", &mine).unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::AlreadyExists);
 }

@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
 
-use super::super::{Create, Entry, FileId, NewFile, Onto, ResolveError, Time};
+use super::super::{Create, Entry, FileId, Marker, NewFile, Onto, ResolveError, Time};
 use super::{
     DIRECTORY_MODE, Dir, HIDDEN_DIR, HIDDEN_MODE, List, Meta, classify, io_error, make_private,
     meta_at, meta_of, walk_open,
@@ -24,6 +24,10 @@ use crate::name::{Name, NameError};
 
 #[cfg(test)]
 use super::super::fault::{self, Change, Op};
+
+/// What [`Dir::keep`] and [`Dir::make_dir`] keep other programs from while it
+/// lives: nothing here, where no open file stops a move.
+pub(crate) struct Kept;
 
 /// How a file is made: open to write, and only if nothing has its name.
 const NEW: OFlags = OFlags::RDWR
@@ -36,6 +40,15 @@ const NEW: OFlags = OFlags::RDWR
 /// default; it is its owner's alone as soon as that is known. It is made in
 /// the hidden directory, which no one else can enter.
 const FILE_MODE: Mode = Mode::from_bits_truncate(0o666);
+
+/// Whether this is a file of this user's.
+fn is_mine(meta: &Meta) -> bool {
+    #[cfg(test)]
+    if fault::is_foreign(meta.id.ino) {
+        return false;
+    }
+    meta.uid == rustix::process::geteuid().as_raw()
+}
 
 /// Whether a no-replace rename failed because the file system or a sandbox
 /// refuses the flag, not the rename: `EINVAL` (ZFS before 2.2, NFS, some FUSE
@@ -445,15 +458,38 @@ impl Dir {
         rustix::fs::openat(&self.fd, name.as_str(), super::FILE, Mode::empty()).ok()
     }
 
-    /// Refuses the directory `name` when it is another folder's root, whose
-    /// mode and place are not this folder's to change. One that this user can
-    /// neither search nor list passes: only for a caller that then changes
-    /// nothing in it or of it.
-    pub(crate) fn refuse_nested(&self, name: &Name) -> Result<(), ResolveError> {
+    /// Another directory of the same file system and policy.
+    const fn beside(&self, fd: OwnedFd) -> Self {
+        Self {
+            fd,
+            bounds: self.bounds,
+            policy: self.policy,
+        }
+    }
+
+    /// Keeps other programs from holding this directory open so that nothing can
+    /// be put in it: only Windows lets one.
+    #[expect(
+        clippy::unnecessary_wraps,
+        clippy::unused_self,
+        reason = "as on Windows"
+    )]
+    pub(crate) const fn keep(&self) -> Result<Kept, ResolveError> {
+        Ok(Kept)
+    }
+
+    /// Refuses the directory `name` when it is another folder's root, or a hidden
+    /// directory that `marker` knows: their mode and place are not this folder's
+    /// to change. One that this user can neither search nor list passes: only
+    /// for a caller that then changes nothing in it or of it.
+    pub(crate) fn refuse_nested(&self, name: &Name, marker: &Marker) -> Result<(), ResolveError> {
         self.admit(name)?;
         let (at, name) = (self.fd.as_fd(), name.as_str());
         match walk_open(at, name) {
-            Ok(fd) => refuse_root(fd.as_fd()),
+            Ok(fd) => {
+                refuse_root(fd.as_fd())?;
+                marker.refuse_hidden(&self.beside(fd))
+            }
             Err(Errno::ACCESS) => Ok(()),
             Err(e) => Err(super::on_the_way(at, name, e)),
         }
@@ -551,7 +587,7 @@ impl Dir {
         name: &Name,
         mode: Option<u32>,
         group: &Group,
-    ) -> Result<(), ResolveError> {
+    ) -> Result<Kept, ResolveError> {
         self.admit(name)?;
         #[cfg(test)]
         fault::before(Op::MakeDir).map_err(io_error)?;
@@ -561,7 +597,8 @@ impl Dir {
         self.describe_dir(name, mode, group).inspect_err(|_| {
             // The next recovery removes it if this cannot.
             let _ = self.remove_dir(name);
-        })
+        })?;
+        Ok(Kept)
     }
 
     fn describe_dir(
@@ -592,6 +629,7 @@ impl Dir {
         name: &Name,
         expect: &Entry,
         mode: u32,
+        marker: &Marker,
     ) -> Result<Self, ResolveError> {
         self.admit(name)?;
         let at = self.fd.as_fd();
@@ -602,16 +640,14 @@ impl Dir {
             return Err(ResolveError::Changed);
         }
         refuse_root(fd.as_fd())?;
+        let dir = self.beside(fd);
+        marker.refuse_hidden(&dir)?;
         #[cfg(test)]
         fault::before(Op::Describe).map_err(io_error)?;
         let kept = super::number(found.mode & 0o3000).map_err(io_error)?;
         let bits = permissions(mode)? | Mode::RWXU | Mode::from_bits_truncate(kept);
-        tolerated(rustix::fs::fchmod(&fd, bits))?;
-        Ok(Self {
-            fd,
-            bounds: self.bounds,
-            policy: self.policy,
-        })
+        tolerated(rustix::fs::fchmod(&dir.fd, bits))?;
+        Ok(dir)
     }
 
     /// The ID of what is at `name`, `None` when that is not known.
@@ -722,11 +758,23 @@ impl Dir {
     /// Whether `name` is this user's.
     pub(crate) fn is_ours(&self, name: &Name) -> Result<bool, ResolveError> {
         let meta = meta_at(self.fd.as_fd(), name.as_str()).map_err(classify)?;
-        #[cfg(test)]
-        if fault::is_foreign(meta.id.ino) {
-            return Ok(false);
+        Ok(is_mine(&meta))
+    }
+
+    /// Whether someone else may have written the file `name`, or it is gone.
+    pub(crate) fn is_open_to_others(&self, name: &Name) -> Result<bool, ResolveError> {
+        match meta_at(self.fd.as_fd(), name.as_str()) {
+            Err(Errno::NOENT) => Ok(true),
+            // A list's mask is among the group's bits.
+            meta => meta
+                .map(|meta| meta.mode & 0o022 != 0 || !is_mine(&meta))
+                .map_err(classify),
         }
-        Ok(meta.uid == rustix::process::geteuid().as_raw())
+    }
+
+    /// As [`Dir::is_ours`]; on Windows, whoever else may write it.
+    pub(crate) fn owns(&self, name: &Name) -> Result<bool, ResolveError> {
+        self.is_ours(name)
     }
 
     /// Whether the file system refuses `name` itself, found by making an

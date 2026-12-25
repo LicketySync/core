@@ -13,7 +13,7 @@ use rustix::fs::{FileType, Mode, OFlags, Stat};
 use rustix::io::Errno;
 
 use super::common::{Bounds, unusable};
-use super::{Create, Entry, FileId, Identity, Kind, OpenError, ResolveError, Time};
+use super::{Create, Entry, FileId, Identity, Kind, Marker, OpenError, ResolveError, Time};
 use crate::name::{HIDDEN_DIR, Name, NameError, NamePolicy};
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -255,10 +255,9 @@ pub(super) fn private(meta: &Meta) -> Result<(), OpenError> {
     }
 }
 
-/// Makes the hidden directory `fd`, or one within it, its owner's alone when
-/// it has a looser mode, if it is this user's and within `bounds`; what it
-/// is then. What is made in it inherits no access control list.
-fn make_private(fd: BorrowedFd<'_>, bounds: &Bounds) -> Result<Meta, OpenError> {
+/// What the hidden directory `fd`, or one within it, is, if it is this user's
+/// and within `bounds`.
+fn owned(fd: BorrowedFd<'_>, bounds: &Bounds) -> Result<Meta, OpenError> {
     let meta = meta_of(fd).map_err(|e| OpenError::Io(e.into()))?;
     owned_by(&meta, rustix::process::geteuid().as_raw())?;
     #[cfg(test)]
@@ -268,6 +267,14 @@ fn make_private(fd: BorrowedFd<'_>, bounds: &Bounds) -> Result<Meta, OpenError> 
     if bounds.check(&meta).is_err() {
         return Err(OpenError::Hidden);
     }
+    Ok(meta)
+}
+
+/// Makes the hidden directory `fd`, or one within it, its owner's alone when
+/// it has a looser mode, if it is [this user's](owned); what it is then. What
+/// is made in it inherits no access control list.
+fn make_private(fd: BorrowedFd<'_>, bounds: &Bounds) -> Result<Meta, OpenError> {
+    let meta = owned(fd, bounds)?;
     // What is made in it would inherit the list, and is relieved of it if this
     // fails.
     let _ = pass_none_on(fd);
@@ -326,40 +333,52 @@ pub struct Root {
     /// The hidden directory was found removed or replaced.
     changed: AtomicBool,
     pub(super) policy: NamePolicy,
+    pub(super) marker: Marker,
     opener: Opener,
 }
 
 impl Root {
     /// Opens the folder's root at `path`, which may lead through symbolic
     /// links: it is the person's choice of folder. Nothing beneath it is
-    /// ever reached so. Its `.licketysync` is made (mode `0o700`) when it is
-    /// missing, wherever the root is (an empty mount point with nothing
-    /// mounted included: the marker that tells a folder apart is a later
-    /// check's), then held open and noted by its file ID, so that no other
-    /// name reaches it. It must be this user's; one with a looser mode (a
-    /// copy's `0o755`, say) is narrowed to `0o700`, and one that group or
-    /// others can still write after that is refused. The root itself has no
-    /// owner rule.
+    /// ever reached so. Its `.licketysync` must be this user's and hold
+    /// `marker`, or nothing is changed; an empty mount point stays empty. It is
+    /// then held open and noted by its file ID, so that no other name reaches
+    /// it. One with a looser mode (a copy's `0o755`, say) is narrowed to
+    /// `0o700`, and one that group or others can still write after that is
+    /// refused. The root itself has no owner rule.
     ///
     /// # Errors
     /// [`OpenError::Io`] when the root cannot be opened as a directory or
-    /// examined, or its hidden directory cannot be made (a root this user
-    /// cannot write); [`OpenError::Hidden`] when its `.licketysync` is a
-    /// symbolic link, a file or a mount point; [`OpenError::HiddenNotOwned`]
-    /// when another user owns it (this fails closed where a file system
-    /// invents or remaps owners); [`OpenError::HiddenWritable`] when group or
-    /// others can still write it after it was narrowed.
-    pub fn open(path: &Path, policy: NamePolicy) -> Result<Self, OpenError> {
-        Self::open_with(path, policy, Create::Directories)
+    /// examined, or has no hidden directory; [`OpenError::Hidden`] when its
+    /// `.licketysync` is a symbolic link, a file or a mount point;
+    /// [`OpenError::HiddenNotOwned`] when another user owns it (this fails
+    /// closed where a file system invents or remaps owners);
+    /// [`OpenError::Unmarked`] when it does not hold `marker`;
+    /// [`OpenError::HiddenWritable`] when group or others can still write it
+    /// after it was narrowed.
+    pub fn open(path: &Path, policy: NamePolicy, marker: &Marker) -> Result<Self, OpenError> {
+        Self::open_with(path, policy, marker, Create::No)
     }
 
-    /// As [`Root::open`], but a root without its hidden directory is refused
-    /// ([`OpenError::Io`], not found) and stays as it is.
-    pub(crate) fn open_again(path: &Path, policy: NamePolicy) -> Result<Self, OpenError> {
-        Self::open_with(path, policy, Create::No)
+    /// Marks the directory `path` as the folder's, since the person chose it,
+    /// and opens it as [`Root::open`] does: its `.licketysync` is made (mode
+    /// `0o700`) when it is missing, and given `marker` when it is empty. One
+    /// that has the marker stays as it is.
+    ///
+    /// # Errors
+    /// As [`Root::open`]'s; [`OpenError::Unmarked`] when its `.licketysync` is
+    /// another folder's or holds anything else; [`OpenError::Io`] too when it or
+    /// the marker cannot be written.
+    pub fn mark(path: &Path, policy: NamePolicy, marker: &Marker) -> Result<Self, OpenError> {
+        Self::open_with(path, policy, marker, Create::Directories)
     }
 
-    fn open_with(path: &Path, policy: NamePolicy, create: Create) -> Result<Self, OpenError> {
+    fn open_with(
+        path: &Path,
+        policy: NamePolicy,
+        marker: &Marker,
+        create: Create,
+    ) -> Result<Self, OpenError> {
         let fd = Self::open_root(path)?;
         let bounds = Self::bounds_of(&fd)?;
         let open = || walk_open(fd.as_fd(), HIDDEN_DIR);
@@ -372,11 +391,28 @@ impl Root {
             Errno::LOOP | Errno::NOTDIR => OpenError::Hidden,
             e => OpenError::Io(e.into()),
         })?;
-        let meta = make_private(hidden.as_fd(), &bounds)?;
+        owned(hidden.as_fd(), &bounds)?;
+        let hidden = Dir {
+            fd: hidden,
+            bounds,
+            policy,
+        };
+        // Before anything in it, or its mode, is changed.
+        let unwritten = marker.admits(&hidden, create)?;
+        #[cfg(test)]
+        if unwritten {
+            super::fault::before(super::fault::Op::Narrow).map_err(|e| OpenError::Io(e.into()))?;
+        }
+        let meta = make_private(hidden.fd.as_fd(), &bounds)?;
+        if unwritten {
+            // Until then others could have put something in it.
+            marker.admits(&hidden, create)?;
+            marker.write(&hidden)?;
+        }
         Ok(Self {
             opener: Opener::new(fd.as_fd()).map_err(|e| OpenError::Io(e.into()))?,
             fd,
-            hidden: Some(hidden),
+            hidden: Some(hidden.fd),
             links_counted: counts_links(&meta),
             bounds: Bounds {
                 hidden: Some(meta.id),
@@ -384,6 +420,7 @@ impl Root {
             },
             changed: AtomicBool::new(false),
             policy,
+            marker: marker.clone(),
         })
     }
 
@@ -501,7 +538,9 @@ impl Root {
         let fd = opened.map_err(|e| on_the_way(at, name, e))?;
         self.bounds.check(&meta_of(fd.as_fd()).map_err(io_error)?)?;
         refuse_root(fd.as_fd())?;
-        Ok(self.wrap(fd))
+        let dir = self.wrap(fd);
+        self.marker.refuse_hidden(&dir)?;
+        Ok(dir)
     }
 }
 
@@ -521,6 +560,7 @@ impl Root {
             bounds,
             changed: AtomicBool::new(false),
             policy,
+            marker: super::scratch::marker(),
         })
     }
 }
@@ -681,14 +721,14 @@ impl Iterator for Entries {
 #[allow(clippy::unwrap_used, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::resolver::scratch::Scratch;
+    use crate::resolver::scratch::{self, Scratch};
 
     /// Taken for a file, it would say that all beneath it is gone.
     #[test]
     fn a_directory_that_vanished_as_it_was_opened_is_no_file() {
         let scratch = Scratch::new();
         scratch.file("file", b"x");
-        let root = Root::open(&scratch.root(), NamePolicy::native()).unwrap();
+        let root = scratch::open(&scratch.root(), NamePolicy::native()).unwrap();
         let why = |name| on_the_way(root.fd.as_fd(), name, Errno::NOTDIR);
         assert!(matches!(why("gone"), ResolveError::NotFound));
         assert!(matches!(why("file"), ResolveError::NotADirectory));

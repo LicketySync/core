@@ -256,7 +256,7 @@ rules:
       the code outside, where disk_by_path-only-in-resolver cannot see it.
     paths:
       include: ["/crates/fs/src/resolver.rs", "/crates/fs/src/resolver/**", "/.semgrep/tests/**"]
-    pattern-regex: '(?m)^[ \t]*pub(?:\([^)]*\))?\s+use\s+(?!(?:self::)?(?:unix|walk|linux|windows)::)'
+    pattern-regex: '(?m)^[ \t]*pub(?:\([^)]*\))?\s+use\s+(?!(?:self::)?(?:unix|walk|linux|marker|windows)::)'
   - id: no-expect-on-remote-data
     languages: [rust]
     severity: ERROR

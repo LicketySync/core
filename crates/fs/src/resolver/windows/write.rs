@@ -20,9 +20,9 @@ use licketysync_fs_windows::{
 };
 
 use super::super::common::unusable;
-use super::super::{Create, Entry, FileId, NewFile, Onto, ResolveError, Time};
+use super::super::{Create, Entry, FileId, Marker, NewFile, Onto, OpenError, ResolveError, Time};
 use super::{
-    Dir, Refused, classify, close, id_of, is_missing, is_refusal, narrow, on_the_way, owned,
+    Dir, GOING, Refused, classify, close, id_of, is_missing, is_refusal, narrow, on_the_way, owned,
     refuse_root, refuse_short,
 };
 use crate::name::Name;
@@ -278,6 +278,11 @@ fn remove_at(at: BorrowedHandle<'_>, name: &str, directory: bool) -> io::Result<
     }
 }
 
+/// What [`Dir::keep`] and [`Dir::make_dir`] keep other programs from while it
+/// lives: opening it so that nothing can be put in it, or that it cannot be
+/// moved.
+pub(crate) struct Kept(#[expect(dead_code, reason = "held open")] OwnedHandle);
+
 /// Whether nothing is at `name` in `at`, for certain.
 fn is_gone(at: BorrowedHandle<'_>, name: &str) -> bool {
     open(at, name, Access::Look).is_err_and(|e| is_missing(&e))
@@ -304,14 +309,25 @@ impl Dir {
         Ok(Some((self.bounds.entry(&found)?, group)))
     }
 
-    /// Refuses the directory `name` when it is another folder's root, whose
-    /// place is not this folder's to change. One that this user cannot list
-    /// passes: only for a caller that then changes nothing in it or of it.
-    pub(crate) fn refuse_nested(&self, name: &Name) -> Result<(), ResolveError> {
+    /// Keeps other programs from opening this directory so that nothing can be put
+    /// in it, for as long as the returned handle lives; refused while one has.
+    pub(crate) fn keep(&self) -> Result<Kept, ResolveError> {
+        let kept = reopen(self.handle.as_handle(), Access::Flush);
+        Ok(Kept(kept.map_err(classify)?))
+    }
+
+    /// Refuses the directory `name` when it is another folder's root, or a hidden
+    /// directory that `marker` knows: their place is not this folder's to change.
+    /// One that this user cannot list passes: only for a caller that then changes
+    /// nothing in it or of it.
+    pub(crate) fn refuse_nested(&self, name: &Name, marker: &Marker) -> Result<(), ResolveError> {
         self.admit(name)?;
         let (at, name) = (self.handle.as_handle(), name.as_str());
         match open(at, name, Access::Enter) {
-            Ok(dir) => refuse_root(dir.as_handle()),
+            Ok(dir) => {
+                refuse_root(dir.as_handle())?;
+                marker.refuse_hidden(&self.beside(dir))
+            }
             Err(e) if is_denied(&e) => Ok(()),
             Err(e) => Err(on_the_way(at, name, e)),
         }
@@ -369,13 +385,15 @@ impl Dir {
 
     /// Makes the directory `name` out of sight in this one, which must be
     /// within the hidden directory: `AlreadyExists` when anything has the
-    /// name. It gets the list of `group`, and is on the disk.
+    /// name. It gets the list of `group`, and is on the disk. Until the returned
+    /// handle is dropped, no one that list lets in can open the directory so that
+    /// it cannot be moved.
     pub(crate) fn make_dir(
         &self,
         name: &Name,
         _mode: Option<u32>,
         group: &Group,
-    ) -> Result<(), ResolveError> {
+    ) -> Result<Kept, ResolveError> {
         self.admit(name)?;
         #[cfg(test)]
         fault::before(Op::MakeDir).map_err(|e| classify(e.into()))?;
@@ -384,11 +402,15 @@ impl Dir {
         let made = made.map_err(classify)?;
         #[cfg(test)]
         record_made(at, name.as_str(), made.as_handle(), true);
-        describe_dir(made.as_handle(), group).inspect_err(|_| {
+        let kept = reopen(made.as_handle(), Access::Change).and_then(|kept| {
+            describe_dir(made.as_handle(), group)?;
+            Ok(Kept(kept))
+        });
+        drop(made);
+        Ok(kept.inspect_err(|_| {
             // The next recovery removes it if this cannot.
             let _ = self.remove_dir(name);
-        })?;
-        Ok(())
+        })?)
     }
 
     /// The directory `name`, if it is still the one `expect` describes, for
@@ -398,6 +420,7 @@ impl Dir {
         name: &Name,
         expect: &Entry,
         _mode: u32,
+        marker: &Marker,
     ) -> Result<Self, ResolveError> {
         self.admit(name)?;
         let dir = self.inside(name)?;
@@ -405,6 +428,7 @@ impl Dir {
             return Err(ResolveError::Changed);
         }
         refuse_root(dir.handle.as_handle())?;
+        marker.refuse_hidden(&dir)?;
         #[cfg(test)]
         fault::before(Op::Describe).map_err(io::Error::from)?;
         Ok(dir)
@@ -472,6 +496,30 @@ impl Dir {
         }
         let closed = shows_closed(descriptor(file.as_handle()), &user()?)?;
         Ok(found.links == 1 && closed)
+    }
+
+    /// Whether someone else may have written the file `name`, as far as its owner
+    /// and its list say, or it is gone. That it has one name is not asked, as a
+    /// backup may have given it another.
+    pub(crate) fn is_open_to_others(&self, name: &Name) -> Result<bool, ResolveError> {
+        match open(self.handle.as_handle(), name.as_str(), Access::Ask) {
+            Err(e) if is_denied(&e) || is_missing(&e) => Ok(true),
+            Err(e) if e.raw_os_error() == Some(GOING) => Ok(true),
+            opened => {
+                let file = opened.map_err(classify)?;
+                Ok(!shows_closed(descriptor(file.as_handle()), &user()?)?)
+            }
+        }
+    }
+
+    /// Whether `name` is this user's or the machine's, whoever else may write it.
+    pub(crate) fn owns(&self, name: &Name) -> Result<bool, ResolveError> {
+        let file = open(self.handle.as_handle(), name.as_str(), Access::Ask).map_err(classify)?;
+        match owned(file.as_handle(), &user()?) {
+            Ok(_) => Ok(true),
+            Err(OpenError::Io(e)) => Err(e.into()),
+            Err(_) => Ok(false),
+        }
     }
 
     /// Whether no program has the file `name` open to write. While one has,

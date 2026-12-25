@@ -28,14 +28,14 @@ use licketysync_fs_windows::{create_dir, security::is_closed};
 
 use super::*;
 use crate::name::IndexPath;
-use crate::resolver::scratch::{Scratch, open_itself};
+use crate::resolver::scratch::{self, Scratch, open_itself};
 use crate::scan::{Skip, scan};
 
 const POLICY: NamePolicy = NamePolicy::native();
 
 impl Scratch {
     fn open(&self) -> Root {
-        Root::open(&self.root(), POLICY).unwrap()
+        scratch::open(&self.root(), POLICY).unwrap()
     }
 }
 
@@ -116,6 +116,14 @@ pub(crate) const MOVE: u32 = 4;
 pub(crate) fn hold(at: &Path, write: bool, shares: u32) -> std::io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();
     options.read(true).write(write).share_mode(shares).open(at)
+}
+
+/// As [`hold`], for the directory `at`.
+pub(crate) fn hold_dir(at: &Path, shares: u32) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true).share_mode(shares);
+    // `FILE_FLAG_BACKUP_SEMANTICS`.
+    options.custom_flags(0x0200_0000).open(at)
 }
 
 /// The attributes of the file `at`.
@@ -566,7 +574,7 @@ fn a_hidden_directory_of_another_user_is_refused() {
     let s = Scratch::new();
     s.dir(HIDDEN_DIR);
     give_away(&s.at(HIDDEN_DIR));
-    let refused = Root::open(&s.root(), POLICY);
+    let refused = scratch::open(&s.root(), POLICY);
     assert!(matches!(refused, Err(OpenError::HiddenNotOwned)));
 
     let s = Scratch::new();
@@ -575,7 +583,7 @@ fn a_hidden_directory_of_another_user_is_refused() {
     let_everyone_in(&s.at(HIDDEN_DIR));
     give_away(&s.at(".licketysync/a/f"));
     for _ in 0..2 {
-        let refused = Root::open(&s.root(), POLICY);
+        let refused = scratch::open(&s.root(), POLICY);
         assert!(matches!(refused, Err(OpenError::HiddenNotOwned)));
         // It was closed before what it holds was looked at.
         assert!(!names_everyone(&s.at(HIDDEN_DIR)));
@@ -608,7 +616,7 @@ fn a_root_opens_only_with_a_hidden_directory_of_its_own() {
             1 => junction(&s.at(HIDDEN_DIR), &s.outside()),
             _ => symlink_file(s.outside().join("f"), s.at(HIDDEN_DIR)).unwrap(),
         }
-        let refused = Root::open(&s.root(), POLICY);
+        let refused = scratch::open(&s.root(), POLICY);
         assert!(matches!(refused, Err(OpenError::Hidden)), "{refused:?}");
         let removed = fs::remove_file(s.at(HIDDEN_DIR));
         removed
@@ -617,13 +625,13 @@ fn a_root_opens_only_with_a_hidden_directory_of_its_own() {
     }
     assert!(s.outside_is_empty());
     s.file("plain", b"");
-    let file = Root::open(&s.at("plain"), POLICY);
+    let file = scratch::open(&s.at("plain"), POLICY);
     assert!(matches!(file, Err(OpenError::Io(_))));
-    let none = Root::open(&s.at("none"), POLICY);
+    let none = scratch::open(&s.at("none"), POLICY);
     assert!(matches!(none, Err(OpenError::Io(_))));
     // The root itself is the person's choice, a link included.
     junction(&s.base.join("way-in"), &s.root());
-    assert!(Root::open(&s.base.join("way-in"), POLICY).is_ok());
+    assert!(scratch::open(&s.base.join("way-in"), POLICY).is_ok());
     assert!(s.at(HIDDEN_DIR).is_dir());
 }
 
@@ -634,7 +642,7 @@ fn a_hidden_directory_removed_or_replaced_makes_the_root_refuse() {
         s.dir("d");
         let root = s.open();
         let before = root.dir(&ip("d")).unwrap();
-        fs::remove_dir(s.at(HIDDEN_DIR)).unwrap();
+        fs::remove_dir_all(s.at(HIDDEN_DIR)).unwrap();
         if replace {
             s.dir(HIDDEN_DIR);
         }

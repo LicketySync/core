@@ -379,6 +379,7 @@ fn other_case(c: char) -> Option<char> {
 #[allow(clippy::unwrap_used, reason = "test code")]
 mod tests {
     use super::*;
+    use crate::resolver::scratch;
 
     /// What a file system compares names by.
     type Fold = fn(&str) -> String;
@@ -454,8 +455,8 @@ mod tests {
     /// `A` stands for what the system finds when asked for `a`.
     #[test]
     fn a_name_the_directory_does_not_list_is_an_alias() {
-        let scratch = crate::resolver::scratch::Scratch::new();
-        let root = Root::open(&scratch.root(), crate::name::NamePolicy::native()).unwrap();
+        let scratch = scratch::Scratch::new();
+        let root = scratch::open(&scratch.root(), crate::name::NamePolicy::native()).unwrap();
         scratch.file("A", b"x");
         let dir = root.top().unwrap();
         let name = |name: &str| root.policy().name(name).unwrap();

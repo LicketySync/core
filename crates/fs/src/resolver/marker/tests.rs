@@ -1,0 +1,467 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! What someone who can write in the folder, or knows its ID, can have taken for
+//! its hidden directory, and what is made of the real one under another name.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "test code"
+)]
+
+use std::rc::Rc;
+
+#[cfg(unix)]
+use rustix::io::Errno;
+
+use super::*;
+use crate::name::{HIDDEN_DIR, IndexPath, NamePolicy};
+use crate::resolver::fault;
+#[cfg(windows)]
+use crate::resolver::fault::Errno;
+use crate::resolver::scratch::{DEVICE, MARK, OWN, Scratch, mark, marker, rewriting};
+use crate::scan::{Scan, Skip, scan};
+
+const POLICY: NamePolicy = NamePolicy::native();
+
+fn open(s: &Scratch) -> Result<Root, OpenError> {
+    Root::open(&s.root(), POLICY, &marker())
+}
+
+fn make(s: &Scratch) -> Result<Root, OpenError> {
+    Root::mark(&s.root(), POLICY, &marker())
+}
+
+fn ip(path: &str) -> IndexPath {
+    POLICY.index_path(path).unwrap()
+}
+
+fn scanned(s: &Scratch) -> Scan {
+    scan(&open(s).unwrap(), &|_: &IndexPath, _| false).unwrap()
+}
+
+fn is_found(scan: &Scan, path: &str) -> bool {
+    scan.found().iter().any(|f| f.path.as_str() == path)
+}
+
+/// A directory of the person's that someone gave the name, whose content and
+/// modes must stay as they are.
+#[test]
+fn tm_35_a_planted_directory_is_left_as_it_is() {
+    let id = "d1".repeat(32);
+    let markers = [
+        None,
+        Some(String::new()),
+        // What another folder's or another device's would hold, and what one who
+        // knows the folder's ID can write.
+        Some(mark().replace("d1", "09")),
+        Some(mark().replace("b2", "09")),
+        Some(mark().replace("c3", "09")),
+        Some(mark().replace("b2", "00")),
+        Some(mark().replace('\n', " ")),
+        Some(format!("{}x", mark())),
+        Some(id),
+    ];
+    for planted in markers {
+        let s = Scratch::new();
+        s.dir("docs/held");
+        s.file("docs/held/h0", b"planted");
+        s.file("docs/held/h0.note", b"planted.txt");
+        if let Some(planted) = &planted {
+            s.file("docs/folder", planted.as_bytes());
+        }
+        s.chmod("docs", 0o755);
+        s.chmod("docs/held", 0o755);
+        s.rename("docs", HIDDEN_DIR);
+        let before = s.snapshot();
+        for refused in [open(&s), make(&s)] {
+            assert!(matches!(refused, Err(OpenError::Unmarked)), "{planted:?}");
+        }
+        assert_eq!(s.snapshot(), before, "{planted:?}");
+        for dir in [HIDDEN_DIR, ".licketysync/held"] {
+            assert!(cfg!(windows) || s.mode(dir) == 0o755, "{planted:?}");
+        }
+    }
+}
+
+#[test]
+fn tm_35_opening_makes_nothing() {
+    let s = Scratch::new();
+    let refused = open(&s);
+    assert!(matches!(&refused, Err(OpenError::Io(e)) if e.kind() == ErrorKind::NotFound));
+    assert!(Scratch::is_empty_at(&s.root()));
+    s.dir(HIDDEN_DIR);
+    assert!(matches!(open(&s), Err(OpenError::Unmarked)));
+    assert!(Scratch::is_empty_at(&s.at(HIDDEN_DIR)));
+}
+
+/// Who read the marker while the hidden directory was open to others could put
+/// it in another directory of the person's.
+#[test]
+fn tm_35_a_marker_that_another_user_wrote_marks_nothing() {
+    let s = Scratch::new();
+    let root = make(&s).unwrap();
+    s.dir(".licketysync/held");
+    fault::make_foreign(Some(Scratch::inode(&s.at(MARK))));
+    assert!(!root.marker.marks(&root.hidden_dir().unwrap()).unwrap());
+    for refused in [open(&s), make(&s)] {
+        assert!(matches!(refused, Err(OpenError::Unmarked)), "{refused:?}");
+    }
+    fault::make_foreign(None);
+    open(&s).unwrap();
+}
+
+/// Others may put something in an empty one until it is this user's alone.
+#[test]
+fn tm_35_what_was_put_in_a_directory_as_it_was_marked_is_found() {
+    let s = Scratch::new();
+    s.dir(HIDDEN_DIR);
+    let root = s.root();
+    let hook = move |op| {
+        if op == fault::Op::Narrow {
+            Scratch::write_into_dirs(&root, "note", b"theirs");
+        }
+        Ok(())
+    };
+    let refused = fault::with(hook, || make(&s));
+    assert!(matches!(refused, Err(OpenError::Unmarked)), "{refused:?}");
+    assert!(!Scratch::present(&s.at(MARK)));
+}
+
+#[test]
+fn a_marking_cut_short_is_done_again() {
+    let whole = mark().into_bytes();
+    let mut half = whole.clone();
+    half[40..].fill(0);
+    for left in [
+        None,
+        Some(vec![]),
+        Some(whole[..40].to_vec()),
+        Some(half),
+        Some(vec![0; 133]),
+    ] {
+        let s = Scratch::new();
+        s.dir(HIDDEN_DIR);
+        if let Some(left) = &left {
+            s.file(".licketysync/folder.new", left);
+        }
+        assert!(matches!(open(&s), Err(OpenError::Unmarked)), "{left:?}");
+        make(&s).unwrap();
+        assert_eq!(s.read(MARK).unwrap(), whole, "{left:?}");
+        assert!(!Scratch::present(&s.at(".licketysync/folder.new")));
+        open(&s).unwrap();
+    }
+}
+
+/// A marker not yet on the disk under its own name would be believed by the next
+/// call, and a power cut then empty it for good.
+#[test]
+fn a_marker_has_its_name_only_once_it_is_on_the_disk() {
+    use fault::{Change, Op};
+    for refused in [Op::Create, Op::Write, Op::SyncFile, Op::Rename] {
+        let s = Scratch::new();
+        s.dir(HIDDEN_DIR);
+        let refuse = move |op| {
+            if op == refused {
+                Err(Errno::IO)
+            } else {
+                Ok(())
+            }
+        };
+        let failed = fault::with(refuse, || make(&s));
+        assert!(matches!(failed, Err(OpenError::Io(_))), "{refused:?}");
+        assert!(!Scratch::present(&s.at(MARK)), "{refused:?}");
+        let changes = fault::recorded(|| drop(make(&s).unwrap()));
+        let at = |found: &dyn Fn(&Change) -> bool| changes.iter().position(found).unwrap();
+        let written = at(&|change| matches!(change, Change::Write { .. }));
+        let flushed = at(&|change| matches!(change, Change::SyncFile { .. }));
+        let named =
+            at(&|change| matches!(change, Change::Move { to_name, .. } if to_name == "folder"));
+        assert!(written < flushed && flushed < named, "{changes:?}");
+        assert!(
+            matches!(changes.last(), Some(Change::SyncDir { .. })),
+            "{changes:?}"
+        );
+        assert_eq!(s.read(MARK).unwrap(), mark().as_bytes());
+    }
+}
+
+/// Its archive holds what the person deleted, which is not the folder's to
+/// send.
+#[test]
+fn tm_35_an_earlier_hidden_directory_is_not_synced() {
+    let s = Scratch::new();
+    make(&s).unwrap();
+    s.dir(".licketysync/archive");
+    s.file(".licketysync/archive/secret", b"deleted");
+    s.dir("d");
+    s.rename(HIDDEN_DIR, "d/x");
+    let root = make(&s).unwrap();
+    for path in ["d/x/archive", "d/x"] {
+        let refused = root.dir(&ip(path));
+        assert!(
+            matches!(refused, Err(ResolveError::HiddenDirectory)),
+            "{path}"
+        );
+    }
+    for way in [Create::No, Create::Directories] {
+        let refused = root.parent(&ip("d/x/new"), way);
+        assert!(matches!(refused, Err(ResolveError::HiddenDirectory)));
+    }
+    // Nor is it changed as the last name of a path.
+    let (d, x) = root.parent(&ip("d/x"), Create::No).unwrap();
+    let there = d.stat(&x).unwrap().unwrap();
+    let refused = d.change_dir_mode(&x, &there, 0o777, root.marker());
+    assert!(matches!(refused, Err(ResolveError::HiddenDirectory)));
+    let refused = d.refuse_nested(&x, root.marker());
+    assert!(matches!(refused, Err(ResolveError::HiddenDirectory)));
+    assert!(cfg!(windows) || s.mode("d/x") == 0o700);
+    let scan = scanned(&s);
+    assert!(
+        !scan
+            .found()
+            .iter()
+            .any(|f| f.path.as_str().starts_with("d/x/"))
+    );
+    let [skipped] = scan.skipped() else {
+        panic!("{:?}", scan.skipped());
+    };
+    assert!(matches!(skipped.why, Skip::HiddenDirectory), "{skipped:?}");
+    // Nor is what is in it taken for deleted.
+    assert!(!scan.absent(&ip("d/x/archive")));
+}
+
+/// Windows lets anyone who can write in both folders move it from one to the
+/// other.
+#[test]
+fn tm_35_another_folders_hidden_directory_is_not_synced() {
+    let (s, other) = (Scratch::new(), Scratch::new());
+    let theirs = Marker::new(FolderId([9; 32]), DEVICE, [9; 16]);
+    Root::mark(&other.root(), POLICY, &theirs).unwrap();
+    make(&s).unwrap();
+    Scratch::rename_paths(&other.at(HIDDEN_DIR), &s.at("x"));
+    let refused = open(&s).unwrap().dir(&ip("x"));
+    assert!(matches!(refused, Err(ResolveError::HiddenDirectory)));
+    // It is none of this folder's all the same.
+    Scratch::rename_paths(&s.at(HIDDEN_DIR), &other.at("y"));
+    s.rename("x", HIDDEN_DIR);
+    assert!(matches!(open(&s), Err(OpenError::Unmarked)));
+}
+
+/// Or a peer, or anyone who may write there, could keep a directory from being
+/// synced.
+#[test]
+fn a_file_of_the_markers_name_hides_no_directory() {
+    let s = Scratch::new();
+    make(&s).unwrap();
+    let files = [
+        ("a", "d1".repeat(32)),
+        ("b", mark().replace("c3", "00")),
+        ("c", mark()[..132].to_owned()),
+        ("d", format!("{}\n", mark())),
+        ("e", mark().replacen('1', "2", 1)),
+    ];
+    for (dir, content) in &files {
+        s.dir(dir);
+        s.file(&format!("{dir}/folder"), content.as_bytes());
+    }
+    // A directory of that name, and one that this user may not read.
+    s.dir("g/folder");
+    s.dir("f");
+    s.file("f/folder", mark().as_bytes());
+    s.chmod("f/folder", 0);
+    // Nor is what is no file at all.
+    #[cfg(unix)]
+    let _special = {
+        s.dir("h");
+        s.special("h/folder")
+    };
+    #[cfg(unix)]
+    open(&s).unwrap().dir(&ip("h")).unwrap();
+    let scan = scanned(&s);
+    let unread = cfg!(unix) && std::fs::File::open(s.at("f/folder")).is_err();
+    for dir in ["a", "b", "c", "d", "e", "g"]
+        .into_iter()
+        .chain(unread.then_some("f"))
+    {
+        assert!(is_found(&scan, &format!("{dir}/folder")), "{dir}");
+    }
+}
+
+/// What may pass is not taken for another's directory, nor for one that is to
+/// be synced.
+#[test]
+fn a_marker_that_cannot_be_read_now_is_an_error() {
+    let busy = || ResolveError::Io(ErrorKind::ResourceBusy.into());
+    assert!(matches!(unread(busy()), OpenError::Io(_)));
+    assert!(matches!(unread(ResolveError::Symlink), OpenError::Unmarked));
+    #[cfg(windows)]
+    {
+        use crate::resolver::windows::tests::{hold, let_everyone_in};
+        let s = Scratch::new();
+        make(&s).unwrap();
+        s.rename(HIDDEN_DIR, "x");
+        let root = make(&s).unwrap();
+        let held = [hold(&s.at(MARK), true, 0), hold(&s.at("x/folder"), true, 0)];
+        assert!(held.iter().all(Result::is_ok));
+        assert!(matches!(open(&s), Err(OpenError::Io(_))));
+        assert!(matches!(root.dir(&ip("x")), Err(ResolveError::Io(_))));
+        // Unless anyone could have made it, as a peer's file.
+        s.dir("shared");
+        let_everyone_in(&s.at("shared"));
+        s.file("shared/folder", &[b'x'; 133]);
+        let _held = hold(&s.at("shared/folder"), true, 0).unwrap();
+        root.dir(&ip("shared")).unwrap();
+    }
+}
+
+#[test]
+fn tm_6_a_marker_prints_neither_the_folder_nor_the_value() {
+    assert_eq!(format!("{:?}", marker()), "Marker { .. }");
+}
+
+#[test]
+fn a_marker_holds_the_folder_and_the_values() {
+    let device = std::array::from_fn(|i| u8::try_from(i).unwrap());
+    let made = Marker::new(FolderId([0xd1; 32]), device, OWN);
+    let (folder, own) = ("d1".repeat(32), "b2".repeat(16));
+    let device = "000102030405060708090a0b0c0d0e0f";
+    assert_eq!(made.text, format!("1 {folder} {device} {own}\n"));
+    assert_eq!(made.text.len() as u64, LENGTH);
+    assert_eq!(made.text[FORMAT], *"1 ");
+    assert_eq!(made.text[DEVICE_AT], *format!(" {device} "));
+    assert_eq!(marker().text, mark());
+}
+
+/// Whoever may write a file of the marker's name and size could change it all the
+/// time, and keep the directory from being used. This user's own is waited for: it
+/// may be the marker of a renamed hidden directory.
+#[test]
+fn tm_35_a_file_that_keeps_changing_closes_no_directory() {
+    let s = Scratch::new();
+    let root = make(&s).unwrap();
+    for dir in ["shared", "mine", "foreign"] {
+        s.dir(dir);
+        #[cfg(windows)]
+        if dir == "shared" {
+            crate::resolver::windows::tests::let_everyone_in(&s.at(dir));
+        }
+        let path = format!("{dir}/folder");
+        s.file(&path, &[b'x'; 133]);
+        s.chmod(&path, if dir == "shared" { 0o664 } else { 0o644 });
+        #[cfg(unix)]
+        if dir == "foreign" {
+            let meta = std::fs::metadata(s.at(&path)).unwrap();
+            fault::make_foreign(Some(std::os::unix::fs::MetadataExt::ino(&meta)));
+        }
+        let entered = fault::while_read(rewriting(&s.at(&path)), || root.dir(&ip(dir)));
+        // On Windows a list that this program did not make counts as open.
+        if cfg!(windows) || dir != "mine" {
+            entered.unwrap();
+        } else {
+            assert!(matches!(entered, Err(ResolveError::Io(_))), "{entered:?}");
+        }
+    }
+    #[cfg(unix)]
+    fault::make_foreign(None);
+}
+
+/// Else the directory it was in would read as gone, and all in it as deleted.
+#[test]
+fn a_marker_gone_since_is_none() {
+    let s = Scratch::new();
+    let root = make(&s).unwrap();
+    s.dir("d");
+    let dir = root.dir(&ip("d")).unwrap();
+    let name = Marker::name(&dir).unwrap();
+    assert!(dir.is_open_to_others(&name).unwrap());
+    s.file("d/folder", &[b'x'; 133]);
+    let s = Rc::new(s);
+    let there = Rc::clone(&s);
+    let hook = move || there.remove("d/folder");
+    fault::while_read(hook, || root.dir(&ip("d"))).unwrap();
+    s.file("d/folder", b"x");
+    s.chmod("d/folder", 0o644);
+    assert_eq!(dir.is_open_to_others(&name).unwrap(), cfg!(windows));
+    for mode in [0o620, 0o602] {
+        s.chmod("d/folder", mode);
+        assert!(dir.is_open_to_others(&name).unwrap());
+    }
+    let hidden = root.hidden_dir().unwrap();
+    assert!(!hidden.is_open_to_others(&name).unwrap());
+    std::fs::hard_link(s.at(MARK), s.at("backup")).unwrap();
+    assert!(!hidden.is_open_to_others(&name).unwrap());
+}
+
+/// What narrows it leaves it as one that others could have written, and such a
+/// one that cannot be read is no marker.
+#[test]
+#[cfg(windows)]
+fn a_marker_once_open_to_others_still_marks_when_renamed() {
+    use crate::resolver::windows::tests::{hold, let_everyone_in};
+    let s = Scratch::new();
+    make(&s).unwrap();
+    let_everyone_in(&s.at(HIDDEN_DIR));
+    open(&s).unwrap();
+    s.rename(HIDDEN_DIR, "x");
+    let root = make(&s).unwrap();
+    // Nor when it is narrowed later.
+    let_everyone_in(&s.at(HIDDEN_DIR));
+    root.hidden_dir().unwrap();
+    s.rename(HIDDEN_DIR, "y");
+    let root = make(&s).unwrap();
+    for dir in ["x", "y"] {
+        let _held = hold(&s.at(&format!("{dir}/folder")), false, 0).unwrap();
+        assert!(matches!(root.dir(&ip(dir)), Err(ResolveError::Io(_))));
+    }
+}
+
+/// It can be a link to another of the person's files.
+#[test]
+#[cfg(windows)]
+fn only_a_marker_is_closed_to_others() {
+    use crate::resolver::windows::tests::{is_file_mine_alone, let_everyone_in};
+    let s = Scratch::new();
+    let root = make(&s).unwrap();
+    let hidden = root.hidden_dir().unwrap();
+    s.file("shared", &[b'x'; 133]);
+    let_everyone_in(&s.at("shared"));
+    std::fs::remove_file(s.at(MARK)).unwrap();
+    std::fs::hard_link(s.at("shared"), s.at(MARK)).unwrap();
+    marker().close(&hidden);
+    assert!(!is_file_mine_alone(&s.at("shared")));
+}
+
+/// Others can bring both about, and neither may close the directory.
+#[test]
+#[cfg(windows)]
+fn a_file_that_does_not_tell_who_may_write_it_counts_as_open_to_others() {
+    use crate::resolver::windows::tests::icacls;
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let s = Scratch::new();
+    let root = make(&s).unwrap();
+    for dir in ["denied", "going"] {
+        s.dir(dir);
+        s.file(&format!("{dir}/folder"), &[b'x'; 133]);
+    }
+    // The owner's right to read the list, which no other entry takes away.
+    let denied = s.at("denied").join("folder");
+    icacls(&denied, &["/deny", "*S-1-3-4:(RC)"]);
+    let going = s.at("going").join("folder");
+    let _held = std::fs::File::open(&going).unwrap();
+    // `DELETE`, and `FILE_FLAG_DELETE_ON_CLOSE`.
+    let remove = std::fs::OpenOptions::new()
+        .access_mode(0x0001_0000)
+        .custom_flags(0x0400_0000)
+        .open(&going)
+        .unwrap();
+    drop(remove);
+    for dir in ["denied", "going"] {
+        let dir = root.dir(&ip(dir)).unwrap();
+        let name = Marker::name(&dir).unwrap();
+        assert!(dir.is_open_to_others(&name).unwrap());
+    }
+}

@@ -23,7 +23,7 @@ use rustix::io::Errno;
 
 use crate::resolver::FileId;
 use crate::resolver::fault;
-use crate::resolver::scratch::Scratch;
+use crate::resolver::scratch::{DEVICE, MARK, OWN, Scratch, mark, marker, marker_of};
 use crate::resolver::tests::as_root;
 
 const POLICY: NamePolicy = NamePolicy::native();
@@ -54,13 +54,13 @@ fn disk_for(folder: FolderId, path: PathBuf) -> FolderDisk {
             ..now
         }
     });
-    FolderDisk::new(folder, path, POLICY, clock)
+    FolderDisk::new(marker_of(folder), path, POLICY, clock)
 }
 
 impl Files {
     fn new() -> Self {
         let scratch = Scratch::new();
-        FolderDisk::mark(&FOLDER, &scratch.root(), POLICY, &system_clock()).unwrap();
+        FolderDisk::mark(&marker(), &scratch.root(), POLICY).unwrap();
         Self::on(scratch)
     }
 
@@ -265,8 +265,6 @@ fn a_real_disk_does_what_every_disk_must() {
     assert_eq!(conformance::run(&mut Real), Ok(()));
 }
 
-const MARK: &str = ".licketysync/folder";
-
 const LATER_IO: Outcome = Outcome::Later(Delay::Io);
 const LATER_GONE: Outcome = Outcome::Later(Delay::Gone);
 
@@ -298,9 +296,13 @@ fn hold(files: &Files, path: &str) {
 
 #[test]
 fn a_folder_without_its_marker_is_gone_never_empty() {
-    let taken: [fn(&Scratch); 3] = [
+    let taken: [fn(&Scratch); 5] = [
         |s| s.remove(MARK),
-        |s| s.file(MARK, &marker(&FolderId([9; 32]))),
+        // Another folder's, and one from another device or that someone wrote
+        // who knows the folder's ID.
+        |s| s.file(MARK, mark().replace("d1", "09").as_bytes()),
+        |s| s.file(MARK, mark().replace("b2", "09").as_bytes()),
+        |s| s.file(MARK, "d1".repeat(32).as_bytes()),
         |s| s.file(MARK, b"short"),
     ];
     for take in taken {
@@ -319,7 +321,7 @@ fn a_folder_without_its_marker_is_gone_never_empty() {
         assert_eq!(files.trouble(), [Some(Trouble::Gone)]);
         assert_eq!(files.look("a"), LATER_GONE);
 
-        files.scratch.file(MARK, &marker(&FOLDER));
+        files.scratch.file(MARK, mark().as_bytes());
         Scratch::save(&files.scratch.at("a"), b"one");
         assert_eq!(files.trouble(), [None]);
         assert!(is_here(files.again().reports().get("a")));
@@ -363,18 +365,20 @@ fn a_folder_replaced_while_open_gets_nothing_of_the_old_one() {
 #[test]
 fn a_directory_is_marked_for_one_folder_alone() {
     let scratch = Scratch::new();
-    let clock = system_clock();
-    let mark = |byte| FolderDisk::mark(&FolderId([byte; 32]), &scratch.root(), POLICY, &clock);
-    mark(0xa1).unwrap();
-    mark(0xa1).unwrap();
-    assert_eq!(scratch.read(MARK).unwrap(), "a1".repeat(32).as_bytes());
-    let refused = mark(0xa2).unwrap_err();
-    assert!(matches!(refused, MarkError::AnotherFolder), "{refused}");
-    assert_eq!(scratch.read(MARK).unwrap(), "a1".repeat(32).as_bytes());
+    let marked = |byte, own| {
+        let marker = Marker::new(FolderId([byte; 32]), DEVICE, own);
+        FolderDisk::mark(&marker, &scratch.root(), POLICY)
+    };
+    marked(0xd1, OWN).unwrap();
+    marked(0xd1, OWN).unwrap();
+    assert_eq!(scratch.read(MARK).unwrap(), mark().as_bytes());
+    for refused in [marked(0xd2, OWN), marked(0xd1, [9; 16])] {
+        assert!(matches!(refused, Err(OpenError::Unmarked)), "{refused:?}");
+        assert_eq!(scratch.read(MARK).unwrap(), mark().as_bytes());
+    }
     let nowhere = scratch.at("nowhere");
-    let refused = FolderDisk::mark(&FOLDER, &nowhere, POLICY, &clock).unwrap_err();
-    assert!(matches!(refused, MarkError::Open(_)), "{refused}");
-    assert!(std::error::Error::source(&refused).is_some());
+    let refused = FolderDisk::mark(&marker(), &nowhere, POLICY).unwrap_err();
+    assert!(matches!(refused, OpenError::Io(_)), "{refused}");
 }
 
 #[test]
@@ -880,7 +884,7 @@ fn files_gone_with_the_marker_are_not_deleted() {
         files.scratch.remove(MARK);
         files.scratch.remove("a");
         assert_eq!(answer(&mut files), LATER_GONE);
-        files.scratch.file(MARK, &marker(&FOLDER));
+        files.scratch.file(MARK, mark().as_bytes());
         Scratch::save(&files.scratch.at("a"), b"one");
         files.news();
     };
@@ -1522,18 +1526,17 @@ fn bytes_past_what_a_file_can_hold_are_too_large() {
 fn the_marker_is_on_the_disk_before_the_folder_counts_as_marked() {
     let scratch = Scratch::new();
     let made = fault::recorded(|| {
-        FolderDisk::mark(&FOLDER, &scratch.root(), POLICY, &system_clock()).unwrap();
+        FolderDisk::mark(&marker(), &scratch.root(), POLICY).unwrap();
     });
     let marker = Scratch::inode(&scratch.at(MARK));
     let hidden = Scratch::inode(&scratch.at(".licketysync"));
+    let root = Scratch::inode(&scratch.root());
     let at = |is: &dyn Fn(&fault::Change) -> bool| made.iter().rposition(is);
-    let moved = at(&|c| matches!(c, fault::Change::Move { node, .. } if *node == marker));
     let file = at(&|c| matches!(c, fault::Change::SyncFile { node } if *node == marker));
     let dir = at(&|c| matches!(c, fault::Change::SyncDir { dir } if *dir == hidden));
-    assert!(
-        file.is_some() && file < moved && moved < dir,
-        "{file:?} {moved:?} {dir:?}"
-    );
+    let named = at(&|c| matches!(c, fault::Change::SyncDir { dir } if *dir == root));
+    assert!(file.is_some() && file < dir, "{file:?} {dir:?}");
+    assert!(named.is_some(), "{made:?}");
 }
 
 #[test]

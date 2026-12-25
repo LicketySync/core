@@ -396,6 +396,8 @@ use crate::name::IndexPath;
 pub use unix::{Dir, Entries, Root};
 // ok: resolver_re-exports-only-its-own-types
 pub use self::windows::Root as Stub;
+// ok: resolver_re-exports-only-its-own-types
+pub use marker::Marker;
 
 // no-expect-on-remote-data: in crates/protocol and crates/net (and here) every
 // `expect` is flagged, since what it unwraps may come from a peer (TM-23).

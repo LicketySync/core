@@ -18,7 +18,7 @@ use licketysync_fs_windows::{
 };
 
 use super::common::{Bounds, unusable};
-use super::{Create, Entry, FileId, Identity, Kind, OpenError, ResolveError, Time};
+use super::{Create, Entry, FileId, Identity, Kind, Marker, OpenError, ResolveError, Time};
 use crate::name::{HIDDEN_DIR, Name, NameError, NamePolicy};
 
 /// `FILE_FLAG_BACKUP_SEMANTICS`: without it std's open refuses a directory.
@@ -155,44 +155,89 @@ pub struct Root {
     /// The hidden directory was found removed or replaced.
     changed: AtomicBool,
     pub(super) policy: NamePolicy,
+    pub(super) marker: Marker,
 }
 
 impl Root {
     /// Opens the folder's root at `path`, which may lead through symbolic
     /// links and junctions: it is the person's choice of folder. Nothing
-    /// beneath it is ever reached so. Its `.licketysync` is made when it is
-    /// missing, for this user alone, then noted by its file ID, so that no
-    /// other name reaches it. It must be this user's, the administrators' or
-    /// the system's; one that lets in anyone else is narrowed to this user,
-    /// with what is in it (the module's "What remains" has the exceptions),
-    /// and one that still does after that is refused.
+    /// beneath it is ever reached so. Its `.licketysync` must be this user's,
+    /// the administrators' or the system's, and hold `marker`, or nothing is
+    /// changed: a narrowing cannot be undone. It is then noted by its file ID,
+    /// so that no other name reaches it. One that lets in anyone else is narrowed
+    /// to this user, with what is in it (the module's "What remains" has the
+    /// exceptions), and one that still does after that is refused.
     ///
     /// # Errors
     /// [`OpenError::Io`] when the root cannot be opened as a directory or
-    /// examined, or its hidden directory cannot be made;
+    /// examined, or has no hidden directory;
     /// [`OpenError::Hidden`] when its `.licketysync` is a symbolic link, a
     /// junction or a file; [`OpenError::HiddenNotOwned`] when another user
     /// owns it or, where it must be narrowed, something in it;
+    /// [`OpenError::Unmarked`] when it does not hold `marker`;
     /// [`OpenError::HiddenWritable`] when others can still use it after it
     /// was narrowed.
-    pub fn open(path: &Path, policy: NamePolicy) -> Result<Self, OpenError> {
+    pub fn open(path: &Path, policy: NamePolicy, marker: &Marker) -> Result<Self, OpenError> {
+        Self::open_with(path, policy, marker, Create::No)
+    }
+
+    /// Marks the directory `path` as the folder's, since the person chose it,
+    /// and opens it as [`Root::open`] does: its `.licketysync` is made for this
+    /// user alone when it is missing, and given `marker` when it is empty. One
+    /// that has the marker stays as it is.
+    ///
+    /// # Errors
+    /// As [`Root::open`]'s; [`OpenError::Unmarked`] when its `.licketysync` is
+    /// another folder's or holds anything else; [`OpenError::Io`] too when it or
+    /// the marker cannot be written.
+    pub fn mark(path: &Path, policy: NamePolicy, marker: &Marker) -> Result<Self, OpenError> {
+        Self::open_with(path, policy, marker, Create::Directories)
+    }
+
+    fn open_with(
+        path: &Path,
+        policy: NamePolicy,
+        marker: &Marker,
+        create: Create,
+    ) -> Result<Self, OpenError> {
         let handle = open_root(path).map_err(OpenError::Io)?;
         let volume = stat(handle.as_handle()).map_err(OpenError::Io)?.volume;
         let me = user().map_err(OpenError::Io)?;
-        let hidden = write::open_or_make(handle.as_handle(), HIDDEN_DIR, Some(&private(&me, true)))
-            .map_err(|e| match e.raw_os_error() {
-                Some(NOT_A_DIRECTORY) => OpenError::Hidden,
-                _ => OpenError::Io(e),
-            })?;
-        let hidden = hidden.as_handle();
+        let at = handle.as_handle();
+        let hidden = match create {
+            Create::No => open(at, HIDDEN_DIR, Access::Enter),
+            Create::Directories => write::open_or_make(at, HIDDEN_DIR, Some(&private(&me, true))),
+        };
+        let hidden = hidden.map_err(|e| match e.raw_os_error() {
+            Some(NOT_A_DIRECTORY) => OpenError::Hidden,
+            _ => OpenError::Io(e),
+        })?;
         let bounds = Bounds {
             dev: volume,
             mount: None,
             hidden: None,
         };
-        let entry = bounds.entry(&stat(hidden).map_err(OpenError::Io)?);
+        let entry = bounds.entry(&stat(hidden.as_handle()).map_err(OpenError::Io)?);
         let id = entry.map_err(|_| OpenError::Hidden)?.id;
-        close(hidden, &me)?;
+        owned(hidden.as_handle(), &me)?;
+        let hidden = Dir {
+            handle: hidden,
+            bounds,
+            policy,
+        };
+        // Before the list of anything in it is changed.
+        let unwritten = marker.admits(&hidden, create)?;
+        #[cfg(test)]
+        if unwritten {
+            super::fault::before(super::fault::Op::Narrow).map_err(|e| OpenError::Io(e.into()))?;
+        }
+        close(hidden.handle.as_handle(), &me)?;
+        marker.close(&hidden);
+        if unwritten {
+            // Until then others could have put something in it.
+            marker.admits(&hidden, create)?;
+            marker.write(&hidden)?;
+        }
         Ok(Self {
             handle,
             bounds: Bounds {
@@ -201,6 +246,7 @@ impl Root {
             },
             changed: AtomicBool::new(false),
             policy,
+            marker: marker.clone(),
         })
     }
 
@@ -235,8 +281,12 @@ impl Root {
     /// be narrowed, or the system's refusal.
     pub fn hidden_dir(&self) -> Result<Dir, ResolveError> {
         let hidden = self.verify()?;
-        close(hidden.as_handle(), &user()?).map_err(unusable)?;
-        Ok(self.wrap(hidden))
+        let narrowed = close(hidden.as_handle(), &user()?).map_err(unusable)?;
+        let hidden = self.wrap(hidden);
+        if narrowed {
+            self.marker.close(&hidden);
+        }
+        Ok(hidden)
     }
 
     const fn wrap(&self, handle: OwnedHandle) -> Dir {
@@ -276,7 +326,9 @@ impl Root {
         self.bounds.entry(&stat(dir.as_handle())?)?;
         refuse_short(at, name)?;
         refuse_root(dir.as_handle())?;
-        Ok(self.wrap(dir))
+        let dir = self.wrap(dir);
+        self.marker.refuse_hidden(&dir)?;
+        Ok(dir)
     }
 }
 
@@ -311,17 +363,19 @@ fn owned(file: BorrowedHandle<'_>, me: &Sid) -> Result<Descriptor, OpenError> {
 }
 
 /// Refuses the directory `hidden`, the hidden one or one within it, when it is
-/// not `me`'s or the machine's, and narrows one that others can use.
-fn close(hidden: BorrowedHandle<'_>, me: &Sid) -> Result<(), OpenError> {
+/// not `me`'s or the machine's, and narrows one that others can use; whether it
+/// did.
+fn close(hidden: BorrowedHandle<'_>, me: &Sid) -> Result<bool, OpenError> {
     let private = || owned(hidden, me).map(|who| is_private(who.as_bytes(), me));
-    if !private()? {
-        narrow(hidden, me, Refused::Stops)?;
-        // Until then others could have had the right to take it over.
-        if !private()? {
-            return Err(OpenError::HiddenWritable);
-        }
+    if private()? {
+        return Ok(false);
     }
-    Ok(())
+    narrow(hidden, me, Refused::Stops)?;
+    // Until then others could have had the right to take it over.
+    if !private()? {
+        return Err(OpenError::HiddenWritable);
+    }
+    Ok(true)
 }
 
 /// What another user's file, or one this user may not close, does to a

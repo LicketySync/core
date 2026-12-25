@@ -50,7 +50,8 @@
 //! **While it is open**, a caller must call [`Writer::settle`] after
 //! [`WriteError::Unsettled`], [`WriteError::NotFlushed`],
 //! [`WriteError::Stranded`] and [`Old::Held`], and again after a while as long
-//! as [`Settled::stuck`] names a file: what held it up may have passed.
+//! as [`Settled::stuck`] names a file or [`Settled::left`] counts one: what
+//! held it up may have passed.
 //!
 //! The hidden directory holds, for this module, in directories that are this
 //! user's alone:
@@ -102,6 +103,19 @@
 //!   can be neither replaced nor deleted until it is closed
 //!   ([`WriteError::Io`]); one it does not let others write is archived without
 //!   waiting until its last bytes are on the disk;
+//! - nor can one whose program asked to be told before it is moved, and does not
+//!   answer. Whoever may look at a file can do that. Each attempt then ends after a
+//!   second, with the same error, and the folder's other changes wait that long.
+//!   When it is a new file, in the instant before it is placed, or an old one
+//!   just as it moves out of the way, nothing is at the path until the program lets
+//!   go ([`WriteError::Stranded`]);
+//! - while a program has a directory open and lets others put nothing in it, as
+//!   whoever may list it can, nothing is placed there, nor replaced or deleted.
+//!   What was held already goes back once that program closes it. One that lets
+//!   no one even list it keeps all beneath it from being reached, or the folder
+//!   from opening when it is the root;
+//! - a hidden directory that was open to others opens again only once no program
+//!   keeps a file in it from getting its own list back;
 //! - Windows need not show the time of a write until the program that made it
 //!   closes the file. With versioning off, a file that a program has open to
 //!   write, or that this user may not read, is therefore archived all the same;
@@ -130,13 +144,15 @@
 //! One writer at a time may be open on a folder: a second would settle and
 //! remove what the first is working on. Nothing here enforces it.
 
-use std::collections::HashMap;
+use std::cell::Cell;
+use std::collections::{HashMap, VecDeque};
+use std::io::ErrorKind;
 use std::sync::Arc;
 
 use crate::name::{IndexPath, Name};
 use crate::resolver::{
-    Create, Dir, Entry, FileId, Group, Identity, Kind, NewFile, Onto, ResolveError, Root, Time,
-    describe, sync_file, write_at,
+    Create, Dir, Entry, FileId, Group, Identity, Kept, Kind, NewFile, Onto, ResolveError, Root,
+    Time, describe, sync_file, write_at,
 };
 
 mod archive;
@@ -314,6 +330,10 @@ pub struct Settled {
     pub stuck: Vec<Stuck>,
     /// Names in this module's directories that it did not make, left alone.
     pub unknown: usize,
+    /// Staged files and directories that nothing will place and that could not be
+    /// removed yet, as while another program has one open. They are out of the
+    /// way of everything.
+    pub left: usize,
 }
 
 /// Whether two looks saw one file or directory, unchanged, whatever its name:
@@ -380,6 +400,12 @@ pub struct Writer {
     /// The directories that this change made on the way to its path, the
     /// outermost first. Those of an earlier one may be a person's by now.
     made: Vec<IndexPath>,
+    /// What an earlier run or a failed change left staged and is still to be
+    /// removed. No name here is given out while its file is there.
+    left: VecDeque<(Name, Option<FileId>)>,
+    /// The numbers of the held files that [`Writer::settle`] could not settle,
+    /// the next to try first.
+    refused: VecDeque<u64>,
 }
 
 /// The directories known to be on the disk at their names, those of the
@@ -422,6 +448,15 @@ impl Flushed {
     }
 }
 
+/// [`Dir::keep`], but nothing where this user may put no file in `dir`, if the
+/// change is `possible` all the same.
+fn keep(dir: &Dir, possible: bool) -> Result<Option<Kept>, ResolveError> {
+    match dir.keep() {
+        Err(ResolveError::Io(e)) if possible && e.kind() == ErrorKind::PermissionDenied => Ok(None),
+        kept => kept.map(Some),
+    }
+}
+
 impl Writer {
     /// The writer of the folder at `root`, after recovering from a crash:
     /// staged files are removed, and held ones settled as
@@ -429,7 +464,9 @@ impl Writer {
     ///
     /// # Errors
     /// The refusal to open, flush or list the hidden directory's own
-    /// directories, or to remove a staged file.
+    /// directories. A staged file that cannot be removed is none
+    /// ([`Settled::left`]): any program that has it open could keep the folder
+    /// shut.
     pub fn open(root: Arc<Root>, now: Time) -> Result<(Self, Settled), WriteError> {
         let mut writer = Self {
             root,
@@ -438,10 +475,12 @@ impl Writer {
             numbered_at: 0,
             flushed: Flushed::default(),
             made: Vec::new(),
+            left: VecDeque::new(),
+            refused: VecDeque::new(),
         };
         writer.flush_own()?;
         // First: its refusal must not hide what was settled.
-        let unknown = writer.clear_staged()?;
+        let unknown = writer.find_staged()?;
         let mut settled = writer.settle(now)?;
         settled.unknown += unknown;
         Ok((writer, settled))
@@ -521,12 +560,24 @@ impl Writer {
     /// Removes a staged file that will not be placed.
     ///
     /// # Errors
-    /// The system's refusal; the next [`Writer::open`] removes it then.
+    /// The system's refusal; [`Writer::settle`] tries again then.
     pub fn discard(&mut self, staged: Staged) -> Result<(), WriteError> {
-        let Staged { name, file, .. } = staged;
+        let Staged { name, file, id, .. } = staged;
         // Some file systems on Windows remove no file that is open.
         drop(file);
-        Ok(self.own(TMP)?.remove_file(&name)?)
+        let removed = self.own(TMP).and_then(|tmp| Ok(tmp.remove_file(&name)?));
+        removed.inspect_err(|_| self.left.push_back((name, Some(id))))
+    }
+
+    /// Removes a staged directory, if it was not placed.
+    fn discard_dir(&mut self, tmp: &Dir, (name, kept): (Name, Kept)) {
+        #[cfg_attr(unix, expect(clippy::drop_non_drop, reason = "holds nothing there"))]
+        drop(kept);
+        let there = tmp.stat(&name);
+        if !matches!(there, Ok(None)) && tmp.remove_dir(&name).is_err() {
+            let id = there.ok().flatten().map(|there| there.id);
+            self.left.push_back((name, id));
+        }
     }
 
     /// Puts the staged file at `path` with `attributes`, if the path holds
@@ -610,7 +661,9 @@ impl Writer {
         describe(&staged.file, mode, staged.default, &group, attributes.mtime)?;
         if let Err(e) = sync_file(&staged.file) {
             staged.spoiled = true;
-            let _ = tmp.remove_file(&staged.name);
+            if tmp.remove_file(&staged.name).is_err() {
+                self.left.push_back((staged.name.clone(), Some(staged.id)));
+            }
             return Err(e.into());
         }
         let whole = staged.entry(&tmp)?;
@@ -657,7 +710,7 @@ impl Writer {
         let (dir, name) = self.parent(path, create)?;
         check(&dir, &name, expect)?;
         if let Some(there) = expect.filter(|old| old.kind == Kind::Directory) {
-            dir.refuse_nested(&name)?;
+            dir.refuse_nested(&name, self.root.marker())?;
             let entry = match mode {
                 Some(mode) => self.set_dir_mode(path, there, mode)?,
                 None => *there,
@@ -670,17 +723,17 @@ impl Writer {
         let tmp = self.own(TMP)?;
         let group = dir.group_for_new()?;
         let staged = self.stage_dir(&tmp, mode, &group)?;
-        let placed = match tmp.stat(&staged)? {
-            Some(whole) => {
-                let new = (&tmp, &staged, whole, &group);
+        let placed = match tmp.stat(&staged.0) {
+            Ok(Some(whole)) => {
+                let new = (&tmp, &staged.0, whole, &group);
                 self.exchange(new, path, (&dir, &name), expect, versioning, now)
             }
-            None => Err(WriteError::StageChanged),
+            Ok(None) => Err(WriteError::StageChanged),
+            Err(e) => Err(e.into()),
         };
         if placed.is_err() {
-            // Gone if it was placed; else the next recovery removes it if
-            // this cannot.
-            let _ = tmp.remove_dir(&staged);
+            // Gone if it was placed.
+            self.discard_dir(&tmp, staged);
         }
         placed
     }
@@ -700,6 +753,9 @@ impl Writer {
         if expect.is_none() {
             self.refuse_unsettled(path)?;
         }
+        // Found here, before the old one moves: else neither the new one nor the
+        // old one could be put at the path.
+        let _kept = keep(dir, expect.is_none())?;
         // Only a file that takes a file's place has its group and list.
         let both_files = |old: &&Entry| old.kind == Kind::File && whole.kind == Kind::File;
         let old = expect.filter(both_files);
@@ -806,22 +862,6 @@ impl Writer {
         }
     }
 
-    /// Keeps `content` as the file `name` of the hidden directory, whole or
-    /// not at all.
-    ///
-    /// # Errors
-    /// The system's refusal, also when something has the name.
-    #[cfg(unix)]
-    pub(crate) fn keep_own(&mut self, name: &str, content: &[u8]) -> Result<(), WriteError> {
-        let name = self.name(name)?;
-        let staged = self.stage()?;
-        staged.write_at(content, 0)?;
-        sync_file(&staged.file)?;
-        let hidden = self.root.hidden_dir()?;
-        (self.own(TMP)?).move_new(&staged.name, &hidden, &name, Onto::Hidden)?;
-        Ok(hidden.sync()?)
-    }
-
     /// Removes the file `expect` from `path`: it goes where `versioning`
     /// says, under the time `now`.
     ///
@@ -839,6 +879,9 @@ impl Writer {
         if expect.kind != Kind::File {
             return Err(changed(&dir, &name));
         }
+        // The file could not go back if the change failed. Where this user may
+        // only remove files, it could not either way.
+        let _kept = keep(&dir, true)?;
         let held = self.hold(path, (&dir, &name), expect, versioning, now)?;
         let disposed = dir
             .sync()
@@ -866,10 +909,9 @@ impl Writer {
             let group = dir.group_for_new()?;
             let staged = self.stage_dir(&tmp, mode, &group)?;
             let moved = still_given(&group, (&dir, &name), None)
-                .and_then(|()| Ok(tmp.move_new(&staged, &dir, &name, Onto::Shared)?));
+                .and_then(|()| Ok(tmp.move_new(&staged.0, &dir, &name, Onto::Shared)?));
             if let Err(e) = moved {
-                // The next recovery removes it if this cannot.
-                let _ = tmp.remove_dir(&staged);
+                self.discard_dir(&tmp, staged);
                 if dir.stat(&name)?.is_none() {
                     return Err(e);
                 }
@@ -879,25 +921,39 @@ impl Writer {
         dir.sync().map_err(not_flushed)?;
         match dir.stat(&name)? {
             Some(found) if found.kind == Kind::Directory => {
-                dir.refuse_nested(&name)?;
+                dir.refuse_nested(&name, self.root.marker())?;
                 Ok(found)
             }
             _ => Err(changed(&dir, &name)),
         }
     }
 
-    /// Makes a directory out of sight, and returns its name in `tmp`.
+    /// Makes a directory out of sight, and returns its name in `tmp`, and what
+    /// keeps others from holding it there.
     fn stage_dir(
         &mut self,
         tmp: &Dir,
         mode: Option<u32>,
         group: &Group,
-    ) -> Result<Name, WriteError> {
-        self.with_free_number(|writer, number| {
+    ) -> Result<(Name, Kept), WriteError> {
+        let unfinished = Cell::new(None);
+        let staged = self.with_free_number(|writer, number| {
             let name = writer.name(&format!("t{number}"))?;
-            tmp.make_dir(&name, mode, group)?;
-            Ok(name)
-        })
+            match tmp.make_dir(&name, mode, group) {
+                Ok(kept) => Ok((name, kept)),
+                Err(e) => {
+                    unfinished.set((!taken(&e)).then_some(name));
+                    Err(e)
+                }
+            }
+        });
+        // It could be neither finished nor removed.
+        if let Some(name) = unfinished.take()
+            && let Ok(Some(there)) = tmp.stat(&name)
+        {
+            self.left.push_back((name, Some(there.id)));
+        }
+        staged
     }
 
     /// Gives the directory `path`, if it is still the one `expect` describes,
@@ -918,7 +974,7 @@ impl Writer {
         if expect.kind != Kind::Directory {
             return Err(changed(&dir, &name));
         }
-        let changed = dir.change_dir_mode(&name, expect, mode)?;
+        let changed = dir.change_dir_mode(&name, expect, mode, self.root.marker())?;
         changed.sync().map_err(not_flushed)?;
         dir.stat(&name)?.ok_or(WriteError::Changed(Now::Nothing))
     }
