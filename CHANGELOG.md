@@ -99,6 +99,28 @@ changed and why.
   - quinn's own cryptography moves from `ring` to `aws-lc-rs`; five crates leave the lockfile.
   - Hole punching is left out until phase 2, which needs it. Still open before 1.0: the memory behind
     small frames (TM-22 (h)) and the channel binding on QUIC (TM-33), for which this is the base.
+- Fs: the folder watcher on Windows (`WindowsWatcher`, TM-4, TM-7), behind the same interface as
+  Linux's; not yet used by the daemon. A save, rename, move or removal names the directory to scan
+  again.
+  - One read for each folder reports all beneath its root (`ReadDirectoryChangesExW`), so there is no
+    limit of watches to keep to. It is under way before the folder's first scan, so nothing falls
+    between the two.
+  - Of a directory moved in, Windows reports only its top, so it is named with all beneath it, once the
+    listing of the one above has shown it.
+  - When the system drops changes because too many came at once, or a report cannot be read, the whole
+    folder is named.
+  - A reported name is only a hint: it may be in another case, a short name (`PROGRA~1`), or lead
+    elsewhere by now. Each of its names is looked up as its directory lists it and opened by the
+    resolver, which follows no link.
+  - A network disk, or a file system other than NTFS and ReFS, need not report every change, so such a
+    folder is looked at whole on the timer and shows the problem `network-disk`, whose text no longer
+    speaks of a network alone.
+  - Left to the full scans, since Windows reports them late, not at all or like any other change: a
+    write before the file is closed, one through a hard link elsewhere, and a junction that becomes a
+    directory in its place. A rename of the folder's root is told with the next change or within ten
+    minutes. Windows refuses to eject a drive while a folder on it is open.
+  - What the watchers share, which areas to name and when, moved out of the Linux one into
+    `watch/areas.rs`, and one rig tests both against random changes on a real disk.
 - Fs: files are placed, replaced, archived and recovered on Windows as on Linux (TM-4, TM-35), by the
   same writer and tests; every write there was refused until now. Only the calls differ:
   - Windows has access control lists where Unix has a mode and a group. A new file gets the list of the

@@ -265,6 +265,8 @@ impl Root {
         name: &str,
         create: Create,
     ) -> Result<Dir, ResolveError> {
+        #[cfg(test)]
+        super::fault::count_step();
         let at = above.handle.as_handle();
         let dir = match create {
             Create::No => open(at, name, Access::Enter),
@@ -535,6 +537,7 @@ impl Iterator for Entries {
     }
 }
 
+pub(crate) mod changes;
 pub(super) mod write;
 
 // `cfg(test)` alone, so that cargo-mutants knows the tests for test code.

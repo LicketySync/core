@@ -237,6 +237,12 @@ impl Pending {
         self.trees.add(area, first, now);
     }
 
+    /// Whether the whole folder waits, and last changed at `now`.
+    #[cfg(any(windows, test))]
+    pub(super) fn is_whole_since(&self, now: Duration) -> bool {
+        self.whole.areas.values().any(|w| w.last == now)
+    }
+
     /// The scan of `area` was handed back at `now`, and `read` it or failed.
     pub(super) fn scanned(&mut self, area: &Area, read: bool, now: Duration) {
         // Smaller scans may have waited for a larger one: that is not their
@@ -246,9 +252,9 @@ impl Pending {
                 if self.opened || !read {
                     self.whole.pace.rest(SHORTEST_REST, now);
                 } else {
-                    // What changed while the first scan ran is found by the
-                    // second alone, since no watch was in place: it follows
-                    // at once, and the rest after it counts both.
+                    // On Linux, what changed while the first scan ran is found
+                    // by the second alone, since no watch was in place: it
+                    // follows at once, and the rest after it counts both.
                     self.whole.pace.until = now.saturating_add(SHORTEST_REST);
                 }
             }

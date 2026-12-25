@@ -25,26 +25,7 @@ use super::super::tests::{Mount, in_child, in_namespace, no_fork, roots};
 use super::*;
 use crate::name::{HIDDEN_DIR, IndexPath, NamePolicy};
 
-/// Changes to a tree that a test makes at random: each fails quietly where
-/// it does not fit what is there.
 impl Scratch {
-    pub(crate) fn try_dir(&self, rel: &str) {
-        let _ = fs::create_dir(self.at(rel));
-    }
-
-    pub(crate) fn try_file(&self, rel: &str, content: &[u8]) {
-        let _ = fs::write(self.at(rel), content);
-    }
-
-    pub(crate) fn try_rename(&self, from: &str, to: &str) {
-        let _ = fs::rename(self.at(from), self.at(to));
-    }
-
-    pub(crate) fn try_remove(&self, rel: &str) {
-        let _ = fs::remove_file(self.at(rel));
-        let _ = fs::remove_dir_all(self.at(rel));
-    }
-
     /// Removes the directory `rel` when called.
     pub(crate) fn remover(&self, rel: &str) -> impl FnOnce() + Send + use<> {
         let at = self.at(rel);
@@ -56,26 +37,6 @@ impl Scratch {
         let mut options = fs::OpenOptions::new();
         let mut file = options.append(true).open(self.at(rel)).unwrap();
         move || file.write_all(b"x").unwrap()
-    }
-
-    /// Moves `rel` out of the folder, to `name`.
-    pub(crate) fn move_out(&self, rel: &str, name: &str) {
-        let _ = fs::rename(self.at(rel), self.outside().join(name));
-    }
-
-    /// Moves `name` back in, to `rel`.
-    pub(crate) fn move_in(&self, name: &str, rel: &str) {
-        let _ = fs::rename(self.outside().join(name), self.at(rel));
-    }
-
-    /// Writes the file `name` outside the folder.
-    pub(crate) fn outside_file(&self, name: &str) {
-        fs::write(self.outside().join(name), b"x").unwrap();
-    }
-
-    /// Renames the root itself.
-    pub(crate) fn rename_root(&self) {
-        fs::rename(self.root(), self.outside().join("moved")).unwrap();
     }
 }
 

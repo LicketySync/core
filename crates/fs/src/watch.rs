@@ -4,7 +4,8 @@
 
 //! Watching a folder's directories: how many this device may watch, which,
 //! and what a [`Watcher`](hint::Watcher) tells the engine. Its Linux half is in
-//! `watch/linux.rs`.
+//! `watch/linux.rs`, its Windows half, which has no such limits, in
+//! `watch/windows.rs`.
 //!
 //! # The budget
 //!
@@ -55,11 +56,16 @@ use std::fmt;
 use std::io::{self, Read};
 use std::time::Duration;
 
+#[cfg(any(target_os = "linux", target_os = "android", windows, test))]
+mod areas;
 pub mod hint;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod linux;
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(any(target_os = "linux", target_os = "android", windows, test))]
 mod pending;
+// On every system in tests: what only Windows does is behind a trait.
+#[cfg(any(windows, test))]
+pub mod windows;
 
 /// How often a directory with no watch is scanned.
 pub const TIMED_SCAN: Duration = Duration::from_secs(10 * 60);
@@ -391,7 +397,8 @@ pub enum Problem {
         /// The directories, the root among them.
         unwatched: u64,
     },
-    /// The folder is on a network or FUSE disk, where not every change is
+    /// The folder is on a network disk or one that a program provides (FUSE;
+    /// on Windows anything but NTFS and `ReFS`), where not every change is
     /// reported: its directories are scanned every [`TIMED_SCAN`].
     NetworkDisk {
         /// The directories, the root among them.
@@ -442,7 +449,7 @@ impl fmt::Display for Problem {
             Self::WatchRefused { .. } => f.write_str("The system refuses to watch directories")?,
             Self::Unreadable { .. } => f.write_str("The system refuses to read directories")?,
             Self::NetworkDisk { .. } => {
-                f.write_str("A network or FUSE disk does not report every change")?;
+                f.write_str("This folder's disk does not report every change")?;
             }
         }
         let unwatched = self.unwatched();
@@ -461,5 +468,7 @@ impl fmt::Display for Problem {
 }
 
 // `cfg(test)` alone, so that cargo-mutants knows the tests for test code.
+#[cfg(test)]
+mod rig;
 #[cfg(test)]
 mod tests;

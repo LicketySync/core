@@ -24,7 +24,8 @@
 //!   may watch under Linux's inotify limits, leaving room for the person's
 //!   other programs; the rest are scanned on a timer, and the
 //!   person is told once ([`Problem`]). A [`Watcher`] names the parts of a
-//!   folder to scan again ([`Notice`]); `LinuxWatcher` is Linux's.
+//!   folder to scan again ([`Notice`]); `LinuxWatcher` is Linux's,
+//!   `WindowsWatcher` Windows'.
 //! - [`writer`]: placing, replacing and deleting files so that each is whole
 //!   or absent, nothing unexpected is replaced, and what is replaced or
 //!   deleted goes to the archive; and recovery after a crash
@@ -57,6 +58,8 @@ pub use scan::{Area, Change, Depth, Found, Ignore, Scan, Skip, Skipped, change, 
 pub use watch::hint::{Folder, Lost, Notice, Signal, Watcher};
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub use watch::linux::LinuxWatcher;
+#[cfg(windows)]
+pub use watch::windows::WindowsWatcher;
 pub use watch::{Budget, Limits, Own, Problem, Setting, Sys, System, Usage, budget, give_back};
 pub use writer::{
     Archived, Attributes, NotPlaced, Now, Old, Origin, Placed, Settled, Staged, Stuck, Versioning,

@@ -33,6 +33,8 @@ use rustix::io::Errno;
 
 use crate::name::HIDDEN_DIR;
 
+pub(crate) mod change;
+
 /// Opens what is at `path` itself, a directory or a link too, to ask about it.
 #[cfg(windows)]
 pub(crate) fn open_itself(path: &Path) -> File {

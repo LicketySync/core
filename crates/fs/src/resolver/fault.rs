@@ -150,7 +150,6 @@ thread_local! {
     static FOREIGN: Cell<Option<u64>> = const { Cell::new(None) };
     #[cfg(any(target_os = "linux", target_os = "android"))]
     static LIST: Cell<Option<Errno>> = const { Cell::new(None) };
-    #[cfg(unix)]
     static STEPS: Cell<usize> = const { Cell::new(0) };
     static FLUSHES: Cell<u32> = const { Cell::new(0) };
 }
@@ -265,13 +264,11 @@ pub(crate) fn answer_list(answer: Option<Errno>) {
 }
 
 /// Counts a directory on the way opened, or looked for.
-#[cfg(unix)]
 pub(crate) fn count_step() {
     STEPS.set(STEPS.get() + 1);
 }
 
 /// How many were, on this thread.
-#[cfg(unix)]
 pub(crate) fn steps() -> usize {
     STEPS.get()
 }

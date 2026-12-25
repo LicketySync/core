@@ -25,10 +25,11 @@ use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
     FILE_COMPLETE_IF_OPLOCKED, FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE,
     FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT,
-    FILE_WRITE_THROUGH, FileFullDirectoryInformation, FileRenameInformation,
-    NTCREATEFILE_CREATE_DISPOSITION, NTCREATEFILE_CREATE_OPTIONS, NtCreateFile,
-    NtQueryDirectoryFile, NtSetInformationFile,
+    FILE_WRITE_THROUGH, FileFsDeviceInformation, FileFullDirectoryInformation,
+    FileRenameInformation, NTCREATEFILE_CREATE_DISPOSITION, NTCREATEFILE_CREATE_OPTIONS,
+    NtCreateFile, NtQueryDirectoryFile, NtQueryVolumeInformationFile, NtSetInformationFile,
 };
+use windows_sys::Wdk::System::SystemServices::{FILE_FS_DEVICE_INFORMATION, FILE_REMOTE_DEVICE};
 use windows_sys::Win32::Foundation::{
     ERROR_DELETE_PENDING, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_FUNCTION,
     ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, ERROR_NOT_SUPPORTED, ERROR_SHARING_VIOLATION,
@@ -49,19 +50,21 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
     FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
     FILE_FULL_DIR_INFO, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_ID_INFO,
-    FILE_INFO_BY_HANDLE_CLASS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA,
-    FileAttributeTagInfo, FileBasicInfo, FileDispositionInfo, FileDispositionInfoEx,
-    FileFullDirectoryInfo, FileFullDirectoryRestartInfo, FileIdInfo, FileStandardInfo,
-    GetFileInformationByHandleEx, READ_CONTROL, SYNCHRONIZE, SetFileInformationByHandle, WRITE_DAC,
+    FILE_INFO_BY_HANDLE_CLASS, FILE_NAME_OPENED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES,
+    FILE_WRITE_DATA, FileAttributeTagInfo, FileBasicInfo, FileDispositionInfo,
+    FileDispositionInfoEx, FileFullDirectoryInfo, FileFullDirectoryRestartInfo, FileIdInfo,
+    FileStandardInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
+    GetVolumeInformationByHandleW, READ_CONTROL, SYNCHRONIZE, SetFileInformationByHandle,
+    VOLUME_NAME_NONE, WRITE_DAC,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use crate::layout::{
     KEPT_ATTRIBUTES, Kind, NAME_AT, NAME_LENGTH_AT, READ_ONLY, RENAME_NAME_AT,
-    RENAME_NAME_LENGTH_AT, RENAME_ROOT_AT, Stat, TO_BACK_UP, is_one_name, listed, rename_to,
-    same_but_for_case,
+    RENAME_NAME_LENGTH_AT, RENAME_ROOT_AT, Stat, TO_BACK_UP, is_one_name, listed, opened_by,
+    rename_to, same_but_for_case,
 };
 use crate::security::{Descriptor, Sid};
 
@@ -206,6 +209,29 @@ fn call(
     disposition: NTCREATEFILE_CREATE_DISPOSITION,
     security: Option<&Descriptor>,
 ) -> io::Result<OwnedHandle> {
+    let share = match access {
+        Access::Write | Access::ReadStill => SHARE_STILL,
+        _ => SHARE,
+    };
+    let options = access.options() | FILE_SYNCHRONOUS_IO_NONALERT;
+    native_open(
+        at,
+        name,
+        (access.rights(), share, options),
+        disposition,
+        security,
+    )
+}
+
+/// Opens or makes `name` in `at`, or `at` itself once more for an empty name,
+/// with the rights, the sharing and the options given.
+fn native_open(
+    at: BorrowedHandle<'_>,
+    name: &str,
+    (rights, share, options): (FILE_ACCESS_RIGHTS, u32, NTCREATEFILE_CREATE_OPTIONS),
+    disposition: NTCREATEFILE_CREATE_DISPOSITION,
+    security: Option<&Descriptor>,
+) -> io::Result<OwnedHandle> {
     let mut units: Vec<u16> = name.encode_utf16().collect();
     let length = u16::try_from(units.len() * size_of::<u16>())
         .map_err(|_| io::Error::from(io::ErrorKind::InvalidFilename))?;
@@ -236,20 +262,14 @@ fn call(
     let status = unsafe {
         NtCreateFile(
             &raw mut handle,
-            access.rights(),
+            rights,
             &raw const object,
             &raw mut io,
             ptr::null(),
             FILE_ATTRIBUTE_NORMAL,
-            match access {
-                Access::Write | Access::ReadStill => SHARE_STILL,
-                _ => SHARE,
-            },
+            share,
             disposition,
-            access.options()
-                | FILE_OPEN_REPARSE_POINT
-                | FILE_SYNCHRONOUS_IO_NONALERT
-                | FILE_COMPLETE_IF_OPLOCKED,
+            options | FILE_OPEN_REPARSE_POINT | FILE_COMPLETE_IF_OPLOCKED,
             ptr::null(),
             0,
         )
@@ -741,6 +761,24 @@ fn set<T: Setting>(file: BorrowedHandle<'_>, to: &T) -> io::Result<()> {
 /// # Errors
 /// `InvalidInput` when `name` is not one name, or the system's refusal.
 pub fn lists(at: BorrowedHandle<'_>, name: &str) -> io::Result<bool> {
+    Ok(matching(at, name)?
+        .iter()
+        .any(|listed| same_but_for_case(&String::from_utf16_lossy(listed), name)))
+}
+
+/// The name, as [`names`] gives one, that the directory `at` lists what `name`
+/// opens under: `name` itself, in the case it was made in, or the one it is the
+/// short name of. `None` when it opens nothing.
+///
+/// # Errors
+/// As [`lists`]'s.
+pub fn listed_as(at: BorrowedHandle<'_>, name: &str) -> io::Result<Option<Vec<u8>>> {
+    let listed = opened_by(matching(at, name)?, name);
+    Ok(listed.map(|units| OsString::from_wide(&units).into_encoded_bytes()))
+}
+
+/// The names in the directory `at` that the system finds for `name`.
+fn matching(at: BorrowedHandle<'_>, name: &str) -> io::Result<Vec<Vec<u16>>> {
     one_name(name)?;
     // The pattern stays with the handle, so it is one of its own.
     let dir = reopen(at, Access::Enter)?;
@@ -774,16 +812,94 @@ pub fn lists(at: BorrowedHandle<'_>, name: &str) -> io::Result<bool> {
         )
     };
     if matches!(status, STATUS_NO_SUCH_FILE | STATUS_NO_MORE_FILES) {
-        return Ok(false);
+        return Ok(Vec::new());
     }
     if status < 0 {
         return Err(refusal(status));
     }
-    let names = listed(&bytes(&buffer)).ok_or(io::ErrorKind::InvalidData)?;
-    Ok(names
-        .iter()
-        .any(|listed| same_but_for_case(&String::from_utf16_lossy(listed), name)))
+    listed(&bytes(&buffer)).ok_or_else(|| io::ErrorKind::InvalidData.into())
 }
+
+/// Whether the disk of the directory `dir` reports every change to it: a disk
+/// of this computer's, with NTFS or `ReFS`. A network's need not.
+///
+/// # Errors
+/// The system's refusal.
+pub fn reports_changes(dir: BorrowedHandle<'_>) -> io::Result<bool> {
+    let mut device = FILE_FS_DEVICE_INFORMATION::default();
+    let mut io = IO_STATUS_BLOCK::default();
+    let length = size(size_of::<FILE_FS_DEVICE_INFORMATION>())?;
+    // SAFETY: `dir` is open and synchronous; `io` and `device` are live, and
+    // the class fills in that type, two integers, of the length given.
+    let status = unsafe {
+        NtQueryVolumeInformationFile(
+            dir.as_raw_handle(),
+            &raw mut io,
+            (&raw mut device).cast(),
+            length,
+            FileFsDeviceInformation,
+        )
+    };
+    if status < 0 {
+        return Err(refusal(status));
+    }
+    if device.Characteristics & FILE_REMOTE_DEVICE != 0 {
+        return Ok(false);
+    }
+    let mut name = [0_u16; 32];
+    let units = size(name.len())?;
+    // SAFETY: `dir` is open, `name` is live and of the length given, and what
+    // is null is not asked for.
+    let done = unsafe {
+        GetVolumeInformationByHandleW(
+            dir.as_raw_handle(),
+            ptr::null_mut(),
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            name.as_mut_ptr(),
+            units,
+        )
+    };
+    done_or_error(done)?;
+    let end = name.iter().position(|&unit| unit == 0);
+    let name = String::from_utf16_lossy(name.get(..end.unwrap_or(0)).unwrap_or_default());
+    Ok(matches!(name.as_str(), "NTFS" | "ReFS"))
+}
+
+/// Where on its volume the open file `file` is now: its path from the volume's
+/// root, in UTF-16.
+///
+/// # Errors
+/// The system's refusal, as for a file that was removed.
+pub fn whereabouts(file: BorrowedHandle<'_>) -> io::Result<Vec<u16>> {
+    let mut path = vec![0_u16; 512];
+    loop {
+        let units = size(path.len())?;
+        // SAFETY: `file` is open, and `path` is live and of the length given.
+        let length = unsafe {
+            GetFinalPathNameByHandleW(
+                file.as_raw_handle(),
+                path.as_mut_ptr(),
+                units,
+                VOLUME_NAME_NONE | FILE_NAME_OPENED,
+            )
+        };
+        if length == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // Without the zero at its end where it fits, with it where not.
+        let length = usize::try_from(length).map_err(|_| io::ErrorKind::InvalidData)?;
+        let fits = length < path.len();
+        path.resize(length, 0);
+        if fits {
+            return Ok(path);
+        }
+    }
+}
+
+pub(crate) mod changes;
 
 #[cfg(test)]
 mod tests;

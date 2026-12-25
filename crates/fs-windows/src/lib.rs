@@ -15,6 +15,10 @@
 //!   time and attributes;
 //! - `stat`, `names` and `lists` say what a handle's file is, and what a
 //!   directory holds;
+//! - `listed_as` says which of a directory's files a name opens, and
+//!   `Changes` what changes beneath a directory, `Signal` when;
+//!   `reports_changes` and `whereabouts` say whether its disk tells, and where
+//!   it is;
 //! - `user`, `descriptor`, `passed_on` and `restrict` read and write who may
 //!   use a file, whose bytes [`security`] reads and writes.
 //!
@@ -29,7 +33,9 @@ pub mod security;
 mod sys;
 
 #[cfg(windows)]
+pub use sys::changes::{Changes, Signal, Taken};
+#[cfg(windows)]
 pub use sys::{
-    Access, create_dir, create_file, describe, descriptor, is_unsupported, lists, names, open,
-    passed_on, remove, rename, reopen, restrict, stat, user,
+    Access, create_dir, create_file, describe, descriptor, is_unsupported, listed_as, lists, names,
+    open, passed_on, remove, rename, reopen, reports_changes, restrict, stat, user, whereabouts,
 };

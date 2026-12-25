@@ -83,11 +83,18 @@ pub type Signal<'a> = std::os::windows::io::BorrowedHandle<'a>;
 /// area whose scan failed, or was not handed back, is named again on the
 /// timer.
 ///
+/// An area named before a rename may be scanned after it, and find what lies in
+/// another directory, or in one by its old name. So each path that a scan finds
+/// beneath a directory that is not known is looked up once more, by exactly
+/// the names its directories list. And where a listing shows no directory,
+/// nothing beneath it is known any more, though that directory never was.
+///
 /// Areas are of three kinds: the whole folder, subtrees and single
 /// directories. After a batch of one kind, no more of that kind is named
 /// until each was handed back, or none was for as long as the timer, and then
 /// for a rest of four times what their scans took, at most as long as the
-/// timer. (The second scan of the whole folder follows the first at once.)
+/// timer. (On Linux the second scan of the whole folder follows the first at
+/// once.)
 /// The kinds do not wait for each other, and a poll names the smallest first.
 /// So a saved file is named soon even while the whole folder is scanned, and
 /// a caller that is to notice it then scans the smaller area beside the
@@ -107,12 +114,12 @@ pub trait Watcher {
     fn signal(&self) -> Option<Signal<'_>>;
 
     /// What the scan of `area` of `folder` came to, its failure included:
-    /// every area named is to be handed back. Directories not known yet are
-    /// watched from here on, and named again, since the scan read them before
-    /// that. What was not read is named again on the timer; a root that must
-    /// be opened again is [`Notice::Lost`]. A directory that a change of the
-    /// ignore rules leaves out stays watched until the folder is opened
-    /// again.
+    /// every area named is to be handed back. Where each directory has a watch
+    /// of its own, those not known yet are watched from here on, and named
+    /// again, since the scan read them before that. What was not read is named
+    /// again on the timer; a root that must be opened again is
+    /// [`Notice::Lost`]. A directory that a change of the ignore rules leaves
+    /// out stays watched until the folder is opened again.
     fn scanned(
         &mut self,
         folder: Folder,

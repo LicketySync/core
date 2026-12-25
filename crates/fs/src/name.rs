@@ -179,7 +179,7 @@ impl NamePolicy {
 /// dots and spaces, it is [`HIDDEN_DIR`] in some case, upper or lower case
 /// taken character by character as Unicode defines them, or Windows' short
 /// name for it.
-fn is_hidden(name: &str) -> bool {
+pub(crate) fn is_hidden(name: &str) -> bool {
     let visible: String = name.chars().filter(|c| !is_default_ignorable(*c)).collect();
     let folded = visible.trim_end_matches(['.', ' ']);
     folded

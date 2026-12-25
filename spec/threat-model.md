@@ -748,7 +748,10 @@ the same calls inside a macro's arguments and with raw identifiers.
 their own types. On Windows the resolver's calls are in `fs-windows`, whose functions take a handle
 and one name, refuse a name that could be a path or a stream of a file, and take no path; a held
 directory that is turned into a junction in place leads nowhere, and a short name as Windows makes
-them (`PROGRA~1`) is no name of a file. There, whatever is found in a hidden directory that others could once use must be
+them (`PROGRA~1`) is no name of a file. The paths that Windows reports to the folder watcher
+(`resolver/windows/changes.rs`) are hints: each of their names is looked up in its directory and then
+opened by the resolver like any other, and a report that cannot be read, or that was lost, has the
+whole folder looked at again. On Windows, whatever is found in a hidden directory that others could once use must be
 checked again when it is used. A second file of
 `fs` reads by a path: `procfs.rs` (and its tests), which reads Linux's `/proc` for the watch budget
 and no folder's disk; `procfs-reads-only-under-proc` refuses any absolute path in it but `/proc` and

@@ -24,7 +24,9 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::IO::{DeviceIoControl, OVERLAPPED};
 
+use super::changes::{Changes, Signal, Taken};
 use super::*;
+use crate::layout::{Action, Change};
 
 const FSCTL_REQUEST_BATCH_OPLOCK: u32 = 0x0009_0008;
 const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00a4;
@@ -237,4 +239,244 @@ fn a_described_file_is_new_to_a_backup() {
         assert_eq!(now, kept | TO_BACK_UP);
     }
     describe(file.as_handle(), None, 0).unwrap();
+}
+
+/// How long a test waits for what must come.
+const LONG: Duration = Duration::from_secs(30);
+
+/// The changes taken, each as its action, whether it is of a directory, and its
+/// path.
+fn taken(changes: &mut Changes) -> Vec<(Action, bool, String)> {
+    let mut all = Vec::new();
+    loop {
+        match changes.take().unwrap() {
+            Taken::Nothing => return all,
+            Taken::Changes(some) => all.extend(some.into_iter().map(|change| {
+                let path = String::from_utf16(&change.path).unwrap();
+                (change.action, change.directory, path)
+            })),
+            Taken::Missed => panic!("changes were missed"),
+        }
+    }
+}
+
+#[test]
+fn each_change_beneath_a_directory_is_told_as_what_it_was() {
+    let s = Scratch::new("changes");
+    let at = |path: &str| s.0.join(path);
+    fs::create_dir_all(at("d/sub")).unwrap();
+    fs::write(at("d/sub/f"), b"x").unwrap();
+    let signal = Signal::new().unwrap();
+    let mut changes =
+        Changes::beneath(directory(&s.0, false).as_handle(), 64 * 1024, &signal).unwrap();
+    signal.clear().unwrap();
+    assert!(!signal.is_ready(Duration::ZERO));
+    assert_eq!(changes.take().unwrap(), Taken::Nothing);
+    let told = |path: &str| path.replace('/', "\\");
+    let mut expect = |act: &dyn Fn(), what: Action, directory: bool, path: &str| {
+        act();
+        assert!(signal.is_ready(LONG));
+        signal.clear().unwrap();
+        let all = taken(&mut changes);
+        let one = (what, directory, told(path));
+        assert!(all.contains(&one), "{one:?}: {all:?}");
+        assert!(!signal.is_ready(Duration::ZERO));
+        all
+    };
+    let f = "d/sub/f";
+    let g = "d/sub/g";
+    expect(
+        &|| fs::write(at(f), b"more").unwrap(),
+        Action::Modified,
+        false,
+        f,
+    );
+    expect(
+        &|| fs::rename(at(f), at(g)).unwrap(),
+        Action::RenamedTo,
+        false,
+        g,
+    );
+    // The directory above changed too, and is known for one.
+    let all = expect(
+        &|| fs::write(at("d/new"), b"").unwrap(),
+        Action::Added,
+        false,
+        "d/new",
+    );
+    assert!(all.iter().all(|one| one.1 == (one.2 == "d")), "{all:?}");
+    expect(
+        &|| fs::create_dir(at("e")).unwrap(),
+        Action::Added,
+        true,
+        "e",
+    );
+    expect(
+        &|| fs::rename(at("e"), at("d/e")).unwrap(),
+        Action::Added,
+        true,
+        "d/e",
+    );
+    expect(
+        &|| fs::rename(at("d/e"), at("d/E2")).unwrap(),
+        Action::RenamedFrom,
+        true,
+        "d/e",
+    );
+    expect(
+        &|| fs::remove_file(at(g)).unwrap(),
+        Action::Removed,
+        false,
+        g,
+    );
+}
+
+#[test]
+fn what_happens_between_two_reads_is_kept_and_past_the_buffer_is_missed() {
+    let s = Scratch::new("missed");
+    let signal = Signal::new().unwrap();
+    let top = directory(&s.0, false);
+    let mut changes = Changes::beneath(top.as_handle(), 1024, &signal).unwrap();
+    fs::write(s.0.join("first"), b"").unwrap();
+    // The first ended the read; the second is kept for the next.
+    fs::write(s.0.join("second"), b"").unwrap();
+    let all = taken(&mut changes);
+    for name in ["first", "second"] {
+        assert!(
+            all.contains(&(Action::Added, false, name.to_owned())),
+            "{all:?}"
+        );
+    }
+    for n in 0..100 {
+        fs::write(s.0.join(format!("f{n}")), b"").unwrap();
+    }
+    let mut missed = false;
+    loop {
+        match changes.take().unwrap() {
+            Taken::Nothing => break,
+            Taken::Missed => missed = true,
+            Taken::Changes(_) => {}
+        }
+    }
+    assert!(missed);
+    fs::write(s.0.join("last"), b"").unwrap();
+    assert!(taken(&mut changes).contains(&(Action::Added, false, "last".to_owned())));
+}
+
+/// Unlike one that became a junction by another taking its place.
+#[test]
+fn a_directory_turned_into_a_junction_in_place_is_told_as_a_changed_link() {
+    let s = Scratch::new("turned");
+    let (at, target) = (s.0.join("a"), s.0.join("target"));
+    fs::create_dir(&at).unwrap();
+    fs::create_dir(&target).unwrap();
+    let signal = Signal::new().unwrap();
+    let top = directory(&s.0, false);
+    let mut changes = Changes::beneath(top.as_handle(), 4096, &signal).unwrap();
+    turn_into_a_junction(&at, &target);
+    let Taken::Changes(told) = changes.take().unwrap() else {
+        panic!("nothing was told");
+    };
+    let a: Vec<u16> = "a".encode_utf16().collect();
+    let turned = Change {
+        action: Action::Modified,
+        directory: true,
+        reparse: true,
+        path: a,
+    };
+    assert!(told.contains(&turned), "{told:?}");
+}
+
+/// The other's change is not lost with the clearing for the first.
+#[test]
+fn two_directories_share_a_signal() {
+    let (a, b) = (Scratch::new("share-a"), Scratch::new("share-b"));
+    let signal = Signal::new().unwrap();
+    let begin =
+        |s: &Scratch| Changes::beneath(directory(&s.0, false).as_handle(), 4096, &signal).unwrap();
+    let (mut of_a, mut of_b) = (begin(&a), begin(&b));
+    fs::write(a.0.join("f"), b"").unwrap();
+    signal.clear().unwrap();
+    assert_ne!(taken(&mut of_a), []);
+    assert!(!signal.is_ready(Duration::ZERO));
+    fs::write(b.0.join("f"), b"").unwrap();
+    assert!(signal.is_ready(LONG));
+    // Nor with a third's first read, which makes the signal not ready.
+    let c = Scratch::new("share-c");
+    let _of_c = begin(&c);
+    assert!(signal.is_ready(Duration::ZERO));
+    assert_ne!(taken(&mut of_b), []);
+}
+
+/// The system ends its read with it; it is told, and reading goes on.
+#[test]
+fn a_read_outlives_the_thread_that_began_it() {
+    let s = Scratch::new("thread");
+    let signal = Signal::new().unwrap();
+    let top = directory(&s.0, false);
+    let mut changes = std::thread::scope(|scope| {
+        let begun = scope.spawn(|| Changes::beneath(top.as_handle(), 4096, &signal).unwrap());
+        begun.join().unwrap()
+    });
+    assert!(signal.is_ready(LONG));
+    assert_eq!(changes.take().unwrap(), Taken::Missed);
+    fs::write(s.0.join("f"), b"").unwrap();
+    assert!(taken(&mut changes).contains(&(Action::Added, false, "f".to_owned())));
+}
+
+/// Its memory is the system's until the read has ended.
+#[test]
+fn a_read_under_way_ends_when_its_directory_is_let_go() {
+    let s = Scratch::new("let-go");
+    let signal = Signal::new().unwrap();
+    let top = directory(&s.0, false);
+    for n in 0..200 {
+        let changes = Changes::beneath(top.as_handle(), 4096, &signal).unwrap();
+        if n % 2 == 0 {
+            fs::write(s.0.join(n.to_string()), b"").unwrap();
+        }
+        drop(changes);
+    }
+    // Begun here, dropped in another thread.
+    let changes = Changes::beneath(top.as_handle(), 4096, &signal).unwrap();
+    std::thread::spawn(move || drop(changes)).join().unwrap();
+    drop(top);
+    fs::remove_dir_all(&s.0).unwrap();
+    fs::create_dir(&s.0).unwrap();
+}
+
+#[test]
+fn a_local_disk_reports_its_changes_and_says_where_a_directory_is() {
+    let s = Scratch::new("where");
+    let top = directory(&s.0, false);
+    assert!(reports_changes(top.as_handle()).unwrap());
+    fs::create_dir(s.0.join("d")).unwrap();
+    let d = directory(&s.0.join("d"), false);
+    let path = |file: &File| String::from_utf16(&whereabouts(file.as_handle()).unwrap()).unwrap();
+    assert_eq!(path(&d), path(&top) + "\\d");
+    // Longer than the first try has room for; its name stays the handle's.
+    let long = "n".repeat(200);
+    let deep = s.0.join(&long).join(&long).join(&long);
+    fs::create_dir_all(&deep).unwrap();
+    fs::rename(s.0.join("d"), deep.join("e")).unwrap();
+    assert_eq!(
+        path(&d),
+        format!("{}\\{long}\\{long}\\{long}\\e", path(&top))
+    );
+}
+
+#[test]
+fn a_name_is_found_as_its_directory_lists_it() {
+    let s = Scratch::new("listed");
+    fs::create_dir(s.0.join("Some Directory")).unwrap();
+    let top = directory(&s.0, false);
+    let listed = |name: &str| {
+        let raw = listed_as(top.as_handle(), name).unwrap();
+        raw.map(|raw| String::from_utf8(raw).unwrap())
+    };
+    assert_eq!(listed("SOME directory").as_deref(), Some("Some Directory"));
+    assert_eq!(listed("Some"), None);
+    let short = listed("SOMEDI~1");
+    assert!(short.is_none() || short.as_deref() == Some("Some Directory"));
+    assert!(listed_as(top.as_handle(), "a\\b").is_err());
 }

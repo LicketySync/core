@@ -59,8 +59,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::areas::Areas;
 use super::hint::{Folder, Lost, Notice, Signal, Watcher};
-use super::pending::{Pending, beneath, key, take_beneath};
+use super::pending::{beneath, key, take_beneath};
 use super::{
     Budget, Limits, Own, Problem, Setting, Sys, System, TIMED_SCAN, Usage, budget, give_back,
     limits, usage,
@@ -68,7 +69,7 @@ use super::{
 use crate::name::{HIDDEN_DIR, IndexPath};
 use crate::resolver::inotify::{Event, Inotify, Kernel, Refusal, What};
 use crate::resolver::{Dir, FileId, Kind, ResolveError, Root, Time};
-use crate::scan::{Area, Depth, Found, Scan, Skip, parent_of};
+use crate::scan::{Area, Depth, Found, Scan, parent_of};
 
 /// How old the estimate of the other programs' watches may be: reading it
 /// opens every descriptor's `fdinfo`.
@@ -99,27 +100,6 @@ struct Timed {
     why: Why,
 }
 
-/// What a scan did not read.
-#[derive(Debug)]
-struct Unread {
-    at: Option<IndexPath>,
-    /// The system refused: the person is told. Else it was left alone, as
-    /// another folder or file system, or the scan was of an earlier root.
-    refused: bool,
-    /// When.
-    noted: Duration,
-}
-
-/// An area named and not handed back yet.
-#[derive(Debug)]
-struct Out {
-    area: Area,
-    /// When it was first named: the scan handed back may have begun then.
-    first: Duration,
-    /// When it was last named, for a change seen until then.
-    last: Duration,
-}
-
 #[derive(Debug)]
 struct Watched {
     at: Option<IndexPath>,
@@ -140,15 +120,8 @@ struct Tree {
     root: Arc<Root>,
     watched: BTreeMap<String, Watched>,
     timed: BTreeMap<String, Timed>,
-    /// What a scan did not read, by its key: named whole on the timer, with
-    /// the directory above it, until a scan of all beneath it reads it.
-    unread: BTreeMap<String, Unread>,
-    /// The listings and the trees named and not handed back yet, by their
-    /// directory's key.
-    listings_out: BTreeMap<String, Out>,
-    trees_out: BTreeMap<String, Out>,
-    pending: Pending,
-    /// When `timed`, `unread` and what is out are due again.
+    areas: Areas,
+    /// When `timed` and what `areas` still owes are due again.
     due: Option<Duration>,
 }
 
@@ -261,7 +234,7 @@ impl LinuxWatcher {
     /// Names `area` of `folder`.
     fn name(&mut self, folder: Folder, area: Area, now: Duration) {
         if let Some(tree) = self.folders.get_mut(&folder) {
-            tree.pending.add(area, now);
+            tree.areas.add(area, now);
         }
     }
 
@@ -613,8 +586,7 @@ impl LinuxWatcher {
     fn arm(&mut self, now: Duration) {
         for tree in self.folders.values_mut() {
             let timed = tree.timed.values().any(|t| t.why != Why::New);
-            let out = !tree.listings_out.is_empty() || !tree.trees_out.is_empty();
-            if !timed && !out && tree.unread.is_empty() {
+            if !timed && !tree.areas.is_owed() {
                 tree.due = None;
             } else if tree.due.is_none() {
                 tree.due = Some(now.saturating_add(TIMED_SCAN));
@@ -627,7 +599,7 @@ impl LinuxWatcher {
         if event.what == What::Overflow {
             self.epoch += 1;
             for tree in self.folders.values_mut() {
-                tree.pending.add(Area::WHOLE, now);
+                tree.areas.add(Area::WHOLE, now);
             }
             return;
         }
@@ -706,7 +678,7 @@ impl LinuxWatcher {
                 };
                 tree.timed.insert(key, timed);
             }
-            tree.pending.add(Area::WHOLE, now);
+            tree.areas.add(Area::WHOLE, now);
         }
         self.arm(now);
     }
@@ -714,44 +686,7 @@ impl LinuxWatcher {
     /// `at` was not read by a scan.
     fn unread(&mut self, folder: Folder, at: Option<IndexPath>, refused: bool, now: Duration) {
         if let Some(tree) = self.folders.get_mut(&folder) {
-            let key = key(at.as_ref()).to_owned();
-            let noted = now;
-            tree.unread.insert(key, Unread { at, refused, noted });
-        }
-    }
-
-    /// The scan of `area` was handed back, and `read` it. A tree stands for
-    /// what lies beneath it, but only for what was named or noted before the
-    /// tree was: its scan may have passed there before a later change. When
-    /// a tree that was not named was scanned is not known, so it stands for
-    /// nothing.
-    fn handed_back(&mut self, folder: Folder, area: &Area, read: bool, now: Duration) {
-        let Some(tree) = self.folders.get_mut(&folder) else {
-            return;
-        };
-        tree.pending.scanned(area, read, now);
-        let base = key(area.dir.as_ref());
-        if area.depth == Depth::Listing {
-            tree.listings_out.remove(base);
-        } else if let Some(Out { first, .. }) = tree.trees_out.remove(base)
-            && read
-        {
-            let here = |k: &str| {
-                base.is_empty()
-                    || k.strip_prefix(base)
-                        .is_some_and(|k| k.is_empty() || k.starts_with('/'))
-            };
-            tree.listings_out.retain(|k, o| !here(k) || o.last > first);
-            tree.trees_out.retain(|k, o| !here(k) || o.last > first);
-            tree.unread.retain(|k, u| !here(k) || u.noted > first);
-        }
-    }
-
-    /// Learns from a scan what was not read.
-    fn learn_unread(&mut self, folder: Folder, scan: &Scan, now: Duration) {
-        for s in scan.skipped().iter().filter(|s| s.why.hides()) {
-            let refused = matches!(s.why, Skip::Unreadable(_));
-            self.unread(folder, s.path.clone(), refused, now);
+            tree.areas.unread(at, refused, now);
         }
     }
 
@@ -765,7 +700,7 @@ impl LinuxWatcher {
             && !tree.timed.contains_key(dir.as_str())
             && !scan.skipped().iter().any(|s| s.path.as_ref() == Some(dir))
         {
-            tree.pending.add(Area::listing(parent_of(dir)), now);
+            tree.areas.add(Area::listing(parent_of(dir)), now);
         }
     }
 
@@ -792,10 +727,7 @@ impl LinuxWatcher {
         for f in dirs() {
             let key = f.path.as_str();
             let mtime = f.entry.mtime;
-            if tree.unread.contains_key(key) {
-                // It can be read again.
-                tree.pending.add(Area::tree(Some(f.path.clone())), now);
-            }
+            tree.areas.found(&f.path, now);
             if let Some(w) = tree.watched.get_mut(key) {
                 w.mtime = mtime;
             } else if let Some(t) = tree.timed.get_mut(key) {
@@ -808,7 +740,7 @@ impl LinuxWatcher {
                 };
                 tree.timed.insert(key.to_owned(), timed);
                 if area.depth == Depth::Listing {
-                    tree.pending.add(Area::tree(Some(f.path.clone())), now);
+                    tree.areas.add(Area::tree(Some(f.path.clone())), now);
                 }
             }
         }
@@ -860,10 +792,7 @@ impl Watcher for LinuxWatcher {
             root,
             watched: BTreeMap::new(),
             timed: BTreeMap::new(),
-            unread: BTreeMap::new(),
-            listings_out: BTreeMap::new(),
-            trees_out: BTreeMap::new(),
-            pending: Pending::default(),
+            areas: Areas::default(),
             due: None,
         };
         tree.timed.insert(
@@ -874,7 +803,7 @@ impl Watcher for LinuxWatcher {
                 why: Why::New,
             },
         );
-        tree.pending.add(Area::WHOLE, now);
+        tree.areas.add(Area::WHOLE, now);
         self.folders.insert(folder, tree);
     }
 
@@ -903,13 +832,17 @@ impl Watcher for LinuxWatcher {
         now: Duration,
     ) {
         let whole = *area == Area::WHOLE;
-        self.handed_back(folder, area, scan.is_ok(), now);
+        if let Some(tree) = self.folders.get_mut(&folder) {
+            tree.areas.handed_back(area, scan.is_ok(), now);
+        }
         match scan {
             Ok(scan) => {
                 if whole {
                     self.renew(folder, now);
                 }
-                self.learn_unread(folder, scan, now);
+                if let Some(tree) = self.folders.get_mut(&folder) {
+                    tree.areas.learn_unread(scan, now);
+                }
                 self.learn_base(folder, area, scan, now);
                 self.learn(folder, area, scan.found(), now);
                 self.place_all(folder, whole, now);
@@ -940,31 +873,11 @@ impl Watcher for LinuxWatcher {
             if tree.due.is_some_and(|due| due <= now) {
                 tree.due = Some(now.saturating_add(TIMED_SCAN));
                 for t in tree.timed.values() {
-                    tree.pending.add(Area::listing(t.at.clone()), now);
+                    tree.areas.add(Area::listing(t.at.clone()), now);
                 }
-                for out in tree.listings_out.values().chain(tree.trees_out.values()) {
-                    tree.pending.add(out.area.clone(), now);
-                }
-                for Unread { at, .. } in tree.unread.values() {
-                    let parent = at.as_ref().and_then(parent_of);
-                    tree.pending.add(Area::listing(parent), now);
-                    tree.pending.add(Area::tree(at.clone()), now);
-                }
+                tree.areas.again(now);
             }
-            let areas = tree.pending.take(now);
-            for area in &areas {
-                let out = match area.depth {
-                    Depth::Listing => &mut tree.listings_out,
-                    Depth::Tree => &mut tree.trees_out,
-                };
-                let out = out.entry(key(area.dir.as_ref()).to_owned());
-                out.or_insert(Out {
-                    area: area.clone(),
-                    first: now,
-                    last: now,
-                })
-                .last = now;
-            }
+            let areas = tree.areas.take(now);
             notices.extend(areas.into_iter().map(|area| Notice::Scan { folder, area }));
         }
         self.arm(now);
@@ -977,7 +890,7 @@ impl Watcher for LinuxWatcher {
         }
         self.folders
             .values()
-            .flat_map(|tree| tree.pending.wake().into_iter().chain(tree.due))
+            .flat_map(|tree| tree.areas.wake().into_iter().chain(tree.due))
             .min()
     }
 
@@ -991,9 +904,6 @@ impl Watcher for LinuxWatcher {
             setting,
             unwatched: count(Why::Limit(setting)),
         };
-        let unread = self.folders.get(&folder).into_iter();
-        let unread = unread.flat_map(|tree| tree.unread.values());
-        let refused = unread.filter(|u| u.refused).count();
         [
             limit(Setting::MaxUserWatches),
             limit(Setting::MaxUserInstances),
@@ -1001,7 +911,7 @@ impl Watcher for LinuxWatcher {
                 unwatched: count(Why::Refused),
             },
             Problem::Unreadable {
-                unwatched: u64::try_from(refused).unwrap_or(u64::MAX),
+                unwatched: self.folders.get(&folder).map_or(0, |t| t.areas.refused()),
             },
             Problem::NetworkDisk {
                 unwatched: count(Why::Network),

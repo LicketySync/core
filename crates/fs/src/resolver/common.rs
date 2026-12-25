@@ -116,7 +116,13 @@ impl Root {
     /// [`ResolveError::NotADirectory`] when it is a file now.
     pub fn dir(&self, path: &IndexPath) -> Result<Dir, ResolveError> {
         let (parent, name) = self.parent(path, Create::No)?;
-        self.step(&parent, name.as_str(), Create::No)
+        self.enter(&parent, &name)
+    }
+
+    /// The directory `name` in `above`, with every check that [`Root::dir`]
+    /// makes on the way.
+    pub(crate) fn enter(&self, above: &Dir, name: &Name) -> Result<Dir, ResolveError> {
+        self.step(above, name.as_str(), Create::No)
     }
 }
 

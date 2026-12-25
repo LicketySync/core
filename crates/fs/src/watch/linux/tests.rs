@@ -24,17 +24,12 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::name::NamePolicy;
+use crate::resolver::Create;
 use crate::resolver::scratch::Scratch;
-use crate::resolver::tests::{NoFork, as_root, no_fork};
-use crate::resolver::{Create, Entry};
-use crate::scan::{scan, scan_area};
+use crate::resolver::tests::{as_root, no_fork};
+use crate::scan::scan;
 use crate::watch::pending::{LONGEST, LONGEST_REST, QUIET};
-
-const FOLDER: Folder = Folder(7);
-
-fn at(path: &str) -> Option<IndexPath> {
-    (!path.is_empty()).then(|| NamePolicy::native().index_path(path).unwrap())
-}
+use crate::watch::rig::{FOLDER, Tested, World, a_late_step, a_step, at, failed, run, run_late};
 
 /// What the tests change of the kernel and of `/proc`.
 #[derive(Default)]
@@ -42,7 +37,7 @@ fn at(path: &str) -> Option<IndexPath> {
     clippy::struct_excessive_bools,
     reason = "each is one fault, switched on its own"
 )]
-struct World {
+struct State {
     /// The events of the next read are lost.
     overflow: bool,
     /// Reported by the next read.
@@ -67,10 +62,10 @@ struct World {
 }
 
 #[derive(Clone, Default)]
-struct Shared(Arc<Mutex<World>>);
+struct Shared(Arc<Mutex<State>>);
 
 impl Shared {
-    fn set(&self, change: impl FnOnce(&mut World)) {
+    fn set(&self, change: impl FnOnce(&mut State)) {
         change(&mut self.0.lock().unwrap());
     }
 }
@@ -179,42 +174,24 @@ impl Sys for Shared {
     }
 }
 
-/// What a test knows of a path: files by all a scan compares, directories
-/// only by identity, since their times change with what they hold.
-type Known = (Kind, FileId, Option<(u64, Time)>);
+type Rig = crate::watch::rig::Rig<LinuxWatcher, Shared>;
 
-fn known(e: &Entry) -> Known {
-    let content = (e.kind == Kind::File).then_some((e.size, e.mtime));
-    (e.kind, e.id, content)
-}
-
-fn inside(area: &Area, path: &IndexPath) -> bool {
-    match area.depth {
-        Depth::Listing => parent_of(path) == area.dir,
-        Depth::Tree => area
-            .dir
-            .as_ref()
-            .is_none_or(|d| path.as_str().starts_with(&format!("{}/", d.as_str()))),
+impl Tested for LinuxWatcher {
+    fn waiting(&self, folder: Folder) -> Option<Duration> {
+        self.folders.get(&folder).and_then(|t| t.areas.wake())
     }
 }
 
-/// A folder, its watcher, and what an engine that scans only what it is told
-/// to knows of the disk.
-struct Rig {
-    /// No test starts a process meanwhile ([`no_fork`]).
-    _no_fork: NoFork,
-    s: Scratch,
-    root: Arc<Root>,
-    world: Shared,
-    w: LinuxWatcher,
-    now: Duration,
-    view: BTreeMap<String, Known>,
-    lost: Vec<Lost>,
+impl World for Shared {
+    fn overflow(&self) {
+        self.set(|w| w.overflow = true);
+    }
 }
 
 impl Rig {
     /// The folder of `dirs`, not scanned yet, where `/proc` says `limits`.
     fn new(dirs: &[&str], limits: Option<Limits>) -> Self {
+        // No test starts a process meanwhile.
         let no_fork = no_fork();
         let s = Scratch::new();
         for d in dirs {
@@ -226,19 +203,8 @@ impl Rig {
             real: Inotify::default(),
             world: world.clone(),
         };
-        let mut w = LinuxWatcher::on(Box::new(kernel), Box::new(world.clone()));
-        let root = Arc::new(Root::open(&s.root(), NamePolicy::native()).unwrap());
-        w.open(FOLDER, Arc::clone(&root), Duration::ZERO);
-        Self {
-            _no_fork: no_fork,
-            s,
-            root,
-            world,
-            w,
-            now: Duration::ZERO,
-            view: BTreeMap::new(),
-            lost: Vec::new(),
-        }
+        let w = LinuxWatcher::on(Box::new(kernel), Box::new(world.clone()));
+        Self::over(s, w, world, no_fork)
     }
 
     /// As [`Rig::new`] with ample limits, scanned until nothing is due.
@@ -249,131 +215,8 @@ impl Rig {
         rig
     }
 
-    fn disk(&self) -> BTreeMap<String, Known> {
-        let scan = scan(&self.root, &|_: &IndexPath, _: Kind| false).unwrap();
-        let found = scan.found().iter();
-        found
-            .map(|f| (f.path.as_str().to_owned(), known(&f.entry)))
-            .collect()
-    }
-
-    fn drop_beneath(&mut self, key: &str) {
-        let keys: Vec<String> = self
-            .view
-            .range(beneath(key))
-            .map(|(k, _)| k.clone())
-            .collect();
-        for k in keys {
-            self.view.remove(&k);
-        }
-    }
-
-    /// Scans `area` as the engine would, and does not tell the watcher yet.
-    fn read(&mut self, area: &Area) -> Result<Scan, ResolveError> {
-        let scan = scan_area(&self.root, area, &|_: &IndexPath, _: Kind| false)?;
-        let found = scan.found();
-        let now: BTreeMap<String, Known> = found
-            .iter()
-            .map(|f| (f.path.as_str().to_owned(), known(&f.entry)))
-            .collect();
-        match area.depth {
-            Depth::Tree => self.drop_beneath(key(area.dir.as_ref())),
-            Depth::Listing => {
-                let children: Vec<String> = self
-                    .view
-                    .range(beneath(key(area.dir.as_ref())))
-                    .filter(|(k, _)| inside(area, &at(k).unwrap()))
-                    // Of a directory that took another's place, a listing
-                    // says nothing of what it holds: that must be named.
-                    .filter(|(k, v)| now.get(*k).map(|n| n.0) != Some(v.0))
-                    .map(|(k, _)| k.clone())
-                    .collect();
-                for c in children {
-                    self.view.remove(&c);
-                    self.drop_beneath(&c);
-                }
-            }
-        }
-        self.view.extend(now);
-        Ok(scan)
-    }
-
-    fn hand_back(&mut self, area: &Area, scan: &Result<Scan, ResolveError>) {
-        self.w.scanned(FOLDER, area, scan.as_ref(), self.now);
-    }
-
-    /// Scans `area` and hands it back; `between` happens after the scan and
-    /// before the watcher hears of it.
-    fn answer(&mut self, area: &Area, between: impl FnOnce(&Scratch)) {
-        let scan = self.read(area);
-        between(&self.s);
-        self.hand_back(area, &scan);
-    }
-
-    /// The areas due now.
-    fn poll(&mut self) -> Vec<Area> {
-        let mut areas = Vec::new();
-        for notice in self.w.poll(self.now) {
-            match notice {
-                Notice::Scan { folder, area } => {
-                    assert_eq!(folder, FOLDER);
-                    areas.push(area);
-                }
-                Notice::Lost { how, .. } => self.lost.push(how),
-            }
-        }
-        areas
-    }
-
-    /// Takes in what happened, then the areas due once all is quiet.
-    fn named(&mut self) -> Vec<Area> {
-        let mut areas = self.poll();
-        self.now += LONGEST;
-        areas.extend(self.poll());
-        areas
-    }
-
-    /// As [`Rig::named`], each area scanned and handed back.
-    fn answered(&mut self) -> Vec<Area> {
-        let areas = self.named();
-        for area in &areas {
-            self.answer(area, |_| {});
-        }
-        areas
-    }
-
-    /// Scans what is named until nothing but the timer is left.
-    fn settle(&mut self) {
-        for _ in 0..200 {
-            let areas = self.poll();
-            for area in &areas {
-                self.answer(area, |_| {});
-            }
-            let waiting = self.w.folders.get(&FOLDER).and_then(|t| t.pending.wake());
-            match waiting {
-                Some(t) => self.now = self.now.max(t),
-                None if areas.is_empty() => return,
-                None => {}
-            }
-        }
-        panic!("the watcher never comes to rest");
-    }
-
-    /// Lets the timer run out `times` times.
-    fn wait(&mut self, times: usize) {
-        for _ in 0..times {
-            self.now += TIMED_SCAN;
-            self.settle();
-        }
-    }
-
     fn watches(&self) -> u64 {
         self.w.own().watches
-    }
-
-    fn unwatched(&self) -> Vec<(&'static str, u64)> {
-        let problems = self.w.problems(FOLDER);
-        problems.iter().map(|p| (p.code(), p.unwatched())).collect()
     }
 }
 
@@ -1256,8 +1099,8 @@ fn a_directory_readable_only_in_the_second_scan_of_a_turn_is_watched() {
 #[test]
 fn a_tree_handed_back_stands_for_the_areas_beneath_it() {
     let out = |rig: &Rig| {
-        let tree = &rig.w.folders[&FOLDER];
-        [&tree.listings_out, &tree.trees_out].map(|o| o.keys().cloned().collect::<Vec<_>>())
+        let [listings, trees, _] = rig.w.folders[&FOLDER].areas.owed();
+        [listings, trees].map(|out| out.into_iter().map(str::to_owned).collect::<Vec<_>>())
     };
     let mut rig = Rig::ready(&[]);
     rig.s.dir("a");
@@ -1272,10 +1115,6 @@ fn a_tree_handed_back_stands_for_the_areas_beneath_it() {
     assert_eq!(rig.named(), [Area::WHOLE]);
     rig.answer(&Area::WHOLE, |_| {});
     assert_eq!(out(&rig), [const { Vec::<String>::new() }; 2]);
-}
-
-fn failed() -> Result<Scan, ResolveError> {
-    Err(ResolveError::Io(io::ErrorKind::Other.into()))
 }
 
 /// A tree named, and never handed back, after the whole folder was scanned
@@ -1353,8 +1192,7 @@ fn a_scan_named_twice_stands_only_for_what_came_before_the_first() {
     rig.now += TIMED_SCAN;
     assert!(rig.named().contains(&Area::WHOLE));
     rig.hand_back(&Area::WHOLE, &old);
-    let unread = &rig.w.folders[&FOLDER].unread;
-    assert_eq!(unread.keys().collect::<Vec<_>>(), ["a"]);
+    assert_eq!(rig.w.folders[&FOLDER].areas.owed()[2], ["a"]);
 }
 
 /// A listing named twice counts from the last time: a scan of the whole
@@ -1373,8 +1211,7 @@ fn a_listing_named_again_is_newer_than_a_scan_begun_before_that() {
     rig.now += TIMED_SCAN / 2;
     assert_eq!(rig.named(), std::slice::from_ref(&listing));
     rig.hand_back(&Area::WHOLE, &old);
-    let out = &rig.w.folders[&FOLDER].listings_out;
-    assert_eq!(out.keys().collect::<Vec<_>>(), ["a"]);
+    assert_eq!(rig.w.folders[&FOLDER].areas.owed()[0], ["a"]);
     rig.settle();
     rig.wait(1);
     assert_eq!(rig.view, rig.disk());
@@ -1436,7 +1273,7 @@ fn a_folder_on_a_network_disk_is_on_the_timer() {
     assert_eq!(problem.code(), "network-disk");
     assert_eq!(
         problem.to_string(),
-        "A network or FUSE disk does not report every change: 2 directories of this folder are \
+        "This folder's disk does not report every change: 2 directories of this folder are \
          checked every 10 minutes instead of at once"
     );
     rig.s.file("a/f", b"x");
@@ -1590,147 +1427,6 @@ fn a_name_that_is_not_text_names_its_directory() {
     rig.world.set(|w| w.inject = vec![left]);
     assert_eq!(rig.named(), [Area::listing(at("a"))]);
     assert_eq!(rig.watches(), 2);
-}
-
-/// A change to the disk, at paths of a small tree.
-#[derive(Clone, Debug)]
-enum Change {
-    Dir(String),
-    File(String, usize),
-    Rename(String, String),
-    Remove(String),
-    Out(String, u8),
-    In(u8, String),
-}
-
-impl Change {
-    fn make(&self, s: &Scratch) {
-        match self {
-            Self::Dir(p) => s.try_dir(p),
-            Self::File(p, n) => s.try_file(p, &vec![b'x'; *n]),
-            Self::Rename(p, q) => s.try_rename(p, q),
-            Self::Remove(p) => s.try_remove(p),
-            Self::Out(p, n) => s.move_out(p, &n.to_string()),
-            Self::In(n, p) => s.move_in(&n.to_string(), p),
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-enum Step {
-    Change(Change),
-    /// The engine scans what is due, the change between the first scan and
-    /// the watcher's hearing of it.
-    Answer(Option<Change>),
-    /// The watcher takes in what happened, and time passes.
-    Poll(u64),
-    Overflow,
-}
-
-fn path() -> impl Strategy<Value = String> {
-    prop::collection::vec(prop::sample::select(vec!["a", "b", "c"]), 1..4)
-        .prop_map(|names| names.join("/"))
-}
-
-fn a_change() -> impl Strategy<Value = Change> {
-    prop_oneof![
-        4 => path().prop_map(Change::Dir),
-        3 => (path(), 0..50_usize).prop_map(|(p, n)| Change::File(p, n)),
-        3 => (path(), path()).prop_map(|(p, q)| Change::Rename(p, q)),
-        1 => path().prop_map(Change::Remove),
-        1 => (path(), 0..2_u8).prop_map(|(p, n)| Change::Out(p, n)),
-        1 => (0..2_u8, path()).prop_map(|(n, p)| Change::In(n, p)),
-    ]
-}
-
-fn a_step() -> impl Strategy<Value = Step> {
-    prop_oneof![
-        8 => a_change().prop_map(Step::Change),
-        4 => prop::option::of(a_change()).prop_map(Step::Answer),
-        3 => (0..3000_u64).prop_map(Step::Poll),
-        1 => Just(Step::Overflow),
-    ]
-}
-
-fn run(rig: &mut Rig, steps: &[Step]) {
-    for step in steps {
-        match step {
-            Step::Change(c) => c.make(&rig.s),
-            Step::Answer(between) => {
-                rig.now += QUIET;
-                let mut between = between.as_ref();
-                for area in rig.poll() {
-                    rig.answer(&area, |s| {
-                        if let Some(c) = between.take() {
-                            c.make(s);
-                        }
-                    });
-                }
-            }
-            Step::Poll(ms) => {
-                rig.now += Duration::from_millis(*ms);
-                for area in rig.poll() {
-                    rig.answer(&area, |_| {});
-                }
-            }
-            Step::Overflow => rig.world.set(|w| w.overflow = true),
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-enum Late {
-    Change(Change),
-    /// Time passes, and what is due is read, or fails: one bit for each.
-    Read(u64, u8),
-    /// One of those is handed back.
-    HandBack(prop::sample::Index),
-    Overflow,
-    /// The caller scans the whole folder without being told to.
-    Own,
-}
-
-fn a_late_step() -> impl Strategy<Value = Late> {
-    prop_oneof![
-        8 => a_change().prop_map(Late::Change),
-        5 => (0..3000_u64, prop_oneof![Just(0), any::<u8>()]).prop_map(|(t, f)| Late::Read(t, f)),
-        5 => any::<prop::sample::Index>().prop_map(Late::HandBack),
-        1 => Just(Late::Overflow),
-        1 => Just(Late::Own),
-    ]
-}
-
-fn run_late(rig: &mut Rig, steps: &[Late]) {
-    let mut held = Vec::new();
-    for step in steps {
-        rig.now += Duration::from_millis(1);
-        match step {
-            Late::Change(c) => c.make(&rig.s),
-            Late::Read(ms, fail) => {
-                rig.now += Duration::from_millis(*ms);
-                for (n, area) in rig.poll().into_iter().enumerate() {
-                    let fails = fail >> (n % 8) & 1 == 1;
-                    let scan = if fails { failed() } else { rig.read(&area) };
-                    held.push((area, scan));
-                }
-            }
-            Late::HandBack(which) => {
-                if !held.is_empty() {
-                    let (area, scan) = held.swap_remove(which.index(held.len()));
-                    rig.hand_back(&area, &scan);
-                }
-            }
-            Late::Overflow => rig.world.set(|w| w.overflow = true),
-            Late::Own => {
-                let scan = rig.read(&Area::WHOLE);
-                held.push((Area::WHOLE, scan));
-            }
-        }
-    }
-    for (area, scan) in held {
-        rig.now += Duration::from_millis(1);
-        rig.hand_back(&area, &scan);
-    }
 }
 
 proptest! {

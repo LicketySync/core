@@ -15,8 +15,8 @@
 # CARGO_GEIGER in ci/pins.env (gate.sh checks that this line agrees; CI installs
 # that version and ci/geiger.sh refuses any other), on x86_64 Linux (CI's
 # ubuntu-latest and the dev machine; other targets build other code, such as
-# fs-windows' and net-windows' calls, all in their src/sys.rs, so their lines
-# here are zeros). To move
+# fs-windows' and net-windows' calls, all in their src/sys.rs and beneath src/sys/, so
+# their lines here are zeros). To move
 # to another cargo-geiger: install it (cargo install cargo-geiger --version <v>
 # --locked --features vendored-openssl), change CARGO_GEIGER, this line and
 # ci.yml's install line, run ci/geiger.sh, write the lines it prints, and review
