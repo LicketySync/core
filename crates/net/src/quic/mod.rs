@@ -96,6 +96,9 @@ pub enum Error {
     /// The peer's certificate names no libp2p identity (not expected: TLS has
     /// verified it).
     NoIdentity,
+    /// The session gave no channel binding (not expected once its handshake is
+    /// done).
+    NoBinding,
     /// The handshake took longer than [`crate::limits::Limits::handshake_timeout`].
     HandshakeTimedOut,
 }
@@ -107,6 +110,7 @@ impl fmt::Display for Error {
             Self::Connect(e) => write!(f, "the dial could not start: {e}"),
             Self::Connection(e) => write!(f, "{e}"),
             Self::NoIdentity => f.write_str("the peer's certificate names no identity"),
+            Self::NoBinding => f.write_str("the session gave no channel binding"),
             Self::HandshakeTimedOut => f.write_str("the handshake timed out"),
         }
     }

@@ -67,8 +67,6 @@ fn transcripts(p: &Pair) -> Vec<Value> {
     let (ia, ib) = (identity(first), identity(second));
     let mut channels = vec![
         ("tls-exporter", fixed32(0xe0).to_vec()),
-        ("tls-unbound", vec![]),
-        ("quic-unbound", vec![]),
         ("simulator", vec![1; 32]),
     ];
     for kind in NOISE {
@@ -96,7 +94,6 @@ fn refused_bindings() -> Vec<Value> {
     for kind in ["tls-exporter", "simulator"].iter().chain(&NOISE) {
         all.extend([0, 31, 33].map(|len| (*kind, len)));
     }
-    all.extend([("tls-unbound", 32), ("quic-unbound", 32)]);
     all.iter()
         .map(|&(kind, len)| {
             let e = Channel::new(kind, &vec![1; len]).unwrap_err();
@@ -120,9 +117,8 @@ fn channels_that_differ(p: &Pair) -> Vec<Value> {
             Channel::TlsExporter([1; 32]),
             Channel::TlsExporter([2; 32]),
         ),
-        ("kinds differ", Channel::TlsUnbound, Channel::QuicUnbound),
         (
-            "kinds differ, one binding",
+            "kinds differ",
             Channel::NoiseWebSocket(own_a),
             Channel::NoiseWebTransport(own_a),
         ),

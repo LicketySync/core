@@ -377,7 +377,7 @@ notes = "Phase 0 exemption (licketysync-net, spike A): part of futures (rust-lan
 [[exemptions.futures-rustls]]
 version = "0.26.0"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): rustls over futures I/O beneath libp2p-tls (TCP); rustls. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): rustls over futures I/O, beneath libp2p-tls and called by licketysync-net for TCP's handshake, before a peer is authenticated; rustls. Not covered by the imported audits at this version."
 
 [[exemptions.futures-sink]]
 version = "0.3.34"
@@ -662,7 +662,7 @@ notes = "Phase 0 exemption (licketysync-net, spike A): peer ID multihashes benea
 [[exemptions.multistream-select]]
 version = "0.14.0"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): the libp2p transport stack (rust-libp2p, libp2p/rust-libp2p, the project's own crate). Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): the libp2p transport stack (rust-libp2p, libp2p/rust-libp2p, the project's own crate); called by licketysync-net too, for TCP's negotiation, before a peer is authenticated. Not covered by the imported audits at this version."
 
 [[exemptions.netlink-packet-core]]
 version = "0.8.2"

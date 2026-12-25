@@ -848,8 +848,6 @@ fn configuration_errors_and_proving_errors() {
     // No channel but the simulator's goes without an identity to check.
     for channel in [
         Channel::TlsExporter([1; 32]),
-        Channel::TlsUnbound,
-        Channel::QuicUnbound,
         Channel::NoiseWebTransport([1; 32]),
     ] {
         let mut c = Config::new(libp2p, channel);

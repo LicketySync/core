@@ -37,8 +37,11 @@ use rustls::NamedGroup;
 use rustls::client::{KeyShareSelection, KeyShareSelector, PostQuantumAndClassical};
 use rustls::crypto::SupportedKxGroup;
 use rustls::crypto::aws_lc_rs::kx_group;
+use tickets::Tickets;
 use wtransport::VarInt;
 use wtransport::tls::Sha256Digest;
+
+mod tickets;
 
 #[cfg(not(target_os = "ios"))]
 use libp2p_memory_connection_limits as _;
@@ -111,6 +114,8 @@ struct Dial {
     /// The groups its first `ClientHello` carries key shares for.
     shares: &'static dyn KeyShareSelector,
     path: &'static str,
+    /// Where the session tickets it is given go.
+    tickets: Arc<Tickets>,
 }
 
 fn dial_for(l: &Listener) -> Dial {
@@ -122,6 +127,7 @@ fn dial_for(l: &Listener) -> Dial {
         groups: vec![kx_group::X25519MLKEM768, kx_group::X25519],
         shares: &PostQuantumAndClassical,
         path: NOISE_PATH,
+        tickets: Arc::default(),
     }
 }
 
@@ -164,6 +170,7 @@ fn client_tls(
 async fn dial(plan: Dial) -> Result<(PeerId, usize), WebTransportError> {
     let mut tls = client_tls(plan.groups, plan.tls_hashes);
     tls.kx_selector = plan.shares;
+    tickets::ask(&mut tls, plan.tickets);
     let config = wtransport::ClientConfig::builder()
         .with_bind_address(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)))
         .with_custom_tls(tls)
@@ -277,6 +284,17 @@ async fn one_mib_echoes_and_each_side_sees_the_expected_peer() {
         facts.offered_groups,
         vec![NamedGroup::X25519MLKEM768, NamedGroup::X25519]
     );
+}
+
+#[tokio::test]
+async fn a_dialer_gets_no_session_ticket() {
+    let l = listener(KxPolicy::PreferPq, None, None);
+    let plan = dial_for(&l);
+    let tickets = Arc::clone(&plan.tickets);
+    let (served, client) = run(l, plan).await;
+    client.unwrap();
+    served.unwrap();
+    assert_eq!(tickets.given(), 0, "tickets given out");
 }
 
 #[tokio::test]

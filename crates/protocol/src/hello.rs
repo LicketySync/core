@@ -274,7 +274,7 @@ mod tests {
     }
 
     /// 3.3, TM-33: the kind and the binding are both in the hash, each with
-    /// its length, and an empty binding is not no binding.
+    /// its length.
     #[test]
     fn the_transcript_binds_the_channel() {
         let th = |channel: Channel| {
@@ -291,8 +291,6 @@ mod tests {
         let all = [
             Channel::TlsExporter([1; 32]),
             Channel::TlsExporter([2; 32]),
-            Channel::TlsUnbound,
-            Channel::QuicUnbound,
             Channel::NoiseWebSocket([1; 32]),
             Channel::NoiseWebSocket([2; 32]),
             Channel::NoiseWebTransport([1; 32]),
@@ -302,7 +300,7 @@ mod tests {
         ];
         let distinct: BTreeSet<[u8; 32]> = all.into_iter().map(th).collect();
         assert_eq!(distinct.len(), all.len());
-        assert_eq!(th(Channel::TlsUnbound), th(Channel::TlsUnbound));
+        assert_eq!(th(all[0]), th(all[0]));
     }
 
     #[test]

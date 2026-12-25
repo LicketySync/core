@@ -14,6 +14,10 @@
 //! A connection whose peer's identity key is weak (not canonical, or of small
 //! order) is refused before it is established ([`identity::check_peer`]).
 //!
+//! Each stream is handed over with its connection's channel, whose binding the
+//! proofs on it cover (TM-33), and never without: a connection that told of
+//! none is closed when its peer opens a stream.
+//!
 //! Bounds (TM-22): a connection accepts at most `max_inbound` streams of the
 //! protocol over its whole life (the protocol runs one stream per
 //! connection, so the node's default is one); once they are used up the
@@ -42,12 +46,13 @@ use libp2p_swarm::handler::{
     ConnectionEvent, DialUpgradeError, FullyNegotiatedInbound, FullyNegotiatedOutbound,
 };
 use libp2p_swarm::{
-    ConnectionDenied, ConnectionHandler, ConnectionHandlerEvent, ConnectionId, FromSwarm,
-    NetworkBehaviour, NotifyHandler, Stream, StreamProtocol, StreamUpgradeError, SubstreamProtocol,
-    THandler, THandlerInEvent, THandlerOutEvent, ToSwarm,
+    CloseConnection, ConnectionDenied, ConnectionHandler, ConnectionHandlerEvent, ConnectionId,
+    FromSwarm, NetworkBehaviour, NotifyHandler, Stream, StreamProtocol, StreamUpgradeError,
+    SubstreamProtocol, THandler, THandlerInEvent, THandlerOutEvent, ToSwarm,
 };
+use licketysync_protocol::channel::Channel;
 
-use crate::{PROTOCOL_ID, identity};
+use crate::{PROTOCOL_ID, binding, identity};
 
 /// The identifiers this build speaks, newest first.
 pub const PROTOCOLS: &[StreamProtocol] = &[StreamProtocol::new(PROTOCOL_ID)];
@@ -66,6 +71,9 @@ pub enum OpenError {
     Unsupported,
     /// Negotiation did not finish in time.
     Timeout,
+    /// The connection told of no channel, or of several (not expected), and
+    /// nothing may be proved on it (TM-33).
+    NoChannel,
     /// The stream failed while it was being opened.
     Io(std::io::Error),
     /// The connection closed before the stream opened.
@@ -77,6 +85,7 @@ impl fmt::Display for OpenError {
         match self {
             Self::Unsupported => f.write_str("the peer accepts no stream of this protocol"),
             Self::Timeout => f.write_str("the stream's negotiation timed out"),
+            Self::NoChannel => f.write_str("the connection has no channel binding"),
             Self::Io(e) => write!(f, "the stream failed while opening: {e}"),
             Self::ConnectionClosed => f.write_str("the connection closed before the stream opened"),
         }
@@ -96,6 +105,8 @@ pub enum Event {
         connection: ConnectionId,
         /// The identifier both sides agreed on.
         protocol: StreamProtocol,
+        /// The connection's channel, with its binding (`protocol.md` 3.3).
+        channel: Channel,
         /// The stream: a reliable, ordered byte stream in each direction.
         stream: Stream,
     },
@@ -110,6 +121,8 @@ pub enum Event {
         connection: ConnectionId,
         /// The identifier both sides agreed on.
         protocol: StreamProtocol,
+        /// The connection's channel, with its binding (`protocol.md` 3.3).
+        channel: Channel,
         /// The stream.
         stream: Stream,
     },
@@ -278,15 +291,28 @@ impl NetworkBehaviour for Behaviour {
         event: THandlerOutEvent<Self>,
     ) {
         let event = match event {
-            HandlerEvent::Accepted { protocol, stream } => Event::Accepted {
+            HandlerEvent::NoChannel => {
+                self.events.push_back(ToSwarm::CloseConnection {
+                    peer_id: peer,
+                    connection: CloseConnection::One(connection),
+                });
+                return;
+            }
+            HandlerEvent::Accepted {
+                protocol,
+                channel,
+                stream,
+            } => Event::Accepted {
                 peer,
                 connection,
                 protocol,
+                channel,
                 stream,
             },
             HandlerEvent::Opened {
                 id,
                 protocol,
+                channel,
                 stream,
             } => {
                 self.answered(connection, id);
@@ -295,6 +321,7 @@ impl NetworkBehaviour for Behaviour {
                     peer,
                     connection,
                     protocol,
+                    channel,
                     stream,
                 }
             }
@@ -326,15 +353,23 @@ pub enum HandlerEvent {
     Accepted {
         /// The identifier both sides agreed on.
         protocol: StreamProtocol,
+        /// The connection's channel.
+        channel: Channel,
         /// The stream.
         stream: Stream,
     },
+    /// The peer opened a stream, but the connection told of no channel, or of
+    /// several (not expected): it is closed ([`OpenError::NoChannel`] is the
+    /// other side of it).
+    NoChannel,
     /// See [`Event::Opened`].
     Opened {
         /// The request.
         id: OpenId,
         /// The identifier both sides agreed on.
         protocol: StreamProtocol,
+        /// The connection's channel.
+        channel: Channel,
         /// The stream.
         stream: Stream,
     },
@@ -425,17 +460,30 @@ impl ConnectionHandler for Handler {
                 // the backstop: a stream past it is dropped, which resets it.
                 if self.accepted < self.max_inbound {
                     self.accepted += 1;
-                    self.events
-                        .push_back(HandlerEvent::Accepted { protocol, stream });
+                    self.events.push_back(match binding::current() {
+                        Some(channel) => HandlerEvent::Accepted {
+                            protocol,
+                            channel,
+                            stream,
+                        },
+                        None => HandlerEvent::NoChannel,
+                    });
                 }
             }
             ConnectionEvent::FullyNegotiatedOutbound(FullyNegotiatedOutbound {
                 protocol: (stream, protocol),
                 info: id,
-            }) => self.events.push_back(HandlerEvent::Opened {
-                id,
-                protocol,
-                stream,
+            }) => self.events.push_back(match binding::current() {
+                Some(channel) => HandlerEvent::Opened {
+                    id,
+                    protocol,
+                    channel,
+                    stream,
+                },
+                None => HandlerEvent::OpenFailed {
+                    id,
+                    error: OpenError::NoChannel,
+                },
             }),
             ConnectionEvent::DialUpgradeError(DialUpgradeError { info: id, error }) => {
                 let error = match error {
@@ -587,6 +635,21 @@ mod tests {
                 ..
             }))
         ));
+    }
+
+    #[test]
+    fn a_connection_without_a_channel_is_closed_when_its_peer_opens_a_stream() {
+        let mut behaviour = Behaviour::new(1, TIMEOUT);
+        let on = ConnectionId::new_unchecked(7);
+        behaviour.on_connection_handler_event(peer(1), on, HandlerEvent::NoChannel);
+        match next_event(&mut behaviour) {
+            Some(ToSwarm::CloseConnection {
+                peer_id,
+                connection: CloseConnection::One(closed),
+            }) => assert_eq!((peer_id, closed), (peer(1), on)),
+            other => panic!("not closed: {:?}", other.is_some()),
+        }
+        assert!(next_event(&mut behaviour).is_none());
     }
 
     #[test]

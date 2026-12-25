@@ -463,6 +463,7 @@ impl Listener {
             }));
         tls.alpn_protocols = vec![wtransport::tls::WEBTRANSPORT_ALPN.to_vec()];
         tls.max_early_data_size = 0;
+        crate::tls::give_no_tickets(&mut tls);
         // libp2p-tls's suite order wins over the browser's (Chrome lists
         // AES-128-GCM first).
         tls.ignore_client_order = true;

@@ -37,15 +37,17 @@ use futures::future::BoxFuture;
 use futures::{AsyncRead, AsyncWrite, FutureExt as _};
 use libp2p_core::muxing::{StreamMuxer, StreamMuxerEvent};
 use libp2p_identity::PeerId;
+use licketysync_protocol::channel::Channel;
 use quinn::rustls::pki_types::CertificateDer;
 
 use super::Error;
+use crate::tls;
 
 type Opening =
     BoxFuture<'static, Result<(quinn::SendStream, quinn::RecvStream), quinn::ConnectionError>>;
 
 /// Finishes the handshake that `start` begins, within `limit`, and reads the
-/// peer's identity from the certificate it proved.
+/// peer's identity from the certificate it proved, and the channel binding.
 pub(super) async fn handshake(
     start: impl FnOnce() -> Result<quinn::Connecting, Error>,
     limit: Duration,
@@ -54,7 +56,11 @@ pub(super) async fn handshake(
         .await
         .map_err(|_| Error::HandshakeTimedOut)??;
     let peer = remote_peer_id(&connection)?;
-    Ok((peer, Connection::new(connection)))
+    let export = |out: &mut [u8], label: &[u8], context: &[u8]| {
+        connection.export_keying_material(out, label, context)
+    };
+    let channel = tls::channel(export).map_err(|_| Error::NoBinding)?;
+    Ok((peer, Connection::new(connection, channel)))
 }
 
 /// The peer ID in the certificate, which TLS has verified.
@@ -63,14 +69,13 @@ fn remote_peer_id(connection: &quinn::Connection) -> Result<PeerId, Error> {
         .peer_identity()
         .and_then(|identity| identity.downcast::<Vec<CertificateDer<'_>>>().ok())
         .ok_or(Error::NoIdentity)?;
-    let end_entity = certificates.first().ok_or(Error::NoIdentity)?;
-    let certificate = libp2p_tls::certificate::parse(end_entity).map_err(|_| Error::NoIdentity)?;
-    Ok(certificate.peer_id())
+    tls::peer_id(&certificates).ok_or(Error::NoIdentity)
 }
 
 /// An established connection as a [`StreamMuxer`].
 pub struct Connection {
     quinn: quinn::Connection,
+    channel: Channel,
     /// The next stream the peer opens.
     inbound: Option<Opening>,
     /// The stream this side is opening.
@@ -86,13 +91,20 @@ impl core::fmt::Debug for Connection {
 }
 
 impl Connection {
-    fn new(quinn: quinn::Connection) -> Self {
+    fn new(quinn: quinn::Connection, channel: Channel) -> Self {
         Self {
             quinn,
+            channel,
             inbound: None,
             outbound: None,
             closing: None,
         }
+    }
+
+    /// The channel this connection is, with its binding (`protocol.md` 3.3).
+    #[must_use]
+    pub fn channel(&self) -> Channel {
+        self.channel
     }
 }
 

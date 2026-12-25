@@ -25,8 +25,8 @@
 // FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 // DEALINGS IN THE SOFTWARE.
 
-//! QUIC's configuration: TLS as `libp2p-tls` builds it, and every bound on
-//! what a connection, or an attempt at one, may hold.
+//! QUIC's configuration: TLS as every connection uses it (`tls`), and every
+//! bound on what a connection, or an attempt at one, may hold.
 
 use core::fmt;
 use core::time::Duration;
@@ -37,6 +37,7 @@ use quinn::crypto::rustls::{NoInitialCipherSuite, QuicClientConfig, QuicServerCo
 use crate::limits::{
     Limits, QUIC_MAX_WAITING_ATTEMPTS, QUIC_WAITING_ATTEMPT_BYTES, QUIC_WAITING_ATTEMPTS_BYTES,
 };
+use crate::tls;
 
 /// An idle connection says so this often, well within the 30 s after which it
 /// would be closed.
@@ -83,11 +84,11 @@ impl Config {
     /// [`ConfigError`], when TLS cannot be configured.
     pub fn new(keypair: &libp2p_identity::Keypair, limits: &Limits) -> Result<Self, ConfigError> {
         let client_tls = QuicClientConfig::try_from(
-            libp2p_tls::make_client_config(keypair, None).map_err(ConfigError::Certificate)?,
+            tls::client_config(keypair).map_err(ConfigError::Certificate)?,
         )
         .map_err(ConfigError::CipherSuite)?;
         let server_tls = QuicServerConfig::try_from(
-            libp2p_tls::make_server_config(keypair).map_err(ConfigError::Certificate)?,
+            tls::server_config(keypair).map_err(ConfigError::Certificate)?,
         )
         .map_err(ConfigError::CipherSuite)?;
 

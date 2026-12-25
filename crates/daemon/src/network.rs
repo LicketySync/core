@@ -234,7 +234,6 @@ async fn run(shared: Arc<Shared>) {
 )]
 struct Link {
     peer: PeerId,
-    channel: Channel,
     /// Whether the peer's address is on a network of this device's.
     on_link: bool,
     /// Whether this device dialed it, and so opens its one stream.
@@ -290,21 +289,13 @@ fn listen(device: &Device, port: u16) -> Result<(Swarm, Listeners), String> {
     Ok((swarm, [(quic, 0), (tcp, 0)]))
 }
 
-/// The address and channel a connection runs on.
-fn from(address: &Multiaddr) -> Option<(IpAddr, Channel)> {
-    let mut parts = address.iter();
-    let ip = match parts.next()? {
-        Protocol::Ip4(ip) => IpAddr::from(ip),
-        Protocol::Ip6(ip) => IpAddr::from(ip),
-        _ => return None,
-    };
-    // Neither transport gives the binding yet (`protocol.md` §3.3).
-    let channel = match parts.next()? {
-        Protocol::Udp(_) => Channel::QuicUnbound,
-        Protocol::Tcp(_) => Channel::TlsUnbound,
-        _ => return None,
-    };
-    Some((ip, channel))
+/// The IP address in `address`.
+fn ip_of(address: &Multiaddr) -> Option<IpAddr> {
+    match address.iter().next()? {
+        Protocol::Ip4(ip) => Some(ip.into()),
+        Protocol::Ip6(ip) => Some(ip.into()),
+        _ => None,
+    }
 }
 
 /// The system's interfaces, for discovery: no IPv6 address counts as one to
@@ -500,7 +491,7 @@ impl<'a> Node<'a> {
                 endpoint,
                 ..
             } => {
-                let Some((ip, channel)) = from(endpoint.get_remote_address()) else {
+                let Some(ip) = ip_of(endpoint.get_remote_address()) else {
                     self.close(connection_id);
                     return Ok(());
                 };
@@ -514,7 +505,6 @@ impl<'a> Node<'a> {
                 }
                 let link = Link {
                     peer: peer_id,
-                    channel,
                     on_link,
                     dialed,
                     prove: None,
@@ -578,32 +568,45 @@ impl<'a> Node<'a> {
     fn on_stream(&mut self, event: sync::Event) {
         match event {
             sync::Event::Opened {
-                connection, stream, ..
+                connection,
+                channel,
+                stream,
+                ..
             } => {
                 let link = self.links.get_mut(&connection);
                 let prove = link.and_then(|link| link.prove.take());
-                self.talk(connection, stream, prove.unwrap_or_default());
+                self.talk(connection, stream, channel, prove.unwrap_or_default());
             }
             sync::Event::Accepted {
-                connection, stream, ..
+                connection,
+                channel,
+                stream,
+                ..
             } => {
                 let link = self.links.get(&connection);
                 // The side that dialed opens the stream, and only one.
                 if link.is_none_or(|link| link.dialed || link.session.is_some()) {
                     return self.close(connection);
                 }
-                self.talk(connection, stream, Vec::new());
+                self.talk(connection, stream, channel, Vec::new());
             }
             sync::Event::OpenFailed { connection, .. } => self.close(connection),
         }
     }
 
-    /// Starts the conversation on a stream. It ends itself if no folder may
-    /// open there any more.
-    fn talk(&mut self, connection: ConnectionId, stream: Stream, prove: Vec<FolderId>) {
+    /// Starts the conversation on a stream, whose proofs are bound to its
+    /// channel (`protocol.md` §3.3). It ends itself if no folder may open there
+    /// any more.
+    fn talk(
+        &mut self,
+        connection: ConnectionId,
+        stream: Stream,
+        channel: Channel,
+        prove: Vec<FolderId>,
+    ) {
         let link = self.links.get_mut(&connection);
         let started = link.and_then(|link| {
-            let (on_link, channel) = (link.on_link, link.channel);
+            let on_link = link.on_link;
             let peer = peer_key(&link.peer).ok()?;
             let (more, folders) = mpsc::channel(PROVE);
             link.session = Some(Talking {

@@ -2185,12 +2185,9 @@ folder. With both ends' identities it can try to **sit between two honest device
 to itself with a forged DHT record or a replayed beacon: it ends the transport on each side and
 passes their Hellos, DeviceProofs and FolderProofs through unchanged.
 
-- **Where the channel is bound** (`protocol.md` §3.3), this fails: the transcript covers a TLS
-  exporter value, the forger's two sessions have two values, and neither DeviceProof verifies on the
-  other side. **Required before 1.0** on every TCP, QUIC and native-circuit connection: TCP and
-  circuits through a wrapper in `net`, QUIC through `net`'s own transport, which does not read it
-  yet. Until then their binding is empty, and they are as exposed as the Noise paths below, and also
-  to a forger that dials both devices or that both dial.
+- **On TCP, QUIC and native circuits** (phase 2) the channel is bound (`protocol.md` §3.3) and this
+  fails: the transcript covers a TLS exporter value, the forger's two sessions have two values, and
+  neither DeviceProof verifies on the other side.
 - **On the Noise paths** (WebSocket, WebTransport, WebRTC and circuits with a browser client at one
   end) no session value is reachable or used. The transcript covers the kind of path and the
   dialer's libp2p identity, as each side's own transport reports them, so this fails when the
@@ -2613,7 +2610,8 @@ only on networks its person marks as trusted.
 number of encrypted frames, which approximate padded chunk sizes and counts; QUIC and TLS handshake
 metadata; on a locked-down network, the hostname of the HTTPS listener, timing and volume. Not
 contents, names, keys or folder IDs, and not the peer ID: in TLS 1.3, QUIC and Noise XX the identity
-key travels encrypted, so a passive observer does not learn which device is talking. Whoever
+key travels encrypted, and no TLS session ticket is kept or shown that could mark a device
+(`suites.md` 2.6), so a passive observer does not learn which device is talking. Whoever
 completes a connection to a device, with no key to anything, learns more: its libp2p peer ID, which
 is stable because it derives from the device's libp2p identity key, so the device can be recognised
 across networks, days and folders (the hashed form in LAN beacons confirms it to anyone who already

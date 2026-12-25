@@ -173,8 +173,10 @@ deny = [
   # Noise role suites.md 2.6 names (cipher and hash from ring on native).
   { crate = "ring", wrappers = ["libp2p-tls", "rcgen", "quinn-proto", "snow"], reason = "the libp2p TLS certificate, inside the transport crates only; Noise's cipher and hash in snow (webtransport feature)" },
   # The TLS stack and its provider (suites.md 2.6 and 3.1): rustls on
-  # aws-lc-rs, used by the transport crates; licketysync-net only installs
-  # the provider as the process default and checks it.
+  # aws-lc-rs, used by the transport crates; licketysync-net installs the
+  # provider as the process default and checks it, turns session resumption off
+  # in libp2p-tls's configurations, and runs TCP's handshake through
+  # futures-rustls.
   # WebTransport listener (feature `webtransport`, proposed; for review): wtransport's TLS; net builds
   # the listener's ServerConfig itself with builder_with_provider.
   { crate = "rustls", wrappers = ["libp2p-tls", "futures-rustls", "quinn", "quinn-proto", "licketysync-net", "wtransport"], reason = "TLS 1.3 for QUIC and TCP through libp2p-tls; net installs the provider; the WebTransport listener's TLS (webtransport feature)" },
@@ -190,6 +192,7 @@ deny = [
   # WebTransport listener (feature `webtransport`, proposed; for review): rcgen 0.14 beneath
   # wtransport's self-signed builder (the listener's certificate).
   { crate = "rcgen", wrappers = ["libp2p-tls", "wtransport"], reason = "the libp2p TLS certificate, generated inside libp2p-tls only; the WebTransport certificate inside wtransport (webtransport feature)" },
+  { crate = "futures-rustls", wrappers = ["libp2p-tls", "licketysync-net"], reason = "TCP's TLS handshake and its exporter, in net only" },
   { crate = "libp2p-tls", wrappers = ["licketysync-net"], reason = "the transport's TLS, used by net only" },
   # WebTransport listener (feature `webtransport`, proposed; for review): the crates the
   # entries above admit as wrappers, closed in turn, so that no other crate

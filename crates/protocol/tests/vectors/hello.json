@@ -23,27 +23,6 @@
     },
     {
       "a": {
-        "binding": "",
-        "channel_kind": "tls-unbound",
-        "end": {
-          "by": "self",
-          "closed": "PROOF_REJECTED",
-          "row": "DeviceProofRejected"
-        }
-      },
-      "b": {
-        "binding": "",
-        "channel_kind": "quic-unbound",
-        "end": {
-          "by": "self",
-          "closed": "PROOF_REJECTED",
-          "row": "DeviceProofRejected"
-        }
-      },
-      "name": "kinds differ"
-    },
-    {
-      "a": {
         "binding": "a041bdf0dc39697abeb554da4bb7bc26c0a8256e65e35c380f2dc23a383c49c8",
         "channel_kind": "noise-websocket",
         "end": {
@@ -61,7 +40,7 @@
           "row": "DeviceProofRejected"
         }
       },
-      "name": "kinds differ, one binding"
+      "name": "kinds differ"
     },
     {
       "a": {
@@ -295,16 +274,6 @@
       "binding_length": 33,
       "channel_kind": "noise-circuit",
       "error": "BindingLength(33)"
-    },
-    {
-      "binding_length": 32,
-      "channel_kind": "tls-unbound",
-      "error": "BindingLength(32)"
-    },
-    {
-      "binding_length": 32,
-      "channel_kind": "quic-unbound",
-      "error": "BindingLength(32)"
     }
   ],
   "refused_hellos": [
@@ -396,16 +365,6 @@
       "binding": "e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
       "channel_kind": "tls-exporter",
       "transcript_hash": "f3bbe820a61bd32f9eb5d373e59934b8b93a4add728c43356eb8c7d9eaf66353"
-    },
-    {
-      "binding": "",
-      "channel_kind": "tls-unbound",
-      "transcript_hash": "678bf6bc1d5758b316cb065ff6affb4ba92feb35315e0f999dfe5f6a0cd824f0"
-    },
-    {
-      "binding": "",
-      "channel_kind": "quic-unbound",
-      "transcript_hash": "0221537a86569f051afb2c1e0ae702f1a3c24bf6f8705e64b5e5f4a9251bbb78"
     },
     {
       "binding": "0101010101010101010101010101010101010101010101010101010101010101",

@@ -37,6 +37,10 @@
 //! its dials leave from those endpoints, and a dial with no listener of its
 //! family is an item for the phase 1 dial path.
 //!
+//! Every connection is bound to its TLS session: the event of each stream
+//! brings the channel, with 32 bytes of the session's exporter
+//! ([`sync::Event`]; TM-33). No session is resumed.
+//!
 //! The TCP upgrade (negotiation, TLS, yamux) ends after
 //! [`Limits::handshake_timeout`], which `libp2p`'s own `SwarmBuilder` does not
 //! set, so that a connection that never speaks cannot hold a pending slot
@@ -53,10 +57,11 @@ use core::convert::Infallible;
 use core::fmt;
 use core::task::{Context, Poll};
 
+use futures::FutureExt as _;
 use futures::future::Either;
 use libp2p_core::muxing::StreamMuxerBox;
+use libp2p_core::transport::timeout::TransportTimeout;
 use libp2p_core::transport::{Boxed, PortUse, Transport as _};
-use libp2p_core::upgrade::Version;
 use libp2p_core::{Endpoint, Multiaddr};
 use libp2p_identity::{DecodingError, PeerId};
 use libp2p_swarm::{
@@ -65,9 +70,10 @@ use libp2p_swarm::{
 };
 use licketysync_keys::device::Libp2pIdentity;
 
+use crate::binding::{self, Bound};
 use crate::limits::{Limits, LimitsError, has_memory_limit};
 use crate::provider::{self, ProviderError};
-use crate::{admission, identity, interfaces, lan, muxer, quic, sync, tcp};
+use crate::{admission, identity, interfaces, lan, muxer, quic, sync, tcp, tls};
 
 pub use libp2p_swarm::dial_opts;
 
@@ -470,10 +476,21 @@ fn build_on(os: &str, identity: &Libp2pIdentity, limits: &Limits) -> Result<Swar
     }
     provider::install_default_provider().map_err(BuildError::Provider)?;
     limits.check().map_err(BuildError::Limits)?;
+    // The executor by which a connection's channel reaches its streams.
+    let config = libp2p_swarm::Config::with_executor(binding::Executor);
+    swarm(identity, limits, config)
+}
+
+/// The node on `config`, which brings its executor.
+fn swarm(
+    identity: &Libp2pIdentity,
+    limits: &Limits,
+    config: libp2p_swarm::Config,
+) -> Result<Swarm, BuildError> {
     let keypair = identity::keypair(identity).map_err(BuildError::Identity)?;
     let peer_id = keypair.public().to_peer_id();
     let transport = transport(&keypair, limits)?;
-    let config = libp2p_swarm::Config::with_tokio_executor()
+    let config = config
         .with_idle_connection_timeout(limits.idle_timeout)
         .with_max_negotiating_inbound_streams(to_usize(limits.max_negotiating_inbound_streams));
     Ok(libp2p_swarm::Swarm::new(
@@ -508,7 +525,6 @@ fn transport(
     keypair: &libp2p_identity::Keypair,
     limits: &Limits,
 ) -> Result<Boxed<(PeerId, StreamMuxerBox)>, BuildError> {
-    let tls = libp2p_tls::Config::new(keypair).map_err(BuildError::Certificate)?;
     let yamux = muxer::Config::new(
         to_usize(limits.max_streams_per_connection),
         limits.close_timeout,
@@ -517,20 +533,24 @@ fn transport(
         field: "max_streams_per_connection",
         rule: "must be between 1 and YAMUX_MAX_STREAMS",
     }))?;
+    let tls = tls::Upgrade::new(keypair, yamux).map_err(BuildError::Certificate)?;
     let tcp = libp2p_tcp::tokio::Transport::new(libp2p_tcp::Config::new().nodelay(true))
         .map({
             let linger = limits.close_timeout;
             move |stream, _| tcp::Socket::new(stream, linger)
         })
-        .upgrade(Version::V1)
-        .authenticate(tls)
-        .multiplex(yamux)
-        .timeout(limits.handshake_timeout);
+        .and_then(move |socket, endpoint| tls.run(socket, endpoint).boxed());
+    let tcp = TransportTimeout::new(tcp, limits.handshake_timeout);
     let quic = quic::Transport::new(quic::Config::new(keypair, limits).map_err(BuildError::Quic)?);
 
     Ok(quic
-        .map(|(peer, connection), _| (peer, StreamMuxerBox::new(connection)))
-        .or_transport(tcp.map(|(peer, muxer), _| (peer, StreamMuxerBox::new(muxer))))
+        .map(|(peer, connection), _| {
+            let channel = connection.channel();
+            (peer, StreamMuxerBox::new(Bound::new(connection, channel)))
+        })
+        .or_transport(tcp.map(|(peer, session, channel), _| {
+            (peer, StreamMuxerBox::new(Bound::new(session, channel)))
+        }))
         .map(|either, _| match either {
             Either::Left(output) | Either::Right(output) => output,
         })
@@ -546,9 +566,10 @@ fn to_usize(n: u32) -> usize {
 mod tests {
     use core::time::Duration;
 
+    use futures::StreamExt as _;
     use libp2p_core::ConnectedPoint;
-    use libp2p_swarm::ConnectionHandler as _;
     use libp2p_swarm::behaviour::ConnectionEstablished;
+    use libp2p_swarm::{ConnectionHandler as _, SwarmEvent};
     use licketysync_keys::secret::DeviceSeed;
 
     use super::*;
@@ -559,6 +580,82 @@ mod tests {
             [byte; 32],
         )))
         .unwrap()
+    }
+
+    /// Dials one node from another, with the plain Tokio executor, under which
+    /// no connection's channel is known, on one side. Returns the first
+    /// event there about a stream or a close.
+    async fn without_a_channel(at_dialer: bool) -> SwarmEvent<Event> {
+        provider::install_default_provider().unwrap();
+        let node = |byte, plain| {
+            let config = if plain {
+                libp2p_swarm::Config::with_tokio_executor()
+            } else {
+                libp2p_swarm::Config::with_executor(binding::Executor)
+            };
+            let identity = Libp2pIdentity::from_device_seed(&DeviceSeed::from_bytes([byte; 32]));
+            swarm(&identity, &Limits::default(), config).unwrap()
+        };
+        let (mut dialer, mut listener) = (node(1, at_dialer), node(2, !at_dialer));
+        listener
+            .listen_on("/ip4/127.0.0.1/tcp/0".parse().unwrap())
+            .unwrap();
+        // Kept, so that nothing but the refusal ends the connection.
+        let mut streams = Vec::new();
+        let run = async {
+            loop {
+                let (event, by_dialer) = tokio::select! {
+                    event = dialer.select_next_some() => (event, true),
+                    event = listener.select_next_some() => (event, false),
+                };
+                match event {
+                    SwarmEvent::NewListenAddr { address, .. } => {
+                        let dial = dial_opts::DialOpts::peer_id(peer(2)).addresses(vec![address]);
+                        dialer.dial(dial.build()).unwrap();
+                    }
+                    SwarmEvent::ConnectionEstablished { connection_id, .. } if by_dialer => {
+                        dialer.behaviour_mut().sync().open(peer(2), connection_id);
+                    }
+                    event @ (SwarmEvent::Behaviour(Event::Sync(_))
+                    | SwarmEvent::ConnectionClosed { .. })
+                        if by_dialer == at_dialer =>
+                    {
+                        return event;
+                    }
+                    SwarmEvent::Behaviour(Event::Sync(event)) => streams.push(event),
+                    _ => {}
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(60), run)
+            .await
+            .unwrap()
+    }
+
+    /// TM-33: should `libp2p-swarm` run a connection's handler where its
+    /// channel is not known, no stream is handed over, on either side.
+    #[tokio::test]
+    async fn a_dialer_that_knows_no_channel_opens_no_stream() {
+        let event = without_a_channel(true).await;
+        assert!(
+            matches!(
+                event,
+                SwarmEvent::Behaviour(Event::Sync(sync::Event::OpenFailed {
+                    error: sync::OpenError::NoChannel,
+                    ..
+                }))
+            ),
+            "{event:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_listener_that_knows_no_channel_accepts_no_stream_and_closes() {
+        let event = without_a_channel(false).await;
+        assert!(
+            matches!(event, SwarmEvent::ConnectionClosed { cause: None, .. }),
+            "{event:?}"
+        );
     }
 
     /// A connection's one handler is the sync behaviour's, so every stream,

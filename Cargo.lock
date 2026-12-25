@@ -1438,6 +1438,7 @@ name = "licketysync-net"
 version = "0.0.1"
 dependencies = [
  "futures",
+ "futures-rustls",
  "getrandom 0.4.4",
  "hex",
  "idna_adapter",

@@ -10,7 +10,7 @@
 
 use core::fmt;
 
-/// The length of every binding that is not empty.
+/// The length of every binding.
 pub const BINDING_LEN: usize = 32;
 
 /// A path's `channel_kind` with its binding. Each kind holds exactly the
@@ -21,10 +21,6 @@ pub enum Channel {
     /// TCP, a circuit between two native ends, and QUIC: the 32 bytes of the
     /// session's TLS 1.3 exporter.
     TlsExporter([u8; BINDING_LEN]),
-    /// TCP and those circuits until `net` reads the exporter; not in 1.0.
-    TlsUnbound,
-    /// QUIC until `net` reads the exporter; not in 1.0.
-    QuicUnbound,
     /// WebSocket, with the dialer's libp2p identity key.
     NoiseWebSocket([u8; BINDING_LEN]),
     /// WebTransport, with the dialer's libp2p identity key.
@@ -62,7 +58,7 @@ impl PeerChannel {
 pub enum ChannelError {
     /// No kind has this name.
     Kind,
-    /// The binding is not the length the kind takes; the length found.
+    /// The binding is not [`BINDING_LEN`] bytes long; the length found.
     BindingLength(usize),
     /// The simulator's binding is not its fixed one.
     Binding,
@@ -93,23 +89,16 @@ impl Channel {
     /// The channel of `kind` whose transport gave `binding`.
     ///
     /// # Errors
-    /// [`ChannelError`]: a kind goes with exactly the binding length the table
-    /// of 3.3 gives, and a caller with any other ends the connection before
-    /// Hello, never falling back to another kind.
+    /// [`ChannelError`]: every kind goes with exactly 32 bytes (3.3), and a
+    /// caller without them ends the connection before Hello, never falling back
+    /// to another kind.
     pub fn new(kind: &str, binding: &[u8]) -> Result<Channel, ChannelError> {
-        let wrong = ChannelError::BindingLength(binding.len());
-        let full = || <[u8; BINDING_LEN]>::try_from(binding).map_err(|_| wrong);
-        let empty = |channel| {
-            if binding.is_empty() {
-                Ok(channel)
-            } else {
-                Err(wrong)
-            }
+        let full = || {
+            <[u8; BINDING_LEN]>::try_from(binding)
+                .map_err(|_| ChannelError::BindingLength(binding.len()))
         };
         match kind {
             "tls-exporter" => full().map(Channel::TlsExporter),
-            "tls-unbound" => empty(Channel::TlsUnbound),
-            "quic-unbound" => empty(Channel::QuicUnbound),
             "noise-websocket" => full().map(Channel::NoiseWebSocket),
             "noise-webtransport" => full().map(Channel::NoiseWebTransport),
             "noise-webrtc" => full().map(Channel::NoiseWebRtc),
@@ -130,8 +119,6 @@ impl Channel {
     pub const fn kind(&self) -> &'static str {
         match self {
             Self::TlsExporter(_) => "tls-exporter",
-            Self::TlsUnbound => "tls-unbound",
-            Self::QuicUnbound => "quic-unbound",
             Self::NoiseWebSocket(_) => "noise-websocket",
             Self::NoiseWebTransport(_) => "noise-webtransport",
             Self::NoiseWebRtc(_) => "noise-webrtc",
@@ -140,16 +127,15 @@ impl Channel {
         }
     }
 
-    /// The `binding` of 3.3: 32 bytes, or none. Only the transcript reads it.
+    /// The `binding` of 3.3. Only the transcript reads it.
     #[must_use]
-    pub(crate) const fn binding(&self) -> &[u8] {
+    pub(crate) const fn binding(&self) -> &[u8; BINDING_LEN] {
         match self {
             Self::TlsExporter(b)
             | Self::NoiseWebSocket(b)
             | Self::NoiseWebTransport(b)
             | Self::NoiseWebRtc(b)
             | Self::NoiseCircuit(b) => b,
-            Self::TlsUnbound | Self::QuicUnbound => &[],
             Self::Simulator => &SIMULATOR_BINDING,
         }
     }
@@ -161,38 +147,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_kind_goes_with_exactly_its_binding_length() {
-        for (kind, len) in [
-            ("tls-exporter", 32),
-            ("tls-unbound", 0),
-            ("quic-unbound", 0),
-            ("noise-websocket", 32),
-            ("noise-webtransport", 32),
-            ("noise-webrtc", 32),
-            ("noise-circuit", 32),
-            ("simulator", 32),
+    fn every_kind_goes_with_exactly_32_bytes() {
+        for kind in [
+            "tls-exporter",
+            "noise-websocket",
+            "noise-webtransport",
+            "noise-webrtc",
+            "noise-circuit",
+            "simulator",
         ] {
-            let binding = vec![1; len];
+            let binding = [1; 32];
             let channel = Channel::new(kind, &binding).unwrap();
             assert_eq!(channel.kind(), kind);
-            assert_eq!(channel.binding(), binding);
+            assert_eq!(channel.binding(), &binding);
             assert_eq!(format!("{channel:?}"), format!("Channel({kind})"));
-            for wrong in [0, 31, 32, 33] {
-                if wrong != len {
-                    assert_eq!(
-                        Channel::new(kind, &vec![1; wrong]),
-                        Err(ChannelError::BindingLength(wrong)),
-                        "{kind} {wrong}"
-                    );
-                }
+            for wrong in [0, 31, 33] {
+                assert_eq!(
+                    Channel::new(kind, &vec![1; wrong]),
+                    Err(ChannelError::BindingLength(wrong)),
+                    "{kind} {wrong}"
+                );
             }
         }
         assert_eq!(
             Channel::new("simulator", &[2; 32]),
             Err(ChannelError::Binding)
         );
-        for kind in ["", "tls", "TLS-EXPORTER"] {
-            assert_eq!(Channel::new(kind, &[1; 32]), Err(ChannelError::Kind));
+        // No kind goes without a binding (TM-33): the two that did are gone.
+        for kind in ["", "tls", "TLS-EXPORTER", "tls-unbound", "quic-unbound"] {
+            for binding in [&[][..], &[1; 32]] {
+                assert_eq!(Channel::new(kind, binding), Err(ChannelError::Kind));
+            }
         }
         for e in [
             ChannelError::Kind,

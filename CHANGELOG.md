@@ -40,6 +40,22 @@ changed and why.
     to ask again.
 - Daemon: a folder's name is kept only if the person typed it. The name of the directory was kept as if
   they had, and would have hidden a name that syncs with the folder.
+- Net, protocol, daemon: every QUIC and TCP connection is bound to its TLS session (`protocol.md` 3.3;
+  TM-33). Both devices' proofs now cover 32 bytes that only this session has, so someone who forged
+  the network identities of both, as a quantum computer could, and sits between them can no longer
+  pass their proofs from one session to the other. Until now these connections said that they were
+  unbound.
+  - `net` reads the bytes from TLS's exporter, on QUIC through quinn and on TCP in a TLS step of its
+    own, since `libp2p-tls`'s hides them. It ends a connection that gives none, and reports the
+    channel with every stream it hands over.
+  - The kinds `tls-unbound` and `quic-unbound` are gone, with their vectors. An earlier version and
+    this one refuse each other's proofs.
+  - Relayed connections between two devices get the same when they exist (phase 2).
+- Net: no TLS session is resumed, on QUIC or TCP (`suites.md` 2.6). A computer that this device had
+  dialed could give it session tickets of its choice, which the device showed in its next dials, to
+  anyone and readable on the way: a mark by which it could be known again on another network. A
+  dialer now keeps no ticket, and no listener gives one, the WebTransport one included. The cost is a
+  full handshake each time, which a device that connects seldom and stays connected hardly notices.
 - Fs, engine: the engine's changes go to real files (`fs::disk`, Unix so far; TM-4, TM-35). `FolderDisk`
   is the engine's disk interface over the writer, the resolver and the scan: it passes the same checks
   as the simulated disk, and two engines sync two directories through it in the tests. The daemon does

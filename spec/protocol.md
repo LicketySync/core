@@ -356,7 +356,7 @@ clock rule's reading, is reserved, and no side compares its clock with a peer's 
 th = H("licketysync/v1/hash/transcript",                      # H(label, x) = BLAKE3(label || 0x00 || x), keys.md §0
         be32(len(protocol_id)) || protocol_id                  # "/licketysync/sync/1"
      || be32(len(channel_kind)) || channel_kind                # ASCII, the table below
-     || be32(len(binding))     || binding                      # 32 bytes, or empty (the table)
+     || be32(32) || binding                                    # the table below
      || be32(32) || libp2p_identity_A                          # A's libp2p identity key, as A's Hello carries it
      || be32(32) || libp2p_identity_B                          # B's
      || be32(len(hello_A))     || hello_A                      # A's Hello frame: type || body, exactly as sent
@@ -376,8 +376,6 @@ who dialled, which stops less.
 | `channel_kind` | Paths | `binding` |
 | --- | --- | --- |
 | `tls-exporter` | TCP, circuits between two native ends, and QUIC | 32 bytes from the connection's TLS 1.3 exporter |
-| `tls-unbound` | TCP and those circuits until `net` reads the exporter; not in 1.0 | empty |
-| `quic-unbound` | QUIC until `net` reads the exporter; not in 1.0 | empty |
 | `noise-websocket` | WebSocket | the dialer's 32-byte libp2p identity |
 | `noise-webtransport` | WebTransport | the same |
 | `noise-webrtc` | WebRTC | the same |
@@ -398,12 +396,9 @@ who dialled, which stops less.
 - Each side derives `channel_kind` and `binding` from its own transport and never from anything the
   peer says; no message carries either. Two sides that differ compute different `th`, and the
   DeviceProof fails (`Close(PROOF_REJECTED)`).
-- A kind goes with exactly the binding length the table gives. A `tls-exporter` path whose exporter
-  fails, or gives anything but 32 bytes, ends the connection before Hello: it never falls back to an
-  empty binding or to another kind.
-- **Required before 1.0**: every TCP, QUIC and native-circuit connection is `tls-exporter`, and
-  `tls-unbound` and `quic-unbound` are removed. `suites.md`, transport, says how `net` reaches the
-  exporter.
+- Every kind goes with exactly 32 bytes. A `tls-exporter` path whose exporter fails, or gives
+  anything else, ends the connection before Hello: it never falls back to an empty binding or to
+  another kind. `suites.md`, transport, says how `net` reaches the exporter.
 
 ### 3.4 DeviceProof
 
@@ -3618,9 +3613,10 @@ interval in section 5's constants is a vector.
 3. **Transcript** (protocol): `th` for those Hellos and `/licketysync/sync/1` under each
    `channel_kind` of 3.3, with a fixed 32-byte binding for `tls-exporter` and, for each Noise kind,
    A and then B as the dialer; refused: each kind with a binding of the wrong length (0, 31 and 33
-   bytes, or 32 for the two unbound kinds).
-   `net` tests that the two ends of a TCP, a QUIC and a native-circuit connection export equal
-   bindings, and that two connections export different ones.
+   bytes).
+   `net` tests that the two ends of a TCP and of a QUIC connection export equal bindings, that two
+   connections export different ones, and that a peer on rustls or quinn alone exports the same; a
+   native circuit gets the same tests when circuits exist (phase 2).
 4. **DeviceProof** (protocol) for both roles, one that fails (`Close(PROOF_REJECTED)`), a signature
    of 3 308, of 3 310 and of 64 bytes (malformed), one by the right key for the other role (fails),
    one between two sides whose bindings differ and one whose kinds differ (both fail), and, on a

@@ -109,6 +109,9 @@ fn open(device: u8, name: &str, folders: Vec<OpenFolder>) -> OpenFolders {
     }
 }
 
+/// The channel both ends of a pipe have.
+const CHANNEL: Channel = Channel::TlsExporter([9; 32]);
+
 /// A device at one end of a pipe.
 struct End {
     wanted: watch::Sender<Arc<Wanted>>,
@@ -135,7 +138,7 @@ impl End {
         let start = Start {
             connection: ConnectionId::new_unchecked(device.into()),
             on_link,
-            channel: Channel::QuicUnbound,
+            channel: CHANNEL,
             peer: identity(peer),
             prove,
             device: mine,
@@ -373,7 +376,7 @@ impl Raw {
         let seed = DeviceSeed::from_bytes([2; 32]);
         let signing = licketysync_keys::sig::Signing::Hedged;
         let device = licketysync_keys::device::DeviceKey::from_device_seed(&seed, signing).unwrap();
-        let mut config = Config::new(identity(2), Channel::QuicUnbound);
+        let mut config = Config::new(identity(2), CHANNEL);
         config.transport_identity = Some(identity(1));
         let mut random = |out: &mut [u8]| out.fill(7);
         let (connection, output) =
@@ -1011,12 +1014,12 @@ async fn attempt(device: &Arc<Device>, swarm: &mut Swarm) -> Option<Session> {
                     swarm.behaviour_mut().sync().open(peer_id, connection_id);
                 }
                 SwarmEvent::Behaviour(node::Event::Sync(sync::Event::Opened {
-                    connection, stream, ..
+                    connection, channel, stream, ..
                 })) => {
                     let start = Start {
                         connection,
                         on_link: true,
-                        channel: Channel::QuicUnbound,
+                        channel,
                         peer: identity(1),
                         prove: vec![id(1)],
                         device: device.clone(),
