@@ -665,7 +665,7 @@ enum Event {
         peer: PeerId,
         instance: u64,
         at: At,
-        seen: Option<Seen>,
+        seen: Option<(Seen, bool)>,
     },
     Fault(FaultEvent),
 }
@@ -1934,7 +1934,13 @@ impl<P: Peer> Sim<P> {
         }
     }
 
-    fn schedule_report(&mut self, peer: PeerId, instance: u64, at: &At, seen: Option<Seen>) {
+    fn schedule_report(
+        &mut self,
+        peer: PeerId,
+        instance: u64,
+        at: &At,
+        seen: Option<(Seen, bool)>,
+    ) {
         let (delay, times) = match self.nodes.get(&peer).and_then(|n| n.watch) {
             Some(Watch::Late) => (LATE, 1),
             Some(Watch::Twice) => (REPORT, 2),
@@ -1969,7 +1975,7 @@ impl<P: Peer> Sim<P> {
         }
     }
 
-    fn deliver_report(&mut self, peer: PeerId, instance: u64, at: At, seen: Option<Seen>) {
+    fn deliver_report(&mut self, peer: PeerId, instance: u64, at: At, seen: Option<(Seen, bool)>) {
         let Some(node) = self.nodes.get_mut(&peer) else {
             return;
         };
@@ -1977,7 +1983,7 @@ impl<P: Peer> Sim<P> {
             // Gone, everything is reported once it is back.
             return;
         }
-        let Some(seen) = seen else {
+        let Some((seen, named)) = seen else {
             if let Some(seen) = node.disk.report(&at) {
                 self.schedule_report(peer, instance, &at, Some(seen));
             }
@@ -1985,7 +1991,12 @@ impl<P: Peer> Sim<P> {
         };
         let (folder, path) = at;
         self.record(Some(peer), EventKind::DiskReport(path.clone()));
-        let event = DiskEvent::Report { folder, path, seen };
+        let event = DiskEvent::Report {
+            folder,
+            path,
+            seen,
+            named,
+        };
         self.invoke(peer, Call::Disk(event));
     }
 

@@ -495,6 +495,13 @@ impl Dir {
         }
     }
 
+    /// What is at `raw`, a name that no [`Name`] can be: not told on Windows,
+    /// where nothing uses the answer yet.
+    #[expect(clippy::unused_self, reason = "as on Unix")]
+    pub(crate) fn stat_raw(&self, _raw: &[u8]) -> Result<Entry, ResolveError> {
+        Err(ResolveError::Io(io::ErrorKind::Unsupported.into()))
+    }
+
     /// Opens the file at `name` to read it, never following it, and only if
     /// it is still the regular file `expect` describes: the same identity,
     /// size, times and links.

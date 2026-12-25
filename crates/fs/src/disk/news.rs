@@ -11,7 +11,7 @@ use std::ops::Bound;
 use licketysync_engine::disk::Stamp;
 
 use super::sight::{Sight, stamp};
-use crate::resolver::{Entry, Time};
+use crate::resolver::{Entry, Kind, Time};
 use crate::scan::{Area, Depth, Scan, Skip};
 
 /// How long after a refusal nothing could be seen to end it is reported
@@ -97,6 +97,85 @@ pub(super) enum Candidate {
     Gone,
 }
 
+/// The most paths that [`Marks`] keeps one by one.
+pub(super) const MAX_MARKS: usize = if cfg!(test) { 64 } else { 65_536 };
+
+/// The paths that events named, each marked until a look shows what is there or
+/// the engine knows that nothing is.
+#[derive(Debug, Default)]
+pub(super) struct Marks {
+    paths: BTreeSet<String>,
+    /// If there were more: every path is marked but these, which a look showed
+    /// since.
+    shown: Option<BTreeSet<String>>,
+    /// The whole folder was not scanned since there were more.
+    due: bool,
+}
+
+impl Marks {
+    /// Marks `path`; `false` if there are too many to look at each, so that its
+    /// look waits for the scan of the whole folder that is due.
+    pub(super) fn add(&mut self, path: &str) -> bool {
+        if self.due {
+            // Marked with the others, if it was not shown since.
+            if let Some(shown) = &mut self.shown {
+                shown.remove(path);
+            }
+        } else if self.paths.len() < MAX_MARKS || self.paths.contains(path) {
+            self.paths.insert(path.to_owned());
+        } else {
+            self.paths.clear();
+            self.shown = Some(BTreeSet::new());
+            self.due = true;
+        }
+        !self.due
+    }
+
+    fn has(&self, path: &str) -> bool {
+        let shown = self.shown.as_ref();
+        self.paths.contains(path) || shown.is_some_and(|shown| !shown.contains(path))
+    }
+
+    /// A look showed what is at `path`; whether it was marked.
+    fn show(&mut self, path: &str) -> bool {
+        let had = self.has(path);
+        self.paths.remove(path);
+        if let Some(shown) = &mut self.shown {
+            shown.insert(path.to_owned());
+        }
+        had
+    }
+
+    /// Nothing is at `path`.
+    fn end(&mut self, path: &str) {
+        self.paths.remove(path);
+        // What comes there is marked, which costs one more read of it; to keep
+        // the path would cost memory for each that ever was.
+        if let Some(shown) = &mut self.shown {
+            shown.remove(path);
+        }
+    }
+
+    /// The whole folder was scanned; `known` are the paths known before.
+    fn scanned<'a>(&mut self, scan: &Scan, known: impl Iterator<Item = &'a String>) {
+        self.due = false;
+        let Some(shown) = &mut self.shown else {
+            return;
+        };
+        // What went while the folder was closed is no longer known.
+        let known: BTreeSet<&String> = known.collect();
+        shown.retain(|path| scan.has_found(path) || known.contains(path));
+        let mut found = scan.found().iter();
+        let unsure = |why: &Skip| why.hides() || matches!(why, Skip::Vanished);
+        if !scan.skipped().iter().any(|skipped| unsure(&skipped.why))
+            && found.all(|found| shown.contains(found.path.as_str()))
+            && known.iter().all(|path| shown.contains(*path))
+        {
+            self.shown = None;
+        }
+    }
+}
+
 /// What the engine was told, and what it is to hear next.
 #[derive(Debug, Default)]
 pub(super) struct News {
@@ -106,8 +185,11 @@ pub(super) struct News {
     known: BTreeMap<String, Option<Told>>,
     /// The known paths that the last scan of them found gone.
     suspects: BTreeSet<String>,
+    /// The known paths at which one look found nothing since the last scan of them.
+    missed: BTreeSet<String>,
     pending: BTreeMap<String, Candidate>,
     refused: BTreeMap<String, Refused>,
+    marks: Marks,
 }
 
 /// Whether a scan of `area` looks at `path` itself.
@@ -122,9 +204,82 @@ fn covers(area: &Area, path: &str) -> bool {
 }
 
 impl News {
+    /// Nothing was told yet, and events left `marks`.
+    pub(super) fn after(marks: Marks) -> Self {
+        // As in `named`.
+        let known = marks.paths.iter().map(|path| (path.clone(), None));
+        Self {
+            known: known.collect(),
+            marks,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn into_marks(self) -> Marks {
+        self.marks
+    }
+
     /// The engine asked for `path`.
     pub(super) fn asked(&mut self, path: &str) {
         self.known.entry(path.to_owned()).or_default();
+    }
+
+    /// The engine was told, in a listing, that `entry` is at `path`.
+    pub(super) fn listed(&mut self, path: &str, entry: &Entry) {
+        // No scan has missed it since.
+        self.suspects.remove(path);
+        if let Some(candidate) = self.pending.get_mut(path) {
+            *candidate = Candidate::Changed;
+        }
+        let is_new = !self.known.contains_key(path);
+        let told = self.known.entry(path.to_owned()).or_default();
+        // If the mode alone is another, the next scan still has to find that.
+        if matches!(told, Some(Told::Here { stamp: old, .. }) if *old == stamp(entry)) {
+            return;
+        }
+        *told = Some(Told::Here {
+            stamp: stamp(entry),
+            mode: None,
+            inode: (entry.ctime, entry.mode),
+        });
+        // A file's stamp changes with its mode, a directory's does not. What was
+        // not known may be gone since the walk.
+        if is_new || entry.kind == Kind::Directory {
+            self.suggest(path);
+        }
+    }
+
+    /// An event named the file at `path`: a report follows, refused or not and
+    /// whether or not it differs from what was told.
+    pub(super) fn named(&mut self, path: &str) {
+        if self.marks.add(path) {
+            self.look_for(path);
+        }
+    }
+
+    /// A path marked is to be looked at.
+    fn look_for(&mut self, path: &str) {
+        // If nothing is there, two scans find that and end it.
+        self.asked(path);
+        self.pending
+            .entry(path.to_owned())
+            .or_insert(Candidate::Changed);
+    }
+
+    #[cfg(test)]
+    pub(super) fn shown(&self) -> Option<usize> {
+        self.marks.shown.as_ref().map(BTreeSet::len)
+    }
+
+    #[cfg(test)]
+    pub(super) fn marked(&self) -> usize {
+        self.marks.paths.len()
+    }
+
+    /// Whether an event named `path`, which a look now shows, since the last
+    /// that did.
+    pub(super) fn was_named(&mut self, path: &str) -> bool {
+        self.marks.show(path)
     }
 
     /// Whatever is at `path` is news.
@@ -171,7 +326,9 @@ impl News {
     fn absent(&mut self, path: &str) {
         self.known.remove(path);
         self.suspects.remove(path);
+        self.missed.remove(path);
         self.pending.remove(path);
+        self.marks.end(path);
     }
 
     /// `path` was changed, or may have been, and the directories on the way
@@ -194,7 +351,10 @@ impl News {
     /// The request for `path` was refused at `at`, when it was as `evidence`
     /// says: it is reported once that may have changed.
     pub(super) fn refuse(&mut self, path: &str, changing: bool, evidence: u64, at: Time) {
-        self.pending.remove(path);
+        // An event's report is made all the same.
+        if !self.marks.has(path) {
+            self.pending.remove(path);
+        }
         self.suspects.remove(path);
         let refused = Refused {
             changing,
@@ -240,11 +400,17 @@ impl News {
 
     /// Takes in what a scan of `area` found.
     pub(super) fn scanned(&mut self, area: &Area, scan: &Scan) {
+        if *area == Area::WHOLE {
+            self.marks.scanned(scan, self.known.keys());
+        }
+        self.missed.retain(|path| !covers(area, path));
         for found in scan.found() {
             let path = found.path.as_str();
             self.suspects.remove(path);
             let told = self.known.get(path).copied().flatten();
-            if !told.is_some_and(|told| told.is_still(&found.entry)) {
+            if self.marks.has(path) {
+                self.look_for(path);
+            } else if !told.is_some_and(|told| told.is_still(&found.entry)) {
                 self.suggest(path);
             }
         }
@@ -299,10 +465,10 @@ impl News {
         }
     }
 
-    /// Whether a path was found gone by one scan alone, so that another of
-    /// the same area is due.
+    /// Whether a path was found gone by one scan or one look alone, or there were
+    /// too many events, so that another scan is due.
     pub(super) fn has_suspects(&self) -> bool {
-        !self.suspects.is_empty()
+        !self.suspects.is_empty() || !self.missed.is_empty() || self.marks.due
     }
 
     /// The next path to look at, in the order of their bytes.
@@ -319,7 +485,12 @@ impl News {
     pub(super) fn tell(&mut self, path: &str, candidate: Candidate, now: Option<Told>) -> bool {
         match (now, candidate) {
             // One look proves nothing: the next scans say.
-            (None, Candidate::Changed) => false,
+            (None, Candidate::Changed) => {
+                if self.known.contains_key(path) {
+                    self.missed.insert(path.to_owned());
+                }
+                false
+            }
             (None, Candidate::Gone) => {
                 let news = self.known.contains_key(path);
                 self.absent(path);
@@ -337,7 +508,7 @@ impl News {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::resolver::{FileId, Kind};
+    use crate::resolver::FileId;
 
     const AT: Time = Time {
         secs: 1_000,
@@ -481,5 +652,89 @@ mod tests {
         news.removed("a/b/c");
         assert_eq!(news.known.get("a/b"), Some(&None));
         assert!(!news.known.contains_key("a/b/c"));
+    }
+
+    /// A listing tells no mode, so a look that finds one has news; and what was
+    /// told by a look is not told less by a listing of the same.
+    #[test]
+    fn what_was_listed_is_told_but_for_the_mode() {
+        let entry = Entry {
+            kind: Kind::File,
+            id: FileId { dev: 1, ino: 2 },
+            size: 3,
+            mtime: AT,
+            ctime: AT,
+            mode: 0o644,
+            nlink: 1,
+            born: Some(AT),
+        };
+        let told = |entry: &Entry, mode| Told::Here {
+            stamp: stamp(entry),
+            mode,
+            inode: (entry.ctime, entry.mode),
+        };
+        let seen = told(&entry, Some(0o644));
+        let mut news = News::default();
+        news.listed("a", &entry);
+        assert_eq!(news.known.get("a"), Some(&Some(told(&entry, None))));
+        // It may be gone since the walk.
+        assert_eq!(news.next(), Some(("a".to_owned(), Candidate::Changed)));
+        assert!(news.tell("a", Candidate::Changed, Some(seen)));
+        news.listed("a", &entry);
+        assert!(!news.tell("a", Candidate::Changed, Some(seen)));
+        assert!(!news.has_next());
+        let later = Entry {
+            ctime: after(1),
+            ..entry
+        };
+        news.listed("a", &later);
+        assert!(news.tell("a", Candidate::Changed, Some(seen)));
+    }
+
+    /// A listing speaks only of what it found: what waits is still to be looked
+    /// at, but no scan has missed the path since.
+    #[test]
+    fn what_waits_for_a_look_waits_past_a_listing() {
+        let entry = Entry {
+            kind: Kind::File,
+            id: FileId { dev: 1, ino: 2 },
+            size: 3,
+            mtime: AT,
+            ctime: AT,
+            mode: 0o644,
+            nlink: 1,
+            born: Some(AT),
+        };
+        for waits in [Candidate::Changed, Candidate::Gone] {
+            let mut news = News::default();
+            news.asked("a");
+            news.pending.insert("a".into(), waits);
+            news.listed("a", &entry);
+            let next = Some(("a".to_owned(), Candidate::Changed));
+            assert_eq!(news.next(), next, "{waits:?}");
+        }
+    }
+
+    /// The file changed again since the look, which nothing else would tell.
+    #[test]
+    fn a_path_shown_past_the_limit_is_marked_by_another_event() {
+        let mut marks = Marks::default();
+        for n in 0..=MAX_MARKS {
+            assert_eq!(marks.add(&n.to_string()), n < MAX_MARKS);
+        }
+        assert!(marks.show("a"));
+        assert!(!marks.has("a"));
+        assert!(!marks.add("a"));
+        assert!(marks.has("a"));
+    }
+
+    #[test]
+    fn a_path_named_and_found_gone_is_still_found_gone() {
+        let mut news = News::default();
+        news.pending.insert("a".into(), Candidate::Gone);
+        news.named("a");
+        assert_eq!(news.next(), Some(("a".to_owned(), Candidate::Gone)));
+        assert!(news.was_named("a"));
+        assert!(!news.was_named("a"));
     }
 }

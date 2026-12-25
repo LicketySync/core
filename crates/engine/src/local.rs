@@ -433,7 +433,9 @@ impl Engine {
     /// change it completed, if any: written, or refused.
     pub fn disk_event(&mut self, cx: &mut dyn Context, event: DiskEvent) -> Option<LocalChange> {
         let change = match event {
-            DiskEvent::Report { folder, path, seen } => self.reported(cx, (folder, path), seen),
+            DiskEvent::Report {
+                folder, path, seen, ..
+            } => self.reported(cx, (folder, path), seen),
             DiskEvent::Answer { ticket, outcome } => {
                 let asked = self.local.folders.iter_mut().find_map(|(id, p)| {
                     let asked = p.asked.take_if(|a| a.ticket == ticket)?;
@@ -920,6 +922,7 @@ mod tests {
             folder: folder(),
             path: path.into(),
             seen,
+            named: false,
         };
         net.with(0, |e, cx| e.disk_event(cx, event))
     }
@@ -1221,6 +1224,7 @@ mod tests {
             folder: FolderId([9; 32]),
             path: "a".into(),
             seen: file_of(b"one", 1),
+            named: false,
         };
         let refused = net.with(0, |e, cx| e.disk_event(cx, event)).unwrap();
         assert_eq!(refused.result, Err(WriteFailure::UnknownFolder));
@@ -1278,7 +1282,12 @@ mod tests {
 
     fn report_in(net: &mut Net, folder: FolderId, path: &str, seen: Seen) {
         let path = path.into();
-        let event = DiskEvent::Report { folder, path, seen };
+        let event = DiskEvent::Report {
+            folder,
+            path,
+            seen,
+            named: false,
+        };
         assert_eq!(net.with(0, |e, cx| e.disk_event(cx, event)), None);
     }
 

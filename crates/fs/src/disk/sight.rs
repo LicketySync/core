@@ -41,17 +41,7 @@ pub(super) struct Here {
 
 impl Here {
     pub(super) fn found(&self) -> Found {
-        let Entry {
-            kind,
-            size,
-            mode,
-            mtime,
-            ..
-        } = self.entry;
-        let (kind, size) = match kind {
-            Kind::File => (record::Kind::File, size),
-            Kind::Directory => (record::Kind::Directory, 0),
-        };
+        let mode = self.entry.mode;
         // No group bits rather than more than the group has (TM-35), and none
         // that a copy would give another group.
         let mode = if self.listed { mode & !0o070 } else { mode };
@@ -61,13 +51,26 @@ impl Here {
             without_group(mode)
         };
         Found {
-            kind,
-            size,
-            mtime_ns: nanos(mtime),
             mode: Some(mode & 0o777),
-            stamp: stamp(&self.entry),
-            id: id(&self.entry),
+            ..listed(&self.entry)
         }
+    }
+}
+
+/// What a scan alone tells of `entry`: all but the mode, since it sees neither
+/// access lists nor groups.
+pub(super) fn listed(entry: &Entry) -> Found {
+    let (kind, size) = match entry.kind {
+        Kind::File => (record::Kind::File, entry.size),
+        Kind::Directory => (record::Kind::Directory, 0),
+    };
+    Found {
+        kind,
+        size,
+        mtime_ns: nanos(entry.mtime),
+        mode: None,
+        stamp: stamp(entry),
+        id: id(entry),
     }
 }
 
@@ -141,7 +144,7 @@ pub(super) fn is_moved(a: &Stamp, b: &Stamp) -> bool {
 
 /// Which file `entry` describes, where the file system says when it was made:
 /// an inode alone goes to another file soon after.
-fn id(entry: &Entry) -> Option<disk::FileId> {
+pub(super) fn id(entry: &Entry) -> Option<disk::FileId> {
     let ino = u64::try_from(entry.id.ino).ok()?;
     let born = nanos(entry.born?);
     let parts: [&[u8]; 2] = [&ino.to_be_bytes(), &born.to_be_bytes()];
@@ -241,7 +244,7 @@ fn absent(root: &Root, path: &IndexPath) -> Result<Sight, ResolveError> {
 }
 
 /// Whether a refusal says that what is there is nothing a record can hold.
-const fn is_foreign(e: &ResolveError) -> bool {
+pub(super) const fn is_foreign(e: &ResolveError) -> bool {
     matches!(
         e,
         ResolveError::Symlink
@@ -286,6 +289,10 @@ pub(super) fn evidence(root: &Root, path: &IndexPath) -> u64 {
 /// under another name. Only a directory that may take two spellings for one
 /// name is listed, so one that does not costs a few more looks.
 fn is_alias(dir: &Dir, name: &Name, entry: &Entry) -> Result<bool, ResolveError> {
+    #[cfg(test)]
+    if crate::resolver::fault::is_alias(name.as_str()) {
+        return Ok(true);
+    }
     if !may_be_alias(name.as_str(), |spelling| dir.leads_to(spelling, entry)) {
         return Ok(false);
     }

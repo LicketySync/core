@@ -31,7 +31,10 @@ impl Opener {
 }
 
 /// What is at `name` in `dir`, without following it.
-pub(super) fn meta_at(dir: BorrowedFd<'_>, name: &str) -> Result<Meta, Errno> {
+pub(super) fn meta_at(
+    dir: BorrowedFd<'_>,
+    name: impl rustix::path::Arg + Copy,
+) -> Result<Meta, Errno> {
     meta_from_stat(&rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?)
 }
 

@@ -212,6 +212,10 @@ pub struct Skipped {
     pub path: Option<IndexPath>,
     /// Why.
     pub why: Skip,
+    /// What a stat said of it, where its name kept it from being read
+    /// ([`Skip::Unstorable`], [`Skip::Collision`], [`Skip::OtherForm`]). On
+    /// Windows always an error.
+    pub entry: Option<Result<Entry, ResolveError>>,
 }
 
 /// What a scan found.
@@ -243,6 +247,12 @@ impl Scan {
     #[must_use]
     pub fn skipped(&self) -> &[Skipped] {
         &self.skipped
+    }
+
+    /// What was found and what was left alone.
+    #[cfg(unix)]
+    pub(crate) fn into_parts(self) -> (Vec<Found>, Vec<Skipped>) {
+        (self.found, self.skipped)
     }
 
     /// Whether `path` is known to be gone from the disk: it was not found,
@@ -293,6 +303,7 @@ impl Scan {
             raw,
             path,
             why,
+            entry: None,
         });
     }
 
@@ -309,7 +320,23 @@ impl Scan {
             raw: Vec::new(),
             path: dir.cloned(),
             why: Skip::Unreadable(e),
+            entry: None,
         });
+    }
+
+    /// [`Scan::skip`] of a name in `dir`, at `at`, for the name alone.
+    fn skip_name(
+        &mut self,
+        (dir, at): (&Dir, Option<&IndexPath>),
+        raw: Vec<u8>,
+        path: Option<IndexPath>,
+        why: Skip,
+    ) {
+        let entry = dir.stat_raw(&raw);
+        self.skip(at, raw, path, why);
+        if let Some(skipped) = self.skipped.last_mut() {
+            skipped.entry = Some(entry);
+        }
     }
 }
 
@@ -466,12 +493,12 @@ fn list(
                     NameError::NotNfc => nfc_alias(policy, at, &raw),
                     _ => None,
                 };
-                scan.skip(at, raw, alias, Skip::Unstorable(e));
+                scan.skip_name((dir, at), raw, alias, Skip::Unstorable(e));
                 continue;
             }
         };
         if collides {
-            scan.skip(at, raw, Some(path), Skip::Collision);
+            scan.skip_name((dir, at), raw, Some(path), Skip::Collision);
             continue;
         }
         let entry = match dir.stat(&name) {
@@ -479,7 +506,7 @@ fn list(
             // The policy read the listed name in NFC, and the file system
             // keeps the two forms apart.
             Ok(None) if raw != name.as_str().as_bytes() => {
-                scan.skip(at, raw, Some(path), Skip::OtherForm);
+                scan.skip_name((dir, at), raw, Some(path), Skip::OtherForm);
                 continue;
             }
             Ok(None) => {

@@ -717,3 +717,35 @@ fn tm_4_a_directory_swapped_for_a_link_mid_scan_is_never_followed() {
         s.rename("old", "d");
     }
 }
+
+/// The rename of a file to a name that no record can hold is told from its
+/// deletion by the file met there.
+#[test]
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn a_file_skipped_for_its_name_is_still_known_as_itself() {
+    let (composed, decomposed) = ("\u{e9}".as_bytes(), "e\u{301}".as_bytes());
+    let other = "u\u{308}".as_bytes();
+    let s = Scratch::new();
+    for raw in [b"\xff", composed, decomposed, other] {
+        s.raw_file("", raw);
+    }
+    s.link("l", std::path::Path::new("/nowhere"));
+    let root = scratch::open(&s.root(), NamePolicy::Macos).unwrap();
+    let scan = scan(&root, &|_: &IndexPath, _| false).unwrap();
+    assert_eq!(scan.found(), []);
+    let mut whys = Vec::new();
+    for skipped in scan.skipped() {
+        let ino = Scratch::inode(&s.raw_at("", &skipped.raw));
+        match (&skipped.why, &skipped.entry) {
+            (Skip::Symlink, None) => {}
+            (why, Some(Ok(entry))) => {
+                assert_eq!(entry.id.ino, u128::from(ino), "{why}");
+                whys.push(why.to_string());
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    whys.sort();
+    whys.dedup();
+    assert_eq!(whys.len(), 3, "{whys:?}");
+}

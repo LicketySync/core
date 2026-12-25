@@ -25,12 +25,25 @@
 //! whole folder, and again soon while [`FolderDisk::has_suspects`]. The first
 //! scan after a start and a rescan are the disk's own.
 //!
+//! **A listing** ([`Action::List`]) is a scan of its own whose pages are kept in
+//! memory until the last is asked for. It hides what a scan skips and every
+//! path whose file is out of place, so that neither reads as gone. That is
+//! about 30 MB for 100 000 files, besides the 15 MB for what was told of them. After
+//! more events than are kept one by one, their paths are kept once more.
+//!
 //! **What was saved a moment ago** is answered [`Delay::Busy`]: a second save
 //! within the grain of the file system's times would leave them as they are.
 //! That grain is taken to be 0.1 seconds, and 2 seconds where the
 //! times are whole seconds.
 //!
 //! What remains:
+//! - a file moved into a directory whose own name no record can hold is not told
+//!   of ([`Page::misfits`]) and reads as deleted; so does any renamed to such a
+//!   name where the file system does not say when a file was made;
+//! - after more events than are kept one by one ([`FolderDisk::event`]), and while
+//!   there is a link or a closed directory in the folder, each new file is
+//!   reported as named by an event, and so read once more, until this program
+//!   starts again;
 //! - a save after a change of the clock, or on a server whose clock differs,
 //!   can still fall within that grain unseen; so can a write
 //!   through memory that is shared, whose time the system may set later;
@@ -72,8 +85,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use licketysync_engine::disk::{
-    Action, Delay, Disk, DiskEvent, Displaced, MAX_READ, New, Old as Expected, Outcome, Refusal,
-    Request, Seen, Stamp, Ticket, Trouble,
+    Action, Delay, Disk, DiskEvent, Displaced, MAX_READ, New, Old as Expected, Outcome, Page,
+    Refusal, Request, Seen, Stamp, Ticket, Trouble, Walk,
 };
 use licketysync_keys::{FolderId, RecordHash};
 
@@ -81,7 +94,7 @@ use crate::name::{IndexPath, NamePolicy};
 use crate::resolver::{
     Entry, Kind, Marker, OpenError, ResolveError, Root, Time, read_at, sync_file,
 };
-use crate::scan::{Area, scan_area};
+use crate::scan::{Area, Depth, Scan, scan_area};
 use crate::writer::{Attributes, NotPlaced, Old, Origin, Placed, Settled, Versioning, Why};
 use crate::writer::{WriteError, Writer};
 
@@ -92,7 +105,7 @@ mod temps;
 #[cfg(test)]
 mod tests;
 
-use news::{News, Told};
+use news::{Marks, News, Told};
 use sight::{Here, Sight, sight, stamp};
 use temps::Temps;
 
@@ -130,6 +143,8 @@ struct Kept {
     lost: BTreeSet<String>,
     /// Any path may be one of those.
     all_lost: bool,
+    /// The paths that events named, while the folder is closed.
+    marks: Marks,
 }
 
 /// What there is while the folder is open.
@@ -144,6 +159,8 @@ struct Open {
     /// A file is held that may be any path's.
     all_stuck: bool,
     kept: Kept,
+    /// The walk whose pages the engine asks for (`engine::disk`, item 13).
+    walk: Option<Walk<Entry>>,
     /// The whole folder is to be scanned.
     scan_due: bool,
     /// What the engine is told by the last look; `None` for an absence.
@@ -265,7 +282,9 @@ fn about(action: &Action) -> Option<(&str, bool)> {
         Action::Place { path, .. } | Action::Archive { path, .. } | Action::Remove { path, .. } => {
             Some((path, true))
         }
-        Action::Fill { .. } | Action::Drop { .. } | Action::Rescan { .. } => None,
+        Action::Fill { .. } | Action::Drop { .. } | Action::Rescan { .. } | Action::List { .. } => {
+            None
+        }
     }
 }
 
@@ -386,8 +405,25 @@ impl FolderDisk {
         }
     }
 
-    /// Whether a scan found a path gone, so that another of the same area
-    /// must follow before that is a deletion.
+    /// An event named the file at `path`: it is reported even if it is as the
+    /// engine was told. For systems that tell of changes which neither a file's
+    /// size nor its times show (phones). This disk's own writes cause events
+    /// too, so elsewhere a [`FolderDisk::scan`] of its directory is right.
+    ///
+    /// It waits while the folder is closed, but not over a restart.
+    pub fn event(&mut self, path: &IndexPath) {
+        match &mut self.open {
+            Some(open) => open.news.named(path.as_str()),
+            None => {
+                self.kept.marks.add(path.as_str());
+            }
+        }
+    }
+
+    /// Whether a scan is wanted soon: one or a look found a path gone, and another
+    /// of the same area must follow before that is a deletion; or more files were
+    /// named by events than are kept one by one, which one of the whole folder
+    /// sorts out.
     #[must_use]
     pub fn has_suspects(&self) -> bool {
         self.open.as_ref().is_some_and(|o| o.news.has_suspects())
@@ -405,14 +441,16 @@ impl FolderDisk {
         let root = Arc::new(root.map_err(|e| trouble_of(&e))?);
         let (writer, settled) = Writer::open(Arc::clone(&root), (self.clock)())
             .map_err(|e| trouble_in(&e).unwrap_or(Trouble::Gone))?;
+        let mut kept = std::mem::take(&mut self.kept);
         let mut open = Open {
             root,
             writer,
             temps: Temps::default(),
-            news: News::default(),
+            news: News::after(std::mem::take(&mut kept.marks)),
             stuck: BTreeSet::new(),
             all_stuck: false,
-            kept: std::mem::take(&mut self.kept),
+            kept,
+            walk: None,
             scan_due: true,
             saw: None,
             evidence: None,
@@ -425,6 +463,7 @@ impl FolderDisk {
     fn close(&mut self, trouble: Trouble) {
         if let Some(open) = self.open.take() {
             self.kept = open.kept;
+            self.kept.marks = open.news.into_marks();
             self.lapsed = true;
         }
         self.trouble = Some(trouble);
@@ -508,17 +547,66 @@ impl FolderDisk {
             };
             let seen = open.seen(&path, &sight);
             let told = open.saw.take();
+            // Until something is seen there, the event's report is still due.
+            let named = matches!(seen, Seen::Here(f) if open.news.was_named(&path)
+                    && f.kind == licketysync_protocol::record::Kind::File);
             // The files may have gone with the marker.
             if seen == Seen::Absent && !self.is_own() {
                 return None;
             }
-            if self.open.as_mut()?.news.tell(&path, candidate, told) {
+            if self.open.as_mut()?.news.tell(&path, candidate, told) || named {
                 return Some(DiskEvent::Report {
                     folder: self.folder,
                     path,
                     seen,
+                    named,
                 });
             }
+        }
+    }
+
+    /// The next page of the walk there is; with no `after`, the first of a new
+    /// one, of `dir`.
+    fn list(&mut self, dir: Option<&str>, deep: bool, after: Option<&str>, max: u32) -> Outcome {
+        if after.is_none()
+            && let Err(outcome) = self.walk(dir, deep)
+        {
+            return outcome;
+        }
+        let page = self.open.as_mut().and_then(|open| open.page(after, max));
+        page.map_or(Outcome::Cannot(Refusal::NoWalk), Outcome::Listed)
+    }
+
+    /// Walks `dir`, for [`Open::page`]; or the answer, if that cannot be.
+    fn walk(&mut self, dir: Option<&str>, deep: bool) -> Result<(), Outcome> {
+        if let Some(open) = &mut self.open {
+            open.walk = None;
+        }
+        let Ok(dir) = dir.map(|dir| self.policy.index_path(dir)).transpose() else {
+            return Err(Outcome::Cannot(Refusal::Name));
+        };
+        let depth = if deep { Depth::Tree } else { Depth::Listing };
+        let now = (self.clock)();
+        // The files may have gone with the marker, before or meanwhile.
+        if !self.is_own() {
+            return Err(not_now(self.trouble));
+        }
+        let walked = self.open.as_mut().map(|open| {
+            open.settle(now);
+            open.walk_of(&Area { dir, depth })
+        });
+        match walked {
+            Some(Ok(walk)) if self.is_present() && self.is_own() => {
+                if let Some(open) = &mut self.open {
+                    open.walk = Some(walk);
+                }
+                Ok(())
+            }
+            Some(Err(ResolveError::RootChanged)) => {
+                self.close(Trouble::Gone);
+                Err(not_now(self.trouble))
+            }
+            _ => Err(not_now(self.trouble)),
         }
     }
 
@@ -529,7 +617,15 @@ impl FolderDisk {
         if !self.is_present() {
             return not_now(self.trouble);
         }
-        let action = request.action;
+        let action = match request.action {
+            Action::List {
+                dir,
+                deep,
+                after,
+                max,
+            } => return self.list(dir.as_deref(), deep, after.as_deref(), max),
+            action => action,
+        };
         let about = about(&action).map(|(path, changing)| (path.to_owned(), changing));
         if about.as_ref().is_some_and(|(_, changing)| *changing) && !self.is_own() {
             return not_now(self.trouble);
@@ -641,6 +737,64 @@ impl Open {
         }
     }
 
+    /// Walks `area`. A name that leads to a directory of another name, as where
+    /// case is ignored, is not that directory's.
+    fn walk_of(&mut self, area: &Area) -> Result<Walk<Entry>, ResolveError> {
+        if let Some(dir) = &area.dir
+            && !matches!(sight::sight(&self.root, dir)?, Sight::Here(here)
+                if here.entry.kind == Kind::Directory)
+        {
+            let hidden = vec![dir.as_str().to_owned()];
+            return Ok(Walk::new(Vec::new(), hidden, Vec::new()));
+        }
+        let scan = scan_area(&self.root, area, &|_: &IndexPath, _| false)?;
+        Ok(self.walked(scan))
+    }
+
+    /// What `scan` found, for the engine. A path whose file is out of place, or
+    /// whose file nobody deleted, is hidden and not gone.
+    fn walked(&mut self, scan: Scan) -> Walk<Entry> {
+        let (found, skipped) = scan.into_parts();
+        for there in &found {
+            self.kept.lost.remove(there.path.as_str());
+        }
+        let mut hidden: Vec<String> = self.stuck.union(&self.kept.lost).cloned().collect();
+        if self.all_stuck || self.kept.all_lost {
+            hidden.push(String::new());
+        }
+        let mut misfits = Vec::new();
+        for skipped in skipped {
+            match &skipped.entry {
+                Some(Ok(entry)) => misfits.push(sight::id(entry)),
+                // A link, say, was never a file that a record has.
+                Some(Err(e)) if !sight::is_foreign(e) => misfits.push(None),
+                _ => {}
+            }
+            match skipped.path {
+                Some(path) => hidden.push(path.as_str().to_owned()),
+                // The listing of the root itself was cut short.
+                None if skipped.raw.is_empty() => hidden.push(String::new()),
+                None => {}
+            }
+        }
+        let found = found.into_iter();
+        let found = found.map(|there| (there.path.as_str().to_owned(), there.entry));
+        Walk::new(found.collect(), hidden, misfits)
+    }
+
+    /// The page after `after` of the walk there is, which ends with its last.
+    fn page(&mut self, after: Option<&str>, max: u32) -> Option<Page> {
+        let walk = self.walk.take()?;
+        let page = walk.page(after, max, |path, entry| {
+            self.news.listed(path, entry);
+            sight::listed(entry)
+        });
+        if page.through.is_some() {
+            self.walk = Some(walk);
+        }
+        Some(page)
+    }
+
     /// What the engine is told of a look at `path`.
     fn seen(&mut self, path: &str, sight: &Sight) -> Seen {
         match sight {
@@ -697,6 +851,8 @@ impl Open {
                 self.scan_due = true;
                 Ok(Outcome::Done(None))
             }
+            // Answered by `FolderDisk::list`, which needs the whole folder.
+            Action::List { .. } => Ok(Outcome::Cannot(Refusal::NoWalk)),
         }
     }
 

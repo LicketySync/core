@@ -15,7 +15,8 @@
 //!
 //! # What the engine uses today
 //!
-//! All of it: a change a person makes on the disk becomes a record
+//! All of it but [`Action::List`] and what a report says of its cause
+//! ([`DiskEvent::Report`]): a change a person makes on the disk becomes a record
 //! (`crate::local`), and the versions that arrive from peers are put in place
 //! (`crate::place`). It keeps no stamp over a restart, compares no [`FileId`]
 //! and always says [`Displaced::Archive`]. Nothing may run it on a person's
@@ -140,6 +141,12 @@
 //!       path it reported or was asked for beneath it since the start is
 //!       reported, those now gone too.
 //!
+//!     A report **caused by an event that named this very file** says so, and is
+//!     made though nothing differs from what the engine was told: some systems
+//!     tell of a change that neither the size nor the times show. If the file
+//!     cannot be seen then, the first report that shows it says so, unless the
+//!     engine was told meanwhile that nothing is there.
+//!
 //!     Reports may overtake each other and the answers. A path whose
 //!     look, read or change was answered [`Outcome::Cannot`] is reported again
 //!     once that may have passed, though the file itself did not change: the
@@ -153,6 +160,30 @@
 //!     answered `Later` ([`Delay::Gone`]), as is every other request, and
 //!     nothing is reported. Once it is back, every path is, as after a start, and the
 //!     engine looks at those it holds something for.
+//!
+//! 13. **List.** With no `after`, the disk walks what the request names, each
+//!     directory at its own moment, and answers with the first [`Page`]; with
+//!     the last page's `through` it goes on with that walk, whatever changed
+//!     since. Of every path that a page reaches it says one of three things:
+//!     found; hidden ([`Page::hides`]), of which nothing is known; or neither,
+//!     and then the walk did not see it. **That is no absence**: a file moved
+//!     while the walk ran can be missed at both its names, so it takes a second
+//!     walk, and then a look. Hidden are, with all beneath them, what is
+//!     [`Seen::Foreign`] or [`Seen::Unseen`] and what cannot be told apart from
+//!     them: what went while it was walked, and a path whose file is moved aside
+//!     (item 8). A directory asked for that is not there hides itself, so its
+//!     absence shows in a walk of the one above it. One thing that is unseen is
+//!     not hidden, and only the look tells it: a path that names in another way
+//!     what the page found at its own name, `D/x` for `d/x`.
+//!
+//!     The disk keeps one walk for a folder, until its last page or the next
+//!     walk, and none over a start or a time gone ([`Trouble::Gone`]); going on
+//!     with one it does not have is [`Refusal::NoWalk`]. What a page says was
+//!     found, the engine was told (item 11), but for its mode; of what it hides
+//!     the engine was told nothing, so what it knew of that stands. It flushes nothing and does not
+//!     wait until a file saved a moment ago can no longer change unseen: of a
+//!     path whose stamp is not the one the engine holds, a look or a read says
+//!     more. It tells no mode.
 //!
 //! # What the engine promises
 //!
@@ -172,6 +203,10 @@ use core::fmt;
 
 use licketysync_keys::{FolderId, RecordHash};
 use licketysync_protocol::record::Kind;
+
+mod walk;
+
+pub use walk::{MAX_LISTED, MAX_MISFITS, Page, Walk};
 
 /// The most bytes one [`Action::Read`] or [`Action::Fill`] carries: the
 /// longest chunk.
@@ -345,6 +380,19 @@ pub enum Action {
         /// The first path to report.
         from: String,
     },
+    /// What there is, a page at a time (item 13): [`Outcome::Listed`].
+    List {
+        /// The directory walked, itself not listed; `None`: the whole folder.
+        dir: Option<String>,
+        /// All that is beneath it. If not, only what is in it: then a page says
+        /// nothing of what is further down.
+        deep: bool,
+        /// `None` begins a walk. Otherwise the last page's [`Page::through`]:
+        /// `dir` and `deep` are then those the walk began with.
+        after: Option<String>,
+        /// The most paths to go on by, at most [`MAX_LISTED`].
+        max: u32,
+    },
 }
 
 impl Action {
@@ -360,6 +408,7 @@ impl Action {
             Self::Archive { .. } => "archive",
             Self::Remove { .. } => "remove",
             Self::Rescan { .. } => "rescan",
+            Self::List { .. } => "list",
         }
     }
 }
@@ -401,6 +450,9 @@ pub enum Refusal {
     /// The file system can put no file in place without the risk of replacing
     /// another (TM-35).
     NoSafeMove,
+    /// The disk no longer has the walk that [`Action::List`] is to go on with:
+    /// another has to begin.
+    NoWalk,
 }
 
 /// Why the same request may succeed later.
@@ -424,6 +476,8 @@ pub enum Outcome {
     Seen(Seen),
     /// To [`Action::Read`]: none at or past the file's end.
     Bytes(Vec<u8>),
+    /// To [`Action::List`].
+    Listed(Page),
     /// The change is made and durable; the stamp of what [`Action::Place`]
     /// put there.
     Done(Option<Stamp>),
@@ -441,6 +495,7 @@ impl fmt::Debug for Outcome {
         match self {
             Self::Seen(s) => f.debug_tuple("Seen").field(s).finish(),
             Self::Bytes(b) => write!(f, "Bytes([{} bytes])", b.len()),
+            Self::Listed(p) => f.debug_tuple("Listed").field(p).finish(),
             Self::Done(s) => f.debug_tuple("Done").field(s).finish(),
             Self::Changed(s) => f.debug_tuple("Changed").field(s).finish(),
             Self::Cannot(r) => f.debug_tuple("Cannot").field(r).finish(),
@@ -483,6 +538,9 @@ pub enum DiskEvent {
         path: String,
         /// What was there.
         seen: Seen,
+        /// An event named this very file: it may have changed though its stamp
+        /// did not (item 11).
+        named: bool,
     },
     /// How a folder stands as a whole (item 12).
     Folder {
@@ -501,11 +559,17 @@ impl fmt::Debug for DiskEvent {
                 .field("ticket", ticket)
                 .field("outcome", outcome)
                 .finish(),
-            Self::Report { folder, seen, .. } => f
+            Self::Report {
+                folder,
+                seen,
+                named,
+                ..
+            } => f
                 .debug_struct("Report")
                 .field("folder", folder)
                 .field("path", &"[path]")
                 .field("seen", seen)
+                .field("named", named)
                 .finish(),
             Self::Folder { folder, trouble } => f
                 .debug_struct("Folder")
@@ -556,6 +620,15 @@ mod tests {
             (Action::Drop { temp }, "drop"),
             (Action::Rescan { from: path() }, "rescan"),
             (
+                Action::List {
+                    dir: Some(path()),
+                    deep: true,
+                    after: Some(path()),
+                    max: 1,
+                },
+                "list",
+            ),
+            (
                 Action::Place {
                     path: path(),
                     old: Old::Absent,
@@ -593,6 +666,7 @@ mod tests {
             folder: FOLDER,
             path: path(),
             seen: Seen::Foreign,
+            named: false,
         };
         let text = format!("{report:?}");
         assert!(
@@ -607,6 +681,7 @@ mod tests {
         for (outcome, want) in [
             (Outcome::Bytes(bytes), "Bytes([6 bytes])"),
             (Outcome::Seen(Seen::Absent), "Seen(Absent)"),
+            (Outcome::Listed(Page::default()), "Listed(Page"),
             (Outcome::Done(None), "Done(None)"),
             (Outcome::Changed(Seen::Absent), "Changed(Absent)"),
             (Outcome::Cannot(Refusal::Denied), "Cannot(Denied)"),

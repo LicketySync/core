@@ -81,6 +81,7 @@ fn report(net: &mut Net, path: &str) -> Option<LocalChange> {
         folder: folder(),
         path: path.to_owned(),
         seen,
+        named: false,
     };
     let change = net.with(1, |e, cx| e.disk_event(cx, event));
     net.advance(LOCAL_RETRY);
@@ -589,6 +590,7 @@ fn a_directory_reported_while_its_look_waits_is_a_persons_though_a_file_came() {
         folder: folder(),
         path: "x".into(),
         seen,
+        named: false,
     };
     net.with(1, |e, cx| e.disk_event(cx, event));
     write(&mut net, 0, "x/a", b"one").unwrap();
@@ -812,7 +814,12 @@ fn a_directory_reported_as_its_deletion_came_goes_with_what_is_beneath_it() {
     delete(&mut net, "x");
     let seen = net.nodes[1].cx.files.seen(&(folder(), "x".into()));
     let (folder, path) = (folder(), "x".to_owned());
-    let event = DiskEvent::Report { folder, path, seen };
+    let event = DiskEvent::Report {
+        folder,
+        path,
+        seen,
+        named: false,
+    };
     net.with(1, |e, cx| e.disk_event(cx, event));
     files(&mut net).by_hand = false;
     net.advance(LOCAL_RETRY);
@@ -944,7 +951,12 @@ fn a_persons_change_does_not_wait_for_a_long_file_to_be_written() {
     edit(&mut net, "mine", file(b"mine"));
     let seen = net.nodes[1].cx.files.seen(&(folder(), "mine".into()));
     let (folder, path) = (folder(), "mine".to_owned());
-    let event = DiskEvent::Report { folder, path, seen };
+    let event = DiskEvent::Report {
+        folder,
+        path,
+        seen,
+        named: false,
+    };
     net.with(1, |e, cx| e.disk_event(cx, event));
     for _ in 0..4 {
         step(&mut net);
@@ -1493,6 +1505,7 @@ fn a_directory_gone_before_its_look_is_not_taken_for_a_persons_later() {
         folder: folder(),
         path: "x".to_owned(),
         seen,
+        named: false,
     };
     net.with(1, |e, cx| e.disk_event(cx, event));
     net.advance(LOCAL_RETRY);

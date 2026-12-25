@@ -623,6 +623,24 @@ impl Dir {
         }
     }
 
+    /// What is at `raw`, a name as [`Dir::entries`] gave it, which no [`Name`]
+    /// can be or which reads as another's: to know it, never to open or change
+    /// it. Never follows it.
+    ///
+    /// # Errors
+    /// As [`Dir::stat`], and [`ResolveError::NotFound`] when nothing is there or
+    /// `raw` is no name.
+    pub(crate) fn stat_raw(&self, raw: &[u8]) -> Result<Entry, ResolveError> {
+        if matches!(raw, b"" | b"." | b"..") || raw.contains(&b'/') || raw.contains(&0) {
+            return Err(ResolveError::NotFound);
+        }
+        let meta = meta_at(self.fd.as_fd(), raw).map_err(|e| match e {
+            Errno::NOENT => ResolveError::NotFound,
+            e => io_error(e),
+        })?;
+        self.bounds.entry(&meta)
+    }
+
     /// Whether `spelling`, a name in any form, leads to what `entry`
     /// describes; `None` when the system does not say. Never follows it.
     pub(crate) fn leads_to(&self, spelling: &str, entry: &Entry) -> Option<bool> {

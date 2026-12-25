@@ -1452,3 +1452,44 @@ fn a_directory_itself_is_reached_as_those_on_the_way() {
         assert!(matches!(root.dir(&ip("a")), Err(ResolveError::RootChanged)));
     }
 }
+
+/// A listed name that no record holds is still told apart by its file; no other
+/// string reaches anything through it, and a link is not followed.
+#[test]
+fn tm_4_a_stat_of_a_listed_name_stays_in_its_directory() {
+    let s = Scratch::new();
+    fs::write(s.outside().join("secret"), b"secret").unwrap();
+    s.dir("d");
+    s.file("d/f", b"x");
+    s.link("l", &s.outside().join("secret"));
+    let ino = fs::metadata(s.at("d")).unwrap().ino();
+    for root in roots(&s.root()) {
+        let top = root.top().unwrap();
+        let dir = top.stat_raw(b"d").unwrap();
+        assert_eq!((dir.kind, dir.id.ino), (Kind::Directory, ino.into()));
+        for raw in [
+            "",
+            ".",
+            "..",
+            "/",
+            "d/f",
+            "../outside/secret",
+            "d\0",
+            "l",
+            "no",
+            HIDDEN_DIR,
+        ] {
+            let got = top.stat_raw(raw.as_bytes());
+            if raw == "l" {
+                assert!(matches!(got, Err(ResolveError::Symlink)), "{got:?}");
+            } else if raw == HIDDEN_DIR {
+                assert!(matches!(got, Err(ResolveError::HiddenDirectory)), "{got:?}");
+            } else {
+                assert!(
+                    matches!(got, Err(ResolveError::NotFound)),
+                    "{raw:?} {got:?}"
+                );
+            }
+        }
+    }
+}

@@ -150,6 +150,8 @@ thread_local! {
     static LOOKED: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     static LATE: Cell<Option<Late>> = const { Cell::new(None) };
     static BLIND: Cell<bool> = const { Cell::new(false) };
+    #[cfg(unix)]
+    static ALIAS: Cell<Option<&'static str>> = const { Cell::new(None) };
     static FOREIGN: Cell<Option<u64>> = const { Cell::new(None) };
     #[cfg(any(target_os = "linux", target_os = "android"))]
     static LIST: Cell<Option<Errno>> = const { Cell::new(None) };
@@ -270,6 +272,18 @@ pub(crate) fn is_foreign(inode: u128) -> bool {
 /// nothing.
 pub(crate) fn make_foreign(inode: Option<u64>) {
     FOREIGN.set(inode);
+}
+
+/// Makes `name` read on this thread as another name of what it leads to, as
+/// where case is ignored, or no name.
+#[cfg(unix)]
+pub(crate) fn make_alias(name: Option<&'static str>) {
+    ALIAS.set(name);
+}
+
+#[cfg(unix)]
+pub(crate) fn is_alias(name: &str) -> bool {
+    ALIAS.get() == Some(name)
 }
 
 /// The answer to every question for an access control list, if one is set.

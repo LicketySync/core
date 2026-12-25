@@ -321,6 +321,8 @@ impl Files {
                 Outcome::Done(None)
             }
             Action::Rescan { .. } => Outcome::Done(None),
+            // The engine asks for none.
+            Action::List { .. } => Outcome::Cannot(Refusal::NoWalk),
         })
     }
 }

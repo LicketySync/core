@@ -763,7 +763,7 @@ Enforced by `fuzz/` and CI; a decoder without a target does not merge.
 **TM-4. One beneath-root path resolver; symlinks are never followed.** Every subsystem that touches
 the disk, including versioning, trash, temporary downloads, conflict copies, the ignore file and the
 marker, resolves paths through one function that takes names only in NFC (macOS's disk names are
-normalised to it), refuses traversal, reserved and platform-invalid names and every name a file
+normalised to it; a name just listed is also looked at as it is, never opened), refuses traversal, reserved and platform-invalid names and every name a file
 system could take for the hidden directory, refuses to follow a symlink at any component, and stays
 on the root's mount (by mount ID on Linux 5.8 and later; by device on macOS and older Linux, which
 does not see a bind mount of the root's own file system; on Windows junctions and volume mount

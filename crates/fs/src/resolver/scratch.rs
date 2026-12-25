@@ -155,8 +155,19 @@ impl Scratch {
     /// beneath the root (`""`: the root).
     #[cfg(unix)]
     pub(crate) fn raw_file(&self, rel: &str, raw: &[u8]) {
+        fs::write(self.raw_at(rel, raw), b"").unwrap();
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn raw_at(&self, rel: &str, raw: &[u8]) -> PathBuf {
         use std::os::unix::ffi::OsStrExt;
-        fs::write(self.at(rel).join(std::ffi::OsStr::from_bytes(raw)), b"").unwrap();
+        self.at(rel).join(std::ffi::OsStr::from_bytes(raw))
+    }
+
+    /// Makes the link `raw` to nowhere beneath the root.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) fn raw_link(&self, raw: &[u8]) {
+        symlink("/nowhere", self.raw_at("", raw)).unwrap();
     }
 
     /// Makes the directory `rel` beneath the root, and those on the way.

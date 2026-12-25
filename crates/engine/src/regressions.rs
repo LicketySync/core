@@ -1698,6 +1698,7 @@ fn person_deletes(net: &mut Net, n: usize, path: &str) {
         folder: folder(),
         path: path.to_owned(),
         seen: Seen::Absent,
+        named: false,
     };
     net.with(n, |e, cx| e.disk_event(cx, report));
     net.advance(Duration::from_secs(10));
@@ -2386,6 +2387,7 @@ fn found_on_disk(net: &mut Net, path: &str, len: usize) -> Option<crate::LocalCh
         folder: folder(),
         path: path.to_owned(),
         seen: crate::disk::Seen::Here(found),
+        named: false,
     };
     net.with(0, |e, cx| e.disk_event(cx, event))
 }

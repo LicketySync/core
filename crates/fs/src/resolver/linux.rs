@@ -211,7 +211,10 @@ fn confirm(fd: BorrowedFd<'_>) -> Result<FileType, Errno> {
 
 /// What is at `name` in `dir`, without following it or starting an
 /// automount.
-pub(super) fn meta_at(dir: BorrowedFd<'_>, name: &str) -> Result<Meta, Errno> {
+pub(super) fn meta_at(
+    dir: BorrowedFd<'_>,
+    name: impl rustix::path::Arg + Copy,
+) -> Result<Meta, Errno> {
     let flags = AtFlags::SYMLINK_NOFOLLOW.union(AtFlags::NO_AUTOMOUNT);
     STATX.look(
         || meta_from_statx(&rustix::fs::statx(dir, name, flags, wanted())?),

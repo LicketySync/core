@@ -26,6 +26,9 @@
 //! path that can puts it back, or in the archive once the path has the new
 //! file.
 //!
+//! A walk ([`Action::List`]) lists one directory a step, so what a person moves
+//! meanwhile can be found twice or not at all.
+//!
 //! The answer that ends a read, and a look's that finds nothing, a directory or
 //! an empty file, come with that synced.
 //!
@@ -54,8 +57,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::{Rc, Weak};
 
 use licketysync_engine::disk::{
-    Action, Delay, Disk, Displaced, FILE_ID_LEN, FileId, Found, MAX_READ, New, Old, Outcome,
-    Refusal, Request, STAMP_LEN, Seen, Stamp, Ticket, Trouble,
+    Action, Delay, Disk, Displaced, FILE_ID_LEN, FileId, Found, MAX_READ, New, Old, Outcome, Page,
+    Refusal, Request, STAMP_LEN, Seen, Stamp, Ticket, Trouble, Walk,
 };
 use licketysync_keys::{FolderId, RecordHash};
 use licketysync_protocol::record::Kind;
@@ -204,7 +207,9 @@ fn about(request: &Request) -> Option<(At, bool)> {
         Action::Place { path, .. } | Action::Archive { path, .. } | Action::Remove { path, .. } => {
             (path, true)
         }
-        Action::Fill { .. } | Action::Drop { .. } | Action::Rescan { .. } => return None,
+        Action::Fill { .. } | Action::Drop { .. } | Action::Rescan { .. } | Action::List { .. } => {
+            return None;
+        }
     };
     Some(((request.folder, path.clone()), changing))
 }
@@ -305,11 +310,23 @@ struct Change {
     displaced: Displaced,
 }
 
+/// A walk that goes on.
+#[derive(Clone, Debug, Default)]
+struct Walking {
+    /// Directories still to be listed; the root is the empty path.
+    ahead: Vec<String>,
+    /// What a look says of each path found.
+    found: BTreeMap<String, Found>,
+    hidden: Vec<String>,
+}
+
 /// One folder's requests, the oldest first, and where that one stands.
 #[derive(Clone, Debug, Default)]
 struct Queue {
     requests: VecDeque<(Ticket, Request)>,
     stage: Option<Stage>,
+    /// The walk that the oldest request asked for.
+    walking: Option<Walking>,
 }
 
 /// A peer's files (module documentation).
@@ -322,6 +339,8 @@ pub struct SimDisk {
     unsynced: Vec<Tree>,
     /// What each folder was asked and has not answered.
     queues: BTreeMap<FolderId, Queue>,
+    /// The finished walks whose pages are asked for.
+    walks: BTreeMap<FolderId, Walk<Found>>,
     fault: Option<DiskFault>,
     /// Names that differ only in case are one file's.
     case_blind: bool,
@@ -339,6 +358,8 @@ pub struct SimDisk {
     placed: BTreeSet<(At, u64)>,
     /// How many times the disk wrote everything out.
     syncs: u64,
+    /// The files that an event named, until a report shows them or their absence.
+    named: BTreeSet<At>,
     next: u64,
     /// The time the files get, set by each call that takes one.
     now_ns: i64,
@@ -408,6 +429,12 @@ impl SimDisk {
         if self.trouble() != before {
             self.say_folders();
         }
+        if self.is_gone() {
+            self.walks.clear();
+            for queue in self.queues.values_mut() {
+                queue.walking = None;
+            }
+        }
         if gone && !self.is_gone() {
             self.say_paths();
         }
@@ -453,10 +480,22 @@ impl SimDisk {
     }
 
     /// Looks at a path of the [news](SimDisk::news): what to report, if it is
-    /// not what was reported last.
-    pub fn report(&mut self, at: &At) -> Option<Seen> {
+    /// not what was reported last or an event named that file; and whether one
+    /// did.
+    pub fn report(&mut self, at: &At) -> Option<(Seen, bool)> {
         let seen = self.look(at);
-        (self.told.insert(at.clone(), seen) != Some(seen)).then_some(seen)
+        // Until the file is seen, or is told absent, the event's report is due.
+        let named = !matches!(seen, Seen::Foreign | Seen::Unseen)
+            && self.named.remove(at)
+            && matches!(seen, Seen::Here(f) if f.kind == Kind::File);
+        let news = self.told.insert(at.clone(), seen) != Some(seen);
+        (news || named).then_some((seen, named))
+    }
+
+    /// An event names the file at `at`, whether or not it changed.
+    pub fn event(&mut self, at: At) {
+        self.named.insert(at.clone());
+        self.say(at);
     }
 
     /// The engine's request about `at` was answered: a report of what was
@@ -736,6 +775,8 @@ impl SimDisk {
         self.news.clear();
         self.known.clear();
         self.told.clear();
+        self.named.clear();
+        self.walks.clear();
         self.refused.clear();
     }
 
@@ -797,16 +838,156 @@ impl SimDisk {
         let (ticket, request) = queue.requests.front().cloned()?;
         let mut stage = queue.stage;
         let about = about(&request);
-        let outcome = self.advance(request, &mut stage);
+        let outcome = match request.action {
+            Action::List {
+                dir,
+                deep,
+                after,
+                max,
+            } => self.list(folder, (dir, deep), after.as_deref(), max),
+            _ => self.advance(request, &mut stage),
+        };
         let queue = self.queues.entry(folder).or_default();
         queue.stage = stage;
         let outcome = outcome?;
         queue.requests.pop_front();
         queue.stage = None;
+        queue.walking = None;
         if let Some((at, changing)) = about {
             self.answered(&at, changing, &outcome);
         }
         Some((ticket, outcome))
+    }
+
+    /// The next page of the walk there is; with no `after`, a step of a new
+    /// walk, and its first page once it is done.
+    fn list(
+        &mut self,
+        folder: FolderId,
+        (dir, deep): (Option<String>, bool),
+        after: Option<&str>,
+        max: u32,
+    ) -> Option<Outcome> {
+        if let Some(delay) = self.unreadable() {
+            return Some(Outcome::Later(delay));
+        }
+        if after.is_none() {
+            let walking = self.queues.get_mut(&folder)?.walking.take();
+            let mut walking = walking.unwrap_or_else(|| self.set_out(folder, dir.clone()));
+            if let Some(next) = walking.ahead.pop() {
+                self.list_one(folder, &mut walking, (dir, deep), next);
+                self.queues.get_mut(&folder)?.walking = Some(walking);
+                return None;
+            }
+            let walk = Walk::new(
+                walking.found.into_iter().collect(),
+                walking.hidden,
+                Vec::new(),
+            );
+            self.walks.insert(folder, walk);
+        }
+        Some(self.page(folder, after, max))
+    }
+
+    /// Why nothing can be read, if so.
+    fn unreadable(&self) -> Option<Delay> {
+        match self.fault? {
+            DiskFault::Io => Some(Delay::Io),
+            DiskFault::Gone => Some(Delay::Gone),
+            DiskFault::Full | DiskFault::ReadOnly | DiskFault::Denied => None,
+        }
+    }
+
+    /// A walk of `dir` that has listed nothing yet. What is moved aside goes
+    /// back first, if it can.
+    fn set_out(&mut self, folder: FolderId, dir: Option<String>) -> Walking {
+        self.walks.remove(&folder);
+        let held = |disk: &Self| -> Vec<At> {
+            let held = disk.live.held.keys();
+            held.filter(|at| at.0 == folder).cloned().collect()
+        };
+        let back = held(self);
+        if self.stuck().is_none() && !back.is_empty() {
+            for at in &back {
+                self.live.put_back(at);
+            }
+            self.changed();
+            self.sync_names();
+        }
+        Walking {
+            ahead: vec![dir.unwrap_or_default()],
+            hidden: held(self).into_iter().map(|at| at.1).collect(),
+            ..Walking::default()
+        }
+    }
+
+    /// Lists the directory `path` for a walk of `dir`.
+    fn list_one(
+        &self,
+        folder: FolderId,
+        walking: &mut Walking,
+        (dir, deep): (Option<String>, bool),
+        path: String,
+    ) {
+        let mut within = String::new();
+        if !path.is_empty() {
+            // What a person put there since, or nothing, is not read.
+            let here = match self.look(&(folder, path.clone())) {
+                Seen::Here(here) if here.kind == Kind::Directory => here,
+                _ => {
+                    walking.hidden.push(path);
+                    return;
+                }
+            };
+            within = format!("{path}/");
+            if dir.as_ref() != Some(&path) {
+                walking.found.insert(path, here);
+            }
+        }
+        let from = (folder, within.clone());
+        let all = self.live.files.range(from..);
+        let all = all.take_while(|(at, _)| at.0 == folder && at.1.starts_with(&within));
+        for ((_, path), node) in all {
+            let is_in = path
+                .strip_prefix(&within)
+                .is_some_and(|name| !name.contains('/'));
+            if !is_in {
+                continue;
+            }
+            match node.seen() {
+                Seen::Here(here) if here.kind == Kind::Directory && deep => {
+                    walking.ahead.push(path.clone());
+                }
+                Seen::Here(here) => {
+                    walking.found.insert(path.clone(), here);
+                }
+                _ => walking.hidden.push(path.clone()),
+            }
+        }
+    }
+
+    /// The page after `after` of the walk of `folder`, which ends with its last.
+    fn page(&mut self, folder: FolderId, after: Option<&str>, max: u32) -> Outcome {
+        let Some(walk) = self.walks.remove(&folder) else {
+            return Outcome::Cannot(Refusal::NoWalk);
+        };
+        let page: Page = walk.page(after, max, |path, found| {
+            let at = (folder, path.to_owned());
+            self.known.insert(at.clone());
+            let listed = Found {
+                mode: None,
+                ..*found
+            };
+            // Another mode alone is still to be reported.
+            if !matches!(self.told.get(&at), Some(Seen::Here(told)) if told.stamp == found.stamp) {
+                self.told.insert(at, Seen::Here(listed));
+            }
+            listed
+        });
+        if page.through.is_some() {
+            self.walks.insert(folder, walk);
+        }
+        Outcome::Listed(page)
     }
 
     fn advance(&mut self, request: Request, at_stage: &mut Option<Stage>) -> Option<Outcome> {
@@ -904,6 +1085,8 @@ impl SimDisk {
                 }
                 Outcome::Done(None)
             }
+            // `step` answers these.
+            Action::List { .. } => Outcome::Cannot(Refusal::NoWalk),
             Action::Read {
                 path,
                 stamp,
@@ -1163,6 +1346,10 @@ mod tests {
             files.case_blind.then(|| path.to_ascii_uppercase())
         }
 
+        fn event(&mut self, files: &mut SimDisk, path: &str) {
+            files.event(at(path));
+        }
+
         fn answer(&mut self, files: &mut SimDisk) -> Option<(Ticket, Outcome)> {
             answer(files)
         }
@@ -1215,8 +1402,9 @@ mod tests {
         news.into_iter()
             .filter_map(|n| match n {
                 News::Folder(folder, trouble) => Some(DiskEvent::Folder { folder, trouble }),
-                News::Path(at) => files.report(&at).map(|seen| DiskEvent::Report {
+                News::Path(at) => files.report(&at).map(|(seen, named)| DiskEvent::Report {
                     seen,
+                    named,
                     folder: at.0,
                     path: at.1,
                 }),
@@ -1764,5 +1952,141 @@ mod tests {
         let gone = paths(d.edit(F, Edit::Delete { path: "z".into() }, 1));
         assert_eq!(gone, ["z", "z/b", "z/y"]);
         assert_eq!(d.paths().count(), 0);
+    }
+
+    fn list(d: &mut SimDisk, max: u32) {
+        ask(
+            d,
+            Action::List {
+                dir: None,
+                deep: true,
+                after: None,
+                max,
+            },
+        );
+    }
+
+    fn listed(outcome: Option<(Ticket, Outcome)>) -> Page {
+        match outcome {
+            Some((_, Outcome::Listed(page))) => page,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_walk_stays_in_its_folder() {
+        let mut d = SimDisk::new();
+        d.edit(F, write("d/a", b"one"), 1);
+        for other in [[0; 32], [0xff; 32]] {
+            d.edit(FolderId(other), write("d/b", b"two"), 1);
+        }
+        list(&mut d, 9);
+        let page = listed(answer(&mut d));
+        let paths: Vec<_> = page.found.iter().map(|(path, _)| path.as_str()).collect();
+        assert_eq!(paths, ["d", "d/a"]);
+    }
+
+    /// Why one walk that misses a path proves nothing.
+    #[test]
+    fn a_file_moved_while_a_walk_runs_can_be_found_twice_or_not_at_all() {
+        let mut times = std::collections::BTreeSet::new();
+        for (from, to) in [("d/a", "e/a"), ("e/a", "d/a")] {
+            for before in 0..4 {
+                let mut d = SimDisk::new();
+                d.edit(F, write(from, b"one"), 1);
+                for dir in ["d", "e"] {
+                    d.edit(F, Edit::Mkdir { path: dir.into() }, 1);
+                }
+                list(&mut d, MAX_READ);
+                for _ in 0..before {
+                    assert_eq!(d.step(F, 1), None);
+                }
+                let (from, to) = (from.to_owned(), to.to_owned());
+                d.edit(F, Edit::Rename { from, to }, 1);
+                let page = listed(answer(&mut d));
+                let found = page.found.iter().filter(|(path, _)| path.ends_with("/a"));
+                times.insert(found.count());
+                assert!(!page.hides("d/a") && !page.hides("e/a"));
+            }
+        }
+        assert_eq!(times.into_iter().collect::<Vec<_>>(), [0, 1, 2]);
+    }
+
+    #[test]
+    fn a_directory_that_goes_while_a_walk_runs_is_hidden() {
+        for link in [false, true] {
+            let mut d = SimDisk::new();
+            d.edit(F, write("d/a", b"one"), 1);
+            list(&mut d, 9);
+            assert_eq!(d.step(F, 1), None);
+            let path = "d".to_owned();
+            let edit = if link {
+                Edit::Link { path }
+            } else {
+                Edit::Delete { path }
+            };
+            d.edit(F, edit, 1);
+            let page = listed(answer(&mut d));
+            assert!(page.found.is_empty() && page.hides("d/a"));
+        }
+    }
+
+    #[test]
+    fn a_walk_ends_with_the_folder_or_the_process() {
+        for (fault, delay) in [(DiskFault::Io, Delay::Io), (DiskFault::Gone, Delay::Gone)] {
+            let mut d = SimDisk::new();
+            d.edit(F, write("d/a", b"one"), 1);
+            list(&mut d, 9);
+            assert_eq!(d.step(F, 1), None);
+            d.set_fault(Some(fault));
+            assert_eq!(answer(&mut d), Some((Ticket(1), Outcome::Later(delay))));
+            d.set_fault(None);
+            // The next one begins again, and finds what came meanwhile.
+            d.edit(F, write("b", b"two"), 1);
+            list(&mut d, 9);
+            assert_eq!(listed(answer(&mut d)).found.len(), 3);
+            d.edit(F, Edit::Delete { path: "b".into() }, 1);
+            list(&mut d, 1);
+            assert_eq!(listed(answer(&mut d)).through.as_deref(), Some("d"));
+            d.set_fault(Some(fault));
+            d.set_fault(None);
+            let on = Action::List {
+                dir: None,
+                deep: true,
+                after: Some("d".into()),
+                max: 1,
+            };
+            ask(&mut d, on);
+            let went_on = matches!(answer(&mut d), Some((_, Outcome::Listed(_))));
+            assert_eq!(went_on, fault == DiskFault::Io);
+        }
+    }
+
+    #[test]
+    fn an_event_is_forgotten_at_a_crash() {
+        let mut d = SimDisk::new();
+        d.edit(F, write("a", b"one"), 1);
+        d.event(at("a"));
+        d.crash();
+        assert!(matches!(d.report(&at("a")), Some((Seen::Here(_), false))));
+    }
+
+    /// Else the engine would take a file that is moved aside for one deleted.
+    #[test]
+    fn a_walk_hides_a_file_moved_aside_until_it_is_back() {
+        let mut d = placing();
+        for _ in 0..2 {
+            assert_eq!(d.step(F, 7), None);
+        }
+        assert!(d.live.held.contains_key(&at("a")), "the test's premise");
+        d.set_fault(Some(DiskFault::ReadOnly));
+        assert!(matches!(answer(&mut d), Some((_, Outcome::Later(_)))));
+        list(&mut d, 9);
+        let page = listed(answer(&mut d));
+        assert!(page.found.is_empty() && page.hides("a"));
+        d.set_fault(None);
+        list(&mut d, 9);
+        let page = listed(answer(&mut d));
+        assert!(page.found.len() == 1 && !page.hides("a"));
     }
 }

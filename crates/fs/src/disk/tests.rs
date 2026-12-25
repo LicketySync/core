@@ -21,6 +21,7 @@ use licketysync_sim::disk::conformance::{self, FOLDER, Subject};
 use super::*;
 use rustix::io::Errno;
 
+use crate::name::HIDDEN_DIR;
 use crate::resolver::FileId;
 use crate::resolver::fault;
 use crate::resolver::scratch::{DEVICE, MARK, OWN, Scratch, mark, marker, marker_of};
@@ -219,6 +220,10 @@ impl Subject for Real {
 
     fn news(&mut self, files: &mut Files) -> Vec<DiskEvent> {
         files.news()
+    }
+
+    fn event(&mut self, files: &mut Files, path: &str) {
+        files.disk.event(&POLICY.index_path(path).unwrap());
     }
 
     fn deny(&mut self, files: &mut Files, path: &str, denied: bool) -> bool {
@@ -669,6 +674,7 @@ fn one_scan_alone_finds_no_deletion() {
             folder: FOLDER,
             path: path.into(),
             seen: Seen::Absent,
+            named: false,
         };
         assert_eq!(files.disk.poll(), Some(report));
     }
@@ -1562,4 +1568,622 @@ fn a_lost_file_replaced_can_be_deleted() {
     assert!(matches!(placed, Outcome::Done(Some(_))), "{placed:?}");
     files.scratch.remove("f");
     assert_eq!(files.look("f"), Outcome::Seen(Seen::Absent));
+}
+
+/// A page of a walk of the whole folder that has room for all there is.
+fn walked(files: &mut Files) -> Page {
+    match files.get(whole(None)) {
+        Outcome::Listed(page) => page,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn whole(after: Option<&str>) -> Action {
+    Action::List {
+        dir: None,
+        deep: true,
+        after: after.map(str::to_owned),
+        max: 1_024,
+    }
+}
+
+fn paths_of(page: &Page) -> Vec<&str> {
+    page.found.iter().map(|(path, _)| path.as_str()).collect()
+}
+
+/// Else the engine would take a file that is held for one deleted.
+#[test]
+fn a_listing_hides_a_path_whose_file_is_out_of_place() {
+    if as_root() {
+        return;
+    }
+    let mut files = holding(&["a"]);
+    hold(&files, "d/f");
+    files.scratch.dir("d");
+    files.scratch.chmod("d", 0o500);
+    let page = walked(&mut files);
+    files.scratch.chmod("d", 0o755);
+    assert_eq!(paths_of(&page), ["a", "d"]);
+    assert!(page.hides("d/f") && !page.hides("d/g"), "{:?}", page.hidden);
+    // Now it can go back, and a walk puts it there first.
+    let page = walked(&mut files);
+    assert_eq!(paths_of(&page), ["a", "d", "d/f"]);
+    assert_eq!(page.hidden, [""; 0]);
+}
+
+#[test]
+fn a_listing_hides_every_path_while_a_file_is_held_for_an_unknown_one() {
+    let files = holding(&["a"]);
+    files.scratch.file(".licketysync/held/h9", b"held");
+    let mut files = files.again();
+    let page = walked(&mut files);
+    assert_eq!(paths_of(&page), ["a"]);
+    assert!(page.hides("g") && page.hides("d/g"));
+}
+
+#[test]
+fn a_listing_hides_a_path_that_the_archive_emptied_until_a_file_is_there() {
+    let files = holding(&["a"]);
+    hold(&files, "f");
+    let held = Scratch::inode(&files.scratch.at(".licketysync/held/h9"));
+    fault::make_foreign(Some(held));
+    fault::refuse_flags(true);
+    let mut files = files.again();
+    let no_link = |op| match op {
+        fault::Op::Link => Err(Errno::PERM),
+        _ => Ok(()),
+    };
+    let page = fault::with(no_link, || walked(&mut files));
+    fault::refuse_flags(false);
+    fault::make_foreign(None);
+    assert!(page.hides("f") && !page.hides("g"));
+    // So that no report waits which would find it before the listing does.
+    drain(&mut files);
+    Scratch::save(&files.scratch.at("f"), b"new");
+    assert!(!walked(&mut files).hides("f"));
+    files.scratch.remove("f");
+    assert!(!walked(&mut files).hides("f"));
+}
+
+#[test]
+fn a_listing_hides_what_a_closed_directory_holds() {
+    if as_root() {
+        return;
+    }
+    let mut files = holding(&["d/a", "e"]);
+    files.scratch.chmod("d", 0o300);
+    let page = walked(&mut files);
+    files.scratch.chmod("d", 0o755);
+    assert!(page.hides("d/a") && !page.hides("e"));
+    assert_eq!(page.hidden, ["d"]);
+    files.scratch.chmod("", 0o300);
+    let listed = files.get(whole(None));
+    files.scratch.chmod("", 0o755);
+    assert_eq!(listed, LATER_GONE);
+}
+
+/// An unmounted or emptied directory lists nothing, which is no deletion.
+#[test]
+fn a_listing_of_a_folder_without_its_marker_is_none() {
+    let mut files = holding(&["a", "b"]);
+    let first = Action::List {
+        dir: None,
+        deep: true,
+        after: None,
+        max: 1,
+    };
+    assert!(matches!(files.get(first), Outcome::Listed(_)));
+    let (mark, aside) = (files.scratch.at(MARK), files.scratch.outside().join("mark"));
+    Scratch::rename_paths(&mark, &aside);
+    assert_eq!(files.get(whole(None)), LATER_GONE);
+    Scratch::rename_paths(&aside, &mark);
+    files.news();
+    // The walk begun before ended with the folder.
+    assert_eq!(files.get(whole(Some("a"))), cannot(Refusal::NoWalk));
+    assert_eq!(paths_of(&walked(&mut files)), ["a", "b"]);
+}
+
+/// What a directory lists once its folder has gone from it is no answer.
+#[test]
+fn a_listing_of_a_folder_that_goes_meanwhile_is_none() {
+    // After the marker was looked at before the walk, or while it is after.
+    for (what, look) in [(HIDDEN_DIR, 1), ("", 1), (MARK, 2)] {
+        let mut files = holding(&["a"]);
+        let from = files.scratch.at(what);
+        let to = files.scratch.outside().join("aside");
+        let mut looks = 0;
+        let hook = move || {
+            looks += 1;
+            if looks == look {
+                Scratch::rename_paths(&from, &to);
+            }
+        };
+        let listed = fault::while_read(hook, || files.get(whole(None)));
+        assert_eq!(listed, LATER_GONE, "{what:?}");
+    }
+}
+
+/// If the folder itself could not be read for a moment, nothing in it is gone.
+#[test]
+fn a_listing_of_a_folder_read_in_part_hides_all() {
+    if as_root() {
+        return;
+    }
+    let mut files = holding(&["a"]);
+    let open = files.disk.open.as_mut().unwrap();
+    files.scratch.chmod("", 0o300);
+    let scan = scan_area(&open.root, &Area::WHOLE, &|_: &IndexPath, _| false);
+    files.scratch.chmod("", 0o755);
+    let walk = open.walked(scan.unwrap());
+    let page = walk.page(None, 9, |_, entry| sight::listed(entry));
+    assert!(page.found.is_empty() && page.hides("a"));
+}
+
+/// A file renamed to a name that no record can hold has not been deleted.
+#[test]
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn a_listing_tells_the_files_whose_names_kept_them_out() {
+    let mut files = Files::new();
+    let decomposed = "e\u{301}".as_bytes();
+    files.scratch.raw_file("", decomposed);
+    files.scratch.raw_file("", b"\xff");
+    files.scratch.link("l", Path::new("/nowhere"));
+    files.scratch.raw_link(b"\xfe");
+    let page = walked(&mut files);
+    let root = files.disk.open.as_ref().unwrap().root.top().unwrap();
+    let mut want: Vec<_> = [decomposed, b"\xff"]
+        .iter()
+        .filter_map(|raw| sight::id(&root.stat_raw(raw).unwrap()))
+        .collect();
+    let mut misfits = page.misfits;
+    want.sort_unstable();
+    misfits.sort_unstable();
+    assert_eq!(misfits, want);
+    // A link is no file that left a path.
+    assert!(!page.misfits_left_out);
+    // One of them can be the file of a path that a record has.
+    assert_eq!(page.hidden, ["l", "\u{e9}"]);
+}
+
+#[test]
+fn a_directory_no_record_can_name_is_not_listed() {
+    let mut files = holding(&["a"]);
+    let list = Action::List {
+        dir: Some(".licketysync".into()),
+        deep: true,
+        after: None,
+        max: 9,
+    };
+    assert_eq!(files.get(list), cannot(Refusal::Name));
+}
+
+/// An event of a file that cannot be looked at now is not forgotten: nothing
+/// else would say that it changed.
+#[test]
+fn an_event_waits_until_its_file_can_be_seen() {
+    if as_root() {
+        return;
+    }
+    let mut files = holding(&["d/a"]);
+    hold(&files, "d/a");
+    files.scratch.chmod("d", 0o500);
+    files.scratch.chmod(".licketysync/archive", 0o500);
+    files.disk.scan(&Area::WHOLE);
+    files.disk.event(&POLICY.index_path("d/a").unwrap());
+    let stuck = files.disk.open.as_ref().unwrap().is_stuck("d/a");
+    assert!(stuck, "the test's premise");
+    // The directory's own mode is news.
+    assert_eq!(told(&drain(&mut files)), ["d"]);
+    files.scratch.chmod(".licketysync/archive", 0o700);
+    files.scratch.chmod("d", 0o755);
+    let named = files.news().into_iter().filter(
+        |event| matches!(event, DiskEvent::Report { path, named: true, .. } if path == "d/a"),
+    );
+    assert_eq!(named.count(), 1);
+}
+
+/// The event may be what ends the refusal, which nothing else tells of.
+#[test]
+fn an_event_of_a_refused_file_is_reported() {
+    if as_root() {
+        return;
+    }
+    let mut files = holding(&["a"]);
+    let stamp = files.stamp("a");
+    files.scratch.chmod("a", 0);
+    let now = files.stamp("a");
+    assert_ne!(now, stamp);
+    assert_eq!(files.read("a", now), cannot(Refusal::Denied));
+    files.news();
+    files.disk.event(&POLICY.index_path("a").unwrap());
+    let told = told(&drain(&mut files));
+    files.scratch.chmod("a", 0o644);
+    assert_eq!(told, ["a"]);
+}
+
+/// Whether each report of `path` says that an event named it.
+fn named_of(events: &[DiskEvent], want: &str) -> Vec<bool> {
+    let reports = events.iter().filter_map(|event| match event {
+        DiskEvent::Report { path, named, .. } if path == want => Some(*named),
+        _ => None,
+    });
+    reports.collect()
+}
+
+/// A page shows a directory's stamp, which its mode is no part of.
+#[test]
+fn a_mode_changed_before_a_listing_is_still_reported() {
+    let mut files = holding(&["d/a"]);
+    let before = files.stamp("d");
+    files.scratch.chmod("d", 0o700);
+    let page = walked(&mut files);
+    let d = page.found.iter().find(|(p, _)| p == "d").unwrap();
+    assert_eq!(d.1.stamp, before, "premise: the page shows no change");
+    assert_eq!(d.1.mode, None);
+    assert!(is_here(files.reports().get("d")));
+    // Nor is it lost in the first request after a start.
+    let mut files = files.again();
+    let page = walked(&mut files);
+    assert_eq!(paths_of(&page), ["d", "d/a"]);
+    let events: Vec<_> = std::iter::from_fn(|| files.disk.poll()).collect();
+    assert!(told(&events).iter().any(|path| path == "d"), "{events:?}");
+}
+
+#[test]
+fn an_event_of_a_file_out_of_sight_is_reported_once_it_is_back() {
+    if as_root() {
+        return;
+    }
+    let mut files = holding(&["d/a"]);
+    files.disk.event(&POLICY.index_path("d/a").unwrap());
+    files.scratch.chmod("d", 0);
+    let first: Vec<_> = std::iter::from_fn(|| files.disk.poll()).collect();
+    files.scratch.chmod("d", 0o755);
+    let then = files.news();
+    assert_eq!(named_of(&first, "d/a"), [false]);
+    assert_eq!(named_of(&then, "d/a"), [true]);
+    // Moved away for a moment, it is not reported at all meanwhile.
+    files.disk.event(&POLICY.index_path("d/a").unwrap());
+    files.scratch.rename("d", "e");
+    assert_eq!(files.disk.poll(), None);
+    files.scratch.rename("e", "d");
+    assert_eq!(named_of(&files.news(), "d/a"), [true]);
+}
+
+#[test]
+fn an_event_of_a_folder_that_is_gone_waits_for_it() {
+    let mut files = holding(&["a"]);
+    let (mark, aside) = (files.scratch.at(MARK), files.scratch.outside().join("mark"));
+    let a = POLICY.index_path("a").unwrap();
+    for before in [true, false] {
+        Scratch::rename_paths(&mark, &aside);
+        if before {
+            files.disk.event(&a);
+        }
+        // This finds the folder gone.
+        files.disk.scan(&Area::WHOLE);
+        assert!(files.disk.open.is_none(), "the test's premise");
+        if !before {
+            files.disk.event(&a);
+        }
+        drain(&mut files);
+        Scratch::rename_paths(&aside, &mark);
+        assert_eq!(named_of(&files.news(), "a"), [true], "{before}");
+    }
+}
+
+/// Another file that comes there later is not the one the event named.
+#[test]
+fn an_event_ends_with_its_file() {
+    let mut files = holding(&["a"]);
+    for path in ["a", "never"] {
+        files.disk.event(&POLICY.index_path(path).unwrap());
+    }
+    files.scratch.remove("a");
+    assert_eq!(files.reports().get("a"), Some(&Seen::Absent));
+    for path in ["a", "never"] {
+        files.scratch.file(path, b"new");
+    }
+    let news = files.news();
+    for path in ["a", "never"] {
+        assert_eq!(named_of(&news, path), [false], "{path}");
+    }
+}
+
+/// Where case is ignored, `D/a` is no path of what is at `d/a`.
+#[test]
+fn a_directory_asked_for_by_another_name_is_hidden() {
+    let mut files = holding(&["d/a"]);
+    let list = Action::List {
+        dir: Some("d".into()),
+        deep: true,
+        after: None,
+        max: 9,
+    };
+    fault::make_alias(Some("d"));
+    let listed = files.get(list);
+    fault::make_alias(None);
+    let Outcome::Listed(page) = listed else {
+        panic!("{listed:?}");
+    };
+    assert_eq!(paths_of(&page), [""; 0]);
+    assert!(page.hides("d/a"));
+}
+
+/// The pages of the walk before are not taken for those of one that failed.
+#[test]
+fn a_walk_that_fails_ends_the_one_before() {
+    let mut files = holding(&["a", "b"]);
+    let list = |dir: Option<&str>, after: Option<&str>| Action::List {
+        dir: dir.map(str::to_owned),
+        deep: true,
+        after: after.map(str::to_owned),
+        max: 1,
+    };
+    assert!(matches!(files.get(list(None, None)), Outcome::Listed(_)));
+    let failed = files.get(list(Some(HIDDEN_DIR), None));
+    assert_eq!(failed, cannot(Refusal::Name));
+    assert_eq!(files.get(list(None, Some("a"))), cannot(Refusal::NoWalk));
+}
+
+#[test]
+fn a_file_listed_between_two_scans_that_miss_it_is_not_deleted() {
+    let mut files = holding(&["f"]);
+    files.scratch.remove("f");
+    files.disk.scan(&Area::WHOLE);
+    assert_eq!(drain(&mut files), []);
+    Scratch::save(&files.scratch.at("f"), b"two");
+    assert_eq!(paths_of(&walked(&mut files)), ["f"]);
+    files.scratch.remove("f");
+    files.disk.scan(&Area::WHOLE);
+    let got = drain(&mut files);
+    assert_eq!(told(&got), [""; 0], "one scan since it was seen");
+}
+
+#[test]
+fn an_event_is_reported_though_the_file_is_refused_meanwhile() {
+    if as_root() {
+        return;
+    }
+    let mut files = holding(&["a"]);
+    files.scratch.chmod("a", 0);
+    let now = files.stamp("a");
+    files.news();
+    files.disk.event(&POLICY.index_path("a").unwrap());
+    let refused = files.read("a", now);
+    let got: Vec<_> = std::mem::take(&mut files.heard)
+        .into_iter()
+        .chain(std::iter::from_fn(|| files.disk.poll()))
+        .collect();
+    files.scratch.chmod("a", 0o644);
+    assert_eq!(refused, cannot(Refusal::Denied));
+    assert_eq!(named_of(&got, "a"), [true]);
+}
+
+/// What a look says of each path, the pages say too, of any size.
+#[test]
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn a_listing_says_of_each_path_what_a_look_does() {
+    if as_root() {
+        return;
+    }
+    let mut files = holding(&[
+        "a/x/y",
+        "a-b",
+        "a.b",
+        "a0",
+        "closed/in",
+        "nolist/in",
+        "zero",
+        "nest/in",
+        "e/f",
+    ]);
+    files.scratch.link("link", Path::new("/nowhere"));
+    files.scratch.dir("nest/.licketysync");
+    files.scratch.raw_file("", "e\u{301}".as_bytes());
+    files.scratch.raw_file("e", "u\u{308}".as_bytes());
+    files.scratch.raw_file("a", b"\xff");
+    files.scratch.chmod("zero", 0);
+    files.scratch.chmod("closed", 0);
+    files.scratch.chmod("nolist", 0o300);
+    let paths = "a a/x a/x/y a/x/z a-b a.b a0 a-b/q closed closed/in closed/no nolist nolist/in \
+        nolist/no zero nest nest/in link link/x link- \u{e9} \u{e9}/in e e/\u{fc} e/f gone \
+        gone/x A a:b CON";
+    for max in [1, 2, 3, 1_024] {
+        let mut pages: Vec<Page> = Vec::new();
+        loop {
+            let after = pages.last().and_then(|page| page.through.clone());
+            let is_last = after.is_none() && !pages.is_empty();
+            if is_last {
+                break;
+            }
+            let list = Action::List {
+                dir: None,
+                deep: true,
+                after,
+                max,
+            };
+            match files.get(list) {
+                Outcome::Listed(page) => pages.push(page),
+                other => panic!("{other:?}"),
+            }
+        }
+        for path in paths.split(' ') {
+            let ends = |page: &&Page| page.through.as_deref().is_none_or(|end| path <= end);
+            let page = pages.iter().find(ends).unwrap();
+            let is_found = page.found.iter().any(|(found, _)| found == path);
+            let said = (is_found, page.hides(path));
+            // A look may still reach what a listing cannot.
+            let dark = path.starts_with("closed") || path.starts_with("nolist");
+            let look = files.look(path);
+            let want = match look {
+                Outcome::Seen(Seen::Here(_)) if !dark => (true, false),
+                Outcome::Seen(Seen::Absent) if !dark => (false, false),
+                _ => (false, true),
+            };
+            assert_eq!(said, want, "{max} {path}: {look:?}");
+        }
+    }
+    for dir in ["closed", "nolist"] {
+        files.scratch.chmod(dir, 0o755);
+    }
+}
+
+/// TM-22: events alone fill no memory, and one too many loses none.
+#[test]
+fn tm_22_events_past_the_limit_mark_every_file() {
+    for closed in [false, true] {
+        let mut files = holding(&["a", "d/b"]);
+        let (mark, aside) = (files.scratch.at(MARK), files.scratch.outside().join("mark"));
+        if closed {
+            Scratch::rename_paths(&mark, &aside);
+            files.disk.scan(&Area::WHOLE);
+        }
+        too_many_events(&mut files);
+        files.disk.event(&POLICY.index_path("d/b").unwrap());
+        if closed {
+            Scratch::rename_paths(&aside, &mark);
+        }
+        // One scan for all of them, which whoever runs the disk times.
+        if !closed {
+            assert_eq!(drain(&mut files), []);
+            assert!(files.disk.has_suspects());
+        }
+        let news = files.news();
+        for path in ["a", "d/b"] {
+            assert_eq!(named_of(&news, path), [true], "{path}, {closed}");
+        }
+        let news = files.news();
+        assert_eq!(told(&news), [""; 0], "{closed}");
+        assert_eq!(files.disk.open.as_ref().unwrap().news.marked(), 0);
+    }
+}
+
+/// More events than are kept.
+fn too_many_events(files: &mut Files) {
+    for n in 0..=news::MAX_MARKS {
+        let path = POLICY.index_path(&format!("never-{n}")).unwrap();
+        files.disk.event(&path);
+    }
+}
+
+/// The bug it guards against: each further event had the whole folder marked
+/// again, and the reports began again at its first name.
+#[test]
+fn events_while_a_whole_folder_is_marked_do_not_begin_it_again() {
+    let names: Vec<String> = (0..200).map(|n| format!("f{n:03}")).collect();
+    let mut files = holding(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    too_many_events(&mut files);
+    assert!(files.disk.has_suspects());
+    files.disk.scan(&Area::WHOLE);
+    let first = POLICY.index_path("f000").unwrap();
+    let mut reports = 0;
+    while let Some(event) = files.disk.poll() {
+        let DiskEvent::Report { path, named, .. } = event else {
+            continue;
+        };
+        assert!(named, "{path}");
+        if path == "f199" {
+            return;
+        }
+        reports += 1;
+        assert!(reports < 1_000, "the last file's turn never comes");
+        if reports % 50 == 0 {
+            files.disk.event(&first);
+        }
+    }
+    panic!("the last file was not reported");
+}
+
+#[test]
+fn a_marked_folder_marks_what_was_hidden_then() {
+    if as_root() {
+        return;
+    }
+    let mut files = holding(&["d/b"]);
+    let (mark, aside) = (files.scratch.at(MARK), files.scratch.outside().join("mark"));
+    Scratch::rename_paths(&mark, &aside);
+    files.disk.scan(&Area::WHOLE);
+    too_many_events(&mut files);
+    files.scratch.chmod("d", 0);
+    Scratch::rename_paths(&aside, &mark);
+    files.news();
+    // Not shown by a scan of what is above it alone.
+    files.disk.scan(&Area {
+        dir: None,
+        depth: Depth::Listing,
+    });
+    files.scratch.chmod("d", 0o755);
+    assert_eq!(named_of(&files.news(), "d/b"), [true]);
+    files.disk.event(&POLICY.index_path("d/b").unwrap());
+    assert_eq!(named_of(&files.news(), "d/b"), [true]);
+    // One seen since, and hidden and back, is not marked for that.
+    files.scratch.link("l", Path::new("/nowhere"));
+    too_many_events(&mut files);
+    files.news();
+    files.scratch.chmod("d", 0);
+    files.news();
+    files.scratch.chmod("d", 0o755);
+    assert_eq!(named_of(&files.news(), "d/b"), [false]);
+    files.scratch.remove("l");
+    // Once the link is known to be gone, all that is there was seen: that is over.
+    files.news();
+    files.disk.scan(&Area::WHOLE);
+    files.scratch.file("d/c", b"new");
+    assert_eq!(named_of(&files.news(), "d/c"), [false]);
+}
+
+/// Else a deletion waits for the next scan by the clock.
+#[test]
+fn a_look_that_finds_nothing_asks_for_a_scan() {
+    let mut files = holding(&["a", "f"]);
+    let one = |after: Option<&str>| Action::List {
+        dir: None,
+        deep: true,
+        after: after.map(str::to_owned),
+        max: 1,
+    };
+    files.get(one(None));
+    files.scratch.remove("f");
+    for _ in 0..2 {
+        files.disk.scan(&Area::WHOLE);
+    }
+    // The page of a walk before, after the report or in its place.
+    files.get(one(Some("a")));
+    drain(&mut files);
+    assert!(files.disk.has_suspects());
+    assert_eq!(files.reports().get("f"), Some(&Seen::Absent));
+    assert!(!files.disk.has_suspects());
+}
+
+/// The bug it guards against: names that went while the folder was closed were
+/// kept, more each time.
+#[test]
+fn tm_22_files_renamed_while_a_marked_folder_is_closed_are_forgotten() {
+    let mut files = holding(&["f0"]);
+    files.scratch.link("l", Path::new("/nowhere"));
+    too_many_events(&mut files);
+    let (mark, aside) = (files.scratch.at(MARK), files.scratch.outside().join("mark"));
+    for n in 0..5 {
+        files.news();
+        let shown = files.disk.open.as_ref().unwrap().news.shown();
+        assert_eq!(shown, Some(1), "after {n}");
+        Scratch::rename_paths(&mark, &aside);
+        files.disk.scan(&Area::WHOLE);
+        let (from, to) = (format!("f{n}"), format!("f{}", n + 1));
+        files.scratch.rename(&from, &to);
+        Scratch::rename_paths(&aside, &mark);
+    }
+}
+
+#[test]
+fn a_file_away_for_one_look_asks_for_scans_until_one_finds_it() {
+    let mut files = holding(&["a"]);
+    files.disk.event(&POLICY.index_path("a").unwrap());
+    files.scratch.rename("a", "b");
+    assert_eq!(files.disk.poll(), None);
+    files.scratch.rename("b", "a");
+    assert!(files.disk.has_suspects());
+    files.disk.scan(&Area::WHOLE);
+    assert!(!files.disk.has_suspects());
 }

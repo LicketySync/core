@@ -78,6 +78,23 @@ changed and why.
 - Page: on a small phone the words of a folder's state stay beside their icon where they need a second
   line; they began below it. The browser tests now cover a settings file that is wrong, was changed or
   belongs to another program, and the setup with one that was there first.
+- Engine, fs, simulator: a disk lists what is in a folder or a directory (`Action::List`), a page at a
+  time, on real files and on the simulated ones. The engine does not ask for it yet. It is what the
+  engine needs to compare two walks of a folder before it believes that a file was deleted.
+  - Of each path a page says that it was found, that something may be there which cannot be seen, or
+    that the walk did not see it. A path whose file is moved aside for a moment, and a directory that
+    could not be read, are of the second kind: they must never read as deleted.
+  - Paths come in the order of their bytes, in which `a-b` sorts between `a` and `a/c`, so a page tells
+    again of a hidden directory that an earlier page has passed.
+  - Files whose names kept them out are told by their file ID, so that a rename to such a name can be
+    told from a deletion.
+  - The walk is finished before its first page is answered, and its pages are kept in memory. Walking on
+    from page to page would keep less, but could not say what a directory hides until it is read.
+- Engine, fs, simulator: a report says whether an event named that very file (`named`), and is then made
+  even if the file's size and times are as before. Phones tell of such changes, and a comparison of
+  stamps would drop them.
+  - Such an event is not lost while its file cannot be seen, is refused, or the folder is gone. Past
+    65,536 of them between scans, every file counts as named, so that they cannot fill the memory.
 - Daemon: a device's settings are in a text file that people can read, edit and copy, no longer in the
   service's store (`spec/settings-file.md`; TM-25). On Linux it is `~/.config/licketysync/settings.ini`;
   on macOS and with `--data-dir` it is in the data directory.

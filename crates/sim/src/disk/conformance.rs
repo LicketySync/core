@@ -16,8 +16,8 @@
 use std::collections::BTreeMap;
 
 use licketysync_engine::disk::{
-    Action, Disk, DiskEvent, Displaced, Found, MAX_READ, New, Old, Outcome, Refusal, Request, Seen,
-    Stamp, Ticket,
+    Action, Disk, DiskEvent, Displaced, Found, MAX_LISTED, MAX_READ, New, Old, Outcome, Page,
+    Refusal, Request, Seen, Stamp, Ticket,
 };
 use licketysync_keys::{FolderId, RecordHash};
 use licketysync_protocol::record::Kind;
@@ -45,6 +45,10 @@ pub trait Subject {
     /// What the disk says unasked, all it has to say by now: how the folder
     /// stands, and reports.
     fn news(&mut self, files: &mut Self::Files) -> Vec<DiskEvent>;
+
+    /// The system tells that the file at `path` changed, by an event that names
+    /// it.
+    fn event(&mut self, files: &mut Self::Files, path: &str);
 
     /// The system refuses to let the file at `path` be read or changed, or no longer
     /// does; `false` if this subject cannot arrange it.
@@ -79,7 +83,7 @@ type Check<T> = fn(&mut Bench<'_, T>) -> Verdict;
 /// # Errors
 /// The first check that fails, as `name: what differed`.
 pub fn run<T: Subject>(subject: &mut T) -> Verdict {
-    let checks: [(&str, Check<T>); 23] = [
+    let checks: [(&str, Check<T>); 29] = [
         ("look", look),
         ("read", read),
         ("read of an old version", read_old_version),
@@ -103,6 +107,12 @@ pub fn run<T: Subject>(subject: &mut T) -> Verdict {
         ("reports of what a link hid", reports_of_what_a_link_hid),
         ("a report after a refusal", report_after_refusal),
         ("rescan", rescan),
+        ("list", list),
+        ("list of one directory", list_of_one),
+        ("list of what a link hides", list_of_hidden),
+        ("list without a walk", list_without_a_walk),
+        ("reports of what was listed", reports_of_what_was_listed),
+        ("a report of an event", report_of_an_event),
     ];
     for (name, check) in checks {
         let files = subject.fresh();
@@ -255,6 +265,40 @@ impl<T: Subject> Bench<'_, T> {
         let now = self.found(path)?;
         same("place", &outcome, &Outcome::Done(Some(now.stamp)))?;
         Ok(now)
+    }
+
+    fn list(
+        &mut self,
+        (dir, deep): (Option<&str>, bool),
+        after: Option<String>,
+        max: u32,
+    ) -> Result<Outcome, String> {
+        self.get(Action::List {
+            dir: dir.map(str::to_owned),
+            deep,
+            after,
+            max,
+        })
+    }
+
+    /// Every page of a new walk.
+    fn pages(&mut self, area: (Option<&str>, bool), max: u32) -> Result<Vec<Page>, String> {
+        let mut pages: Vec<Page> = Vec::new();
+        loop {
+            let after = pages.last().and_then(|page| page.through.clone());
+            let page = match self.list(area, after.clone(), max)? {
+                Outcome::Listed(page) => page,
+                other => return Err(format!("list: {other:?}")),
+            };
+            let is_last = page.through.is_none();
+            if !is_last && page.through <= after {
+                return Err(format!("a page after {after:?} ends at {:?}", page.through));
+            }
+            pages.push(page);
+            if is_last {
+                return Ok(pages);
+            }
+        }
     }
 
     fn read(&mut self, path: &str, stamp: Stamp, offset: u64, len: u32) -> Result<Outcome, String> {
@@ -601,6 +645,16 @@ fn aliases<T: Subject>(b: &mut Bench<'_, T>) -> Verdict {
         return Ok(());
     };
     same("an alias", &b.seen(&alias)?, &Seen::Unseen)?;
+    // Nor does a walk list a directory by one, which the real name's hides.
+    let dir = alias.split('/').next().unwrap_or_default();
+    let pages = b.pages((Some(dir), true), 9)?;
+    same("found by an alias", &found(&pages), &Vec::new())?;
+    same("hidden", &pages.iter().all(|p| p.hides(&alias)), &true)?;
+    same(
+        "found",
+        &found(&b.pages((None, true), 9)?),
+        &vec!["d", "d/a"],
+    )?;
     b.fill(b"new")?;
     let over = b.get(place(&alias, Old::Absent, 3))?;
     same("place", &over, &Outcome::Cannot(Refusal::Occupied))?;
@@ -790,6 +844,175 @@ fn rescan<T: Subject>(b: &mut Bench<'_, T>) -> Verdict {
         same(path, &here, &want)?;
     }
     same("a path before it", &told.get("a"), &None)
+}
+
+/// The paths that `pages` found, in their order.
+fn found(pages: &[Page]) -> Vec<&str> {
+    let all = pages.iter().flat_map(|page| &page.found);
+    all.map(|(path, _)| path.as_str()).collect()
+}
+
+/// Every path there is comes once, in the order of the paths' bytes, which is
+/// the store's and not that of a walk, and as a look sees it.
+fn list<T: Subject>(b: &mut Bench<'_, T>) -> Verdict {
+    same("an empty folder", &b.pages((None, true), 1)?.len(), &1)?;
+    for path in ["a/c", "a-b", "a.b", "a0", "a/b/c", "B"] {
+        b.edit(write(path, b"one"))?;
+    }
+    let all = ["B", "a", "a-b", "a.b", "a/b", "a/b/c", "a/c", "a0"];
+    for (max, count) in [
+        (0, 8),
+        (1, 8),
+        (3, 3),
+        (8, 1),
+        (MAX_LISTED, 1),
+        (u32::MAX, 1),
+    ] {
+        let pages = b.pages((None, true), max)?;
+        same("the pages", &pages.len(), &count)?;
+        same("the paths", &found(&pages), &all.to_vec())?;
+        if pages.iter().any(|page| !page.hidden.is_empty()) {
+            return Err("something is hidden".to_owned());
+        }
+        for (path, listed) in pages.iter().flat_map(|page| &page.found) {
+            let mode = None;
+            let seen = Found {
+                mode,
+                ..b.found(path)?
+            };
+            same(path, listed, &seen)?;
+        }
+    }
+    Ok(())
+}
+
+fn list_of_one<T: Subject>(b: &mut Bench<'_, T>) -> Verdict {
+    for path in ["a", "d/b", "d/e/c", "d-x", "f/g"] {
+        b.edit(write(path, b"one"))?;
+    }
+    for (dir, deep, want) in [
+        (None, false, &["a", "d", "d-x", "f"][..]),
+        (Some("d"), true, &["d/b", "d/e", "d/e/c"]),
+        (Some("d"), false, &["d/b", "d/e"]),
+        (Some("d/e"), true, &["d/e/c"]),
+        // Neither says that what it lists is gone.
+        (Some("gone"), true, &[]),
+        (Some("a"), true, &[]),
+    ] {
+        let pages = b.pages((dir, deep), 1)?;
+        same("the paths", &found(&pages), &want.to_vec())?;
+        let hides = |path| pages.iter().any(|page| page.hides(path));
+        for (path, want) in [("gone/x", dir == Some("gone")), ("a/x", dir == Some("a"))] {
+            same(path, &hides(path), &want)?;
+        }
+    }
+    Ok(())
+}
+
+/// What a link hides is hidden on each page that could have it, those too that
+/// begin past the link: `l-m` sorts before `l/x`.
+fn list_of_hidden<T: Subject>(b: &mut Bench<'_, T>) -> Verdict {
+    b.edit(write("l/x", b"one"))?;
+    b.edit(write("l-m", b"one"))?;
+    b.edit(write("z", b"one"))?;
+    b.edit(Edit::Link { path: "l".into() })?;
+    let pages = b.pages((None, true), 1)?;
+    same("the paths", &found(&pages), &vec!["l-m", "z"])?;
+    let mut after: Option<&str> = None;
+    for page in &pages {
+        let (from, to) = (after, page.through.as_deref());
+        let reaches = |path: &str| from.is_none_or(|a| path > a) && to.is_none_or(|t| path <= t);
+        for (path, want) in [("l", true), ("l/x", true), ("l-m/x", false), ("y", false)] {
+            if reaches(path) {
+                same(path, &page.hides(path), &want)?;
+            }
+        }
+        after = to;
+    }
+    let beneath = b.pages((Some("l"), true), 1)?;
+    same("found through the link", &found(&beneath), &Vec::new())?;
+    same("beneath it", &beneath.iter().all(|p| p.hides("l/x")), &true)
+}
+
+fn list_without_a_walk<T: Subject>(b: &mut Bench<'_, T>) -> Verdict {
+    let none = Outcome::Cannot(Refusal::NoWalk);
+    let whole = (None, true);
+    for path in ["a", "b", "c"] {
+        b.edit(write(path, b"one"))?;
+    }
+    let on = || Some("a".to_owned());
+    same("before any", &b.list(whole, on(), 9)?, &none)?;
+    b.list(whole, None, 1)?;
+    // A walk is what there was when it ran.
+    b.edit(Edit::Delete { path: "b".into() })?;
+    b.edit(write("bb", b"one"))?;
+    match b.list(whole, on(), 9)? {
+        Outcome::Listed(rest) => same("the rest", &found(&[rest]), &vec!["b", "c"])?,
+        other => return Err(format!("list: {other:?}")),
+    }
+    same("after its last page", &b.list(whole, on(), 9)?, &none)?;
+    b.list(whole, None, 1)?;
+    let files = b.files.take().ok_or("no disk")?;
+    b.files = Some(b.subject.restart(files, Vec::new()));
+    same("after a start", &b.list(whole, on(), 9)?, &none)
+}
+
+/// A page tells the engine of a path as a report does: what then differs from
+/// it is news, though it is what was reported before.
+fn reports_of_what_was_listed<T: Subject>(b: &mut Bench<'_, T>) -> Verdict {
+    for path in ["a", "b"] {
+        b.edit(write(path, b"one"))?;
+    }
+    b.list((None, true), None, 1)?;
+    b.edit(Edit::Delete { path: "b".into() })?;
+    b.reported()?;
+    // This page still has it.
+    b.list((None, true), Some("a".to_owned()), 1)?;
+    // An event of anything there: the simulated disk scans nothing by itself.
+    let files = b.files.as_mut().ok_or("no disk")?;
+    b.subject.event(files, "b");
+    let told = b.reported()?;
+    same("b", &told.get("b").copied(), &Some(Seen::Absent))
+}
+
+fn report_of_an_event<T: Subject>(b: &mut Bench<'_, T>) -> Verdict {
+    b.edit(write("d/a", b"one"))?;
+    let named = |news: Vec<DiskEvent>| -> Vec<(String, Seen)> {
+        let news = news.into_iter().filter_map(|event| match event {
+            DiskEvent::Report {
+                path,
+                seen,
+                named: true,
+                ..
+            } => Some((path, seen)),
+            _ => None,
+        });
+        news.collect()
+    };
+    same("an edit alone", &named(b.news()?), &Vec::new())?;
+    let a = b.seen("d/a")?;
+    for path in ["d/a", "d", "gone"] {
+        let files = b.files.as_mut().ok_or("no disk")?;
+        b.subject.event(files, path);
+        // Only a file can have changed unseen.
+        let want = (path == "d/a").then(|| (path.to_owned(), a));
+        same(path, &named(b.news()?), &want.into_iter().collect())?;
+        same("said once", &named(b.news()?), &Vec::new())?;
+    }
+    // While something hides the file, the event waits.
+    let rename = |from: &str, to: &str| Edit::Rename {
+        from: from.to_owned(),
+        to: to.to_owned(),
+    };
+    b.edit(rename("d", "e"))?;
+    b.edit(Edit::Link { path: "d".into() })?;
+    let files = b.files.as_mut().ok_or("no disk")?;
+    b.subject.event(files, "d/a");
+    same("hidden", &named(b.news()?), &Vec::new())?;
+    b.edit(Edit::Delete { path: "d".into() })?;
+    b.edit(rename("e", "d"))?;
+    let news = named(b.news()?);
+    same("back", &news, &vec![("d/a".to_owned(), a)])
 }
 
 /// The reports among `news`, the last of each path.
