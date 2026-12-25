@@ -1347,6 +1347,7 @@ dependencies = [
  "licketysync-api",
  "licketysync-engine",
  "licketysync-fs",
+ "licketysync-index",
  "licketysync-keys",
  "licketysync-net",
  "licketysync-protocol",

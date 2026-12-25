@@ -962,20 +962,20 @@ section 3.12 states; it can no longer make the device apply a change no write ho
 records its peers refuse as forged, or count a junk record in a set digest. The verification key a
 read or sealed holder keeps in the same store is checked against the folder ID first; one that fails
 is replaced from the key store's copy, or asked for again when both fail, with no record dropped for
-it. The check costs one ML-DSA-65 verification per stored record, about 43 µs on one core of a
-laptop (`suites.md` §2.2). The times here were measured with Ed25519, whose 41 µs is close, and
-stand as estimates until they are taken again with ML-DSA-65, a phone and a Raspberry Pi 4 included:
-opening 100 000 records of 100 writers took 5.6 to 6.1 s on one thread and 2.5 to 3.3 s on all eight
-threads of a four-core laptop processor, against 0.5 to 0.8 s without the check (release build,
-measured 2026-10-25 on a machine shared with other builds, whose clock moved between 1.3 and 2.5
-GHz, so the figures are ranges). A labelled keyed checksum per stored record, which would need a
-per-device secret, be forgeable by anything that reads it and be lost on reinstall, is adopted
-instead only if measurements on a phone or NAS show start-up too slow. The key store remains trusted
-(section 3.12). Stops key insertion, where a storage party introduces or replaces key material and
-the client re-encrypts everything under it (Nextcloud 2024, Albrecht et al.), and forged changes,
-including changes written into a device's own index store at rest. Enforced by `keys` (signing and
-verification) and `index` (verifies before storing and again when the folder opens); `engine`
-applies only stored records and, when it lands, shows the folder as Checking while its index opens.
+it. The check costs one ML-DSA-65 verification per stored record, 30 to 50 µs on one core of a
+laptop or desktop processor. A folder of 100 000 small files written by one device, its store in the
+system's cache, opens in about 7 s on a four-core laptop processor, where the checks by themselves
+take 1.3 s on all eight threads (10 s and 4.4 s on one core), and in about 8 s on an eight-core
+desktop processor, where they take 0.4 s (measured with `daemon`'s `folder_open` example). A phone
+and a Raspberry Pi 4 are still to be measured. A labelled keyed checksum per stored record, which
+would need a per-device secret, be forgeable by anything that reads it and be lost on reinstall, is
+adopted instead only if measurements on a phone or NAS show start-up too slow. The key store remains
+trusted (section 3.12). Stops key insertion, where a storage party introduces or replaces key
+material and the client re-encrypts everything under it (Nextcloud 2024, Albrecht et al.), and
+forged changes, including changes written into a device's own index store at rest. Enforced by
+`keys` (signing and verification) and `index` (verifies before storing and again when the folder
+opens); `engine` applies only stored records and, when it lands, shows the folder as Checking while
+its index opens.
 
 **TM-10. Fail closed.** Any decryption failure, signature failure, hash mismatch or malformed record
 that arrives on a connection ends in exactly one of three outcomes, none of them silent. The

@@ -18,6 +18,12 @@ changed and why.
     choice; it needs a changed copy of yamux.
   - While LAN discovery is off, the daemon reads the network interfaces itself, so that devices on
     the same network are still told from the internet's.
+- Daemon: `examples/folder_open.rs` measures what opening a folder costs, with the signature checks
+  timed apart (`cargo run --release -p licketysync-daemon --example folder_open -- make DIR 100000`,
+  then `open` in place of `make`). TM-9's times came from Ed25519. Every open verifies every stored
+  record again; for 100 000 files on all eight threads of a laptop that is 1.3 s of 7 s with
+  ML-DSA-65. The rest rebuilds the folder's state in memory, and reads and checks every chunk
+  stored. The open takes about 1.3 GB of memory at its peak.
 - Specs: only a connection bound to its TLS session (`tls-exporter`) names the device at its other
   end (`protocol.md` §3.3; TM-33). A formal model of the handshake found that on a Noise path, where
   someone who forges both devices' libp2p identities can sit between them, the forger can answer

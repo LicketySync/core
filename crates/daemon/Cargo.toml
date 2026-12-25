@@ -71,6 +71,10 @@ rustix = { version = "1.1.6", default-features = false, features = ["std", "fs",
 nix = { version = "0.30.1", default-features = false, features = ["process", "pthread", "signal"] }
 
 [dev-dependencies]
+# The folder the `folder_open` measurement makes, on Windows too.
+licketysync-index = { path = "../index" }
+licketysync-keys = { path = "../keys" }
+licketysync-protocol = { path = "../protocol" }
 # Requests and answers as the other end writes and reads them.
 serde_json = "1"
 # The storage conformance suite (runtime::conformance).
