@@ -46,6 +46,8 @@ changed and why.
   when a record that arrives names many stored chunks, whatever lengths it names for them. Checking
   them only when they are used was the other choice; a chunk that went bad would then be found when
   the last good copy may be gone.
+- Daemon: it compiles on Windows again. The store reads the suite of this version from the keys crate,
+  which was a dependency on Unix alone.
 - Gate: `cargo udeps` and the build of the fuzz targets fail on a warning, as CI's do. CI's daily run
   failed on a dependency that only the daemon's `folder_open` example uses and its unit tests do not,
   where the gate had only warned. The unit tests now name it.
