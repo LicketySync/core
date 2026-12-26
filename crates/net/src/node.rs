@@ -131,6 +131,12 @@ fn memory_limit(_limits: &Limits) -> MemoryLimit {
     libp2p_swarm::dummy::Behaviour
 }
 
+/// The process's resident memory, read as the memory limit reads it. The limit
+/// takes a reading that fails for none in use, and then refuses nothing.
+fn resident_memory() -> Option<usize> {
+    memory_stats::memory_stats().map(|memory| memory.physical_mem)
+}
+
 impl fmt::Debug for Behaviour {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Behaviour")
@@ -423,6 +429,9 @@ pub enum BuildError {
     /// process-memory limit, iOS among them ([`has_memory_limit`]; TM-22's
     /// residual (d)).
     NoMemoryLimitOnThisPlatform,
+    /// The process's resident memory cannot be read, so the process-memory
+    /// limit would refuse nothing (TM-22).
+    MemoryUnreadable,
     /// [`KEY_LOG_VARIABLE`] is set in the environment.
     KeyLogRequested,
     /// The process-default rustls provider is not the one `suites.md` 2.6
@@ -446,6 +455,11 @@ impl fmt::Display for BuildError {
                 f,
                 "no process-memory limit on this platform: net does not start without one"
             ),
+            Self::MemoryUnreadable => write!(
+                f,
+                "how much memory this program uses cannot be read, so its limit would not \
+                 hold; on Linux, /proc must be mounted and readable"
+            ),
             Self::KeyLogRequested => write!(
                 f,
                 "{KEY_LOG_VARIABLE} is set: TLS session secrets would be written to a file"
@@ -464,26 +478,37 @@ impl std::error::Error for BuildError {}
 /// Builds the swarm of the device whose libp2p identity is `identity`, with
 /// `limits`. Refuses first, before anything else, on an operating system
 /// where `net` has no process-memory limit ([`has_memory_limit`]: iOS
-/// today). Installs the process-default rustls provider
+/// today), then where the process's memory cannot be read, since the limit
+/// would then refuse nothing. Installs the process-default rustls provider
 /// ([`provider::install_default_provider`]). Must run inside a Tokio
 /// runtime: connections run as Tokio tasks.
 ///
 /// # Errors
 ///
-/// [`BuildError`]: there is no memory limit on this platform, the key-log
-/// variable is set, the process default is another provider, a limit is out
-/// of range, the identity's key is refused, or TLS or QUIC could not be
-/// configured.
+/// [`BuildError`]: there is no memory limit on this platform, the process's
+/// memory cannot be read, the key-log variable is set, the process default is
+/// another provider, a limit is out of range, the identity's key is refused,
+/// or TLS or QUIC could not be configured.
 pub fn build(identity: &Libp2pIdentity, limits: &Limits) -> Result<Swarm, BuildError> {
-    build_on(std::env::consts::OS, identity, limits)
+    build_on(std::env::consts::OS, resident_memory, identity, limits)
 }
 
-/// [`build`] on the operating system `os`, which `build` passes as
-/// [`std::env::consts::OS`]; a test passes another, to check the refusal on
-/// a platform it does not run on.
-fn build_on(os: &str, identity: &Libp2pIdentity, limits: &Limits) -> Result<Swarm, BuildError> {
+/// [`build`] on the operating system `os`, where `memory` reads the process's
+/// resident memory. `build` passes [`std::env::consts::OS`] and
+/// [`resident_memory`]; a test passes others, to check the refusals on a
+/// system it does not run on.
+fn build_on(
+    os: &str,
+    memory: fn() -> Option<usize>,
+    identity: &Libp2pIdentity,
+    limits: &Limits,
+) -> Result<Swarm, BuildError> {
     if !has_memory_limit(os) {
         return Err(BuildError::NoMemoryLimitOnThisPlatform);
+    }
+    // No process runs in no memory: a reading of 0 is a failed one.
+    if memory().is_none_or(|bytes| bytes == 0) {
+        return Err(BuildError::MemoryUnreadable);
     }
     if std::env::var_os(KEY_LOG_VARIABLE).is_some() {
         return Err(BuildError::KeyLogRequested);
@@ -818,12 +843,42 @@ mod tests {
         // A public test seed, never a real key (TM-6).
         let seed = DeviceSeed::from_bytes([0xa1; 32]);
         let identity = Libp2pIdentity::from_device_seed(&seed);
-        let refused = build_on("ios", &identity, &Limits::default()).err();
+        let refused = build_on("ios", resident_memory, &identity, &Limits::default()).err();
         assert!(matches!(
             refused,
             Some(BuildError::NoMemoryLimitOnThisPlatform)
         ));
         assert_ne!(BuildError::NoMemoryLimitOnThisPlatform.to_string(), "");
+    }
+
+    /// TM-22: a node whose memory limit could read nothing, and so would refuse
+    /// nothing, is not built.
+    #[tokio::test]
+    async fn a_node_is_refused_where_the_memory_in_use_cannot_be_read() {
+        // A public test seed, never a real key (TM-6).
+        let seed = DeviceSeed::from_bytes([0xa2; 32]);
+        let identity = Libp2pIdentity::from_device_seed(&seed);
+        let on = |memory| build_on("linux", memory, &identity, &Limits::default()).err();
+        for unread in [|| None, || Some(0)] {
+            assert!(matches!(on(unread), Some(BuildError::MemoryUnreadable)));
+        }
+        assert!(on(|| Some(1)).is_none());
+        assert!(BuildError::MemoryUnreadable.to_string().contains("/proc"));
+    }
+
+    /// What the check reads is this process's memory: it grows with what is
+    /// used, not with what is only reserved.
+    #[test]
+    fn the_resident_memory_is_what_the_process_uses() {
+        const HALF: usize = 32 << 20;
+        let before = resident_memory().unwrap();
+        let mut held = Vec::<u8>::with_capacity(2 * HALF);
+        let reserved = resident_memory().unwrap();
+        assert!(reserved < before + HALF, "{before} then {reserved}");
+        held.resize(2 * HALF, 1);
+        let used = resident_memory().unwrap();
+        assert_eq!(std::hint::black_box(&held).last(), Some(&1));
+        assert!(used >= before + HALF, "{before} then {used}");
     }
 
     /// TM-22 (i): with every place for strangers held, from both classes, 8

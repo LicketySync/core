@@ -47,7 +47,10 @@
 //!   where that limit exists, [`has_memory_limit`]: Linux, Android, macOS and
 //!   Windows. Elsewhere [`crate::node::build`] refuses with
 //!   [`BuildError::NoMemoryLimitOnThisPlatform`](crate::node::BuildError::NoMemoryLimitOnThisPlatform),
-//!   so that no node there takes a connection without it.
+//!   so that no node there takes a connection without it; and where the memory
+//!   cannot be read as the node starts, as on Linux without `/proc`, with
+//!   [`BuildError::MemoryUnreadable`](crate::node::BuildError::MemoryUnreadable).
+//!   A later reading that fails keeps the last one.
 //! - On iOS, therefore, no node at all (TM-22's residual (d)).
 //!   `libp2p-memory-connection-limits` 0.6 does not build for iOS (its
 //!   sysinfo 0.38 uses libc items that libc 0.2.190 and later keep for

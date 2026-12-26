@@ -50,7 +50,7 @@
 // The dev-dependencies the integration tests and the example use, which the
 // unit tests do not.
 #[cfg(test)]
-use {getrandom as _, hex as _, memory_stats as _, serde_json as _};
+use {getrandom as _, hex as _, serde_json as _};
 
 // idna_adapter is a dependency only to hold idna on its ASCII-only back end
 // (an exception to the stay-current rule; Cargo.toml says why).

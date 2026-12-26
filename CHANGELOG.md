@@ -150,6 +150,10 @@ changed and why.
   the peer fetch the rest in a round of its own. Before, the pages after it were built and dropped
   too, with an empty push each. Keeping the rest until there is room was the other choice; it needs
   a list of what waits for each connection, and the round brings the same records.
+- Net: a device takes and makes no connections where the system does not say how much memory the
+  program uses, as on Linux without `/proc` (`BuildError::MemoryUnreadable`, TM-22). The limit that
+  refuses connections above 1 GiB took a reading that failed for no memory in use, so there it would
+  have refused nothing, and nobody would have known. The service says so in its log and tries again.
 - Net tests: the test that a QUIC peer's small frames do not keep whole reads in memory no longer
   fails on a busy machine. Its peer opens no sync stream, so the node closed the connection after
   10 s; the test's node now waits longer. The program's limit is unchanged.

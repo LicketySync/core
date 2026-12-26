@@ -41,6 +41,11 @@ futures = "0.3.34"
 if-addrs = { version = "0.16.0", features = ["link-local"] }
 # LAN discovery's sockets and timers (`lan`), and the WebTransport listener's.
 tokio = { version = "1.54.2", default-features = false, features = ["net", "rt", "time"] }
+# How much memory the process uses, asked once before a node is built: the
+# process-memory limit reads it through this crate too, and where that fails it
+# refuses nothing (TM-22). `always_use_statm` as that limit has it: `smaps`, the
+# other source, names every mapped file, and one that is no UTF-8 fails the read.
+memory-stats = { version = "1.2.0", features = ["always_use_statm"] }
 # Not called: it holds idna (beneath url, beneath multiaddr) on idna_adapter's
 # 1.0 line, the ASCII-only back end, an exception to the stay-current rule.
 # `~1.0` takes any 1.0.* release as usual; deny.toml bans the
@@ -87,7 +92,6 @@ webtransport = ["dep:wtransport", "dep:libp2p-noise"]
 
 [dev-dependencies]
 tokio = { version = "1.54.2", default-features = false, features = ["macros", "rt-multi-thread", "time", "net", "sync", "test-util"] }
-memory-stats = "1.2.0"
 serde_json = "1"
 hex = "0.4"
 # The `lan` example's randomness.

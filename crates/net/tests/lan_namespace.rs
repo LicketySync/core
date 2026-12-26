@@ -4,6 +4,7 @@
 
 //! LAN discovery on real sockets, interfaces and routes, between two network
 //! namespaces joined by a virtual Ethernet cable: nothing leaves the machine.
+//! And what a node does where `/proc` is hidden, which takes a namespace too.
 //!
 //! Each test starts itself again in a new user and network namespace
 //! (`unshare -Urn`), where it may make the cable. Where none can be made (no
@@ -858,4 +859,24 @@ fn tm_31_the_time_asleep_is_how_far_the_boot_time_is_ahead() {
     assert!(first >= AHEAD, "{first:?}");
     // The clocks run on together.
     assert!(second.abs_diff(first) < Duration::from_secs(1));
+}
+
+/// TM-22: a node as every program builds it is refused where the system does
+/// not say how much memory the process uses.
+#[test]
+fn no_node_is_built_where_proc_is_hidden() {
+    let hide = ["mount", "-t", "tmpfs", "none", "/proc"];
+    let test = "no_node_is_built_where_proc_is_hidden";
+    if !in_own(test, &["-Urm"], &hide) {
+        return;
+    }
+    // A public test seed, never a real key (TM-6).
+    let identity = Libp2pIdentity::from_device_seed(&DeviceSeed::from_bytes([0xa3; 32]));
+    let hidden = Command::new(hide[0]).args(&hide[1..]).status().unwrap();
+    assert!(hidden.success());
+    let refused = node::build(&identity, &Limits::default()).err();
+    assert!(
+        matches!(refused, Some(node::BuildError::MemoryUnreadable)),
+        "{refused:?}"
+    );
 }

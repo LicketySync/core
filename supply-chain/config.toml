@@ -632,7 +632,7 @@ notes = "Phase 1 exemption (licketysync-net, lan): the offset_of! macros that ni
 [[exemptions.memory-stats]]
 version = "1.2.0"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): the process's resident memory, read by libp2p-memory-connection-limits (TM-22) and by the flood test; Arc-blroth. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): the process's resident memory, read by libp2p-memory-connection-limits and by net before it builds a node (TM-22), and by the flood tests; Arc-blroth. Not covered by the imported audits at this version."
 
 [[exemptions.minimal-lexical]]
 version = "0.2.1"
@@ -1242,7 +1242,7 @@ notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microso
 [[exemptions.windows-sys]]
 version = "0.52.0"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath ring and the dev-only memory-stats (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath ring and memory-stats (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
 
 [[exemptions.windows-sys]]
 version = "0.61.2"
@@ -1257,7 +1257,7 @@ notes = "Phase 1 exemption (licketysync-net): Windows bindings (microsoft/window
 [[exemptions.windows-targets]]
 version = "0.52.6"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath ring and the dev-only memory-stats (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath ring and memory-stats (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
 
 [[exemptions.windows-threading]]
 version = "0.2.1"
@@ -1267,42 +1267,42 @@ notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microso
 [[exemptions.windows_aarch64_gnullvm]]
 version = "0.52.6"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath ring and the dev-only memory-stats (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath ring and memory-stats (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
 
 [[exemptions.windows_aarch64_msvc]]
 version = "0.52.6"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath ring and the dev-only memory-stats (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath ring and memory-stats (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
 
 [[exemptions.windows_i686_gnu]]
 version = "0.52.6"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath ring and the dev-only memory-stats (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath ring and memory-stats (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
 
 [[exemptions.windows_i686_gnullvm]]
 version = "0.52.6"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath ring and the dev-only memory-stats (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath ring and memory-stats (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
 
 [[exemptions.windows_i686_msvc]]
 version = "0.52.6"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath ring and the dev-only memory-stats (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath ring and memory-stats (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
 
 [[exemptions.windows_x86_64_gnu]]
 version = "0.52.6"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath ring and the dev-only memory-stats (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath ring and memory-stats (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
 
 [[exemptions.windows_x86_64_gnullvm]]
 version = "0.52.6"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath ring and the dev-only memory-stats (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath ring and memory-stats (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
 
 [[exemptions.windows_x86_64_msvc]]
 version = "0.52.6"
 criteria = "safe-to-deploy"
-notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath ring and the dev-only memory-stats (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
+notes = "Phase 0 exemption (licketysync-net, spike A): Windows bindings (microsoft/windows-rs) beneath ring and memory-stats (Windows only); kennykerr, whom the Mozilla set trusts. Not covered by the imported audits at this version."
 
 [[exemptions.wit-bindgen]]
 version = "0.57.1"

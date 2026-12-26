@@ -1224,7 +1224,11 @@ Windows 5353, from off the link and by unicast too, can fill their queues with j
 datagrams a second), before any check of the source, and beacons are lost while it lasts: again LAN
 discovery alone. libp2p's connection, stream and transient connection limits are set, and tested
 under a flood on TCP and QUIC (`net`'s flood tests; (a) below); QUIC's
-three-to-one anti-amplification limit stays at its default; and the advisory feed in CI
+three-to-one anti-amplification limit stays at its default; no connection is taken or dialed while
+the process's resident memory is above 1 GiB, and since that limit takes a reading that fails for
+none in use, no node is built where the memory cannot be read as it starts, as on Linux without
+`/proc` (tested; a later reading that fails leaves the last one standing, or none if it is the
+limit's own first, until the next, tried 100 ms later at the earliest); and the advisory feed in CI
 (cargo-audit, daily) catches the next such advisory in a dependency. The transport as built (`net`
 on quinn 0.11, yamux 0.14 and `libp2p-memory-connection-limits` 0.6) bounds what an attempt costs,
 (a), and leaves the residuals lettered below, of which these are required before 1.0: (h) and what
