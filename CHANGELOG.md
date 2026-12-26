@@ -46,6 +46,9 @@ changed and why.
   when a record that arrives names many stored chunks, whatever lengths it names for them. Checking
   them only when they are used was the other choice; a chunk that went bad would then be found when
   the last good copy may be gone.
+- Gate: `cargo udeps` and the build of the fuzz targets fail on a warning, as CI's do. CI's daily run
+  failed on a dependency that only the daemon's `folder_open` example uses and its unit tests do not,
+  where the gate had only warned. The unit tests now name it.
 - Command line: `licketysync restart`, `stop` and `open` no longer fail now and then with "Something
   went wrong on this computer: Connection reset by peer", or what macOS says there. A service that
   stops or restarts closes its socket, with the connections it had not taken yet. That now counts as

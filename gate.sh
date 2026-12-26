@@ -302,13 +302,17 @@ step ci/ui.sh
 # The program and that page, put together as a release does, and run; and the
 # .deb and the .rpm made of them.
 step ci/test-package.sh
-step cargo "+$RUST_NIGHTLY" udeps --workspace --all-targets
+# As CI, with -D warnings: the cargo inside cargo-udeps leaves unused
+# dependencies to rustc, which judges each target alone. The cargo of the steps
+# above has a lint of its own instead, which skips dev-dependencies and only
+# ever warns.
+step env RUSTFLAGS="-D warnings" cargo "+$RUST_NIGHTLY" udeps --workspace --all-targets
 # fuzz/Cargo.lock, which nightly.yml's fuzz jobs build from, is current (fuzz/ is
 # a workspace of its own).
 step cargo fetch --locked --manifest-path fuzz/Cargo.toml
 # Every fuzz target compiles against today's APIs: nothing else builds them before the
 # nightly fuzz job, so an API change that broke one reached main unnoticed.
-step cargo check --manifest-path fuzz/Cargo.toml --bins --locked
+step env RUSTFLAGS="-D warnings" cargo check --manifest-path fuzz/Cargo.toml --bins --locked
 step typos
 # Semgrep as CI runs it: the project rules' cases, then the scans (the script
 # says what it checks), first tested on made-up trees. The scans cover the

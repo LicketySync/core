@@ -57,6 +57,11 @@ pub mod syncing;
 
 pub use serve::{ServeError, ServeOptions, serve};
 
+// The dev-dependency the `folder_open` example uses, which the unit tests do
+// not.
+#[cfg(test)]
+use licketysync_index as _;
+
 /// The crate's name as it appears in logs and diagnostics.
 pub const CRATE: &str = "licketysync-daemon";
 
