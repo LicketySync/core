@@ -256,7 +256,11 @@ impl Run {
     fn recheck(&mut self) -> Option<String> {
         const LOOKS: u32 = 4;
         for _ in 0..LOOKS {
-            let excused = oracle::check(&self.sim, &self.ledger, self.expect.strict()).is_err();
+            // `verify` has just passed on this state, so only a stricter look
+            // can fail.
+            let strict = self.expect.strict();
+            let excused =
+                strict != self.expect && oracle::check(&self.sim, &self.ledger, strict).is_err();
             let before = (
                 oracle::state_digest(&self.sim),
                 self.ledger.borrow().issues.len(),
@@ -2068,6 +2072,27 @@ mod tests {
             Some("1 writes refused, not 2: the first Some((PeerId(1), NotWriteKey))")
         );
         assert_eq!(failure(1), None);
+    }
+
+    /// A file that is not what was synced fails the oracle, on whichever disk
+    /// it is.
+    #[test]
+    fn a_file_that_is_not_its_base_on_one_disk_fails_the_oracle() {
+        for peer in [p(0), p(1)] {
+            let mut run = Plan::quiet(2)
+                .then(p(0), vec![write(1, 1, "a.txt", 40, FIRST)])
+                .build("another-file", 0, |s| s);
+            assert_eq!(run.check().outcome.failure, None);
+            assert_eq!(run.verify(), Ok(()));
+            let content = b"not what was synced".to_vec();
+            let path = "a.txt".to_owned();
+            run.sim
+                .edit(peer, run.folder(), Edit::Write { path, content });
+            assert_eq!(
+                run.verify(),
+                Err(format!("{peer}: the file at a.txt is not its base"))
+            );
+        }
     }
 
     /// The bug: a hash a refusal frees is kept for the next connection in line

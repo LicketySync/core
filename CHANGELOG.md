@@ -83,6 +83,14 @@ changed and why.
     CI's coverage job keeps seeds 0 to 4.
   - Test builds compile the daemon, cli and net crates at opt-level 0, and the others at 1 as before:
     128 s instead of 248 on a Raspberry Pi 500, and their tests take as long as they did.
+- Simulator: the oracle reads each file once a check, and makes the strict check, which says
+  whether an excuse was needed, only where the scenario excuses something. It read every file head
+  from the holder's store to check its chunks, then again to compare it with the disk, and
+  decrypting them was most of what a scenario cost; where nothing is excused, the strict check only
+  repeated the one just passed. The bytes are kept by peer, folder and record for one check alone,
+  so one peer's never stand for another's, and one missing is an error. On a Raspberry Pi 500 the
+  engine's scenarios over seeds 0 to 4 took 156 s instead of 204, on one thread; their traces are
+  the same.
 - Gate: the tests that race are again the only ones it repeats 50 times, and every step says how long
   it took. The filter for the daemon store's tests, `store::tests::`, matches anywhere in a name, so
   since the key store came it had also repeated the 31 tests of `keystore::tests::`, whose Argon2id is

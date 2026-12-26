@@ -2115,7 +2115,7 @@ mod tests {
                 Some("the state changed during the recheck"),
             ),
         ] {
-            let mut run = excusing(GAPS, seed, third, acts);
+            let mut run = excusing(&[Gap::SealedKeepsContested], seed, third, acts);
             assert_eq!(run.check().outcome.failure, None);
             assert_eq!(run.recheck(), None, "nothing happens");
             let What::Do(edit) = save("g", 4) else {

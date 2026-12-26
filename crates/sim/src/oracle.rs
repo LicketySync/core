@@ -178,7 +178,7 @@ fn named(v: &FolderView) -> BTreeSet<CipherHash> {
 }
 
 /// What a scenario expects beyond the common criteria.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "each is one thing a scenario expects, apart from the others"
@@ -276,8 +276,8 @@ pub fn check(
         check_records(expect, folder, views)?;
         check_heads(sim, folder, views)?;
         check_bases(sim, folder, views)?;
-        check_chunks(sim, ledger, expect, folder, views)?;
-        check_files(sim, expect, folder, views)?;
+        let read = check_chunks(sim, ledger, expect, folder, views)?;
+        check_files(sim, expect, folder, views, &read)?;
     }
     Ok(())
 }
@@ -497,23 +497,24 @@ pub(crate) fn check_bases(
     Ok(())
 }
 
-/// (b′): each read and write holder's files hold just what its bases say.
+/// (b′): each read and write holder's files hold just what its bases say, by
+/// the bytes of its heads (`read`, from [`check_chunks`]).
 fn check_files(
     sim: &Sim<Member>,
     expect: Expect,
     folder: &FolderId,
     views: &[(PeerId, FolderView)],
+    read: &HeadBytes,
 ) -> Result<(), String> {
     for (peer, v) in views {
         let engine = sim.peer(*peer).and_then(Member::engine);
-        let (Some(e), Some(storage), Some(disk)) = (engine, sim.storage(*peer), sim.disk(*peer))
-        else {
+        let (Some(e), Some(disk)) = (engine, sim.disk(*peer)) else {
             continue;
         };
         if v.tier == Tier::Sealed {
             continue;
         }
-        let mut want: BTreeMap<String, Option<Vec<u8>>> = BTreeMap::new();
+        let mut want: BTreeMap<String, Option<&[u8]>> = BTreeMap::new();
         for f in e.files(folder) {
             for (place, record) in &f.bases {
                 let Some(head) = f.heads.iter().find(|h| h.hash == *record) else {
@@ -524,9 +525,12 @@ fn check_files(
                 }
                 let bytes = head
                     .is_file()
-                    .then(|| e.read_file(storage, folder, record))
-                    .transpose()
-                    .map_err(|e| format!("{peer}: base {record} does not read back: {e:?}"))?;
+                    .then(|| {
+                        read.get(&(*peer, *folder, *record))
+                            .map(Vec::as_slice)
+                            .ok_or_else(|| format!("{peer}: base {record} was not read back"))
+                    })
+                    .transpose()?;
                 let path = match place {
                     Place::Path => f.path.clone(),
                     Place::Copy(name) => name.clone(),
@@ -539,7 +543,7 @@ fn check_files(
             let holds = match disk.look(&at) {
                 Seen::Foreign | Seen::Unseen => true,
                 Seen::Absent => false,
-                Seen::Here(_) => disk.content(&at) == bytes.as_deref(),
+                Seen::Here(_) => disk.content(&at) == *bytes,
             };
             if !holds {
                 return Err(format!("{peer}: the file at {path} is not its base"));
@@ -563,14 +567,21 @@ fn check_files(
     Ok(())
 }
 
-/// (c): reassembly on key holders, blobs on sealed holders.
+/// The bytes of every file head on each key holder, as its own store gave them.
+/// They are of one [`check`] alone, and one holder's never stand for another's.
+type HeadBytes = BTreeMap<(PeerId, FolderId, RecordHash), Vec<u8>>;
+
+/// (c): reassembly on key holders, blobs on sealed holders. Returns the bytes
+/// it read, for [`check_files`]: decrypting them is most of what a scenario
+/// costs.
 fn check_chunks(
     sim: &Sim<Member>,
     ledger: &Rc<RefCell<Ledger>>,
     expect: Expect,
     folder: &FolderId,
     views: &[(PeerId, FolderView)],
-) -> Result<(), String> {
+) -> Result<HeadBytes, String> {
+    let mut read = HeadBytes::new();
     for (peer, v) in views {
         let (Some(e), Some(storage)) =
             (sim.peer(*peer).and_then(Member::engine), sim.storage(*peer))
@@ -607,10 +618,11 @@ fn check_chunks(
                         head.hash
                     ));
                 }
+                read.insert((*peer, *folder, head.hash), bytes);
             }
         }
     }
-    Ok(())
+    Ok(read)
 }
 
 fn check_sealed_blobs(
