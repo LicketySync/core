@@ -375,13 +375,19 @@ fn another_users_file_shared_anew_before_it_moves_stays() {
     let (at, mut less) = (scratch.at("old"), Scratch::a_list());
     less[14] = 0;
     let theirs = Scratch::inode(&at);
+    let dir = Arc::clone(&root);
     let (mut noted, mut raced) = (false, false);
     let hook = move |op| {
         // The first name flushed after the note's is moved to `held`.
         noted |= op == fault::Op::Link;
         if op == fault::Op::SyncDir && noted && !raced {
             raced = true;
-            Scratch::set_list(&at, ACCESS, &less).unwrap();
+            // Until the clock of change times has moved on. ext4 skips a list
+            // that is there already.
+            while entry(&dir, "old").unwrap().ctime == old.unwrap().ctime {
+                Scratch::set_list(&at, ACCESS, &Scratch::a_list()).unwrap();
+                Scratch::set_list(&at, ACCESS, &less).unwrap();
+            }
             fault::make_foreign(Some(theirs));
         }
         if raced && op == fault::Op::Link {

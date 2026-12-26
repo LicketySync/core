@@ -86,6 +86,9 @@ changed and why.
   - The engine asks for no change yet: every tag is still zeros, and a folder put back is still taken
     for the one it knew.
   - Folders marked by an earlier build are not recognised, since their markers have no tag.
+- Fs: two tests no longer fail where the kernel moves the change times of files in steps of some
+  milliseconds, as Linux before 6.13 does: they took a change made at once to show a new time. The
+  program itself reads no file that changed less than 0.1 s ago.
 - Specs: only a connection bound to its TLS session (`tls-exporter`) names the device at its other
   end (`protocol.md` §3.3; TM-33). A formal model of the handshake found that on a Noise path, where
   someone who forges both devices' libp2p identities can sit between them, the forger can answer

@@ -2021,9 +2021,11 @@ fn an_event_of_a_refused_file_is_reported() {
     }
     let mut files = holding(&["a"]);
     let stamp = files.stamp("a");
-    files.scratch.chmod("a", 0);
+    // Until the clock of change times has moved on.
+    while files.stamp("a") == stamp {
+        files.scratch.chmod("a", 0);
+    }
     let now = files.stamp("a");
-    assert_ne!(now, stamp);
     assert_eq!(files.read("a", now), cannot(Refusal::Denied));
     files.news();
     files.disk.event(&POLICY.index_path("a").unwrap());

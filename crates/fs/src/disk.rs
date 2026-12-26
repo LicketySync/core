@@ -66,7 +66,8 @@
 //!   ([`Trouble::NoSafeMove`]) stops incoming files until the folder opens
 //!   again;
 //! - where times are whole seconds, a file placed and then saved with the same
-//!   size within the second of its own time reads as the one placed;
+//!   size within the second of its own time reads as the one placed; so does one
+//!   saved so in the same tick as it is placed, by a program that puts its time back;
 //! - a folder whose marker is there but whose files are all gone reads as every
 //!   file deleted, where TM-35 has it pause until the person confirms. The
 //!   change brake is no substitute, since it lets fewer than 10 files go;
