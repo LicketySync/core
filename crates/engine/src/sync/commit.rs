@@ -37,10 +37,10 @@ use crate::chunks::ChunkBook;
 use crate::conn::Conn;
 use crate::engine::{Engine, tick};
 use crate::entries::{Moves, Saved, copied, save};
-use crate::folder::Folder;
+use crate::folder::{Folder, OpenChanges};
 use crate::issues::{Counters, Issue, IssueKind, Issues, Subject, bump};
 use crate::runtime::{Context, PeerId, StorageError};
-use crate::store::{free_key, stage_changes, stage_chunk, stage_chunk_delete};
+use crate::store::{free_key, stage_changes, stage_chunk, stage_chunk_delete, verifying_key};
 use crate::work::Work;
 use crate::write::{WriteFailure, write_error};
 
@@ -54,7 +54,7 @@ struct Done<'a> {
     deleted: Vec<CipherHash>,
     /// The pending frees it took off the list.
     took_frees: bool,
-    /// It carried what the open changed (`Folder::open_changes`).
+    /// It carried what the open left to store ([`stage_open`]).
     took_open: bool,
     /// What its watermark check did.
     check: Check,
@@ -256,8 +256,10 @@ impl Engine {
                     f.pending_free.clear();
                     f.free_due = false;
                 }
-                if took_open && let Some(open) = f.open_changes.take() {
-                    f.pending_free.extend(open.freed);
+                if took_open {
+                    let open = f.open_changes.take();
+                    f.pending_free
+                        .extend(open.into_iter().flat_map(|o| o.changes.freed));
                 }
                 f.pending_free.extend(freed);
                 // Each deleted blob marks the book; what the transaction
@@ -324,12 +326,11 @@ fn run_folder<'f>(
         ..
     } = f;
     let folder = *id;
-    let mut staged = false;
     let took_open = open_changes.is_some();
     if let Some(open) = open_changes {
-        stage_changes(cx.storage(), &folder, open)?;
-        staged = true;
+        stage_open(cx, &folder, open)?;
     }
+    let mut staged = took_open;
     let mut txn = index.begin();
     let mut paths: BTreeSet<String> = BTreeSet::new();
     let mut bases = Moves::default();
@@ -434,6 +435,20 @@ fn run_folder<'f>(
         },
         staged,
     })
+}
+
+/// Stages what the folder's open left to store, the verification key before
+/// anything of the folder.
+fn stage_open(
+    cx: &mut dyn Context,
+    folder: &FolderId,
+    open: &OpenChanges,
+) -> Result<(), StorageError> {
+    if let Some(v) = &open.key {
+        cx.storage()
+            .put(&verifying_key(folder), v.verifying_key())?;
+    }
+    stage_changes(cx.storage(), folder, &open.changes)
 }
 
 /// Stages the freeing of `pending`, and the deletion of each chunk among them

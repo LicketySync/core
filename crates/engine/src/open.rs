@@ -5,10 +5,11 @@
 //! Opening every folder at start (`protocol.md` 4.4, "Opening a folder";
 //! 4.7 item 8; TM-9).
 //!
-//! For each folder the engine shows **Checking**, reads its stored state
-//! (counting the entries that do not decode, gap G6) and its stored-chunk
-//! markers, and opens the index, which checks every stored record and every
-//! base kept only as a base again on every core (gap G2: the verdicts are
+//! A read or sealed holder's folder opens once its verification key is known
+//! (`crate::learn`). For each folder the engine shows **Checking**, reads its
+//! stored state (counting the entries that do not decode, gap G6) and its
+//! stored-chunk markers, and opens the index, which checks every stored record
+//! and every base kept only as a base again on every core (gap G2: the verdicts are
 //! joined in input order, so nothing about threads reaches the run). A
 //! folder with no stored state is created afresh (`Index::create`, its first
 //! epoch drawn). What the open changed (records another replaces or that
@@ -18,10 +19,12 @@
 //! it (`Folder::open_changes`); so are the frees the pending-free list still
 //! holds ("an open finishes whatever it lists before the folder syncs"). A
 //! failure there pauses the folder, which stages it all again once it
-//! resumes. Phase 0 opens
-//! synchronously inside `on_start`: the runtime connects no peer before it
-//! returns, so no peer's folder proof can arrive while a folder is being
-//! checked (gap G5).
+//! resumes.
+//!
+//! An open is synchronous (gap G5). At the start, inside `on_start`, no peer
+//! is connected yet. A folder that waited for its verification key opens when
+//! the key comes (`crate::learn`), and every other connection waits while its
+//! stored records are checked.
 //!
 //! Then: one issue for what the open found (records dropped, entries that
 //! did not decode, a corrupt high-water mark, records numbered afresh,
@@ -41,7 +44,7 @@ use licketysync_protocol::proof::FolderCredential;
 use crate::chunks::ChunkBook;
 use crate::engine::Engine;
 use crate::entries::{self, Kept};
-use crate::folder::{Folder, FolderState, Health, OpenCounts, Transitions};
+use crate::folder::{Folder, FolderState, Health, OpenChanges, OpenCounts, Transitions};
 use crate::issues::{Issue, IssueKind, Subject, open_subject};
 use crate::runtime::Context;
 use crate::store::{Loaded, load, load_stored_chunks};
@@ -53,7 +56,7 @@ impl Engine {
     /// credentials of those that may be proven.
     pub(crate) fn open_folders(&mut self, cx: &mut dyn Context, work: &mut Work) {
         for key in core::mem::take(&mut self.to_open) {
-            self.open_one(cx, key);
+            self.open_or_wait(cx, key);
         }
         self.refresh_credentials();
         work.passes.extend(self.folders.keys().copied());
@@ -68,17 +71,26 @@ impl Engine {
             .folders
             .values()
             .filter(|f| f.credentialed())
-            .filter_map(|f| FolderCredential::new(f.index.key()))
+            .map(|f| f.index.key())
+            .chain(self.waiting.values().map(|w| &w.key))
+            .map(FolderCredential::new)
             .collect();
     }
 
-    fn open_one(&mut self, cx: &mut dyn Context, key: FolderKey) {
+    /// Opens `key`'s folder, whose verification key is known: at the start,
+    /// or (`learned`) once a peer sent it, when a store from before gets a
+    /// new epoch (`protocol.md` 4.5).
+    pub(crate) fn open_one(
+        &mut self,
+        cx: &mut dyn Context,
+        key: FolderKey,
+        transitions: Transitions,
+        learned: bool,
+    ) {
         let id = key.folder_id();
         let tier = key.tier();
         let chunk_keys = key.chunk_keys();
         let record_keys = key.record_keys();
-        let mut transitions = Transitions::default();
-        transitions.record(cx.now(), FolderState::Checking);
         let clock_us = cx.wall_time_us();
         let storage = cx.storage();
         let read = load(storage, &id).and_then(|l| {
@@ -101,8 +113,8 @@ impl Engine {
         let fill = &mut |b: &mut [u8]| cx.fill_random(b);
         let (index, changes) = if loaded.existed {
             let opened = Index::open(key, self.own, loaded.stored, clock_us, fill);
-            let Ok((index, report)) = opened else {
-                // The config was checked in `Engine::new`.
+            let Ok((mut index, mut report)) = opened else {
+                // Its verification key is known.
                 self.counters.bug();
                 return;
             };
@@ -119,6 +131,13 @@ impl Engine {
                     kind: IssueKind::OpenReport,
                     subject,
                 });
+            }
+            if learned {
+                let mut txn = index.begin();
+                txn.redraw_epoch(&mut |b: &mut [u8]| cx.fill_random(b));
+                let (drawn, pending) = txn.finish();
+                pending.commit();
+                report.changes.meta = drawn.meta;
             }
             (index, report.changes)
         } else {
@@ -141,7 +160,10 @@ impl Engine {
         }
         let open_changes = (health == Health::Usable
             && (!changes.is_empty() || !changes.freed.is_empty()))
-        .then_some(changes);
+        .then(|| OpenChanges {
+            key: learned.then(|| index.verifier().clone()),
+            changes,
+        });
         self.folders.insert(
             id,
             Folder {
@@ -170,12 +192,18 @@ impl Engine {
         self.look_at_all(id, "");
         self.made_before(id);
         let generation = entries::draw(cx);
+        let gone = self.local.pending(id).gone();
         if let Some(f) = self.folders.get_mut(&id) {
-            f.take_entries(kept, cx.boot(), generation);
+            if learned {
+                f.take_entries(kept.none_believed(), cx.boot(), generation);
+                f.disk.used = !gone;
+            } else {
+                f.take_entries(kept, cx.boot(), generation);
+            }
         }
     }
 
-    fn raise_error(&mut self, folder: licketysync_keys::FolderId, kind: IssueKind) {
+    pub(crate) fn raise_error(&mut self, folder: licketysync_keys::FolderId, kind: IssueKind) {
         self.issues.raise(Issue {
             folder: Some(folder),
             kind,

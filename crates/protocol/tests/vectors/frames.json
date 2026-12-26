@@ -131,8 +131,8 @@
     },
     {
       "input": "000000028006",
-      "name": "reserved-key-records-type",
-      "outcome": "close UNSUPPORTED_CRITICAL_TYPE (UnknownCriticalType)",
+      "name": "folder-key-empty",
+      "outcome": "close PROTOCOL_ERROR (Malformed)",
       "state": "established"
     },
     {

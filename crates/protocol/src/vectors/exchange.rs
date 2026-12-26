@@ -571,6 +571,33 @@ fn vector_exchange_fuzz_seeds() {
     assert_eq!(answered, vec![ReconcileOutcome::Children.as_u32(); 2]);
     assert_eq!(closed(&events), None);
     seeds.push(("exchange-serving-children", s));
+    // Neither side holds the folder's verification key (mode 17): it comes in
+    // a FolderKey, the round starts, and records are taken from there on.
+    let vk = folder(0x10).verifier().verifying_key().to_vec();
+    let key = |vk: Vec<u8>| {
+        piece(&wire(&Message::FolderKey(crate::messages::FolderKey {
+            folder_id: f.0.to_vec(),
+            folder_vk: vk,
+        })))
+    };
+    let mut s = vec![17u8];
+    let (_, sent) = harness::drive(&s);
+    assert!(requests(&sent).is_empty(), "no round before the key");
+    s.extend(key(vk.clone()));
+    s.extend(piece(&page(0, false, 0, &recs)));
+    s.extend(piece(&reply(1, ReconcileOutcome::Equal, vec![], 3)));
+    let (events, sent) = harness::drive(&s);
+    assert_eq!(requests(&sent).len(), 1);
+    assert!(caught_up(&events, Some((e, 3))), "the key, then a round");
+    assert_eq!(closed(&events), None);
+    seeds.push(("folder-key-then-records", s));
+    let mut s = vec![17u8];
+    let mut wrong = vk;
+    wrong[0] ^= 1;
+    s.extend(key(wrong));
+    let (events, _) = harness::drive(&s);
+    assert_eq!(closed(&events), Some(Some(Cause::Forged)));
+    seeds.push(("folder-key-forged", s));
     for (name, bytes) in seeds {
         seed("handshake", name, &bytes);
     }

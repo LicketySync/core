@@ -482,8 +482,9 @@ impl Member {
             .and_then(|f| f.current)
     }
 
-    /// Whether the folder's start showed Checking and then Syncing, Up to date
-    /// or, if the store failed (an issue, which the oracle judges), Paused.
+    /// Whether the folder's start showed Checking and then Syncing, Up to date,
+    /// Waiting for its key or, if the store failed (an issue, which the oracle
+    /// judges), Paused.
     fn started_checking(&self) -> bool {
         let Some(engine) = self.engine() else {
             return false;
@@ -501,6 +502,7 @@ impl Member {
                         _,
                         FolderState::Syncing { .. }
                             | FolderState::UpToDate
+                            | FolderState::WaitingForKey
                             | FolderState::Paused(_)
                     ),
                     ..

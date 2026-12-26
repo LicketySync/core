@@ -109,6 +109,7 @@ impl Issue {
             | IssueKind::StoreFailure(_)
             | IssueKind::Misconfigured
             | IssueKind::Unreadable
+            | IssueKind::FolderKeyLost
             | IssueKind::LocalChunkCorrupt
             | IssueKind::OpenLimit
             | IssueKind::CounterExhausted
@@ -213,6 +214,13 @@ impl Issues {
         list.push(IssueEntry { issue, count: 1 });
     }
 
+    /// Takes back the local issue `kind` of `folder`: what it told of is over.
+    pub(crate) fn clear(&mut self, folder: licketysync_keys::FolderId, kind: IssueKind) {
+        if let Some(list) = self.classes.get_mut(IssueClass::Local.slot()) {
+            list.retain(|e| e.issue.folder != Some(folder) || e.issue.kind != kind);
+        }
+    }
+
     /// Every entry, class by class (local, record, proven peer, unproven
     /// peer), each class oldest first.
     pub fn entries(&self) -> impl Iterator<Item = &IssueEntry> + '_ {
@@ -302,6 +310,23 @@ mod tests {
             kind,
             subject: Subject::None,
         }
+    }
+
+    #[test]
+    fn clearing_an_issue_leaves_those_of_other_folders_and_kinds() {
+        let lost = IssueKind::FolderKeyLost;
+        let mut issues = Issues::default();
+        let all = [
+            local(1, lost),
+            local(2, lost),
+            local(1, IssueKind::Unreadable),
+        ];
+        for issue in &all {
+            issues.raise(issue.clone());
+        }
+        issues.clear(FolderId([1; 32]), lost);
+        let left: Vec<_> = issues.entries().map(|e| e.issue.clone()).collect();
+        assert_eq!(left, all[1..]);
     }
 
     /// One issue of every class, raised before a flood.

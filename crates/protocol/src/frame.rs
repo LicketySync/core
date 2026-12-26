@@ -32,10 +32,9 @@ pub const LENGTH_LEN: usize = 4;
 /// Bytes of the type field, counted in the length.
 pub const TYPE_LEN: usize = 2;
 
-/// The message types of major 1 (`protocol.md` section 4.1). 0x8006 (the
-/// drafts' key records) and 0x800D to 0x800F (0x800D a `Covered` message in
-/// an earlier draft) are reserved, so they read as unknown
-/// critical types.
+/// The message types of major 1 (`protocol.md` section 4.1). 0x800D to
+/// 0x800F (0x800D a `Covered` message in an earlier draft) are reserved, so
+/// they read as unknown critical types.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u16)]
 pub enum MessageType {
@@ -49,6 +48,8 @@ pub enum MessageType {
     FolderProof = 0x8004,
     /// Answer to one `FolderProof`.
     ProofResult = 0x8005,
+    /// The folder's verification key, to a peer that needs it.
+    FolderKey = 0x8006,
     /// "Send what you came to hold since", by epoch and local sequence.
     IndexRequest = 0x8007,
     /// Signed index records, paged or pushed.
@@ -69,12 +70,13 @@ pub enum MessageType {
 
 impl MessageType {
     /// Every type of major 1.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Hello,
         Self::Close,
         Self::DeviceProof,
         Self::FolderProof,
         Self::ProofResult,
+        Self::FolderKey,
         Self::IndexRequest,
         Self::IndexRecords,
         Self::ChunkRequest,
@@ -94,6 +96,7 @@ impl MessageType {
             0x8003 => Self::DeviceProof,
             0x8004 => Self::FolderProof,
             0x8005 => Self::ProofResult,
+            0x8006 => Self::FolderKey,
             0x8007 => Self::IndexRequest,
             0x8008 => Self::IndexRecords,
             0x8009 => Self::ChunkRequest,
@@ -127,6 +130,7 @@ impl MessageType {
             Self::DeviceProof => "DeviceProof",
             Self::FolderProof => "FolderProof",
             Self::ProofResult => "ProofResult",
+            Self::FolderKey => "FolderKey",
             Self::IndexRequest => "IndexRequest",
             Self::IndexRecords => "IndexRecords",
             Self::ChunkRequest => "ChunkRequest",
@@ -545,14 +549,15 @@ mod tests {
         }
         assert_eq!(MessageType::ReconcileRequest.as_u16(), 0x800B);
         assert_eq!(MessageType::ReconcileReply.as_u16(), 0x800C);
-        // 0x8006 carried the drafts' key records, 0x800D an earlier draft's
-        // Covered: reserved, like 0x800E and 0x800F.
-        for n in [0x0000, 0x8000, 0x8006, 0x800D, 0x800E, 0x800F, 0x0003] {
+        assert_eq!(MessageType::FolderKey.as_u16(), 0x8006);
+        // 0x800D carried an earlier draft's Covered: reserved, like 0x800E
+        // and 0x800F.
+        for n in [0x0000, 0x8000, 0x800D, 0x800E, 0x800F, 0x0003] {
             assert_eq!(MessageType::from_u16(n), None);
         }
         assert_eq!(
-            frame(0x8006, b"").kind(),
-            FrameKind::UnknownCritical(0x8006)
+            frame(0x800D, b"").kind(),
+            FrameKind::UnknownCritical(0x800D)
         );
         assert_eq!(
             frame(0x0003, b"").kind(),

@@ -46,7 +46,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
     let (ka, ia) = device(0xa0).expect("the fixed device");
-    let creds = [FolderCredential::new(&folder().expect("the fixed folder")).expect("a write key")];
+    let creds = [FolderCredential::new(&folder().expect("the fixed folder"))];
     let mut fill = |b: &mut [u8]| b.fill(3);
     let keys_a = Keys { device: &ka, folders: &creds };
     let t0 = Tick::default();

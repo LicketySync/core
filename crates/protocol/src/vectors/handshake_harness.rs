@@ -11,6 +11,9 @@
 // (`use crate as protocol;` here, `use licketysync_protocol as protocol;` in
 // the target).
 //
+// Bit 4 of the mode gives both sides a read key without the folder's
+// verification key, so that the stream may bring it in a `FolderKey`.
+//
 // Two real connections (device seeds a0 and b0, the keys crate's folder,
 // write secret 10 11 .. 2f) complete the handshake and open the folder, the
 // first sends the round due on open, and then it receives `rest` as the
@@ -26,7 +29,7 @@ use core::time::Duration;
 use licketysync_keys::device::{DeviceKey, Libp2pIdentity};
 use licketysync_keys::folder::FolderKey;
 use licketysync_keys::secret::{DeviceSeed, WriteSecret};
-use licketysync_keys::{DeviceId, FolderId, SetDigest, Signing, Suite, WriteKey};
+use licketysync_keys::{DeviceId, FolderId, SetDigest, Signing, Suite, Tier, WriteKey};
 use protocol::channel::Channel;
 use protocol::connection::{
     Config, Connection, Event, Judgement, Keys, Output, ReconcileServe, Tick,
@@ -125,6 +128,13 @@ fn folder() -> Option<FolderKey> {
         .map(FolderKey::from)
 }
 
+/// The read key of [`folder`] as its key string gives it, without the
+/// folder's verification key.
+fn waiting() -> Option<FolderKey> {
+    let read = folder()?.lowered(Tier::Read).ok()?;
+    FolderKey::from_payload(Tier::Read, &read.payload()).ok()
+}
+
 /// A page of no records for the second's request `request_id`.
 fn empty_page(folder: &FolderId, request_id: u32) -> IndexRecords {
     IndexRecords {
@@ -201,6 +211,7 @@ fn react(
                 let held = vec![Ok(Judgement::Held); records.len()];
                 vec![a.judged(tick, folder, page, &held)]
             }
+            Event::FolderKey { verifier } => vec![a.folder_key_held(tick, &verifier)],
             Event::ServeIndex { folder, request } => {
                 let out = if request.epoch == EPOCH && request.since == 0 {
                     a.send_page(tick, &empty_page(&folder, request.request_id))
@@ -224,14 +235,12 @@ fn react(
 
 /// Runs the odd mode `mode` over `rest`, the stream after the mode byte.
 fn odd_mode(mode: u8, mut rest: &[u8], watch: &mut dyn Watch) {
-    let (Some((ka, ia)), Some((kb, ib)), Some(folder)) = (device(0xa0), device(0xb0), folder())
+    let folder = if mode & 16 == 0 { folder() } else { waiting() };
+    let (Some((ka, ia)), Some((kb, ib)), Some(folder)) = (device(0xa0), device(0xb0), folder)
     else {
         return;
     };
-    let Some(cred) = FolderCredential::new(&folder) else {
-        return;
-    };
-    let creds = [cred];
+    let creds = [FolderCredential::new(&folder)];
     let mut fill = |b: &mut [u8]| b.fill(3);
     let keys_a = Keys {
         device: &ka,

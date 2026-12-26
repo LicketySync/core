@@ -54,8 +54,11 @@ pub struct Engine {
     /// The folder keys of the config, until `on_start` opens them.
     pub(crate) to_open: Vec<FolderKey>,
     pub(crate) folders: BTreeMap<FolderId, crate::folder::Folder>,
+    /// The folders that wait for their verification key (`crate::learn`), in
+    /// no other table.
+    pub(crate) waiting: BTreeMap<FolderId, crate::learn::Waiting>,
     /// One credential per folder proven to peers: opened and not
-    /// misconfigured.
+    /// misconfigured, or waiting for its verification key.
     pub(crate) credentials: Vec<FolderCredential>,
     pub(crate) conns: BTreeMap<PeerId, Conn>,
     pub(crate) timers: TimerTable,
@@ -212,6 +215,7 @@ impl Engine {
             settings,
             to_open,
             folders: BTreeMap::new(),
+            waiting: BTreeMap::new(),
             credentials: Vec::new(),
             conns: BTreeMap::new(),
             timers: TimerTable::new(),
@@ -381,6 +385,7 @@ impl Engine {
                 work.pump.insert(peer);
             }
             Event::ChunksAllowed => work.passes.extend(c.open.iter().copied()),
+            Event::FolderKey { verifier } => self.on_folder_key(cx, work, &verifier),
             Event::Chunk {
                 folder,
                 cipher_hash,

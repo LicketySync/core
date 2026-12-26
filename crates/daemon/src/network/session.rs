@@ -352,9 +352,11 @@ impl Session {
                     name: device_name,
                 });
             }
-            // Advisory, answered by nothing (no round of this side's starts),
-            // or the end, which `Output::close` follows.
+            // Advisory, answered by nothing (no round of this side's starts
+            // and no index store takes a folder's verification key), or the
+            // end, which `Output::close` follows.
             Event::ProofRejected { .. }
+            | Event::FolderKey { .. }
             | Event::RequestDue { .. }
             | Event::Room
             | Event::ChunksAllowed

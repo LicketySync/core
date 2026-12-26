@@ -105,6 +105,21 @@ pub(crate) fn folder(seed: u8) -> WriteKey {
         .unwrap()
 }
 
+/// `key` as this device holds it, its verification key included if known.
+fn copy_of(key: &FolderKey) -> FolderKey {
+    let mut copy = bare(key);
+    if let Some(v) = key.verifier() {
+        copy.learn_verifying_key(v.verifying_key()).unwrap();
+    }
+    copy
+}
+
+/// `key` as its key string gives it: a read or sealed one does not know the
+/// folder's verification key.
+pub(crate) fn bare(key: &FolderKey) -> FolderKey {
+    FolderKey::from_payload(key.tier(), &key.payload()).unwrap()
+}
+
 /// A deterministic generator: the bytes of a counter, stepped per byte.
 #[derive(Clone, Debug)]
 pub(crate) struct Rng(pub(crate) u64);
@@ -484,6 +499,8 @@ pub(crate) enum Part {
 pub(crate) struct Side {
     pub(crate) key: DeviceKey,
     pub(crate) credentials: Vec<FolderCredential>,
+    /// The keys the credentials are made from.
+    folder_keys: Vec<FolderKey>,
     pub(crate) conn: Connection,
     pub(crate) rng: Rng,
     pub(crate) store: Store,
@@ -519,10 +536,8 @@ impl Side {
         let (conn, out) =
             Connection::new(&key, cfg, &mut |b| rng.fill(b), Tick::default()).unwrap();
         let side = Self {
-            credentials: folders
-                .iter()
-                .map(|k| FolderCredential::new(k).unwrap())
-                .collect(),
+            credentials: folders.iter().map(FolderCredential::new).collect(),
+            folder_keys: folders.iter().map(copy_of).collect(),
             key,
             conn,
             rng,
@@ -578,7 +593,7 @@ impl Side {
     }
 
     pub(crate) fn verifier(&self) -> FolderVerifier {
-        self.credentials[0].verifier().clone()
+        self.credentials[0].verifier().unwrap().clone()
     }
 
     /// Receives `bytes` from the peer.
@@ -689,6 +704,21 @@ impl Side {
         self.pump(now);
     }
 
+    /// This side comes to hold the verification key of its folder.
+    pub(crate) fn learn(&mut self, now: Duration, verifier: &FolderVerifier) -> Vec<Event> {
+        let known = self
+            .folder_keys
+            .iter_mut()
+            .zip(&mut self.credentials)
+            .find(|(k, _)| k.folder_id() == verifier.folder_id());
+        let (key, credential) = known.unwrap();
+        key.learn_verifying_key(verifier.verifying_key()).unwrap();
+        *credential = FolderCredential::new(key);
+        let tick = self.tick(now);
+        let out = self.conn.folder_key_held(tick, verifier);
+        self.apply(now, out)
+    }
+
     /// The reference engine's reaction to one event.
     fn react(&mut self, now: Duration, event: &Event) {
         let mms = self.conn.peer_max_message_size();
@@ -711,6 +741,9 @@ impl Side {
                 self.serve_replies(now);
             }
             Event::Room => self.serve_replies(now),
+            Event::FolderKey { verifier } => {
+                self.learn(now, verifier);
+            }
             Event::Records {
                 folder,
                 records,

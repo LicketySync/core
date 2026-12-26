@@ -8,4 +8,5 @@
 
 mod chunks;
 mod exchange;
+mod folder_key;
 mod handshake;

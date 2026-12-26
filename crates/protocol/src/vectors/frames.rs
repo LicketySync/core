@@ -112,10 +112,10 @@ fn vector_frames() {
         "close UNSUPPORTED_CRITICAL_TYPE (UnknownCriticalType)",
     );
     add(
-        "reserved-key-records-type",
+        "folder-key-empty",
         "established",
         raw(0x8006, b""),
-        "close UNSUPPORTED_CRITICAL_TYPE (UnknownCriticalType)",
+        "close PROTOCOL_ERROR (Malformed)",
     );
     add(
         "unknown-non-critical",

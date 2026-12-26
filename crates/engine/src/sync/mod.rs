@@ -261,6 +261,10 @@ pub(crate) enum Serving {
         request_id: u32,
         reply: RecordsReply,
     },
+    /// The empty page of a folder that waited for its verification key
+    /// (`crate::learn`): after a `RECORDS` reply, or for an `IndexRequest`
+    /// from the start of the wait's own epoch.
+    Empty(licketysync_protocol::messages::IndexRecords),
 }
 
 /// A reply under way, and a page of it built but not yet sent (over the
@@ -297,6 +301,16 @@ impl ConnSync {
     /// `folder` paused: no longer caught up until a round ends caught up.
     pub(crate) fn lost_round(&mut self, folder: &FolderId) {
         self.caught_up.remove(folder);
+    }
+
+    /// The reply being served for `folder`.
+    pub(crate) fn reply(&mut self, folder: &FolderId) -> Option<&mut Reply> {
+        self.replies.get_mut(folder)
+    }
+
+    /// The reply for `folder` was sent whole.
+    pub(crate) fn end_reply(&mut self, folder: &FolderId) {
+        self.replies.remove(folder);
     }
 
     /// The folders with a reply being served.

@@ -77,6 +77,8 @@ fn the_stamps_are_believed_after_an_orderly_stop_or_in_the_same_boot() {
         (Running::In(one), None, false),
         (Running::In(None), one, false),
         (Running::In(None), None, false),
+        (Running::Waited, one, false),
+        (Running::Waited, None, false),
     ] {
         let trust = Trust {
             generation: 5,

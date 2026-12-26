@@ -104,8 +104,8 @@ use std::rc::Rc;
 use licketysync_engine::disk::{Seen, Trouble};
 use licketysync_engine::inspect::{HeadView, Place};
 use licketysync_engine::runtime::{Instant, PeerId};
-use licketysync_engine::{EngineConfig, IssueKind};
-use licketysync_keys::{FolderId, RecordHash, Signing, Tier};
+use licketysync_engine::{EngineConfig, FolderState, IssueKind};
+use licketysync_keys::{FolderId, FolderKey, RecordHash, Signing, Tier};
 use licketysync_protocol::record::Kind;
 
 use crate::disk::{DiskFault, Edit};
@@ -898,6 +898,95 @@ fn sealed_expect(run: &Run) -> Result<(), String> {
     let view = e.folder(&folder).ok_or("peer 4 lacks the folder")?;
     if view.tier != Tier::Sealed || !e.files(&folder).is_empty() || view.stored_chunks.is_empty() {
         return Err("peer 4 is not a sealed holder of every chunk".to_owned());
+    }
+    Ok(())
+}
+
+/// 0 holds write and writes; 1 and 3 hold read and 2 sealed, each with its key
+/// string alone, so none knows the folder's verification key (`protocol.md`
+/// 3.5). Each meets only its neighbours, so the key and the records go down the
+/// chain, through a sealed holder. 0 is cut off until 10 s, so that the others
+/// open the folder with each other while nobody has the key; the disk of 1 is
+/// full until 14 s, past the key's arrival, and 2 is down from 12 s to 20 s.
+fn new_holders(seed: u64) -> Run {
+    let mut plan = Plan::new(4, SMALL_FILE).with_extra(new_holders_expect);
+    plan.workloads.retain(|id, _| *id == p(0));
+    plan.world = plan
+        .world
+        .holds(p(1), MAIN, Some(Tier::Read))
+        .holds(p(2), MAIN, Some(Tier::Sealed))
+        .holds(p(3), MAIN, Some(Tier::Read));
+    plan.tweak = |id, c| {
+        if id != p(0) {
+            c.folders = c
+                .folders
+                .iter()
+                .filter_map(|k| FolderKey::from_payload(k.tier(), &k.payload()).ok())
+                .collect();
+        }
+    };
+    plan.cuts.push((vec![p(0)], vec![p(2), p(3)]));
+    plan.cuts.push((vec![p(1)], vec![p(3)]));
+    plan.probes.push((Instant::from_secs(9), all_wait));
+    plan.expect.store_failure = true;
+    plan.build("engine-new-holders", seed, |s| {
+        s.fault(Fault::Partition {
+            partition: Partition::isolate(p(0), [p(1)]),
+            from: Instant::ZERO,
+            until: Instant::from_secs(10),
+        })
+        .fault(Fault::DiskFull {
+            peer: p(1),
+            from: Instant::ZERO,
+            until: Instant::from_secs(14),
+        })
+        .fault(Fault::Crash {
+            peer: p(2),
+            at: Instant::from_secs(12),
+        })
+        .fault(Fault::Restart {
+            peer: p(2),
+            at: Instant::from_secs(20),
+        })
+    })
+}
+
+/// The state words peers 1 to 3 went through, and whether each has the key.
+fn new_holders_seen(run: &Run) -> Vec<(bool, Vec<FolderState>)> {
+    let folder = run.folder();
+    let engines = (1..4).filter_map(|i| run.sim.peer(p(i)).and_then(Member::engine));
+    engines
+        .map(|e| {
+            let words = e.folder(&folder).map(|v| v.transitions).unwrap_or_default();
+            (
+                e.verification_key(&folder).is_some(),
+                words.into_iter().map(|(_, s)| s).collect(),
+            )
+        })
+        .collect()
+}
+
+fn all_wait(run: &Run) -> Result<(), String> {
+    let seen = new_holders_seen(run);
+    let waits = (
+        false,
+        vec![FolderState::Checking, FolderState::WaitingForKey],
+    );
+    if seen == vec![waits; 3] {
+        Ok(())
+    } else {
+        Err(format!("not every new holder waits for the key: {seen:?}"))
+    }
+}
+
+fn new_holders_expect(run: &Run) -> Result<(), String> {
+    let seen = new_holders_seen(run);
+    let paused = |w: &Vec<FolderState>| w.iter().any(|s| matches!(s, FolderState::Paused(_)));
+    if seen.iter().filter(|(known, _)| *known).count() != 3 {
+        return Err("a new holder does not have the key".to_owned());
+    }
+    if !seen.first().is_some_and(|(_, words)| paused(words)) {
+        return Err("the full disk did not pause peer 1 with the key".to_owned());
     }
     Ok(())
 }
@@ -1876,7 +1965,7 @@ fn random_links_expect(run: &Run) -> Result<(), String> {
 pub type Builder = fn(u64) -> Run;
 
 /// Every engine scenario's name and builder.
-pub const ALL: [(&str, Builder); 36] = [
+pub const ALL: [(&str, Builder); 37] = [
     ("engine-clean", clean),
     ("engine-drops", drops),
     ("engine-drops-stress", drops_stress),
@@ -1889,6 +1978,7 @@ pub const ALL: [(&str, Builder); 36] = [
     ("engine-disk-full", disk_full),
     ("engine-commit-persists", commit_persists),
     ("engine-sealed-relay", sealed_relay),
+    ("engine-new-holders", new_holders),
     ("engine-late-joiner", late_joiner),
     ("engine-pacing", pacing),
     ("engine-clones", clones),

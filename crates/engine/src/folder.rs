@@ -14,7 +14,12 @@
 //!
 //! - **Checking** while the index opens and checks every stored record
 //!   (`protocol.md` 4.4, "Opening a folder"; TM-9). Phase 0 opens
-//!   synchronously in `on_start`, before any connection (gap G5).
+//!   synchronously in `on_start`, before any connection (gap G5), except a
+//!   folder that waited for its key, which opens in the handler of the
+//!   message that brings it.
+//! - **Waiting for its key** at a read or sealed holder that has no good
+//!   copy of the folder's verification key, until a peer sends it
+//!   (`crate::learn`).
 //! - **Misconfigured** when the store returned records and none passed: an
 //!   index that holds nothing, and something dropped or undecodable. The
 //!   folder is never proven to a peer and an error issue is raised; the
@@ -42,6 +47,7 @@ use std::collections::{BTreeSet, VecDeque};
 use licketysync_index::Index;
 use licketysync_keys::chunk::ChunkKeys;
 use licketysync_keys::chunker::Chunker;
+use licketysync_keys::folder::FolderVerifier;
 use licketysync_keys::sealed_meta::RecordKeys;
 use licketysync_keys::{CipherHash, FolderId, Tier};
 
@@ -59,6 +65,9 @@ pub const MAX_TRANSITIONS: usize = 16;
 pub enum FolderState {
     /// The index is being opened and every stored record checked.
     Checking,
+    /// The folder's verification key is not known: a peer is asked for it, and
+    /// nothing stored is judged before it comes (`protocol.md` 3.5).
+    WaitingForKey,
     /// The store returned records and none passed; the folder is not used.
     Misconfigured {
         /// Stored records that failed their checks.
@@ -154,6 +163,14 @@ impl Transitions {
     }
 }
 
+/// What a folder's open left to store (`Folder::open_changes`).
+pub(crate) struct OpenChanges {
+    /// The verification key, if a peer sent it (`crate::learn`). The index
+    /// drew an epoch then, so there are always changes with it.
+    pub(crate) key: Option<FolderVerifier>,
+    pub(crate) changes: licketysync_index::ChangeSet,
+}
+
 /// One folder's engine state (module documentation).
 pub(crate) struct Folder {
     pub(crate) id: FolderId,
@@ -187,7 +204,7 @@ pub(crate) struct Folder {
     /// What the open changed (records dropped or renumbered, repairs, the
     /// first epoch), staged with the folder's next transaction and kept
     /// until a commit carries it, so that a failed one loses nothing of it.
-    pub(crate) open_changes: Option<licketysync_index::ChangeSet>,
+    pub(crate) open_changes: Option<OpenChanges>,
     /// At a write holder: a check for a watermark is owed (the folder
     /// opened, the device resumed from sleep, or `WATERMARK_CHECK_INTERVAL`
     /// passed; 4.4, "When a write holder signs one"), made by the next commit

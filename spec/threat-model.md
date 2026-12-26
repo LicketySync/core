@@ -1452,7 +1452,10 @@ so every signature a device verifies either stores a record it did not hold, dro
 notes a stale copy or forgotten record that a write holder will name in a
 cleanup, or closes the connection (or, when the device's own index store cannot take the record,
 pauses the folder until it can, `protocol.md` section 5; the check of its own store when a folder
-opens, one verification per stored record, TM-9, is no peer's to trigger directly, and resuming
+opens, one verification per stored record, TM-9, is a peer's to trigger directly in one case only,
+where neither stored copy of the folder's verification key can be used: the first peer to send the
+key, which must hold a key to the folder, opens the folder, once per start of the program; and
+resuming
 after a store failure reopens the index only for a store that cannot stage atomically, `protocol.md`
 §4.7 item 1, so that for such a store a peer that fills the disk until a store failure, with records
 a write holder signed or, at a sealed peer, with replayed genuine records and their chunks, triggers

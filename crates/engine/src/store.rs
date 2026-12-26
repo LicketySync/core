@@ -25,11 +25,12 @@
 //! | `e/h/<f>/<cipher hash>` | empty: marks a stored chunk, so a start scans these keys and not the blobs |
 //! | `e/f/<f>/<cipher hash>` | empty: a chunk no held record named when its record went, freed at the end of the next round |
 //! | `e/l/<f>/<path>` | the entry of a file on this device's disk, by its path there in plain: 1 (the format), a byte for whether it is unseen and whether it has a stamp, the record hash of the version it held; with a stamp, then the generation (8 bytes) and the stamp (48 bytes) (`crate::entries`) |
-//! | `e/v/<f>` | which entries' stamps are believed: the generation (8 bytes), then a byte for stopped in order or running and, if running and where it can be told, the boot of the system it runs in (16 bytes) |
+//! | `e/v/<f>` | which entries' stamps are believed: the generation (8 bytes), then a byte for stopped in order, running, or waited for its key (no entry is believed then) and, if running and where it can be told, the boot of the system it runs in (16 bytes) |
+//! | `e/k/<f>` | at a read or sealed holder, the folder's verification key (1 952 bytes), checked against the folder ID when it is read (`crate::learn`) |
 //! | `e/probe` | the resume probe's last write (empty) |
 //! | `w/…` | the harness's, never the engine's |
 //!
-//! No key is stored (`keys.md` 8.2: phase 0 stores no key): the device seed
+//! No secret is stored (`keys.md` 8.2: phase 0 stores none): the device seed
 //! and the folder keys come from the config at every start. The store is
 //! trusted to keep what it is given, not for its authenticity: every record
 //! and base it returns is checked again when the folder opens (TM-9), and an
@@ -52,7 +53,7 @@ use licketysync_keys::{CipherHash, DeviceId, FolderId, PathTag, RecordHash};
 use crate::runtime::{Storage, StorageError};
 
 /// The prefix of every record held.
-const RECORDS: &[u8] = b"e/r/";
+pub(crate) const RECORDS: &[u8] = b"e/r/";
 /// The prefix of every arrival kept.
 const ARRIVALS: &[u8] = b"e/a/";
 /// The prefix of every record kept only as a base.
@@ -73,10 +74,12 @@ const FREES: &[u8] = b"e/f/";
 const ENTRIES: &[u8] = b"e/l/";
 /// The prefix of every folder's trust in its stamps.
 const TRUST: &[u8] = b"e/v/";
+/// The prefix of every folder's verification key.
+const VERIFYING: &[u8] = b"e/k/";
 /// The resume probe's key.
 pub(crate) const PROBE: &[u8] = b"e/probe";
 
-fn prefix(kind: &[u8], folder: &FolderId) -> Vec<u8> {
+pub(crate) fn prefix(kind: &[u8], folder: &FolderId) -> Vec<u8> {
     let mut key = Vec::with_capacity(kind.len() + 33 + 64);
     key.extend_from_slice(kind);
     key.extend_from_slice(folder.as_bytes());
@@ -139,6 +142,22 @@ pub(crate) fn trust_key(folder: &FolderId) -> Vec<u8> {
     let mut key = TRUST.to_vec();
     key.extend_from_slice(folder.as_bytes());
     key
+}
+
+/// `e/k/<f>`.
+pub(crate) fn verifying_key(folder: &FolderId) -> Vec<u8> {
+    let mut key = VERIFYING.to_vec();
+    key.extend_from_slice(folder.as_bytes());
+    key
+}
+
+/// Whether the store holds a record of the folder.
+pub(crate) fn holds_records(
+    storage: &dyn Storage,
+    folder: &FolderId,
+) -> Result<bool, StorageError> {
+    let found = storage.scan_from(&prefix(RECORDS, folder), None, 1)?;
+    Ok(!found.is_empty())
 }
 
 fn u64_at(bytes: &[u8], i: usize) -> Option<u64> {

@@ -17,7 +17,7 @@ fn credential() -> &'static FolderCredential {
     C.get_or_init(|| {
         let ws: [u8; 32] = core::array::from_fn(|i| 0x10 + i as u8);
         let key = WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes(ws)).expect("suite 1");
-        FolderCredential::new(&FolderKey::from(key)).expect("a write key")
+        FolderCredential::new(&FolderKey::from(key))
     })
 }
 

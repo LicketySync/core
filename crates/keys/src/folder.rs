@@ -509,12 +509,24 @@ impl FolderKey {
     /// As [`FolderVerifier::check`].
     pub fn learn_verifying_key(&mut self, vk: &[u8]) -> Result<(), KeyError> {
         let verifier = FolderVerifier::check(self.suite(), self.folder_id(), vk)?;
+        let _same_folder = self.learn(&verifier);
+        Ok(())
+    }
+
+    /// Takes a verification key that was checked before. `false`, and nothing
+    /// changes, when it is of another folder.
+    #[must_use]
+    pub fn learn(&mut self, verifier: &FolderVerifier) -> bool {
+        // The ID is a hash of the suite too (`keys.md` 2.1).
+        if verifier.folder_id != self.folder_id() {
+            return false;
+        }
         match self {
             FolderKey::Write(_) => {}
-            FolderKey::Read(k) => k.named.verifier = Some(verifier),
-            FolderKey::Sealed(k) => k.named.verifier = Some(verifier),
+            FolderKey::Read(k) => k.named.verifier = Some(verifier.clone()),
+            FolderKey::Sealed(k) => k.named.verifier = Some(verifier.clone()),
         }
-        Ok(())
+        true
     }
 
     /// The same key, whose write key, if it is one, signs as `signing` says
@@ -991,6 +1003,11 @@ pub(crate) mod tests {
                 assert_eq!(key.learn_verifying_key(bad), Err(e));
                 assert_eq!(key.verifier(), None);
             }
+            let mut checked = FolderKey::from_payload(tier, &known.payload()).unwrap();
+            assert!(!checked.learn(write_key(10).verifier()));
+            assert_eq!(checked.verifier(), None);
+            assert!(checked.learn(v));
+            assert_eq!(checked.verifier(), Some(v));
             key.learn_verifying_key(&vk).unwrap();
             assert_eq!(key.verifier(), Some(v));
             assert_eq!(key.lowered(Tier::Sealed).unwrap().verifier(), Some(v));

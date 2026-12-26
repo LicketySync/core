@@ -13,6 +13,7 @@
 //! | `on_message(peer, bytes)` | [`Connection::receive`] |
 //! | `on_timer` for this connection's one timer | [`Connection::wake`] |
 //! | the engine wants a folder here | [`Connection::prove`] |
+//! | [`Event::FolderKey`], once the engine has taken the key | [`Connection::folder_key_held`] on every connection |
 //! | [`Event::RequestDue`] | [`Connection::send_request`] with the index's [`IndexView`] |
 //! | [`Event::ServeIndex`], then [`Event::Room`] | [`Connection::send_page`], page by page, or [`Connection::send_reset`] |
 //! | [`Event::ServeReconcile`] | [`Connection::send_reconcile_reply`], then, after `RECORDS`, [`Connection::send_page`] |
@@ -64,7 +65,9 @@
 //! Framing limits, frames dispatched one at a time, nothing after a Close;
 //! Hello first, the Hello checks, roles, the transcript, the `DeviceProof`
 //! both ways; the `FolderProof` steps with the uniform REJECTED, the proof and
-//! open-folder bounds, the `ProofResult` rules; `HELLO_TIMEOUT`,
+//! open-folder bounds, the `ProofResult` rules; the `FolderKey` to a peer that
+//! needs it, and one from a peer only when asked for, once, and hashing to the
+//! folder ID, with no record before it and no round without it; `HELLO_TIMEOUT`,
 //! `PROOF_TIMEOUT`, `IDLE_TIMEOUT` and the delivery stall; unknown types and
 //! `Unsupported` once per type; messages only for open folders; request IDs, one request per folder each way
 //! across `IndexRequest`s and `ReconcileRequest`s, rounds (Since, the Check and
@@ -90,7 +93,7 @@ use core::fmt;
 use core::time::Duration;
 
 use licketysync_keys::device::DeviceKey;
-use licketysync_keys::{DeviceId, FolderId, Role, Suite, Tier};
+use licketysync_keys::{DeviceId, FolderId, FolderVerifier, Role, Suite, Tier};
 
 use crate::channel::Channel;
 #[cfg(doc)]
@@ -108,11 +111,12 @@ use crate::limits::{
     WATERMARK_CHECK_INTERVAL, WATERMARK_INTERVAL,
 };
 use crate::messages::{
-    ChunkReply, ChunkRequest, Close, CloseReason, DeviceProof, FolderProof, FolderStatus, Hello,
-    IndexRequest, Message, ProofResult, ReconcileReply, ReconcileRequest, Status, Unsupported,
+    ChunkReply, ChunkRequest, Close, CloseReason, DeviceProof, FolderKey, FolderProof,
+    FolderStatus, Hello, IndexRequest, Message, ProofResult, ReconcileReply, ReconcileRequest,
+    Status, Unsupported,
 };
 use crate::parse::{Parse, close_without_detail, is_device_name, parse_records_page};
-use crate::proof::FolderCredential;
+use crate::proof::{FolderCredential, Opened};
 use crate::record::Record;
 use crate::rules::{Cause, Outcome};
 
@@ -339,6 +343,16 @@ pub enum Event {
         folder: FolderId,
         /// The tier the peer reported: shown marked "reported", never relied on.
         peer_tier: Tier,
+    },
+    /// The peer sent the folder's verification key, which this side's proof
+    /// here asked for and which hashes to the folder ID (3.5). The engine
+    /// commits it, opens the folder's stored records under it, replaces the
+    /// folder's credential and calls [`Connection::folder_key_held`] on every
+    /// connection, before it reacts to the next event: the folder's records may
+    /// follow in this same output. A key it already holds changes nothing.
+    FolderKey {
+        /// The folder's verifier, which names the folder.
+        verifier: FolderVerifier,
     },
     /// The peer answered this side's proof REJECTED; the folder is not tried
     /// again on this connection.
@@ -661,6 +675,16 @@ enum Tag {
     ChunkReply,
 }
 
+/// What a folder's records on this connection are read under (3.5).
+#[derive(Debug)]
+enum RecordKey {
+    /// This side's proof here asked for the verification key of the folder, of
+    /// this suite, and it has not come: no honest peer sends a record.
+    Asked(Suite),
+    /// This side held the key when it proved the folder, or the peer sent it.
+    Known(FolderVerifier),
+}
+
 /// One folder's state on this connection.
 #[derive(Debug, Default)]
 struct Folder {
@@ -668,10 +692,10 @@ struct Folder {
     proof_sent: bool,
     /// The peer answered it ACCEPTED.
     ours_accepted: bool,
-    /// This side answered the peer's proof ACCEPTED, with the tier reported.
-    peer_tier: Option<Tier>,
-    /// The folder's verifier, from the credential that proved or verified.
-    verifier: Option<licketysync_keys::FolderVerifier>,
+    /// This side answered the peer's proof ACCEPTED, and what it said.
+    peer: Option<Opened>,
+    /// What the peer's records here are read under, set by this side's proof.
+    record_key: Option<RecordKey>,
     /// Both accepted: the exchange state.
     open: Option<Box<index::Exchange>>,
 }
@@ -1065,7 +1089,12 @@ impl Connection {
             }
             MessageType::ProofResult => {
                 if let Some(m) = self.parsed::<ProofResult>(body, out) {
-                    self.on_proof_result(&m, out);
+                    self.on_proof_result(keys, &m, out);
+                }
+            }
+            MessageType::FolderKey => {
+                if let Some(m) = self.parsed::<FolderKey>(body, out) {
+                    self.on_folder_key(&m, out);
                 }
             }
             MessageType::Unsupported => {

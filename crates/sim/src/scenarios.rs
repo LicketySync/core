@@ -217,6 +217,7 @@ engine_runs! {
     engine_disk_full => "engine-disk-full",
     engine_commit_persists => "engine-commit-persists",
     engine_sealed_relay => "engine-sealed-relay",
+    engine_new_holders => "engine-new-holders",
     engine_late_joiner => "engine-late-joiner",
     engine_pacing => "engine-pacing",
     engine_clones => "engine-clones",
@@ -302,7 +303,7 @@ static ALL: [NamedScenario; 11] = [
 ];
 
 /// The engine scenarios, run by name.
-static ENGINE: [NamedScenario; 36] = [
+static ENGINE: [NamedScenario; 37] = [
     NamedScenario {
         name: "engine-clean",
         about: "engines: five writers, the default workload, a 4 MiB 64 KiB file",
@@ -362,6 +363,11 @@ static ENGINE: [NamedScenario; 36] = [
         name: "engine-sealed-relay",
         about: "engines: write, read and sealed holders; a sealed peer bridges two groups",
         run: engine_sealed_relay,
+    },
+    NamedScenario {
+        name: "engine-new-holders",
+        about: "engines: holders of a key string alone get the folder's key, then the records",
+        run: engine_new_holders,
     },
     NamedScenario {
         name: "engine-late-joiner",

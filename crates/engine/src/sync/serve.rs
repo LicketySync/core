@@ -30,6 +30,10 @@ impl Engine {
         request: &IndexServe,
     ) {
         let Some(f) = self.folders.get(&folder) else {
+            if let Some(w) = self.waiting.get(&folder) {
+                let serving = w.index(request);
+                self.start_reply(work, peer, folder, serving);
+            }
             return;
         };
         let serving = match f.index.since_plan(request.epoch, request.since) {
@@ -90,12 +94,14 @@ impl Engine {
         folder: FolderId,
     ) -> bool {
         let t = tick(cx, peer);
-        let (Some(held), Some(conn)) = (self.folders.get(&folder), self.conns.get_mut(&peer))
-        else {
+        let Some(conn) = self.conns.get_mut(&peer) else {
             return false;
         };
         let Some(reply) = conn.sync.replies.get_mut(&folder) else {
             return false;
+        };
+        let Some(held) = self.folders.get(&folder) else {
+            return self.serve_nothing(cx, work, peer, folder);
         };
         let mms = conn.protocol.peer_max_message_size();
         let sent = match &mut reply.serving {
@@ -148,6 +154,11 @@ impl Engine {
                 };
                 return self.send_reply_page(cx, work, peer, folder, page);
             }
+            // The key came after its reply was sent.
+            Serving::Empty(page) => {
+                let page = page.clone();
+                return self.send_reply_page(cx, work, peer, folder, page);
+            }
         };
         match sent {
             Ok(out) => {
@@ -155,17 +166,12 @@ impl Engine {
                 self.apply(cx, work, peer, out);
                 true
             }
-            Err(SendError::WouldBlock { len }) => {
-                let out = conn.protocol.want_room(t, len);
-                self.apply(cx, work, peer, out);
-                false
-            }
-            Err(e) => self.reply_failed(peer, folder, &e),
+            Err(e) => self.reply_unsent(cx, work, peer, folder, &e),
         }
     }
 
     /// Sends one page of a reply under way, under the budget.
-    fn send_reply_page(
+    pub(crate) fn send_reply_page(
         &mut self,
         cx: &mut dyn Context,
         work: &mut Work,
@@ -191,14 +197,30 @@ impl Engine {
                 self.apply(cx, work, peer, out);
                 true
             }
-            Err(SendError::WouldBlock { len }) => {
-                let out = conn.protocol.want_room(t, len);
+            Err(e) => {
                 self.keep_page(peer, folder, page);
-                self.apply(cx, work, peer, out);
-                false
+                self.reply_unsent(cx, work, peer, folder, &e)
             }
-            Err(e) => self.reply_failed(peer, folder, &e),
         }
+    }
+
+    /// The connection did not take a frame of the reply: it goes once there is
+    /// room, or the reply ends ([`Engine::reply_failed`]).
+    pub(crate) fn reply_unsent(
+        &mut self,
+        cx: &mut dyn Context,
+        work: &mut Work,
+        peer: PeerId,
+        folder: FolderId,
+        e: &SendError,
+    ) -> bool {
+        let SendError::WouldBlock { len } = *e else {
+            return self.reply_failed(peer, folder, e);
+        };
+        if let Some(out) = self.with_conn(cx, peer, |c, t| c.want_room(t, len)) {
+            self.apply(cx, work, peer, out);
+        }
+        false
     }
 
     fn keep_page(&mut self, peer: PeerId, folder: FolderId, page: IndexRecords) {

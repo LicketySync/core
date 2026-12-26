@@ -60,7 +60,8 @@ pub struct EngineConfig {
     /// The name this device reports in Status, at most 64 bytes, no control
     /// characters (`protocol.md` 4.5).
     pub device_name: String,
-    /// One key per folder this device holds, at its tier; a folder ID may
+    /// One key per folder this device holds, at its tier, with the folder's
+    /// verification key when the key store has it; a folder ID may
     /// appear once (`keys.md` 8.2), and at most [`MAX_FOLDERS`] of them.
     pub folders: Vec<FolderKey>,
     /// The protocol's intervals and timeouts, [`Timing::SPEC`] unless a
@@ -133,9 +134,6 @@ pub enum ConfigError {
     /// Two keys for one folder: a device holds one key per folder
     /// (`keys.md` 8.2).
     DuplicateFolder(FolderId),
-    /// A read or sealed key that does not know its folder's verification key
-    /// (`keys.md` 1.4): the engine cannot yet ask a peer for it.
-    NoVerifyingKey(FolderId),
     /// The cryptography library could not derive a key.
     Keys,
     /// More than [`MAX_FOLDERS`] folders.
@@ -154,9 +152,6 @@ impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::DuplicateFolder(id) => write!(f, "two keys for folder {id}"),
-            Self::NoVerifyingKey(id) => {
-                write!(f, "the verification key of folder {id} is not known")
-            }
             Self::Keys => f.write_str("the cryptography library could not derive a key"),
             Self::TooManyFolders(n) => write!(f, "{n} folders, more than {MAX_FOLDERS}"),
             Self::Pacing => f.write_str("the send budget and every interval must be above zero"),
@@ -197,9 +192,6 @@ pub(crate) fn check(config: &EngineConfig) -> Result<Settings, ConfigError> {
     for key in &config.folders {
         if !seen.insert(key.folder_id()) {
             return Err(ConfigError::DuplicateFolder(key.folder_id()));
-        }
-        if key.verifier().is_none() {
-            return Err(ConfigError::NoVerifyingKey(key.folder_id()));
         }
     }
     if config.send_budget == 0
@@ -301,6 +293,7 @@ mod tests {
         for e in [
             ConfigError::DuplicateFolder(key(1).folder_id()),
             ConfigError::TooManyFolders(MAX_FOLDERS + 1),
+            ConfigError::Keys,
             ConfigError::Pacing,
             ConfigError::Limits,
             ConfigError::DeviceName,
@@ -331,27 +324,14 @@ mod tests {
         assert!(check(&c).is_ok());
     }
 
-    /// `keys.md` 1.4: a key from a key string, which does not know its folder's
-    /// verification key, is refused until it learned it.
+    /// `keys.md` 1.4: a key from a key string does not know its folder's
+    /// verification key, which the engine asks a peer for.
     #[test]
-    fn a_key_without_its_verification_key_is_refused() {
+    fn a_key_without_its_verification_key_is_taken() {
         let known = key(9).lowered(licketysync_keys::Tier::Read).unwrap();
-        let bare = || FolderKey::from_key_string(&known.to_key_string()).unwrap();
         let mut c = config();
-        c.folders = vec![bare()];
-        let refused = ConfigError::NoVerifyingKey(known.folder_id());
-        assert_eq!(check(&c), Err(refused));
-        assert_eq!(crate::Engine::new(c).err(), Some(refused));
-        let mut learned = bare();
-        learned
-            .learn_verifying_key(known.verifier().unwrap().verifying_key())
-            .unwrap();
-        let mut c = config();
-        c.folders = vec![learned];
+        c.folders = vec![FolderKey::from_key_string(&known.to_key_string()).unwrap()];
         assert!(check(&c).is_ok());
-        for e in [refused, ConfigError::Keys] {
-            assert_ne!(e.to_string(), "");
-        }
     }
 
     #[test]

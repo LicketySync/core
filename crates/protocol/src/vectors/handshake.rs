@@ -18,7 +18,7 @@ use crate::hello::{TranscriptHash, transcript_hash};
 use crate::limits::{DEVICE_SIGNATURE_LEN, MAX_PROOFS_PER_CONNECTION, PRE_HELLO_LIMIT};
 use crate::messages::{DeviceProof, FolderProof, Hello, Message, ProofResult};
 use crate::parse::Parse;
-use crate::proof::{FolderCredential, HOLDS_KEY, NEEDS_KEY, seal_proof};
+use crate::proof::{FolderCredential, HOLDS_KEY, NEEDS_KEY, Opened, seal_proof};
 use crate::testkit::{Pair, Rng, device, fixed32, folder, s};
 
 fn frame(m: &Message) -> Vec<u8> {
@@ -397,7 +397,7 @@ fn vector_folder_proof() {
         .unwrap(),
     )
     .unwrap();
-    let cred = FolderCredential::new(&key()).unwrap();
+    let cred = FolderCredential::new(&key());
     let hk = key().handshake_keys();
     let mut sealed = Vec::new();
     for (r, role) in [Role::A, Role::B].into_iter().enumerate() {
@@ -421,7 +421,11 @@ fn vector_folder_proof() {
                 "role {role:?} tier {tier:?}"
             );
             assert_eq!(theirs["nonce"], h(&proof.nonce));
-            assert_eq!(cred.open(&th, role, &proof), Ok(tier));
+            let opened = Opened {
+                tier,
+                needs_key: needs == NEEDS_KEY,
+            };
+            assert_eq!(cred.open(&th, role, &proof), Ok(opened));
             seed(
                 "folder_proof",
                 &format!(
@@ -477,7 +481,7 @@ fn vector_folder_proof() {
     let th = *p.a.conn.transcript_hash().unwrap();
     let role_b = p.b.conn.role().unwrap();
     let mut rng = Rng(3);
-    let other = FolderCredential::new(&FolderKey::from(folder(0x20))).unwrap();
+    let other = FolderCredential::new(&FolderKey::from(folder(0x20)));
     reject(
         "hint-matches-no-folder",
         &mut p,
@@ -545,7 +549,6 @@ fn vector_folder_proof() {
         "key-of-two-folders-halves",
         &mut p,
         FolderCredential::new(&halves)
-            .unwrap()
             .prove(&th, role_b, &mut |b| rng.fill(b))
             .unwrap(),
     );

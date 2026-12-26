@@ -244,6 +244,18 @@ pub struct ProofResult {
     pub status: u32,
 }
 
+/// The folder's verification key, to a peer whose proof said it needs it (3.5,
+/// 4.3). The receiver checks it against the folder ID before anything else.
+#[derive(Clone, PartialEq, Eq, ::prost::Message)]
+pub struct FolderKey {
+    /// 32 bytes; the folder is open on this connection.
+    #[prost(bytes = "vec", tag = "1")]
+    pub folder_id: Vec<u8>,
+    /// The ML-DSA-65 verification key, 1 952 bytes.
+    #[prost(bytes = "vec", tag = "2")]
+    pub folder_vk: Vec<u8>,
+}
+
 /// The `ProofStatus` enum of 4.3. Any other number is `Close(PROTOCOL_ERROR)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ProofStatus {
@@ -683,6 +695,8 @@ pub enum Message {
     FolderProof(FolderProof),
     /// 0x8005.
     ProofResult(ProofResult),
+    /// 0x8006.
+    FolderKey(FolderKey),
     /// 0x8007.
     IndexRequest(IndexRequest),
     /// 0x8008.
@@ -711,6 +725,7 @@ impl Message {
             Self::DeviceProof(_) => MessageType::DeviceProof,
             Self::FolderProof(_) => MessageType::FolderProof,
             Self::ProofResult(_) => MessageType::ProofResult,
+            Self::FolderKey(_) => MessageType::FolderKey,
             Self::IndexRequest(_) => MessageType::IndexRequest,
             Self::IndexRecords(_) => MessageType::IndexRecords,
             Self::ChunkRequest(_) => MessageType::ChunkRequest,
@@ -732,6 +747,7 @@ impl Message {
             Self::DeviceProof(m) => m.encode_to_vec(),
             Self::FolderProof(m) => m.encode_to_vec(),
             Self::ProofResult(m) => m.encode_to_vec(),
+            Self::FolderKey(m) => m.encode_to_vec(),
             Self::IndexRequest(m) => m.encode_to_vec(),
             Self::IndexRecords(m) => m.encode_to_vec(),
             Self::ChunkRequest(m) => m.encode_to_vec(),
@@ -762,6 +778,7 @@ impl Message {
             MessageType::DeviceProof => Self::DeviceProof(DeviceProof::parse(body)?),
             MessageType::FolderProof => Self::FolderProof(FolderProof::parse(body)?),
             MessageType::ProofResult => Self::ProofResult(ProofResult::parse(body)?),
+            MessageType::FolderKey => Self::FolderKey(FolderKey::parse(body)?),
             MessageType::IndexRequest => Self::IndexRequest(IndexRequest::parse(body)?),
             MessageType::IndexRecords => Self::IndexRecords(IndexRecords::parse(body)?),
             MessageType::ChunkRequest => Self::ChunkRequest(ChunkRequest::parse(body)?),
@@ -870,6 +887,7 @@ mod tests {
             Message::DeviceProof(DeviceProof::default()),
             Message::FolderProof(FolderProof::default()),
             Message::ProofResult(ProofResult::default()),
+            Message::FolderKey(FolderKey::default()),
             Message::IndexRequest(IndexRequest::default()),
             Message::IndexRecords(IndexRecords::default()),
             Message::ChunkRequest(ChunkRequest::default()),

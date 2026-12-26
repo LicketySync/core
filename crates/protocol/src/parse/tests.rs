@@ -141,6 +141,10 @@ fn every_message_round_trips() {
         hint: vec![1; 32],
         status: 2,
     });
+    round_trip(&FolderKey {
+        folder_id: vec![1; 32],
+        folder_vk: vec![2; ML_DSA_65_PK],
+    });
     round_trip(&record());
     round_trip(&cleanup());
     round_trip(&SealedMeta {
@@ -470,6 +474,36 @@ fn proof_messages_sizes() {
     .encode_to_vec();
     bytes_field(&mut evidence, 4, &[1, 2, 3]);
     assert_eq!(ProofResult::parse(&evidence).unwrap().status, 2);
+    // FolderKey: both sizes exact, each field once.
+    for (id, vk) in [
+        (32, 1_951),
+        (32, 1_953),
+        (31, 1_952),
+        (33, 1_952),
+        (0, 1_952),
+        (32, 0),
+    ] {
+        let m = FolderKey {
+            folder_id: vec![1; id],
+            folder_vk: vec![2; vk],
+        };
+        assert!(FolderKey::parse(&m.encode_to_vec()).is_err(), "{id}, {vk}");
+    }
+    let ok = FolderKey {
+        folder_id: vec![1; 32],
+        folder_vk: vec![2; ML_DSA_65_PK],
+    };
+    assert_eq!(
+        Message::FolderKey(ok.clone())
+            .to_frame()
+            .unwrap()
+            .encode()
+            .len(),
+        1_995
+    );
+    let mut twice = ok.encode_to_vec();
+    bytes_field(&mut twice, 1, &[1; 32]);
+    assert!(FolderKey::parse(&twice).is_err());
     // Unsupported carries the full 16-bit type: 0xffff is one, 0x1_0000 is not.
     round_trip(&Unsupported {
         message_type: 0xffff,
@@ -1291,7 +1325,7 @@ proptest! {
     #![proptest_config(crate::testkit::proptest_config(256))]
 
     #[test]
-    fn random_bodies_never_panic_and_accepted_ones_reparse(t in 0usize..13, body in proptest::collection::vec(any::<u8>(), 0..=200)) {
+    fn random_bodies_never_panic_and_accepted_ones_reparse(t in 0..MessageType::ALL.len(), body in proptest::collection::vec(any::<u8>(), 0..=200)) {
         let message_type = MessageType::ALL[t];
         if let Ok(m) = Message::parse(message_type, &body) {
             // A body that parsed re-encodes canonically to one that parses to

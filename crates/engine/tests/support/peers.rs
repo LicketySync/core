@@ -270,7 +270,7 @@ impl Adversary {
         let mut adv = Self {
             device,
             libp2p,
-            credentials: vec![FolderCredential::new(folder_a).unwrap()],
+            credentials: vec![FolderCredential::new(folder_a)],
             signer: if attack == Attack::OtherFolderKey {
                 write_key(FOLDER_B)
             } else {

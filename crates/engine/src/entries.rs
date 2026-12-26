@@ -38,6 +38,11 @@
 //! not noticed, nor is anything of this while the store takes no commit, a drive
 //! pulled out while no instance runs, or the power of a server that has the
 //! files.
+//!
+//! **When nothing is believed.** A folder that waited for its verification key
+//! (`crate::learn`) has no bases by which to keep that something was hidden.
+//! So the store says that it waited ([`Running::Waited`]) until the entries are
+//! saved again, and every file counts as unseen at the open.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -71,6 +76,8 @@ const STATES: [(u8, bool, bool); 4] = [
 /// An instance stopped in order, or runs: they differ in all bits.
 const STOPPED: u8 = 0x0f;
 const RUNS: u8 = 0xf0;
+/// The folder waited for its key: four bits from either.
+const WAITED: u8 = 0x33;
 
 /// The state a file was in when it held the content of a version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,16 +152,21 @@ pub(crate) enum Running {
     /// One does, or ended without stopping, in this boot of the system if that
     /// could be told.
     In(Option<BootId>),
+    /// The last one had no verification key, and kept nothing of what was
+    /// hidden meanwhile.
+    Waited,
 }
 
 impl Trust {
     fn encode(&self) -> Vec<u8> {
         let mut out = self.generation.to_be_bytes().to_vec();
-        if let Running::In(boot) = self.running {
-            out.push(RUNS);
-            out.extend(boot.iter().flat_map(|b| b.0));
-        } else {
-            out.push(STOPPED);
+        match self.running {
+            Running::No => out.push(STOPPED),
+            Running::Waited => out.push(WAITED),
+            Running::In(boot) => {
+                out.push(RUNS);
+                out.extend(boot.iter().flat_map(|b| b.0));
+            }
         }
         out
     }
@@ -163,6 +175,7 @@ impl Trust {
         let (generation, rest) = bytes.split_first_chunk::<8>()?;
         let running = match rest {
             [STOPPED] => Running::No,
+            [WAITED] => Running::Waited,
             [RUNS] => Running::In(None),
             [RUNS, boot @ ..] => Running::In(Some(BootId(<[u8; BOOT_LEN]>::try_from(boot).ok()?))),
             _ => return None,
@@ -179,6 +192,7 @@ impl Trust {
         match self.running {
             Running::No => true,
             Running::In(then) => then.is_some() && then == boot,
+            Running::Waited => false,
         }
     }
 }
@@ -189,6 +203,17 @@ impl Trust {
 pub(crate) struct Kept {
     entries: Vec<(String, Option<Entry>)>,
     trust: Option<Trust>,
+}
+
+impl Kept {
+    /// The same files, nothing of them believed (module documentation).
+    pub(crate) fn none_believed(self) -> Self {
+        let entries = self.entries.into_iter().map(|(path, _)| (path, None));
+        Self {
+            entries: entries.collect(),
+            trust: None,
+        }
+    }
 }
 
 /// Reads a folder's entries.
@@ -205,10 +230,26 @@ pub(crate) fn load(storage: &dyn Storage, folder: &FolderId) -> Result<Kept, Sto
             Some((path.to_owned(), Entry::decode(&value)))
         });
     let trust = storage.get(&trust_key(folder))?;
-    Ok(Kept {
+    let kept = Kept {
         entries: entries.collect(),
         trust: trust.and_then(|t| Trust::decode(&t)),
-    })
+    };
+    let waited = kept.trust.is_some_and(|t| t.running == Running::Waited);
+    Ok(if waited { kept.none_believed() } else { kept })
+}
+
+/// No entry of the folder is believed at its next open, in a commit of its own
+/// (module documentation).
+///
+/// # Errors
+/// The storage's own error: the caller rolls back.
+pub(crate) fn disbelieve(storage: &mut dyn Storage, folder: &FolderId) -> Result<(), StorageError> {
+    let waited = Trust {
+        generation: 0,
+        running: Running::Waited,
+    };
+    storage.put(&trust_key(folder), &waited.encode())?;
+    storage.commit()
 }
 
 /// The records of the bases that say the file at `path` is on the disk: its

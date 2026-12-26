@@ -471,6 +471,9 @@ impl Engine {
         folder: FolderId,
         op: &Edit<'_>,
     ) -> Result<(), WriteFailure> {
+        if self.waiting.contains_key(&folder) {
+            return Err(WriteFailure::NotWriteKey);
+        }
         let f = self
             .folders
             .get(&folder)

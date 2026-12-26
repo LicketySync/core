@@ -5,6 +5,25 @@ changed and why.
 
 ## Unreleased
 
+- Protocol, engine: a device that joined a folder with a read or sealed key string now syncs. The
+  string holds the folder's ID but not the 1 952-byte key that verifies its records, and the engine
+  refused a folder without it.
+  - The device asks for the key in its folder proof, and any holder of the folder, a sealed one
+    included, sends it (`FolderKey`, 0x8006, `protocol.md` 3.5) before the first record. One that does
+    not hash to the folder's ID closes the connection.
+  - Until it comes the folder is shown as waiting for its key (`FolderState::WaitingForKey`): it starts
+    no round, answers requests as a device that holds nothing, and asks its disk for nothing. What the
+    disk reports meanwhile is kept, since it says each thing once: a directory of the person's stays
+    theirs. In a folder that had records, no file counts as seen before once the wait is over, by a
+    restart too, so one that is gone is put back.
+  - The key is kept in the index store (`e/k/`). When it is lost or damaged there, the copy that comes
+    with the folder's key replaces it. With neither, no record is dropped: an issue says so
+    (`IssueKind::FolderKeyLost`) until a peer sends the key.
+  - `Engine::verification_key` gives the key for the daemon to keep in its key store, which it does not
+    do yet: the daemon does not run the engine.
+- Daemon: a folder held by a key string alone is announced on the local network and proven to peers.
+- Sim: `engine-new-holders`, in which the key and the records go down a chain of new holders while one
+  has a full disk and another crashes.
 - Net, daemon: strangers can no longer take every connection a device accepts, nor much of its
   memory over TCP (TM-22 (b), (c) and (i)).
   - Anyone can finish a handshake, and such a connection could be kept open for ever without a word
@@ -411,8 +430,6 @@ changed and why.
   - Such a folder has the new state `connected`, which says nothing of its files: it is not up to date.
   - Devices are found by broadcast and by multicast DNS, and connect over IPv4 alone for now. The
     service therefore gives out no IPv6 address.
-  - A read or sealed key joined without the folder's verification key cannot be proven, so such a
-    folder is not announced and connects to nobody until it has that key.
 - Net: a QUIC transport of its own (`net::quic`, on quinn), in place of `libp2p-quic` (TM-22 (a) and
   (b)). `libp2p-quic` began a TLS handshake for every first packet, before any limit was asked: 10 000
   of them, their sources forged, cost about 412 MB and seconds of CPU.

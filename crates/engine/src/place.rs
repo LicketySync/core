@@ -356,6 +356,9 @@ impl Engine {
         for dir in made {
             pending.made.insert(&dir);
         }
+        // Reported while the folder waited for its key.
+        let made = &pending.made;
+        pending.reported.retain(|dir| !made.contains(dir));
     }
 
     /// Whatever is on the disk beneath `at` by its base is due a look; what

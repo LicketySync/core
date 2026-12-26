@@ -18,6 +18,7 @@
 //! copies' names hold them for display and tests.
 
 use core::fmt;
+use std::collections::BTreeSet;
 
 pub use licketysync_index::{Place, RecordState};
 use licketysync_keys::chunk::{ChunkError, open_chunk};
@@ -213,14 +214,24 @@ impl fmt::Display for ReadError {
 impl std::error::Error for ReadError {}
 
 impl Engine {
-    /// The folders this device holds, ascending.
+    /// The folders this device holds, ascending, those that wait for their
+    /// verification key included.
     pub fn folder_ids(&self) -> impl Iterator<Item = FolderId> + '_ {
-        self.folders.keys().copied()
+        let ids: BTreeSet<FolderId> = self
+            .folders
+            .keys()
+            .chain(self.waiting.keys())
+            .copied()
+            .collect();
+        ids.into_iter()
     }
 
     /// The view of `folder`.
     #[must_use]
     pub fn folder(&self, folder: &FolderId) -> Option<FolderView> {
+        if let Some(w) = self.waiting.get(folder) {
+            return Some(w.view());
+        }
         let f = self.folders.get(folder)?;
         Some(FolderView {
             folder: *folder,

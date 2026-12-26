@@ -79,6 +79,7 @@ use licketysync_protocol::record::Kind;
 use crate::disk::{Action, DiskEvent, Found, MAX_READ, Outcome, Request, Seen, Ticket, Trouble};
 use crate::engine::Engine;
 use crate::entries::Overtaken;
+use crate::folder::Folder;
 use crate::issues::{Issue, IssueKind, Subject, bump};
 use crate::place::made::Made;
 use crate::place::{Change, FULL_RETRY, Filling, Temp, Tidying, parent};
@@ -217,7 +218,7 @@ impl What {
 }
 
 impl Pending {
-    fn gone(&self) -> bool {
+    pub(crate) fn gone(&self) -> bool {
         self.trouble == Some(Trouble::Gone)
     }
 
@@ -477,7 +478,12 @@ impl Engine {
                 change
             }
             DiskEvent::Folder { folder, trouble } => {
-                if let Some(f) = self.folders.get_mut(&folder) {
+                if self.waiting.contains_key(&folder) {
+                    self.local.pending(folder).trouble = trouble;
+                    if let Some(trouble) = trouble {
+                        self.raise_local(folder, IssueKind::DiskTrouble(trouble));
+                    }
+                } else if let Some(f) = self.folders.get_mut(&folder) {
                     if trouble != Some(Trouble::Gone) {
                         // The drive is there, and may be in use.
                         f.disk.used = true;
@@ -514,11 +520,14 @@ impl Engine {
 
     /// The disk found `seen` at `at`: taken up now, or once its turn comes.
     fn reported(&mut self, cx: &mut dyn Context, at: At, seen: Seen) -> Option<LocalChange> {
-        let Some(f) = self.folders.get(&at.0) else {
+        // What waits for its verification key takes in reports as a paused
+        // folder does: the disk makes each only once (`crate::learn`).
+        let held = self.folders.get(&at.0).map(Folder::held_paused);
+        let waits = self.waiting.contains_key(&at.0).then_some(true);
+        let Some(paused) = held.or(waits) else {
             bump(&mut self.counters.writes_refused);
             return Some(self.local_refused(at, WriteFailure::UnknownFolder, false));
         };
-        let paused = f.held_paused();
         // At once: by its turn what hides it may be gone again.
         self.hidden_by(&at, seen);
         let room = self.local.has_room();

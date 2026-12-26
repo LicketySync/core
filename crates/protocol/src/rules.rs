@@ -59,8 +59,9 @@ pub enum Cause {
     ProofTimeout,
     /// A record that is neither a duplicate, nor expired, nor obsolete, or
     /// that a write holder verifies before noting it, whose signature does
-    /// not verify under the folder key with its record type's label; a chunk
-    /// whose ciphertext hash fails.
+    /// not verify under the folder key with its record type's label; a
+    /// `FolderKey` whose key does not hash to the folder ID; a chunk whose
+    /// ciphertext hash fails.
     Forged,
     /// Inside a reconciliation: a `RECORDS` record whose key does not begin
     /// with the request's prefix, `CHILDREN` for a 128-nibble prefix or
@@ -103,8 +104,8 @@ pub enum Cause {
     OwnCounterAhead,
     /// This device's next counter would pass `MAX_COUNTER` (4.4).
     CounterExhausted,
-    /// This device's own cryptography library failed in the handshake: it
-    /// could not hold the peer's key or sign the `DeviceProof`.
+    /// This device's own cryptography library failed on a connection: it could
+    /// not hold the peer's key or a `FolderKey`'s, or sign the `DeviceProof`.
     LibraryFailed,
 }
 

@@ -78,20 +78,16 @@ impl Wanted {
             if folder.paused {
                 continue;
             }
-            // A key without the folder's verification key can prove nothing
-            // yet (`keys.md` §1.4).
-            if (folder.lan || folder.direct)
-                && let Some(credential) = FolderCredential::new(&folder.key)
-            {
-                wanted.on_link.push(credential);
-                if folder.lan {
-                    wanted.announced.insert(id);
-                }
+            // A key without the folder's verification key proves the folder
+            // all the same, and gets the other from a peer (`keys.md` §1.4).
+            if folder.lan || folder.direct {
+                wanted.on_link.push(FolderCredential::new(&folder.key));
             }
-            if folder.direct
-                && let Some(credential) = FolderCredential::new(&folder.key)
-            {
-                wanted.off_link.push(credential);
+            if folder.lan {
+                wanted.announced.insert(id);
+            }
+            if folder.direct {
+                wanted.off_link.push(FolderCredential::new(&folder.key));
             }
         }
         Ok(wanted)

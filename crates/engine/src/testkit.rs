@@ -182,6 +182,10 @@ pub(crate) struct FakeStorage {
     pub(crate) get_fails: bool,
     /// Gets under this prefix fail.
     pub(crate) get_fail_prefix: Option<Vec<u8>>,
+    /// After a read that failed every put and commit fails until a rollback,
+    /// as the trait allows.
+    pub(crate) reads_spoil: bool,
+    pub(crate) spoiled: Cell<bool>,
     pub(crate) commits: u64,
     /// The keys each commit carried, in order.
     pub(crate) commit_log: Vec<BTreeSet<Vec<u8>>>,
@@ -203,6 +207,7 @@ impl Storage for FakeStorage {
                 .as_ref()
                 .is_some_and(|p| key.starts_with(p))
         {
+            self.spoiled.set(self.reads_spoil);
             return Err(StorageError::Io("get".into()));
         }
         Ok(match self.staged.get(key) {
@@ -217,6 +222,7 @@ impl Storage for FakeStorage {
         max: usize,
     ) -> Result<Vec<Entry>, StorageError> {
         if self.scan_fails {
+            self.spoiled.set(self.reads_spoil);
             return Err(StorageError::Io("scan".into()));
         }
         let mut all = self.committed.clone();
@@ -233,6 +239,9 @@ impl Storage for FakeStorage {
             .collect())
     }
     fn put(&mut self, key: &[u8], value: &[u8]) -> Result<(), StorageError> {
+        if self.spoiled.get() {
+            return Err(StorageError::Io("spoiled".into()));
+        }
         if self.full {
             return Err(StorageError::Full);
         }
@@ -251,6 +260,9 @@ impl Storage for FakeStorage {
         Ok(())
     }
     fn commit(&mut self) -> Result<(), StorageError> {
+        if self.spoiled.get() {
+            return Err(StorageError::Io("spoiled".into()));
+        }
         if self.full {
             return Err(StorageError::Full);
         }
@@ -279,6 +291,7 @@ impl Storage for FakeStorage {
     }
     fn rollback(&mut self) {
         self.staged.clear();
+        self.spoiled.set(false);
     }
 }
 

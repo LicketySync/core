@@ -85,6 +85,7 @@ pub mod ignore;
 mod inflight;
 pub mod inspect;
 mod issues;
+mod learn;
 mod local;
 mod open;
 mod pacing;

@@ -34,9 +34,9 @@ use std::collections::VecDeque;
 
 use core::time::Duration;
 
-use licketysync_keys::{DeviceId, FolderId, FolderVerifier, RecordHash, SetDigest, Tier};
+use licketysync_keys::{DeviceId, FolderId, RecordHash, SetDigest, Tier};
 
-use super::{Connection, Event, Output, SendError, State, Tag, Tick, open_mut};
+use super::{Connection, Event, Output, RecordKey, SendError, State, Tag, Tick, open_mut};
 use crate::exchange::{IndexView, Prefix, page_limit};
 use crate::limits::{
     MAX_LOCAL_SEQ, MAX_NOTE_VERIFICATIONS, MAX_PAGE_RECORDS, MAX_PASS_REQUESTS, MAX_PENDING_PUSHES,
@@ -339,7 +339,9 @@ enum Served {
     reason = "independent flags of 4.5, each one bit per folder per connection"
 )]
 pub(super) struct Exchange {
-    pub(super) verifier: FolderVerifier,
+    /// This side holds the folder's verification key, so its rounds start
+    /// (3.5).
+    pub(super) holds_key: bool,
     /// The tier the peer reported for the folder (3.5): toward a peer that
     /// reports the sealed tier, a change of the greatest watermark owes a
     /// round at most once per `WATERMARK_INTERVAL` (4.5, "Round owed").
@@ -388,9 +390,9 @@ pub(super) struct Exchange {
 }
 
 impl Exchange {
-    pub(super) fn new(verifier: FolderVerifier, peer_tier: Tier) -> Self {
+    pub(super) fn new(peer_tier: Tier) -> Self {
         Self {
-            verifier,
+            holds_key: false,
             sealed_peer: peer_tier == Tier::Sealed,
             outstanding: None,
             round: None,
@@ -589,7 +591,8 @@ impl Connection {
         }
     }
 
-    /// Starts an owed round once nothing of this side's is outstanding, no
+    /// Starts an owed round once this side holds the folder's verification
+    /// key, nothing of its own is outstanding, no
     /// round of its own is under way, the folder is not paused, and
     /// `INDEX_RESYNC_INTERVAL` has passed since the previous owed round began
     /// (4.5, "Round owed").
@@ -601,7 +604,13 @@ impl Connection {
         let allowed = x
             .last_owed_start
             .is_none_or(|l| now >= l.saturating_add(resync));
-        if !x.round_owed || x.paused || x.round.is_some() || x.outstanding.is_some() || !allowed {
+        if !x.round_owed
+            || !x.holds_key
+            || x.paused
+            || x.round.is_some()
+            || x.outstanding.is_some()
+            || !allowed
+        {
             return;
         }
         x.round_owed = false;
@@ -640,13 +649,15 @@ impl Connection {
         }
     }
 
-    /// The open folder an `IndexRecords` this side sends names.
+    /// The open folder an `IndexRecords` this side sends names. A side without
+    /// the folder's verification key holds no record to send (3.5).
     fn page_folder(&self, page: &IndexRecords) -> Result<FolderId, SendError> {
         let folder = FolderId::from_slice(&page.folder_id).ok_or(SendError::Malformed)?;
-        if self.is_open(&folder) {
-            Ok(folder)
-        } else {
-            Err(SendError::FolderNotOpen)
+        let open = self.folders.get(&folder).and_then(|f| f.open.as_ref());
+        match open {
+            Some(x) if x.holds_key || page.records.is_empty() => Ok(folder),
+            Some(_) => Err(SendError::Malformed),
+            None => Err(SendError::FolderNotOpen),
         }
     }
 
@@ -879,14 +890,20 @@ impl Connection {
     pub fn owe_round(&mut self, tick: Tick, folder: FolderId) -> Output {
         let mut out = Output::default();
         self.observe(tick, &mut out);
-        if self.state == State::Established
-            && let Some(x) = open_mut(&mut self.folders, &folder)
-        {
-            x.round_owed = true;
-            self.start_owed_round(folder, &mut out);
+        if self.state == State::Established {
+            self.owe(folder, &mut out);
         }
         self.finish(&mut out);
         out
+    }
+
+    /// Sets the flag of [`Connection::owe_round`], and starts the round if it
+    /// may.
+    pub(super) fn owe(&mut self, folder: FolderId, out: &mut Output) {
+        if let Some(x) = open_mut(&mut self.folders, &folder) {
+            x.round_owed = true;
+            self.start_owed_round(folder, out);
+        }
     }
 
     /// The folder's store refuses changes (`paused`), or takes them again
@@ -1403,10 +1420,17 @@ impl Connection {
         let Some(folder) = FolderId::from_slice(&m.folder_id) else {
             return self.fail(Cause::Malformed, out);
         };
-        let Some(x) = open_mut(&mut self.folders, &folder) else {
+        let Some(state) = self.folders.get_mut(&folder) else {
             return self.fail(Cause::Malformed, out);
         };
-        let verifier = x.verifier.clone();
+        let Some(x) = state.open.as_deref_mut() else {
+            return self.fail(Cause::Malformed, out);
+        };
+        // A record before the key this side asked for here (3.5).
+        let verifier = match &state.record_key {
+            Some(RecordKey::Known(verifier)) => Some(verifier.clone()),
+            Some(RecordKey::Asked(_)) | None => None,
+        };
         let page = if m.request_id == 0 {
             Page::Push { push: 0 }
         } else {
@@ -1448,7 +1472,8 @@ impl Connection {
         }
         let mut records = Vec::with_capacity(m.records.len());
         for signed in m.records {
-            let Ok(record) = Record::parse(signed, &verifier) else {
+            let record = verifier.as_ref().map(|v| Record::parse(signed, v));
+            let Some(Ok(record)) = record else {
                 return self.fail(Cause::Malformed, out);
             };
             if records_prefix.is_some_and(|p| !p.contains(&record.key())) {

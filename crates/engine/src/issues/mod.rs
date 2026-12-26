@@ -79,8 +79,15 @@ pub enum IssueKind {
     StoreFailure(StoreFailureCause),
     /// The store returned records and none passed: the folder is not used.
     Misconfigured,
-    /// The store could not be read when the folder opened.
+    /// The store could not be read when the folder opened, or when its
+    /// verification key was looked for: the folder then waits for a peer to
+    /// send the key, which clears the issue if the store can be read by then.
     Unreadable,
+    /// Both copies of the folder's verification key were lost or failed their
+    /// check, and the store holds records of the folder: none is judged, and
+    /// the folder waits for a peer to send the key, which clears the issue
+    /// (`protocol.md` 4.4, "Opening a folder").
+    FolderKeyLost,
     /// A stored chunk blob changed in this device's storage (TM-10): it is
     /// forgotten as stored and fetched again.
     LocalChunkCorrupt,
@@ -264,6 +271,10 @@ pub struct Counters {
     pub most_reply_pages: u64,
     /// Stores that failed (a put or a commit).
     pub store_failures: u64,
+    /// Times the index store's copy of a folder's verification key was
+    /// missing or failed its check when the folder opened, and the key
+    /// store's replaced it (`crate::learn`).
+    pub folder_keys_restored: u64,
     /// Write attempts refused locally (a read or sealed key, a pause …).
     pub writes_refused: u64,
     /// Conflict copies with no place on the disk, counted each time their

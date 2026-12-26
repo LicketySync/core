@@ -302,17 +302,17 @@ fn vector_index_record() {
         if parsed.path_tag().is_some() {
             seed("sealed_meta", name, &plain);
         } else {
-            // The message_parse target's selector 20 is `CleanupMeta`.
+            // The message_parse target's selector 21 is `CleanupMeta`.
             seed(
                 "message_parse",
                 &format!("cleanup-meta-{name}"),
-                &[&[20], &plain[..]].concat(),
+                &[&[21], &plain[..]].concat(),
             );
             let body = CleanupRecord::parse(r.body()).unwrap();
             seed(
                 "message_parse",
                 &format!("cleanup-record-{name}"),
-                &[&[18], &body.encode_to_vec()[..]].concat(),
+                &[&[19], &body.encode_to_vec()[..]].concat(),
             );
         }
         canonical.push(json!({

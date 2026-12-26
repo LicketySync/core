@@ -385,7 +385,7 @@ impl Raw {
         let (connection, output) =
             Conversation::new(&device, config, &mut random, Tick::default()).unwrap();
         let key = key(1, Tier::Write);
-        let folders = vec![licketysync_protocol::proof::FolderCredential::new(&key).unwrap()];
+        let folders = vec![licketysync_protocol::proof::FolderCredential::new(&key)];
         let mut raw = Self {
             connection,
             folders,
@@ -482,21 +482,22 @@ fn a_folder_is_announced_while_it_syncs_with_lan_discovery_on() {
     direct.lan = false;
     let mut off = folder(3, Tier::Write);
     (off.lan, off.direct) = (false, false);
-    // As a read key's string gives it, without the verification key.
-    let mut unproven = folder(4, Tier::Read);
-    unproven.key = FolderKey::from_key_string(&unproven.key.to_key_string()).unwrap();
+    // As a read key's string gives it, without the verification key: it is
+    // announced and proven, or no peer could ever send that key.
+    let mut waiting = folder(4, Tier::Read);
+    waiting.key = FolderKey::from_key_string(&waiting.key.to_key_string()).unwrap();
     let mut lan = folder(5, Tier::Read);
     lan.direct = false;
-    let folders = vec![paused, direct, off, unproven, lan];
+    let folders = vec![paused, direct, off, waiting, lan];
     let wanted = Wanted::new(open(1, "", folders), &before).unwrap();
-    assert_eq!(wanted.announced, [id(5)].into());
+    assert_eq!(wanted.announced, [id(4), id(5)].into());
     assert_eq!(wanted.folders.len(), 5);
     let may = |on_link| -> Vec<u8> {
         let here = (1..=5).filter(|byte| wanted.tier(&id(*byte), on_link).is_some());
         here.collect()
     };
-    assert_eq!(may(true), [2, 5]);
-    assert_eq!(may(false), [2]);
+    assert_eq!(may(true), [2, 4, 5]);
+    assert_eq!(may(false), [2, 4]);
     assert_eq!(wanted.tier(&id(5), true), Some(Tier::Read));
 }
 

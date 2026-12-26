@@ -35,13 +35,14 @@ use crate::limits::{
 };
 use crate::messages::{
     ChunkRef, ChunkReply, ChunkRequest, ChunkStatus, CleanupGroup, CleanupMeta, CleanupRecord,
-    Close, DeviceProof, FolderProof, FolderStatus, Hello, IndexRecord, IndexRecords, IndexRequest,
-    ProofPayload, ProofResult, ProofStatus, ReconcileOutcome, ReconcileReply, ReconcileRequest,
-    SealedMeta, Status, Unsupported, VectorEntry,
+    Close, DeviceProof, FolderKey, FolderProof, FolderStatus, Hello, IndexRecord, IndexRecords,
+    IndexRequest, ProofPayload, ProofResult, ProofStatus, ReconcileOutcome, ReconcileReply,
+    ReconcileRequest, SealedMeta, Status, Unsupported, VectorEntry,
 };
 use crate::wire::{Reader, Seen, WireError, WireType, empty_or_exact, exact, push_bounded, room};
 use licketysync_keys::records::SignedRecord;
 use licketysync_keys::sealed_meta::SealedKind;
+use licketysync_keys::suite::sizes::ML_DSA_65_PK;
 
 /// A message body that parses under its bounds.
 pub trait Parse: Sized {
@@ -292,6 +293,27 @@ impl Parse for ProofResult {
         if ProofStatus::from_u32(m.status).is_none() {
             return Err(WireError::OutOfRange { what: "status" });
         }
+        Ok(m)
+    }
+}
+
+impl Parse for FolderKey {
+    /// The two sizes; whether the key is the folder's is the connection's
+    /// check.
+    fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let mut r = Reader::new(body);
+        let mut m = Self::default();
+        let mut seen = Seen::default();
+        while let Some((field, wt)) = r.next_tag()? {
+            seen.check(field, &[1, 2])?;
+            match field {
+                1 => m.folder_id = to_vec(r.bytes(wt, field, "folder_id", ID)?),
+                2 => m.folder_vk = to_vec(r.bytes(wt, field, "folder_vk", ML_DSA_65_PK)?),
+                _ => r.skip(wt)?,
+            }
+        }
+        exact(&m.folder_id, ID, "folder_id")?;
+        exact(&m.folder_vk, ML_DSA_65_PK, "folder_vk")?;
         Ok(m)
     }
 }

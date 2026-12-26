@@ -8,16 +8,18 @@
 
 use std::collections::BTreeMap;
 
-use licketysync_keys::{FolderId, RandomFill, Signature};
+use licketysync_keys::folder::KeyError;
+use licketysync_keys::{FolderId, FolderVerifier, RandomFill, Signature};
 
-use super::{Connection, Event, Keys, Output, ProveError, State};
+use super::{Connection, Event, Keys, Output, ProveError, RecordKey, State};
 use crate::PROTOCOL_ID;
 use crate::frame::Frame;
 use crate::hello::{TranscriptHash, check_peer_hello, role_of, transcript_hash};
 use crate::limits::{MAX_OPEN_FOLDERS_PER_CONNECTION, MAX_PROOFS_PER_CONNECTION};
 use crate::messages::{
-    CloseReason, DeviceProof, FolderProof, Hello, Message, ProofResult, ProofStatus,
+    CloseReason, DeviceProof, FolderKey, FolderProof, Hello, Message, ProofResult, ProofStatus,
 };
+use crate::proof::Opened;
 use crate::rules::Cause;
 
 impl Connection {
@@ -183,7 +185,10 @@ impl Connection {
             return;
         }
         state.proof_sent = true;
-        state.verifier = Some(credential.verifier().clone());
+        state.record_key = Some(match credential.verifier() {
+            Some(verifier) => RecordKey::Known(verifier.clone()),
+            None => RecordKey::Asked(credential.suite()),
+        });
         self.proofs_sent += 1;
         // Sealing four bytes cannot fail; were it to, no proof goes and the
         // folder simply does not open here.
@@ -248,16 +253,16 @@ impl Connection {
             }),
             out,
         );
-        let Some((folder, tier)) = accepted else {
+        let Some((folder, said)) = accepted else {
             return;
         };
         self.accepted += 1;
         let state = self.folders.entry(folder).or_default();
-        state.peer_tier = Some(tier);
+        state.peer = Some(said);
         if !state.proof_sent {
             self.send_proof(keys, rng, folder, out);
         }
-        self.check_open(folder, out);
+        self.check_open(keys, folder, out);
     }
 
     /// Steps 2 to 6: the hint, the seal, the payload, the peer's suites, the
@@ -269,10 +274,10 @@ impl Connection {
         peer_role: licketysync_keys::Role,
         hint: &[u8; 32],
         proof: &FolderProof,
-    ) -> Option<(FolderId, licketysync_keys::Tier)> {
+    ) -> Option<(FolderId, Opened)> {
         let folder = self.hint_folder(keys, th, hint)?;
         let credential = keys.folder(&folder)?;
-        let tier = credential.open(th, peer_role, proof).ok()?;
+        let said = credential.open(th, peer_role, proof).ok()?;
         let peer_lists_suite = self
             .peer
             .as_ref()
@@ -280,11 +285,15 @@ impl Connection {
         if !peer_lists_suite || self.accepted >= MAX_OPEN_FOLDERS_PER_CONNECTION {
             return None;
         }
-        self.folders.entry(folder).or_default().verifier = Some(credential.verifier().clone());
-        Some((folder, tier))
+        Some((folder, said))
     }
 
-    pub(super) fn on_proof_result(&mut self, result: &ProofResult, out: &mut Output) {
+    pub(super) fn on_proof_result(
+        &mut self,
+        keys: &Keys<'_>,
+        result: &ProofResult,
+        out: &mut Output,
+    ) {
         let entry = <[u8; 32]>::try_from(result.hint.as_slice())
             .ok()
             .and_then(|h| self.our_hints.get_mut(&h));
@@ -297,35 +306,113 @@ impl Connection {
         match ProofStatus::from_u32(result.status) {
             Some(ProofStatus::Accepted) => {
                 self.folders.entry(folder).or_default().ours_accepted = true;
-                self.check_open(folder, out);
+                self.check_open(keys, folder, out);
             }
             Some(ProofStatus::Rejected) => out.events.push(Event::ProofRejected { folder }),
             None => self.fail(Cause::Malformed, out),
         }
     }
 
-    /// A folder is open when both sides have accepted each other's proof.
-    fn check_open(&mut self, folder: FolderId, out: &mut Output) {
+    /// A folder is open when both sides have accepted each other's proof. A
+    /// side that holds its verification key then sends it to a peer that said
+    /// it needs it, before anything else of the folder, and begins its round;
+    /// it may have come to hold the key since its own proof asked for it.
+    fn check_open(&mut self, keys: &Keys<'_>, folder: FolderId, out: &mut Output) {
         let Some(state) = self.folders.get_mut(&folder) else {
             return;
         };
-        let (Some(peer_tier), true, true, Some(verifier)) = (
-            state.peer_tier,
+        let (Some(peer), true, true, Some(record_key)) = (
+            state.peer,
             state.ours_accepted,
             state.open.is_none(),
-            state.verifier.as_ref(),
+            state.record_key.as_ref(),
         ) else {
             return;
         };
-        let exchange = super::index::Exchange::new(verifier.clone(), peer_tier);
-        state.open = Some(Box::new(exchange));
+        let held = match record_key {
+            RecordKey::Known(verifier) => Some(verifier.clone()),
+            RecordKey::Asked(_) => keys.folder(&folder).and_then(|c| c.verifier()).cloned(),
+        };
+        state.open = Some(Box::new(super::index::Exchange::new(peer.tier)));
+        let peer_tier = peer.tier;
         if !self.opened_any {
             self.opened_any = true;
             self.proof_deadline = None;
             self.next_status = Some(self.now.saturating_add(self.config.timing.status));
         }
         out.events.push(Event::FolderOpened { folder, peer_tier });
-        self.round_on_open(folder, out);
+        if let Some(verifier) = held {
+            self.hold_folder_key(&verifier, out);
+            self.round_on_open(folder, out);
+        }
         out.events.push(Event::StatusDue);
+    }
+
+    /// This side holds the folder's verification key, and the folder is open
+    /// here: its rounds may start, and a peer whose proof said it needs the
+    /// key gets it, whatever it has learned since. `false` when this
+    /// connection knew.
+    fn hold_folder_key(&mut self, verifier: &FolderVerifier, out: &mut Output) -> bool {
+        let folder = verifier.folder_id();
+        let Some(state) = self.folders.get_mut(&folder) else {
+            return false;
+        };
+        let Some(x) = state.open.as_mut().filter(|x| !x.holds_key) else {
+            return false;
+        };
+        x.holds_key = true;
+        if state.peer.is_some_and(|p| p.needs_key) {
+            self.send_own(
+                &Message::FolderKey(FolderKey {
+                    folder_id: folder.0.to_vec(),
+                    folder_vk: verifier.verifying_key().to_vec(),
+                }),
+                out,
+            );
+        }
+        true
+    }
+
+    /// This side came to hold a folder's verification key, which it lacked
+    /// when the folder opened here (3.5): a peer that said it needs the key
+    /// gets it, before any record, and this side owes itself a round. The
+    /// engine calls it on every connection, the one that brought the key
+    /// included, once the folder's index can judge records. A folder not open
+    /// here (none is once the connection closed), or whose key this connection
+    /// knew was held, is left as it is; one that opens later reads the key from
+    /// its credential, which the engine replaces first.
+    pub fn folder_key_held(&mut self, tick: super::Tick, verifier: &FolderVerifier) -> Output {
+        let mut out = Output::default();
+        self.observe(tick, &mut out);
+        if self.hold_folder_key(verifier, &mut out) {
+            self.owe(verifier.folder_id(), &mut out);
+        }
+        self.finish(&mut out);
+        out
+    }
+
+    /// The peer's `FolderKey` (3.5): for a folder open here whose key this
+    /// side's proof on this connection asked for, once, and hashing to the
+    /// folder ID. From then on the peer's records are read; the engine takes
+    /// the key ([`Event::FolderKey`]) unless another connection brought it.
+    pub(super) fn on_folder_key(&mut self, m: &FolderKey, out: &mut Output) {
+        let state = FolderId::from_slice(&m.folder_id)
+            .and_then(|folder| Some((folder, self.folders.get_mut(&folder)?)))
+            .filter(|(_, state)| state.open.is_some());
+        let Some((folder, state)) = state else {
+            return self.fail(Cause::Malformed, out);
+        };
+        let Some(RecordKey::Asked(suite)) = state.record_key else {
+            return self.fail(Cause::Malformed, out);
+        };
+        let verifier = match FolderVerifier::check(suite, folder, &m.folder_vk) {
+            Ok(verifier) => verifier,
+            Err(KeyError::VerifyingKeyMismatch) => return self.fail(Cause::Forged, out),
+            // The size was checked at parse and the suite is this side's own:
+            // what is left is this side's library.
+            Err(_) => return self.fail(Cause::LibraryFailed, out),
+        };
+        state.record_key = Some(RecordKey::Known(verifier.clone()));
+        out.events.push(Event::FolderKey { verifier });
     }
 }

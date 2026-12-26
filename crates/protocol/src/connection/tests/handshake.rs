@@ -175,6 +175,7 @@ fn the_first_frame_must_be_hello_or_close() {
         raw(0x800c, b""),
         // An unknown critical type: PROTOCOL_ERROR too, not
         // UNSUPPORTED_CRITICAL_TYPE (3.2 takes precedence).
+        raw(0x800d, b""),
         raw(0x8006, b""),
         frame(&Message::Status(Status::default())),
     ] {
@@ -201,7 +202,7 @@ fn the_first_frame_must_be_hello_or_close() {
 fn before_the_device_proof_only_it_or_close_is_accepted() {
     // An unknown non-critical type: PROTOCOL_ERROR, not Unsupported (3.2);
     // an unknown critical one: PROTOCOL_ERROR, not UNSUPPORTED_CRITICAL_TYPE.
-    for t in [0x0003, 0x8006] {
+    for t in [0x0003, 0x8006, 0x800d] {
         let mut p = half_open();
         p.a.receive(p.now, &raw(t, b""));
         assert_eq!(
@@ -337,7 +338,7 @@ fn hello_check_failures_close_with_their_reasons() {
 /// A FolderProof from B for the folder, under the established transcript.
 fn proof_from_b(p: &Pair, role: Role) -> FolderProof {
     let th = *p.a.conn.transcript_hash().unwrap();
-    let cred = FolderCredential::new(&write()).unwrap();
+    let cred = FolderCredential::new(&write());
     let mut rng = Rng(5);
     cred.prove(&th, role, &mut |b| rng.fill(b)).unwrap()
 }
@@ -587,7 +588,7 @@ fn held_not_open(how: NotOpen) -> Pair {
     // B's answers reach A but for the one `how` loses, found by its hint:
     // B's ProofResult carries A's hint, B's FolderProof B's own.
     let th = *p.a.conn.transcript_hash().unwrap();
-    let credential = FolderCredential::new(&other()).unwrap();
+    let credential = FolderCredential::new(&other());
     let lost = match how {
         NotOpen::Rejected => None,
         NotOpen::Unanswered => Some(credential.hint(&th, p.a.conn.role().unwrap())),
@@ -751,8 +752,8 @@ fn unknown_types_once_established() {
             .collect();
     assert_eq!(answered, [7, 0, 0x0003, 0x0004, 0x0043, 0x0100, 0x7fff]);
     assert_eq!(p.a.conn.state(), State::Established);
-    // 0x8006, the drafts' key records, is an unknown critical type.
-    p.a.receive(p.now, &raw(0x8006, b""));
+    // 0x800d, an earlier draft's Covered, is an unknown critical type.
+    p.a.receive(p.now, &raw(0x800d, b""));
     assert_eq!(
         closed(&p.a),
         Some((
@@ -1019,14 +1020,12 @@ fn a_folder_joined_after_the_first_proof_matches_once_refreshed() {
             &frame(&Message::FolderProof(proof_from_b(&p, role_b))),
         );
         let joined = FolderKey::from(folder(0x20));
-        p.a.credentials
-            .push(FolderCredential::new(&joined).unwrap());
+        p.a.credentials.push(FolderCredential::new(&joined));
         if refreshed {
             p.a.conn.refresh_folders();
         }
         let mut rng = Rng(6);
         let proof = FolderCredential::new(&joined)
-            .unwrap()
             .prove(&th, role_b, &mut |b| rng.fill(b))
             .unwrap();
         p.a.receive(p.now, &frame(&Message::FolderProof(proof)));

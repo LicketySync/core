@@ -101,6 +101,7 @@ gate! {
     disk_full => "engine-disk-full",
     commit_persists => "engine-commit-persists",
     sealed_relay => "engine-sealed-relay",
+    new_holders => "engine-new-holders",
     late_joiner => "engine-late-joiner",
     pacing => "engine-pacing",
     clones => "engine-clones",

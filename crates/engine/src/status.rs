@@ -27,15 +27,20 @@ impl Engine {
         };
         c.open
             .iter()
-            .filter_map(|id| self.folders.get(id))
-            .map(|f| FolderStatus {
-                folder_id: f.id.0.to_vec(),
-                index_records: f.index.len() as u64,
-                bytes_needed: f.book.bytes_needed(),
-                paused: f.held_paused(),
-                free_disk_bytes: 0,
-                chunks_stored: 0,
-                extra_versions: f.index.extra_versions(),
+            .map(|id| {
+                // One that waits for its verification key holds nothing.
+                let f = self.folders.get(id);
+                FolderStatus {
+                    folder_id: id.0.to_vec(),
+                    index_records: f.map_or(0, |f| f.index.len() as u64),
+                    bytes_needed: f.map_or(0, |f| f.book.bytes_needed()),
+                    // One whose store proved unusable when its key came is
+                    // still open here, and takes nothing.
+                    paused: f.is_some_and(|f| !f.accepting()),
+                    free_disk_bytes: 0,
+                    chunks_stored: 0,
+                    extra_versions: f.map_or(0, |f| f.index.extra_versions()),
+                }
             })
             .collect()
     }
