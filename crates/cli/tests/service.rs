@@ -412,7 +412,8 @@ fn the_service_restarts_and_stops_by_command() {
     assert_ne!(token(), before);
     assert_eq!(code(&service.run(&["status"])), 0);
 
-    assert_eq!(code(&service.run(&["stop"])), 0);
+    let stop = service.run(&["stop"]);
+    assert_eq!(code(&stop), 0, "{}", text(&stop.stderr));
     assert_eq!(code(&service.run(&["status"])), 3);
     let mut child = service.child.take().unwrap();
     assert!(child.wait().unwrap().success(), "one process all along");

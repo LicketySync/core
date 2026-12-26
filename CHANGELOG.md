@@ -46,6 +46,11 @@ changed and why.
   when a record that arrives names many stored chunks, whatever lengths it names for them. Checking
   them only when they are used was the other choice; a chunk that went bad would then be found when
   the last good copy may be gone.
+- Command line: `licketysync restart`, `stop` and `open` no longer fail now and then with "Something
+  went wrong on this computer: Connection reset by peer", or what macOS says there. A service that
+  stops or restarts closes its socket, with the connections it had not taken yet. That now counts as
+  a service on its way out, as one that breaks off later did already: `stop` and `open` ask again, and
+  so does `restart` once the service has agreed to it.
 - Specs: Tor is no longer planned (`threat-model.md` TM-25, `protocol.md` 9, `suites.md` 2.6). It
   needed a second program with cryptography of its own that is not post-quantum, and it is slow for
   files; direct connections, hole punching and public relays connect most devices without it. It

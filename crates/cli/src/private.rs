@@ -59,6 +59,16 @@ mod unix {
         }
     }
 
+    /// The same for a new connection. A service that stops or restarts closes
+    /// its socket, with the connections it has not taken yet. Connecting may
+    /// then fail (Linux), or the look at who listens (macOS).
+    fn cut_off(error: io::Error) -> Failure {
+        match error.kind() {
+            io::ErrorKind::ConnectionReset | io::ErrorKind::NotConnected => Failure::Broken,
+            _ => failed(error),
+        }
+    }
+
     impl Private {
         /// Opens `run/`, which must be a directory, not a link, that belongs
         /// to this user and is closed to everyone else.
@@ -85,9 +95,9 @@ mod unix {
             self.open_run()?;
             let stream = UnixStream::connect(socket_path(&self.data))
                 .await
-                .map_err(failed)?;
+                .map_err(cut_off)?;
             // Whoever listens is this user, or no token goes there.
-            if !is_this_user(stream.peer_cred()?.uid()) {
+            if !is_this_user(stream.peer_cred().map_err(cut_off)?.uid()) {
                 return Err(self.unsafe_place());
             }
             Ok(stream)
@@ -161,8 +171,11 @@ impl Private {
 )]
 mod tests {
     use std::fs;
+    use std::future::poll_fn;
     use std::os::unix::fs::{PermissionsExt as _, symlink};
-    use std::os::unix::net::UnixListener;
+    use std::os::unix::net::{UnixDatagram, UnixListener};
+    use std::pin::pin;
+    use std::task::Poll;
 
     use licketysync_daemon::run::{RUN_DIR, socket_path, token_path};
 
@@ -248,6 +261,32 @@ mod tests {
         fs::rename(&file, other.0.join("moved")).unwrap();
         symlink(other.0.join("moved"), &file).unwrap();
         assert!(other.private().token().is_err());
+    }
+
+    /// The bug: `restart` and `stop` failed now and then with "Something went
+    /// wrong on this computer: Connection reset by peer", when they asked just
+    /// as the service closed its socket.
+    #[tokio::test]
+    async fn a_service_that_closes_its_socket_on_a_connection_is_ending() {
+        let data = Data::new("closing");
+        let listener = UnixListener::bind(socket_path(&data.0)).unwrap();
+        let private = data.private();
+        let mut dial = pin!(private.dial());
+        // It has connected, and has not looked how that went.
+        let waits = poll_fn(|cx| Poll::Ready(dial.as_mut().poll(cx).is_pending())).await;
+        assert!(waits);
+        drop(listener);
+        let failure = dial.await.err().unwrap();
+        assert!(matches!(failure, Failure::Broken), "{failure}");
+        assert!(failure.is_ending());
+    }
+
+    #[tokio::test]
+    async fn a_socket_that_is_not_the_services_kind_is_a_failure_to_show() {
+        let data = Data::new("datagram");
+        let _other = UnixDatagram::bind(socket_path(&data.0)).unwrap();
+        let failure = data.private().dial().await.err().unwrap();
+        assert!(matches!(failure, Failure::Io(_)), "{failure}");
     }
 
     #[tokio::test]
