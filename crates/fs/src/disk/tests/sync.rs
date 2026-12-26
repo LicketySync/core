@@ -379,3 +379,143 @@ fn a_deletion_made_while_a_folder_was_away_for_a_moment_is_synced() {
     pair.0[1].host.disk.scan(&Area::WHOLE);
     assert_eq!(pair.synced().len(), 1);
 }
+
+/// What becomes of the directory `d` while the program is stopped.
+type Change = fn(&Scratch);
+
+/// Two devices with the same files, of which the second stopped while it held
+/// `d/f`, and then `change` was made to its directory.
+fn stopped_while_holding(change: Change) -> Pair {
+    let mut pair = Pair::new();
+    for path in ["a", "d/f", "d/g"] {
+        pair.0[0].save(path, b"one");
+    }
+    pair.connect(true);
+    assert_eq!(pair.synced().len(), 4);
+    pair.connect(false);
+    let scratch = &pair.0[1].scratch;
+    scratch.chmod("d/f", 0o644);
+    scratch.rename("d/f", ".licketysync/held/h9");
+    scratch.file(".licketysync/held/h9.note", b"d/f");
+    change(scratch);
+    pair
+}
+
+fn start_again(pair: &mut Pair) {
+    pair.connect(false);
+    pair.0[1].restart(2, write_key().into());
+}
+
+fn linked(scratch: &Scratch) {
+    take_away(scratch);
+    scratch.link("d", &scratch.outside().join("d"));
+}
+
+fn replaced(scratch: &Scratch) {
+    take_away(scratch);
+    scratch.file("d", b"a file");
+}
+
+/// Regression: the file went to the archive, and once its directory was back its
+/// path read as deleted, on every device.
+#[test]
+fn a_held_file_whose_directory_was_away_at_the_start_is_not_deleted() {
+    let mut archived = 0;
+    for change in [take_away, linked] {
+        // How much the engine hears before the directory is back, and whether
+        // the program ends then.
+        for (heard, again) in (0..16).flat_map(|n| [(n, false), (n, true)]) {
+            let mut pair = stopped_while_holding(change);
+            start_again(&mut pair);
+            let device = &mut pair.0[1];
+            let mut told = false;
+            for _ in 0..heard {
+                if let Some(event) = device.host.disk.poll() {
+                    told |= match &event {
+                        DiskEvent::Report { path, seen, .. } => {
+                            path == "d/f" && *seen == Seen::Unseen
+                        }
+                        DiskEvent::Answer { outcome, .. } => {
+                            matches!(outcome, Outcome::Listed(page) if page.hides("d/f"))
+                        }
+                        DiskEvent::Folder { .. } => false,
+                    };
+                    device.engine.on_disk(&mut device.host, event);
+                }
+            }
+            let scratch = &device.scratch;
+            if Scratch::is_dir_at(&scratch.at("d")) {
+                // The engine made it again, so the person puts back what is not
+                // there.
+                Scratch::rename_paths(&scratch.outside().join("d/g"), &scratch.at("d/g"));
+            } else {
+                bring_back(scratch);
+            }
+            if again {
+                let archive = scratch.files_beneath(".licketysync/archive");
+                if !told && !archive.is_empty() {
+                    // What remains (module documentation of `disk`).
+                    continue;
+                }
+                start_again(&mut pair);
+            }
+            pair.connect(true);
+            let tree = pair.synced();
+            assert_eq!(tree.len(), 4, "{heard}, {again}: {:?}", tree.keys());
+            let scratch = &pair.0[1].scratch;
+            if !scratch.files_beneath(".licketysync/archive").is_empty() {
+                archived += 1;
+                // Another account may be able to write to that directory.
+                assert_eq!(scratch.mode("d/f") & 0o777, 0o600, "{heard}, {again}");
+            }
+        }
+    }
+    // Without a second end there are 32 cases: some with one count too.
+    assert!(archived > 32, "{archived}");
+}
+
+/// The path follows the other device again, whatever became of the directory.
+#[test]
+fn a_held_file_whose_directory_never_comes_back_is_replaced_as_any_other() {
+    let changes: [(Change, bool); 3] = [(take_away, false), (linked, false), (replaced, true)];
+    for (change, deletes) in changes {
+        let mut pair = stopped_while_holding(change);
+        start_again(&mut pair);
+        pair.connect(true);
+        pair.run();
+        let scratch = &pair.0[1].scratch;
+        if !Scratch::is_dir_at(&scratch.at("d")) {
+            scratch.remove("d");
+        }
+        pair.run();
+        // A file in the place of a directory deletes what was in that.
+        assert_eq!(!pair.synced().contains_key("d/f"), deletes);
+        for path in ["d/f", "d/h"] {
+            pair.0[0].save(path, b"two");
+        }
+        let tree = pair.synced();
+        for path in ["d/f", "d/h"] {
+            assert_eq!(tree[path].as_deref(), Some(&b"two"[..]), "{path}");
+        }
+        for device in &mut pair.0 {
+            Scratch::clear(&device.scratch.at("d"));
+        }
+        let tree = pair.synced();
+        assert_eq!(tree.into_keys().collect::<Vec<_>>(), ["a"]);
+    }
+}
+
+/// While a link stays there, nothing is tried again and again.
+#[test]
+fn a_held_file_whose_directory_is_a_link_for_good_costs_no_retries() {
+    let mut pair = stopped_while_holding(linked);
+    start_again(&mut pair);
+    pair.connect(true);
+    pair.run();
+    pair.0[0].save("d/f", b"two");
+    pair.run();
+    let device = &mut pair.0[1];
+    assert!(!device.engine.local_changes_pending());
+    let there = device.scratch.outside().join("d/f");
+    assert!(!Scratch::present(&there), "written through the link");
+}

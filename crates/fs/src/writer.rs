@@ -276,7 +276,9 @@ pub enum Why {
     Finished,
     /// Something else has its path.
     Taken,
-    /// The directory it was in is gone, or not to be used now.
+    /// The directory it was in is gone, or not to be used now. Its path is
+    /// empty, and that is **no deletion** by the person, unless a file has the
+    /// directory's place.
     NoDirectory,
     /// It is another user's, which this file system does not let go back. Its
     /// path is empty, and that is **no deletion** by the person.

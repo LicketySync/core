@@ -2053,23 +2053,26 @@ private file readable (`protocol.md` §4.7 item 6). A directory that no record n
 with the system's default permissions, and one that someone else puts there first keeps its own:
 either can show the names in it and what peers send there later. That needs the disk to have shown
 the link while it was there, and a file that a person puts where a hidden directory was replaces it
-with what was in it. Unlinking a folder keeps its archive as ordinary files (`keys.md` §7.3), so
-what a removed person destroyed can still be restored after the others share again (TM-42). Stops
-partial files appearing as complete and limits what a hostile or mistaken writer can destroy. A
-rename into place may use a `renameat2` flag only with a fallback that keeps the same guarantee. ZFS
-before 2.2 and NFS answer `RENAME_NOREPLACE` and `RENAME_EXCHANGE` with `EINVAL`, many FUSE file
-systems and some SMB ones refuse at least `RENAME_EXCHANGE`, and some sandboxes answer `ENOSYS` or
-`EPERM`. The fallback for a no-replace rename keeps its no-overwrite guarantee: a hard link, then an
-unlink of the temporary name, as the daemon's store does (two steps, so a crash can leave both
-names). It runs beneath the folder's root through the TM-4 directory handle (`linkat` and
-`unlinkat`, never `AT_SYMLINK_FOLLOW`), after the temporary file's identity is checked again. Where
-a hard link fails too (FAT and exFAT, some SMB and FUSE mounts), placement fails with a plain notice
-and never falls back to a replace. Three moves use a plain rename instead. Two do since a link and
-an unlink there could remove a file saved between the two, or cannot be made: a file moved out of
-its path to a name within `.licketysync` that was just seen free, where only this program names
-anything; and a directory, whose rename replaces nothing but an empty directory. The third is meant
-to replace: the folder's new marker, over the old one. An exchange has no atomic fallback, so
-placement must not depend on one.
+with what was in it. A file that this program had moved aside for a change, and cannot move back
+since its directory is gone or a link has its place, goes to the archive, and its path is put back
+in the same way, also when a person deleted that directory meanwhile. A program that ends before it
+has saved that can take the file for deleted; the copy is in the archive. Unlinking a folder keeps
+its archive as ordinary files (`keys.md` §7.3), so what a removed person destroyed can still be
+restored after the others share again (TM-42). Stops partial files appearing as complete and limits
+what a hostile or mistaken writer can destroy. A rename into place may use a `renameat2` flag only
+with a fallback that keeps the same guarantee. ZFS before 2.2 and NFS answer `RENAME_NOREPLACE` and
+`RENAME_EXCHANGE` with `EINVAL`, many FUSE file systems and some SMB ones refuse at least
+`RENAME_EXCHANGE`, and some sandboxes answer `ENOSYS` or `EPERM`. The fallback for a no-replace
+rename keeps its no-overwrite guarantee: a hard link, then an unlink of the temporary name, as the
+daemon's store does (two steps, so a crash can leave both names). It runs beneath the folder's root
+through the TM-4 directory handle (`linkat` and `unlinkat`, never `AT_SYMLINK_FOLLOW`), after the
+temporary file's identity is checked again. Where a hard link fails too (FAT and exFAT, some SMB and
+FUSE mounts), placement fails with a plain notice and never falls back to a replace. Three moves use
+a plain rename instead. Two do since a link and an unlink there could remove a file saved between
+the two, or cannot be made: a file moved out of its path to a name within `.licketysync` that was
+just seen free, where only this program names anything; and a directory, whose rename replaces
+nothing but an empty directory. The third is meant to replace: the folder's new marker, over the old
+one. An exchange has no atomic fallback, so placement must not depend on one.
 
 Large changes (`protocol.md` §4.7 item 9). Nothing holds back a deletion or a rewrite and
 nobody is asked, however many there are and whether they were found on this disk or came from a

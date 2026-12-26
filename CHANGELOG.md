@@ -30,6 +30,15 @@ changed and why.
     and compared. In file names a `~` becomes a `-`, since GitHub changes it.
   - Release tools such as GoReleaser and cargo-dist were the other choice. They bring a build of their
     own, and ours has to stay in the container that gives everyone the same bytes.
+- Fs: a file is no longer deleted on every device because its directory was away for a moment as the
+  program started (TM-35). While the engine replaces or removes a file, the old one is held in
+  `.licketysync/held/`, and after a crash the next start puts it back. If its directory was missing
+  then, or a link had its place, as when a person moves it to another drive, the file went to the
+  archive and the engine heard nothing of it: once the directory was back, its path could read as
+  deleted. Now the engine hears that nobody deleted it, remembers that over restarts, and puts the
+  path back, readable by its owner alone. Leaving the file held until its directory is back was the
+  other choice, but that can be never, and it could then return to a directory that others can read.
+  What remains is a second crash before the engine has saved that; the file is in the archive then.
 - Net: the WebTransport listener for browsers is gone, with its browser tests and the nightly job that
   dialed it from Chrome. No published build ever had it, it was behind a feature that is off, and
   1.0 has no browser client. Keeping it meant looking after 25 more crates in the lockfile, among them

@@ -80,6 +80,10 @@
 //!   ([`Why::OtherOwner`]) reads as [`Seen::Unseen`], not as a deletion, but
 //!   only until this program starts again; the file is in the archive. Where it
 //!   is not known which path that is ([`Why::NoNote`]), so do all;
+//! - a held file whose directory is away when it is to go back
+//!   ([`Why::NoDirectory`]) goes to the archive, and the engine, told that nobody
+//!   deleted it, puts the path back. If the program ends before the engine has
+//!   heard and saved that, the path reads as deleted at the next start;
 //! - one refusal to move a file without replacing another
 //!   ([`Trouble::NoSafeMove`]) stops incoming files until the folder opens
 //!   again;
@@ -175,8 +179,26 @@ struct Kept {
     lost: BTreeSet<String>,
     /// Any path may be one of those.
     all_lost: bool,
+    /// The paths whose file went to the archive since its directory was away
+    /// ([`Why::NoDirectory`]), of which the engine has yet to hear that nobody
+    /// deleted it. It keeps that, so it hears it once, and then the truth: at a
+    /// path that stays unseen it puts nothing.
+    untold: BTreeSet<String>,
     /// The paths that events named, while the folder is closed.
     marks: Marks,
+}
+
+impl Kept {
+    /// Whether nothing at `path` is no deletion.
+    fn is_lost(&self, path: &str) -> bool {
+        self.all_lost || self.lost.contains(path) || self.untold.contains(path)
+    }
+
+    /// Something is at `path`.
+    fn is_there(&mut self, path: &str) {
+        self.lost.remove(path);
+        self.untold.remove(path);
+    }
 }
 
 /// What there is while the folder is open.
@@ -877,7 +899,9 @@ impl FolderDisk {
             if !self.is_own() {
                 return None;
             }
-            if self.open.as_mut()?.news.tell(&path, candidate, told) || named {
+            let open = self.open.as_mut()?;
+            if open.news.tell(&path, candidate, told) || named {
+                open.kept.untold.remove(&path);
                 return Some(DiskEvent::Report {
                     folder: self.folder,
                     path,
@@ -1062,6 +1086,9 @@ impl Open {
                 (Why::OtherOwner, Some(path)) => {
                     self.kept.lost.insert(path.as_str().to_owned());
                 }
+                (Why::NoDirectory, Some(path)) => {
+                    self.kept.untold.insert(path.as_str().to_owned());
+                }
                 (Why::OtherOwner | Why::NoNote, _) => self.kept.all_lost = true,
                 (_, Some(path)) => self.news.forget(path.as_str()),
                 (_, None) => {}
@@ -1075,6 +1102,10 @@ impl Open {
                 Origin::Unknown => self.all_stuck = true,
                 Origin::None => {}
             }
+        }
+        // Reported soon, also those from before the folder was closed.
+        for path in &self.kept.untold {
+            self.news.look_for(path);
         }
     }
 
@@ -1103,9 +1134,10 @@ impl Open {
     fn walked(&mut self, scan: Scan, dir: Option<&IndexPath>) -> Walk<Entry> {
         let (found, skipped) = scan.into_parts();
         for there in &found {
-            self.kept.lost.remove(there.path.as_str());
+            self.kept.is_there(there.path.as_str());
         }
-        let mut hidden: Vec<String> = self.stuck.union(&self.kept.lost).cloned().collect();
+        let hidden = self.stuck.iter().chain(&self.kept.lost);
+        let mut hidden: Vec<String> = hidden.chain(&self.kept.untold).cloned().collect();
         if self.all_stuck || self.kept.all_lost {
             hidden.push(String::new());
         }
@@ -1147,13 +1179,11 @@ impl Open {
     /// What the engine is told of a look at `path`.
     fn seen(&mut self, path: &str, sight: &Sight) -> Seen {
         match sight {
-            Sight::Absent if self.kept.all_lost || self.kept.lost.contains(path) => {
+            Sight::Absent if self.kept.is_lost(path) => {
                 self.saw = Some(Told::Unseen);
                 return Seen::Unseen;
             }
-            Sight::Here(_) => {
-                self.kept.lost.remove(path);
-            }
+            Sight::Here(_) => self.kept.is_there(path),
             _ => {}
         }
         self.saw = Told::from(sight);
@@ -1217,6 +1247,7 @@ impl Open {
                 let directory = matches!(seen, Seen::Here(f)
                     if f.kind == licketysync_protocol::record::Kind::Directory);
                 self.news.answered(path, saw, directory);
+                self.kept.untold.remove(path);
             }
             Outcome::Done(None) if changing => self.news.removed(path),
             Outcome::Done(_) | Outcome::Later(_) if changing => self.news.changed(path),
@@ -1408,7 +1439,7 @@ impl Open {
                 if matches!(old, Old::Held(_)) {
                     self.settle(now);
                 }
-                self.kept.lost.remove(path);
+                self.kept.is_there(path);
                 Ok(Outcome::Done(Some(stamp(&entry))))
             }
             Err(WriteError::Changed(_)) => self.changed(path),

@@ -493,6 +493,94 @@ fn a_file_the_archive_took_from_its_path_is_not_deleted() {
     assert_eq!(files.reports().get("f"), Some(&Seen::Absent));
 }
 
+/// Takes the directory `d` out of the folder.
+fn take_away(scratch: &Scratch) {
+    Scratch::rename_paths(&scratch.at("d"), &scratch.outside().join("d"));
+}
+
+/// Puts it back, in the place of whatever `d` is now.
+fn bring_back(scratch: &Scratch) {
+    Scratch::clear(&scratch.at("d"));
+    Scratch::rename_paths(&scratch.outside().join("d"), &scratch.at("d"));
+}
+
+/// The engine hears once that nobody deleted it, and remembers; then the truth,
+/// or the path would never be written again.
+#[test]
+fn a_held_file_whose_directory_is_away_is_told_as_unseen_once() {
+    let instead: [fn(&Scratch); 2] = [|_| {}, |s| s.file("d", b"a file")];
+    for put in instead {
+        let ways: [fn(&mut Files); 2] = [
+            |files| assert_eq!(files.look("d/f"), Outcome::Seen(Seen::Unseen)),
+            |files| {
+                assert!(walked(files).hides("d/f"));
+                let news = files.news().into_iter();
+                let of_it = news.filter_map(|event| match event {
+                    DiskEvent::Report { path, seen, .. } if path == "d/f" => Some(seen),
+                    _ => None,
+                });
+                assert_eq!(of_it.collect::<Vec<_>>(), [Seen::Unseen, Seen::Absent]);
+            },
+        ];
+        for told in ways {
+            let files = holding(&["a", "d/g"]);
+            hold(&files, "d/f");
+            take_away(&files.scratch);
+            put(&files.scratch);
+            let mut files = files.again();
+            told(&mut files);
+            assert!(!walked(&mut files).hides("d/f"));
+            assert_eq!(files.look("d/f"), Outcome::Seen(Seen::Absent));
+        }
+    }
+}
+
+/// Nor does it wait for a listing: that may be of a walk the engine gave up.
+#[test]
+fn a_held_file_whose_directory_is_away_is_told_after_the_folder_was_closed() {
+    let files = holding(&["a", "d/g"]);
+    hold(&files, "d/f");
+    take_away(&files.scratch);
+    let mut files = files.again();
+    // The folder opens, and closes before that is told.
+    assert!(matches!(files.disk.poll(), Some(DiskEvent::Folder { .. })));
+    let (root, away) = (files.scratch.root(), files.scratch.outside().join("root"));
+    Scratch::rename_paths(&root, &away);
+    files.disk.scan(&Area::WHOLE);
+    assert!(files.disk.open.is_none());
+    Scratch::rename_paths(&away, &root);
+    files.disk.scan(&Area::WHOLE);
+    let mut events = std::iter::from_fn(|| files.disk.poll());
+    assert!(events.any(|event| matches!(event,
+        DiskEvent::Report { path, seen: Seen::Unseen, .. } if path == "d/f")));
+}
+
+/// One that is there again before the engine heard of it can be deleted.
+#[test]
+fn a_held_file_whose_directory_is_away_can_be_deleted_once_it_was_there_again() {
+    let files = holding(&["a", "d/g"]);
+    hold(&files, "d/f");
+    take_away(&files.scratch);
+    let mut files = files.again();
+    // The folder opens.
+    assert!(matches!(files.disk.poll(), Some(DiskEvent::Folder { .. })));
+    assert!(
+        files
+            .disk
+            .open
+            .as_ref()
+            .unwrap()
+            .kept
+            .untold
+            .contains("d/f")
+    );
+    bring_back(&files.scratch);
+    Scratch::save(&files.scratch.at("d/f"), b"new");
+    assert!(!walked(&mut files).hides("d/f"));
+    files.scratch.remove("d/f");
+    assert_eq!(files.look("d/f"), Outcome::Seen(Seen::Absent));
+}
+
 #[test]
 fn a_file_the_archive_took_from_an_unknown_path_leaves_no_absence_certain() {
     let files = holding(&["a"]);

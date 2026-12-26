@@ -257,8 +257,8 @@ impl News {
         }
     }
 
-    /// A path marked is to be looked at.
-    fn look_for(&mut self, path: &str) {
+    /// `path` is to be looked at.
+    pub(super) fn look_for(&mut self, path: &str) {
         // If nothing is there, two scans find that and end it.
         self.asked(path);
         self.pending
