@@ -1,6 +1,6 @@
 # Releases: built in CI, auditable, with an SBOM and build provenance, signed.
-# Linux and the Chrome client will be published first; other targets will
-# compile unsigned until the signing accounts exist (plan: Packaging).
+# Linux will be published first; other targets will compile unsigned until the
+# signing accounts exist (plan: Packaging).
 #
 # Least privilege (TM-29). The build job runs third-party actions, the tools
 # they install, compilers from Ubuntu's archive as it is that day, and every

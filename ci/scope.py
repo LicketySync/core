@@ -7,10 +7,6 @@ import os
 
 # The project rules' cases, which the scan leaves out.
 CASES = (".semgrep/tests/project.rs", ".semgrep/tests/manifests.toml")
-# Trees the rules scan only in part, which no workspace crate may read: the
-# vendored wasm-bindgen crate of browser-tests, whose bindings.rs the extern
-# rule leaves out.
-EXEMPT = ("browser-tests/webtransport/vendor/",)
 
 
 def in_scope(path):
@@ -23,9 +19,3 @@ def in_scope(path):
         or name == "cargo.toml"
         or path.lower() in ("clippy.toml", ".clippy.toml")
     )
-
-
-def trusted(path):
-    """A file a workspace crate may read (ci/check-dep-info.sh): in scope and
-    outside the exempt trees."""
-    return in_scope(path) and not path.lower().startswith(EXEMPT)

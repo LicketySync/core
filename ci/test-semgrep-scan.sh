@@ -17,8 +17,7 @@
 #   include_proto!, the path attribute (and one in cfg_attr with a
 #   left-to-right mark before its =), and path attributes macros build from
 #   parts, and the keyword extern (empty, linking and unsafe blocks, and the
-#   keyword passed to a macro, and in a new file of the vendored tree); and
-#   four files that must not be flagged (the vendored bindings.rs among them);
+#   keyword passed to a macro); and three files that must not be flagged;
 #   a read of the disk by a path in fs and engine, flagged in each but in
 #   the resolver's files (resolver.rs and resolver/), and not in another crate;
 #   a re-export of std::fs, flagged in a resolver file (where its own
@@ -220,11 +219,6 @@ RS
 # and unsafe.
 printf 'extern "C" {}\nextern {}\n%s extern "C" {}\n#[link(name = "../../notes.o", kind = "static", modifiers = "+verbatim")]\nextern "C" {}\nrelocate!(extern fn);\n' \
   "$word" > "$t/crates/a/src/blocks.rs"
-# The vendored tree: the one file the extern rule leaves out, and a new one.
-v="$t/browser-tests/webtransport/vendor/libp2p-webtransport-websys-0.6.0/src"
-mkdir -p "$v"
-printf 'extern "C" {}\n' > "$v/bindings.rs"
-printf 'extern "C" {}\n' > "$v/new.rs"
 printf 'The word %s, outside the scope.\n' "$word" > "$t/docs/notes.md"
 # A read of the disk by a path: in fs and engine but the resolver's files.
 read='pub fn r(p: &std::path::Path) -> bool { std::fs::read(p).is_ok() }'
@@ -410,9 +404,6 @@ has "$(flag extern_keyword-only-in-ffi-crates crates/a/src/blocks.rs:3)" "an uns
 has "$(flag $u crates/a/src/blocks.rs:3)" "an unsafe extern block, by its word"
 has "$(flag extern_keyword-only-in-ffi-crates crates/a/src/blocks.rs:5)" "a linking extern block"
 has "$(flag extern_keyword-only-in-ffi-crates crates/a/src/blocks.rs:6)" "the keyword passed to a macro that builds a block"
-has "$(flag extern_keyword-only-in-ffi-crates browser-tests/webtransport/vendor/libp2p-webtransport-websys-0.6.0/src/new.rs:1)" \
-  "a new file in the vendored tree"
-lacks "/src/bindings.rs" "the vendored bindings.rs, left out"
 has "$(flag $d crates/fs/src/scan.rs:1)" "a read by a path in fs"
 has "$(flag $d crates/fs/src/resolvers.rs:1)" "a read by a path in fs, in a file only named like the resolver's"
 has "$(flag $d crates/fs/tests/disk.rs:1)" "a read by a path in fs's tests"

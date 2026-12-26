@@ -54,18 +54,17 @@ rules:
       - pattern-regex: '(?<![\w-])["'']?links["'']?\s*='
   # TM-7: a manifest's path can name a crate's root file, of any name and from
   # anywhere. So a path value must be a crate directory one step up ("../keys",
-  # or "../crates/keys" from a package beside crates/), a Rust file inside the
-  # package ("src/main.rs"), or a vendored copy ("vendor/<name>-<x.y.z>");
-  # every other value fails, as does one that is not a double-quoted string.
+  # or "../crates/keys" from a package beside crates/) or a Rust file inside
+  # the package ("src/main.rs"); every other value fails, as does one that is
+  # not a double-quoted string.
   - id: manifest_paths-name-crates-or-rust_files
     languages: [regex]
     severity: ERROR
     message: >-
       A manifest's path names a crate directory one step up ("../keys" or
-      "../crates/keys"), a Rust file inside the package ("src/main.rs") or a
-      vendored copy ("vendor/<name>-<x.y.z>"), nothing else
-      (threat-model.md TM-7): another value can compile in a file the rule
-      unsafe_code-only-in-ffi-crates does not scan.
+      "../crates/keys") or a Rust file inside the package ("src/main.rs"),
+      nothing else (threat-model.md TM-7): another value can compile in a file
+      the rule unsafe_code-only-in-ffi-crates does not scan.
     paths:
       include: ["[Cc][Aa][Rr][Gg][Oo].[Tt][Oo][Mm][Ll]", "/.semgrep/tests/**"]
-    pattern-regex: '(?<![\w-])["'']?path["'']?\s*=(?!\s*"(?:\.\./(?:crates/)?[a-z0-9_-]+|(?:[a-z0-9_-]+/)*[a-z0-9_-]+\.rs|vendor/[a-z0-9_-]+-[0-9]+\.[0-9]+\.[0-9]+)")'
+    pattern-regex: '(?<![\w-])["'']?path["'']?\s*=(?!\s*"(?:\.\./(?:crates/)?[a-z0-9_-]+|(?:[a-z0-9_-]+/)*[a-z0-9_-]+\.rs)")'

@@ -177,13 +177,12 @@ need_tool typos-cli "$TYPOS" "typos@$TYPOS" $wf/ci.yml
 need_tool cargo-mutants "$CARGO_MUTANTS" "cargo-mutants@$CARGO_MUTANTS" $wf/mutants.yml
 need_tool cargo-fuzz "$CARGO_FUZZ" "cargo install cargo-fuzz --version $CARGO_FUZZ --locked" $wf/nightly.yml
 need_tool cargo-careful "$CARGO_CAREFUL" "cargo-careful@$CARGO_CAREFUL" $wf/nightly.yml
-# wasm-bindgen-cli builds the web GUI here (ci/ui.sh) and in CI, and runs
-# nightly.yml's webtransport-chrome job. It must be the version that the web GUI
-# and the browser test crate pin wasm-bindgen to (ci/check-wasm-bindgen.sh, below
+# wasm-bindgen-cli builds the web GUI here (ci/ui.sh) and in CI. It must be the
+# version that the web GUI pins wasm-bindgen to (ci/check-wasm-bindgen.sh, below
 # and in CI, checks that).
 need_tool wasm-bindgen-cli "$WASM_BINDGEN_CLI" \
   "cargo install wasm-bindgen-cli --version $WASM_BINDGEN_CLI --locked" \
-  $wf/ci.yml $wf/nightly.yml $wf/release.yml
+  $wf/ci.yml $wf/release.yml
 # release.yml's tools, which the gate does not run.
 need_installs cargo-auditable "$CARGO_AUDITABLE" "cargo-auditable@$CARGO_AUDITABLE" $wf/release.yml
 need_installs cargo-cyclonedx "$CARGO_CYCLONEDX" "cargo-cyclonedx@$CARGO_CYCLONEDX" $wf/release.yml
@@ -285,21 +284,8 @@ step cargo audit
 step cargo audit --file fuzz/Cargo.lock
 step cargo machete
 step cargo vet --locked
-# browser-tests/webtransport is a workspace of its own: its
-# lockfile is current, audited, deny-checked against deny.toml and vetted
-# against its own supply-chain/; its code is formatted and passes clippy
-# pedantic on wasm32, the only target it builds for; and its vendored
-# libp2p-webtransport-websys is the copy vendor/SHA256SUMS lists.
-step cargo fetch --locked --manifest-path browser-tests/webtransport/Cargo.toml
-step cargo audit --file browser-tests/webtransport/Cargo.lock
-step cargo deny --manifest-path browser-tests/webtransport/Cargo.toml --config deny.toml check
-step cargo vet --locked --manifest-path browser-tests/webtransport/Cargo.toml
-step cargo fmt --manifest-path browser-tests/webtransport/Cargo.toml --check
-step cargo clippy --manifest-path browser-tests/webtransport/Cargo.toml \
-  --target wasm32-unknown-unknown --all-targets -- -D warnings -W clippy::pedantic
-step ci/check-vendored.sh
-step ci/check-wasm-bindgen.sh
 # ui/, the web GUI, a workspace of its own too.
+step ci/check-wasm-bindgen.sh
 step ci/ui.sh
 # The program and that page, put together as a release does, and run; and the
 # .deb and the .rpm made of them.
@@ -352,15 +338,11 @@ step ci/test-vector-line-endings.sh
 # The scripts mutants.yml and nightly.yml's fuzz jobs run, on stand-ins for the tools.
 step ci/test-mutants.sh
 step ci/test-fuzz-targets.sh
-# The net-log checker the nightly webtransport-chrome job runs, on made-up logs,
-# and the two checks of the browser test crate above (ci/check-wasm-bindgen.sh
-# and ci/check-vendored.sh), on trees made for each case.
-step ci/test-check-netlog.sh
+# The check of the web GUI's wasm-bindgen above, on trees made for each case.
 step ci/test-check-wasm-bindgen.sh
-step ci/test-check-vendored.sh
 # Every download in the CI scripts goes through ci/download.sh, which retries a
 # transient failure (an HTTP 504 failed CI run 42568260092): the helper, and the
-# three install scripts that use it, on a stand-in curl and on a server on
+# two install scripts that use it, on a stand-in curl and on a server on
 # 127.0.0.1; and the check that no script, gate.sh or workflow calls curl or
 # wget on its own.
 step ci/test-download.sh

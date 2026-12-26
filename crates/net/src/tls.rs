@@ -291,15 +291,10 @@ pub(crate) fn server_config(keypair: &Keypair) -> Result<ServerConfig, TlsConfig
         .with_client_cert_verifier(Arc::new(AnyDialer))
         .with_cert_resolver(libp2p.cert_resolver);
     config.alpn_protocols = libp2p.alpn_protocols;
-    give_no_tickets(&mut config);
-    Ok(config)
-}
-
-/// Makes a listener give no ticket, asked for (RFC 9149; rustls's default is
-/// none) or not.
-pub(crate) fn give_no_tickets(config: &mut ServerConfig) {
+    // No ticket, asked for (RFC 9149; rustls's default is none) or not.
     config.send_tls13_tickets = 0;
     config.max_tls13_tickets = 0;
+    Ok(config)
 }
 
 /// The peer ID in the certificate that TLS has verified.

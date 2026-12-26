@@ -39,7 +39,7 @@ futures = "0.3.34"
 # The device's interfaces, their flags and prefixes (`interfaces`);
 # `link-local` keeps the link-local addresses it otherwise drops.
 if-addrs = { version = "0.16.0", features = ["link-local"] }
-# LAN discovery's sockets and timers (`lan`), and the WebTransport listener's.
+# LAN discovery's sockets and timers (`lan`).
 tokio = { version = "1.54.2", default-features = false, features = ["net", "rt", "time"] }
 # How much memory the process uses, asked once before a node is built: the
 # process-memory limit reads it through this crate too, and where that fails it
@@ -51,14 +51,6 @@ memory-stats = { version = "1.2.0", features = ["always_use_statm"] }
 # `~1.0` takes any 1.0.* release as usual; deny.toml bans the
 # ICU4X back end that 1.1 and later bring, and dependabot.yml skips them.
 idna_adapter = "~1.0"
-
-# The WebTransport listener (feature `webtransport`, off by default): a device-side
-# WebTransport listener a browser dials with an address and a certificate
-# hash. wtransport on aws-lc-rs (its ring feature off; `quinn` only exposes
-# quinn's transport configuration, for net's windows and stream limit), Noise
-# inside it (libp2p-noise).
-wtransport = { version = "0.7.2", default-features = false, features = ["aws-lc-rs", "self-signed", "quinn"], optional = true }
-libp2p-noise = { version = "0.47.0", optional = true }
 
 # The process-memory limit, on every target but iOS: sysinfo 0.38, which
 # 0.6.0 requires, does not build for iOS on libc 0.2.190 and later, which keep
@@ -86,10 +78,6 @@ rtnetlink = { version = "0.20.0", default-features = false, features = ["tokio_s
 [target.'cfg(windows)'.dependencies]
 licketysync-net-windows = { path = "../net-windows" }
 
-[features]
-default = []
-webtransport = ["dep:wtransport", "dep:libp2p-noise"]
-
 [dev-dependencies]
 tokio = { version = "1.54.2", default-features = false, features = ["macros", "rt-multi-thread", "time", "net", "sync", "test-util"] }
 serde_json = "1"
@@ -110,16 +98,6 @@ test = true
 [[example]]
 name = "lan"
 test = true
-
-# The WebTransport listener's native tests, built only with the feature.
-[[test]]
-name = "webtransport"
-required-features = ["webtransport"]
-
-# The WebTransport listeners the headless-Chrome test dials (ci/webtransport-chrome.sh).
-[[example]]
-name = "webtransport_listen"
-required-features = ["webtransport"]
 
 [lints]
 workspace = true

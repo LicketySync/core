@@ -40,9 +40,6 @@
 //! - [`pieces`]: reading such a stream as the engine's runtime contract asks:
 //!   bytes in order, at most [`pieces::MAX_PIECE`] at a time, and the end
 //!   reported.
-//! - `webtransport` (feature `webtransport`, off by default):
-//!   a device-side WebTransport listener that a browser dials with only an
-//!   address and a certificate hash, Noise inside it.
 //!
 //! The engine is not wired to the network and no daemon runs: that is
 //! phase 1. Nothing here logs; libp2p's own crates log through `tracing`,
@@ -73,8 +70,6 @@ pub mod quic;
 pub mod sync;
 mod tcp;
 mod tls;
-#[cfg(feature = "webtransport")]
-pub mod webtransport;
 
 /// The one protocol a stream carries, the sync protocol by the protocol
 /// crate's identifier (imported, not defined here).

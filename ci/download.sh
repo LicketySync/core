@@ -38,21 +38,19 @@
 #   refused connection is retried whatever the curl.
 # - --connect-timeout 30 --max-time 300 --retry-max-time 450: a connection
 #   that does not open in 30 s, or a transfer that takes more than 300 s,
-#   counts as a timeout and is retried. The largest file, Chrome for Testing's
-#   chrome-linux64.zip at the version in ci/pins.env, is 201,329,937 bytes (a
-#   HEAD request), which needs 0.67 MB/s (5.4 Mbit/s) to arrive in
-#   300 s; chromedriver's zip is 11,898,387 bytes. curl starts a retry only if
+#   counts as a timeout and is retried. The largest file, gitleaks's
+#   tarball at the version in ci/pins.env, is 8,230,402 bytes (a HEAD request),
+#   which needs 28 kB/s to arrive in 300 s. curl starts a retry only if
 #   less than 450 s have passed since the first try began when a try fails; the
 #   wait before the retry is not counted (measured with curl 8.18.0: with a
 #   window of 5 s the tries began at 0, 1, 3 and 7 s). The window is longer than
 #   one try so that a first try that times out is not the last. So, with curl
 #   7.79.0 or later, a stuck download ends in 878 s (14.6 minutes) at most: the
-#   window, the longest wait (128 s) and one more try. The two downloads of
-#   nightly.yml's webtransport-chrome job take 29.3 minutes of its 45, and the
-#   gitleaks job of ci.yml, whose one download takes 14.6, has timeout-minutes
-#   25. ci/test-download.sh checks both. A Retry-After header (429, 503) is
-#   honoured by curl as the wait, but not past the window: if it would end
-#   after the window, curl 8.15.0, 8.18.0 and 8.21.0 give up with exit status 0
+#   window, the longest wait (128 s) and one more try. The gitleaks job of ci.yml,
+#   whose one download takes that, has timeout-minutes 25; ci/test-download.sh
+#   checks it. A Retry-After header (429, 503) is honoured by curl as the wait,
+#   but not past the window: if it would end after the window, curl 8.15.0,
+#   8.18.0 and 8.21.0 give up with exit status 0
 #   and no file (measured with a 503: "The Retry-After: time would make this
 #   command line exceed the maximum allowed time for retries", exit 0), which
 #   is why this script checks for the file. That check against the window came

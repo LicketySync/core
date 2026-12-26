@@ -881,10 +881,8 @@ the Tahoe-LAFS and BitTorrent Sync analyses found capability strings in the clea
 (2026-11-03, to raise upstream): beneath `net`, `libp2p-identity` 0.3.1 keeps the libp2p identity's
 secret key in types that are not wiped on drop and are cloned into the TLS and QUIC configurations
 (`suites.md` 4.1); `net` refuses to build a node while `SSLKEYLOGFILE` is set, since `libp2p-tls`
-gives every TLS configuration of its own rustls's key-log writer, though `net`'s have none. A second (spike B, feature `webtransport`;
-proposed, for review): the WebTransport listener's certificate key is copied through `wtransport`
-and rustls types that are not wiped on drop (`suites.md` 4.1); its rustls configuration keeps
-rustls's default key log, which writes nothing. A third: what a client sends to the local API,
+gives every TLS configuration of its own rustls's key-log writer, though `net`'s have none. A
+second: what a client sends to the local API,
 tokens, folder keys and the key store's passphrase included, passes through `hyper`'s read buffer,
 which is not wiped, and through its client's buffers in the command line (`suites.md` 4.1).
 
@@ -908,8 +906,7 @@ security policy's `'wasm-unsafe-eval'`, which cannot be code: `eval'` is a synta
 keyword `extern`, since an extern block links native code that can run before `main`, a macro of a
 crate on edition 2021 or earlier writes one without `unsafe`, and a macro can build one from the
 keyword wherever it is written
-(`unsafe_code-only-in-ffi-crates`, `extern_keyword-only-in-ffi-crates`; the extern ban leaves out
-the vendored wasm-bindgen `bindings.rs` of `browser-tests`, in a tree no workspace crate may read);
+(`unsafe_code-only-in-ffi-crates`, `extern_keyword-only-in-ffi-crates`);
 under `crates/` and in every `.rs` file, `include!` and its kin and the path attribute, with the
 parts a macro could build one from (`other_files-only-as-data`); in manifests, proc-macro crates,
 build scripts and paths to anything but a crate directory or a Rust file
@@ -924,7 +921,7 @@ passed one at a time, so `ci/check-dep-info.sh` reads, strictly, every workspace
 file under the target directory but in build scripts' output directories: one that names a file in
 the repository outside the target directory that exists, or that need not when rustc wrote the .d
 (a rule's target is the .d itself). It fails when a workspace crate read, resolved as rustc resolved
-it, any file but one the rules scan outside the vendored tree, an untracked compiled artifact under
+it, any file but one the rules scan, an untracked compiled artifact under
 the target directory, or a compiled crate outside the repository (each known by its name and
 signature together, and by not being UTF-8, which rustc reads every source as), when a name leads
 through `/proc` or `/dev`, or is relative in a crate outside the workspace being built (rustc's own
@@ -1269,9 +1266,10 @@ the next, tried 100 ms later at the earliest); and the advisory feed in CI (carg
 catches the next such advisory in a dependency. The transport as built (`net` on quinn 0.11, yamux
 0.14 and `libp2p-memory-connection-limits` 0.6) bounds what an attempt costs, (a), and leaves the
 residuals lettered below, of which these are required before 1.0: (h) and what is left of (i), phase
-1 items; and (d), a phase 4 item. (e) to (g), of the WebTransport listener, are required before any
-build that ships has it. The stream counts below (4 a connection, of which QUIC lets the peer have
-2, and 4 negotiating) are those of the one protocol `net` runs, and are derived again when phase 2
+1 items; and (d), a phase 4 item. The letters (e) to (g) are retired; the secure WebSocket
+listener, when it lands, records here which key exchange its outer TLS agreed on. The stream counts
+below (4 a connection, of which QUIC lets the peer have 2, and 4 negotiating) are those of the one
+protocol `net` runs, and are derived again when phase 2
 adds protocols of its own, and when a later version adds circuits, each of which needs streams of
 its own (on yamux the limit counts both directions, and a stream past it ends the connection). (a)
 **A QUIC attempt is checked before it costs anything.** `net`'s own QUIC transport answers an
@@ -1293,7 +1291,7 @@ and sending its Retry, and it competes with honest packets for the socket's queu
 of thousands of attempts a second a dial waits for its packets to be sent again, usually 1 to 3 s
 and at times past the handshake timeout (measured on loopback); and an attacker at a real address
 costs a handshake an attempt, as on TCP, at most 4 at a time from one source (b) but as many in a
-row as it finishes or gives up. The WebTransport listener has none of this yet ((e)). (b) **Pending
+row as it finishes or gives up. (b) **Pending
 slots shared by source.** `max_pending_incoming` (32) connections may be in their handshake, each
 ended at the handshake timeout (5 s, on QUIC and TCP), and `net`'s admission behaviour shares them
 out by source and class. The LAN class is what is on-link as `protocol.md` §3.7 defines it, inside
@@ -1372,69 +1370,19 @@ connection without the memory limit. **Required before 1.0, fixed in phase 4, an
 `net` refuses to start on iOS until then**; phase 4 item "iOS memory limit": an iOS memory
 check of `net`'s own, or an upstream release of `libp2p-memory-connection-limits` on a sysinfo that
 builds for iOS, with the iOS refusal lifted and the memory-limit test compiled for iOS again.
-Three more, of the WebTransport listener spike B adds to `net` (feature `webtransport`, off by
-default, so in no build that ships), each **required before a build with it ships**, which 1.0 is
-not: (e) **WebTransport sessions are not counted.** Each connection is held to `net`'s QUIC limits:
-at most 4 bidirectional and 4 unidirectional streams open at once, 4 MiB unread a stream and a
-connection, and 64 KiB of unread datagrams (quinn's default is about 1.25 MB) plus one more in
-`wtransport`'s channel for the connection (its `Driver::init`: a `tokio` `mpsc` of capacity 1), so
-before authentication a connection holds at most about 4.06 MiB of the dialer's unread data besides
-its TLS and QUIC state (with that one datagram a packet within the 1 472 bytes quinn advertises;
-under 4.125 MiB if the dialer sends it as large as quinn takes, under 64 KiB), and each step of the
-handshake (the session request, the session, Noise, a stream's protocol) has a deadline, with a 20 s
-idle timeout. That figure bounds bytes, not memory (by reading quinn 0.11.12, quinn-proto 0.11.19,
-quinn-udp 0.5.16 and `bytes` 1.12.1, not measured): quinn copies each UDP read into one buffer,
-keeps each frame's data as a slice of that buffer, and frees the buffer only when every slice is
-gone. A read is one UDP datagram (at most 65 527 bytes) or, on Linux and Android, a GRO batch of up
-to 64 datagrams; quinn's buffer for it is 94 208 bytes (64 times 1 472) on Linux, Android and
-Windows and 1 472 bytes on macOS and iOS. So each datagram quinn buffers, up to 2 048 of them (it
-counts 32 bytes with each, and an empty one that ends its packet still holds a slice), and the one
-in `wtransport`'s channel can keep a whole read alive: up to about 184 MiB a connection (about 2.9
-MiB on macOS and iOS). And quinn's check of a stream's over-allocation takes each frame's allocation
-to be its packet's payload, not the read the packet shares, and otherwise compacts a stream only
-above 2 048 chunks, so each stream's data may keep up to about 184 MiB alive, about 1.44 GiB a
-connection across its 8 streams. (These are upper bounds, from quinn's 94 208-byte buffer. The
-realistic bound is a read of 64 KiB, Linux's GRO and UDP limit, since quinn 0.11.12 copies only the
-bytes a read brought (`endpoint.rs`, line 798): about 128 MiB a connection for its datagrams (2 049
-× 65 536 bytes), 128 MiB a stream (2 048 × 65 536 bytes) and 1 GiB a connection across its 8
-streams; the stream figure was measured on the swarm's QUIC before `net` had a socket of its own
-((h)). GRO coalesces datagrams that arrive back to back, so the sender needs no GSO. Neither set is
-measured on the listener.) But the listener takes every connection quinn hands it, with no count of
-sessions per listener or per address and outside the swarm's connection and memory limits, so the
-total grows with the number of dialers at their own rate, and each attempt, from a forged address
-too, costs a QUIC connection and a TLS server handshake before anything is asked: 10 000 cost about
-412 MB (measured on `libp2p-quic` 0.14, which did the same). Item "WebTransport limits": sessions
-counted with the swarm's limits (or a transport the swarm's limits govern), per-address limits, the
-memory limit, and quinn's Retry (`IncomingSession::retry`) under load; the memory a connection keeps
-alive bounded, not only its unread bytes: datagrams, which `net` does not use, read and dropped or
-copied as they arrive, or their buffer made small, and stream receive buffers that share a read
-counted or copied, upstream in quinn or in `net`, with a test that measures a connection's memory
-against one-byte frames sent in large UDP datagrams and in datagrams sent back to back, which the
-listener's GRO coalesces; and, since a step that fails before Noise (the session request's deadline,
-a wrong path, a failed accept) drops the session without closing its QUIC connection (and so do a
-panic in the contained handshake task, TM-23, and an aborted handshake future), which the tasks
-`wtransport` spawns for the dialer's streams then keep open while the dialer keeps it from idling,
-that connection closed explicitly on every failure path, and QUIC connections counted, not sessions.
-(f) **No certificate rotation.** The listener's certificate is made when it binds and is valid for
-at most 14 days, the longest a browser accepts for a hash; once it expires no browser can dial until
-the listener binds again with a new certificate whose hash is handed out again, and an invite
-carrying the old hash (`keys.md`'s `c`) goes stale. Item "WebTransport certificate rotation": a new
-certificate before expiry, Noise reporting the current and the next hash, the certificate swapped in
-without dropping sessions, and `not_before` back-dated for clock skew. (g) **The handshake facts are
-per process, and spike A's transports keep none.** The outer key-exchange group a WebTransport
-handshake chose is recorded process-wide, the last handshake's, so with handshakes at the same time
-it can name another session's; QUIC and TCP record no such facts. Item "handshake facts":
-per-connection facts shared by the three transports, as TM-33's evidence. (h) **QUIC's windows bound
-bytes, not memory.** QUIC's windows are set (`net`'s limits, 4 MiB a connection), and quinn keeps a
-frame's data as a slice of the buffer its read came in, which it frees only when no slice is left. A
-read is up to 64 KiB, one large datagram or many that the system joined, so one-byte frames kept
-about 125 MiB a stream (measured). `net`'s own socket now hands quinn one datagram a buffer and
-drops those above the 1 472 bytes quinn advertises, so such a frame keeps about 1.6 KiB (tested: 2
-040 frames on each of a peer's streams, in joined datagrams, leave the node under 12 MiB larger; and
-a frame in a larger datagram never arrives). QUIC lets the peer open 2 streams, and the bytes sent
-but not yet acknowledged are held to 4 MiB a connection. It concerns the connections the native
-program accepts and dials on QUIC; the WebTransport listener has a quinn socket of its own ((e)).
-**Required before 1.0**; phase 1 item "QUIC stream memory": what remains is a stated and tested
+A version that accepts browsers over WebTransport counts their sessions with the swarm's limits,
+bounds the memory each keeps alive as (h) does, asks for a Retry as (a) does, closes the connection
+on every failed handshake, and makes a new certificate before the old one expires. (h) **QUIC's
+windows bound bytes, not memory.** QUIC's windows are set (`net`'s limits, 4 MiB a connection), and
+quinn keeps a frame's data as a slice of the buffer its read came in, which it frees only when no
+slice is left. A read is up to 64 KiB, one large datagram or many that the system joined, so
+one-byte frames kept about 125 MiB a stream (measured). `net`'s own socket now hands quinn one
+datagram a buffer and drops those above the 1 472 bytes quinn advertises, so such a frame keeps
+about 1.6 KiB (tested: 2 040 frames on each of a peer's streams, in joined datagrams, leave the node
+under 12 MiB larger; and a frame in a larger datagram never arrives). QUIC lets the peer open 2
+streams, and the bytes sent
+but not yet acknowledged are held to 4 MiB a connection. **Required before 1.0**; phase 1 item "QUIC
+stream memory": what remains is a stated and tested
 bound on all that one connection holds, and the connection totals or the process limit set from it,
 pending connections counted. (i) **Established slots held by strangers.** Anyone can finish a
 handshake with a fresh identity, so connections that never prove a key can hold inbound established
@@ -1672,33 +1620,11 @@ a bound on each. Enforced by `net`, `protocol`, `index` and `engine`; the flood 
 **TM-23. No `unwrap`, `expect`, `panic` or unchecked index on untrusted input.**
 `clippy::unwrap_used`, `expect_used` and `panic` are denied workspace-wide, `indexing_slicing` warns
 and is fixed, and `.semgrep/project.yml` forbids `expect` on decoded data in `protocol` and `net`.
-Stops a remote panic (rust-libp2p 2026 QUIC handshake). Enforced by `core/Cargo.toml` lints and
-Semgrep. In a dependency, the rule is met by containment where the dependency panics: `wtransport`
-0.7.2's `Endpoint::accept` (beneath `net`'s WebTransport listener, feature `webtransport`, spike B;
-proposed, for review) holds an `expect` that panics once quinn's endpoint is closed or its driver
-has ended on a socket error, which is not provably unreachable from the network on every platform,
-so `net` runs it in a task of its own and returns an error instead (`Listener::accept`, tested);
-and `wtransport`'s per-connection worker, when it panics, makes whoever awaits that connection next
-panic too (`Driver::result`, its `src/driver/mod.rs` lines 230-234), so `net` runs each step that
-awaits a connection (the handshake, from the session request through Noise, and each stream's
-protocol) in a task of its own, which returns `WebTransportError::Panicked` instead (tested with
-residual (a)'s input). One residual, **required before a build with the WebTransport listener
-ships**, which 1.0 is not: (a) **`wtransport-proto` 0.7.2's QPACK integer decoder overflows a shift
-on peer bytes.** A two-minute fuzz run of its parsers (2026-11-04) found that
-`Decoder::decode_integer` (`src/qpack.rs`, line 173) shifts by a count that grows 7 bits a
-continuation byte without bound, which panics where overflow checks are on (debug and test builds,
-fuzzing). In a release build (overflow checks off) the shift wraps; on the recorded input decoding
-then fails; in general it yields a wrong value, harmless because every decoded value is checked
-before use (discarded, looked up in the static table, or checked as a length against the bytes
-left). The input is the CONNECT request's HEADERS frame, from any client before authentication,
-decoded inside the worker task `wtransport` spawns per connection; the worker's panic then panics
-`net`'s handshake, which awaits that connection, and is contained there (above): the handshake
-returns `WebTransportError::Panicked`, the process and the listener go on, and
-`a_panicking_session_request_is_contained` sends the 18-byte input (`fuzz/known-crashes/`) to show
-it. Item "QPACK integer overflow": a fix upstream (or in a vendored copy) that stops with
-`IntegerOverflow` once the shift reaches the integer's width, and the fuzz target for
-`wtransport-proto`'s parsers (kept in `fuzz/known-crashes/`, outside the nightly list, since until
-then it would fail the nightly fuzz job at once) moved into `fuzz_targets/`.
+A dependency found to panic on a peer's bytes is fixed, upstream or in a copy of ours, before a
+build with it ships, with a fuzz target for it (TM-3); running its calls in a task of their own only
+limits the harm meanwhile (`wtransport-proto` 0.7.2, tried for WebTransport, overflowed a shift in
+its QPACK integer decoder on 18 bytes from any client). Stops a remote panic (rust-libp2p 2026 QUIC
+handshake). Enforced by `core/Cargo.toml` lints and Semgrep.
 
 **TM-24. The DHT uses a daily-rotating discovery hash and runs in client mode by default.** The
 announcement hash is derived from the folder ID and the current day; the node is a client unless the

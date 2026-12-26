@@ -93,9 +93,5 @@ mod tests {
     fn the_protocol_name_is_this_test_versions() {
         let version = licketysync_keys::Suite::TEST_VERSION;
         assert_eq!(super::PROTOCOL_ID, format!("/licketysync/sync/0.{version}"));
-        // The browser's test has no crate of the workspace to take it from.
-        let browser = include_str!("../../../browser-tests/webtransport/tests/web.rs");
-        let named = format!("const PROTOCOL: &str = \"{}\";", super::PROTOCOL_ID);
-        assert!(browser.contains(&named));
     }
 }

@@ -1,5 +1,5 @@
 # The web GUI: a page the service serves to this computer's browser
-# (../spec/local-api.md). A workspace of its own, like browser-tests/webtransport:
+# (../spec/local-api.md). A workspace of its own:
 # core's lockfile pins an older wasm-bindgen beneath libp2p, and this one needs
 # the version of the pinned wasm-bindgen-cli. Built by build.sh.
 [workspace]

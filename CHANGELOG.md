@@ -5,6 +5,19 @@ changed and why.
 
 ## Unreleased
 
+- Net: the WebTransport listener for browsers is gone, with its browser tests and the nightly job that
+  dialed it from Chrome. No published build ever had it, it was behind a feature that is off, and
+  1.0 has no browser client. Keeping it meant looking after 25 more crates in the lockfile, among them
+  a Noise implementation and an HTTP/3 parser that fails on some input, a changed copy of a libp2p
+  crate, a workspace of its own and a pinned Chrome. Leaving it unused in place was the other choice;
+  whoever adds a browser client finds the code in the history before this change.
+  - The setting `browser-connections` is gone. `browser-web-socket`, for the secure WebSocket, stays,
+    and its text no longer speaks of browsers.
+  - `threat-model.md` TM-22's residuals (e) to (g) and TM-23's (a), and the crates and the exception
+    for a certificate's key in `suites.md`, described that listener. What the trial showed stays in a few
+    lines. The channel kinds of `protocol.md` 3.3 keep their names.
+  - No manifest may name a `vendor/` path any more, and the ban on the word for foreign code has one
+    exception fewer.
 - Specs: version 1.0 has no public relays, hole-punch coordinators, selective sync or browser
   client, and links that send a single file are gone (`threat-model.md`, its start, TM-25, TM-28 and
   TM-37; `protocol.md` 3.1 and 9; `keys.md` 6.3; `suites.md` 2.6). None is needed to sync a person's
@@ -29,8 +42,6 @@ changed and why.
   - The setup asks about no relay. Each folder has four connectivity switches in place of five.
   - Secure WebSocket stays, for networks that let nothing else out, off until its person turns it
     on.
-  - The limits still missing in the WebTransport listener, which no published build has, are
-    required before one does, no longer before 1.0.
 - Packaging: the `.deb` recommends `dbus-user-session`. A Debian without a desktop lacks it, and there the
   start at sign-in could not be turned on, since the program tells systemd over that bus. `apt` installs
   it along; it counts from the next sign-in. Speaking to systemd's private socket was the other choice,

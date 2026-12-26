@@ -168,16 +168,10 @@ impl SettingId {
                  helps to keep it running.",
                 "Strangers see your internet address and ask this device questions at any time.",
             ),
-            Self::BrowserConnections => (
-                "Let browsers connect",
-                "Someone you invite can open a folder in a web browser, without installing \
-                 anything.",
-                "Anyone who can reach this device can see that LicketySync runs here and \
-                 roughly how many folders it has, and can recognise this device again later.",
-            ),
             Self::BrowserWebSocket => (
-                "Let more browsers connect",
-                "The same for browsers and networks where the usual way does not work.",
+                "Let devices connect as web traffic",
+                "Some hotels and companies let only web traffic through. A device on such \
+                 a network can then still connect to this one.",
                 "Anyone who can reach this device can see that LicketySync runs here and \
                  roughly how many folders it has, and can recognise this device again later. \
                  With a certificate for a name of your own, that name becomes public.",

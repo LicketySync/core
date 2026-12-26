@@ -57,8 +57,7 @@ plan's "Engineering practice" section. The short version:
   attribute, nor a macro that builds one from parts; no proc-macro crate, no
   build script, no manifest path but to a crate directory or a Rust file, and no
   backslash in a manifest; no symbolic link, no name with a control character,
-  and no `.cargo/config.toml`; and no workspace crate reads the vendored tree of
-  `browser-tests`. The Semgrep rules in `.semgrep/` and `ci/semgrep-scan.sh`
+  and no `.cargo/config.toml`. The Semgrep rules in `.semgrep/` and `ci/semgrep-scan.sh`
   enforce this, `nosemgrep` does not silence them, and `ci/check-dep-info.sh`
   checks what each build read (`spec/threat-model.md` TM-7 says why).
 - Dead code is removed in the same change that orphans it.
@@ -141,15 +140,11 @@ and to CI, and here only when it starts a group. The groups:
 3. **Dependencies**: `cargo deny` (and the production bans of
    `deny-production.toml`), `cargo audit` on core's lockfile and on `fuzz/`'s,
    `cargo machete`, `cargo vet --locked`.
-4. **The browser test crate**, `browser-tests/webtransport`, a
-   workspace of its own: its lockfile fetched `--locked`, audited,
-   deny-checked and vetted against its own `supply-chain/`; its code formatted
-   and clippy pedantic on wasm32; `ci/check-vendored.sh` (the vendored
-   libp2p-webtransport-websys is the copy `vendor/SHA256SUMS` lists) and
-   `ci/check-wasm-bindgen.sh` (its wasm-bindgen, and the web GUI's, is the
-   pinned wasm-bindgen-cli's). Then **the web GUI**, `ui/`, another workspace
-   (`ci/ui.sh`): the same checks against its own `supply-chain/`, clippy for
-   the host too, its tests, and its build. `ui/tests/browser.mjs`, its tests in
+4. **The web GUI**, `ui/`, a workspace of its own: `ci/check-wasm-bindgen.sh`
+   (its wasm-bindgen is the pinned wasm-bindgen-cli's), then `ci/ui.sh`: its
+   lockfile fetched `--locked`, audited, deny-checked and vetted against its own
+   `supply-chain/`; its code formatted and clippy pedantic on wasm32 and the
+   host; its tests, and its build. `ui/tests/browser.mjs`, its tests in
    a real Chrome, are run by hand. `ci/test-package.sh` then puts the program
    and that page together as a release does (`packaging/package.sh`), with the
    manual pages and shell completions, and runs the result; and on Linux x86-64
@@ -175,10 +170,9 @@ and to CI, and here only when it starts a group. The groups:
    1's two checks (`ci/test-toolchains.sh`, `ci/test-check-pins.sh`); the
    line-ending attributes of the test vectors and fuzz seeds
    (`ci/test-vector-line-endings.sh`); the scripts the weekly and nightly
-   workflows run, on stand-ins for their tools or made-up logs
-   (`ci/test-mutants.sh`, `ci/test-fuzz-targets.sh`,
-   `ci/test-check-netlog.sh`); the tests of group 4's two checks
-   (`ci/test-check-wasm-bindgen.sh`, `ci/test-check-vendored.sh`); and the
+   workflows run, on stand-ins for their tools
+   (`ci/test-mutants.sh`, `ci/test-fuzz-targets.sh`); the test of group 4's
+   first check (`ci/test-check-wasm-bindgen.sh`); and the
    download helper with the check that nothing downloads without it
    (`ci/test-download.sh`, `ci/check-downloads.sh`); the helper that picks
    sccache (`ci/test-rustc-wrapper.sh`); the script that reruns jobs GitHub
@@ -261,9 +255,9 @@ variable here, `LICKETYSYNC_PAGE_DIGEST`, is set by `packaging/package.sh` alone
 which refuses an empty one, and CI builds without sccache. To rebuild past it:
 stop the server and clear the cache as above, then run a plain `cargo clean` in
 each workspace that built the crate (in this one it also empties
-`target/llvm-cov-target` and `target/geiger`; `browser-tests/webtransport` and
-`ui` are workspaces of their own), or `cargo clean -p <crate>` with that build's
-`--manifest-path`, `--target-dir`, `--target` and `--profile`, since cargo does
+`target/llvm-cov-target` and `target/geiger`; `ui` is a workspace of its own),
+or `cargo clean -p <crate>` with that build's `--manifest-path`,
+`--target-dir`, `--target` and `--profile`, since cargo does
 not rebuild a crate when only the cache or the wrapper changes. While such a
 variable is set to the empty string, run `gate.sh` and `ci/mutants.sh` with
 `LICKETYSYNC_SCCACHE=0`, so that the cache holds only the unset case: clearing
@@ -340,8 +334,7 @@ samples of a change that was meant are replaced first, by themselves ("Changing 
 
 1. Raise `Suite::TEST_VERSION` in `crates/keys/src/suite.rs` and N in `spec/suites.md` 1.1.
 2. Change `PROTOCOL_ID` in `crates/protocol/src/lib.rs` to match, `SYNC` in
-   `crates/net/tests/binding.rs`, `PROTOCOL` in `browser-tests/webtransport/tests/web.rs` and the
-   number in `crates/daemon/src/registry/tests.rs`.
+   `crates/net/tests/binding.rs` and the number in `crates/daemon/src/registry/tests.rs`.
 3. Write the vectors and fuzz seeds again, keys first, since the others read its files:
    `LICKETYSYNC_REGENERATE_VECTORS=1 cargo test -p licketysync-keys vector_`, then the same for
    `licketysync-index` and `licketysync-protocol`.
@@ -397,12 +390,12 @@ unused is tested, not counted unviable. `ci/test-mutants.sh` also needs
 python3 (3.11 or later), prlimit and flock (util-linux), and
 `ci/test-download.sh` python3, openssl and flock.
 gitleaks is optional (`ci/gitleaks-install.sh ~/.local/bin` installs the
-release CI pins). Every download in the CI scripts (gitleaks, nfpm, and Chrome
-for Testing in `nightly.yml`) goes through `ci/download.sh`, which retries any
-failure for about four minutes, such as the HTTP 504 that failed CI run
-42568260092 (so a failure no retry cures, such as a 404 from a wrong pin, is
-reported only after those four minutes); a new script calls it, not curl or
-wget, and `ci/check-downloads.sh` (in the gate and CI) fails one that does. CI
+release CI pins). Every download in the CI scripts (gitleaks and nfpm) goes
+through `ci/download.sh`, which retries any failure for about four minutes,
+such as the HTTP 504 that failed CI run 42568260092 (so a failure no retry
+cures, such as a 404 from a wrong pin, is reported only after those four
+minutes); a new script calls it, not curl or wget, and `ci/check-downloads.sh`
+(in the gate and CI) fails one that does. CI
 adds the full-history gitleaks scan, the other operating systems, CodeQL and,
 once configured, ClusterFuzzLite.
 
@@ -460,17 +453,13 @@ change:
 - every key in `ci/pins.env`: the Rust stable and dated nightly, the cargo
   tools, typos, semgrep and its image digest, gitleaks and its SHA-256, nfpm
   and its SHA-256, the image that the packages are built in, the Codecov CLI,
-  `net-cross`'s Android NDK and Xcode, and the nightly
-  `webtransport-chrome` job's Chrome for Testing with the SHA-256 of its two
-  zips and the size of the Chrome zip, which `ci/test-download.sh` checks
-  (`ci/chrome-install.sh` says how to take them), and its
-  wasm-bindgen-cli, which moves in the same change as
-  `browser-tests/webtransport`'s `wasm-bindgen`, `wasm-bindgen-futures`,
-  `wasm-bindgen-test`, `js-sys` and `web-sys`, and `ui/`'s: Dependabot skips
-  those crates in both (`dependabot.yml`), since `wasm-bindgen` and
-  `wasm-bindgen-test-runner` refuse a module built against another wasm-bindgen, and `ci/check-wasm-bindgen.sh` (gate.sh
-  and CI's `deps` job) fails unless each one's `Cargo.toml` requires
-  exactly the CLI's version of `wasm-bindgen` and its `Cargo.lock` holds it;
+  `net-cross`'s Android NDK and Xcode, and wasm-bindgen-cli, which moves in the
+  same change as `ui/`'s `wasm-bindgen`, `wasm-bindgen-futures`, `js-sys` and
+  `web-sys`: Dependabot skips those crates there (`dependabot.yml`), since
+  `wasm-bindgen` refuses a module built against another wasm-bindgen, and
+  `ci/check-wasm-bindgen.sh` (gate.sh and CI's `deps` job) fails unless its
+  `Cargo.toml` requires exactly the CLI's version of `wasm-bindgen` and its
+  `Cargo.lock` holds it;
 - cargo-geiger, which moves only with the baseline's counts;
 - the systems that the packages are tried on, `packaging/linux/vm/images.txt`:
   the newest dated image of each, a system that is new, and none that its makers
@@ -485,25 +474,22 @@ change:
   newer release to move to; a bump pins the commit `v1` names that day;
 - transitive crates, which Dependabot skips: `cargo update` here, in
   `fuzz/` (whose `Cargo.lock` the fuzz jobs build from with `--locked`
-  checked), in `browser-tests/webtransport` (the browser test crate) and in
-  `ui/` (the web GUI), each with its own `supply-chain/` store, taking back with `cargo update
-  --precise` any version younger than 7 days, then `cargo deny`, `cargo audit`
-  (and `cargo audit --file` on the other three lockfiles), `cargo vet` in all
-  three stores and the geiger baseline as for any dependency change. `cargo vet
+  checked) and in `ui/` (the web GUI), core and `ui/` each with its own
+  `supply-chain/` store, taking back with `cargo update --precise` any version
+  younger than 7 days, then `cargo deny`, `cargo audit` (and `cargo audit
+  --file` on the other two lockfiles), `cargo vet` in both
+  stores and the geiger baseline as for any dependency change. `cargo vet
   prune` runs in one store at a time: an exemption that only another
-  workspace's graph uses looks unused to it, so prune no store from another's
-  workspace (each of the two has a store of its own for that reason). One
-  exception: `idna_adapter`, idna's
-  back end chosen by its version, stays on its 1.0 line, the ASCII-only one
-  (`crates/net/Cargo.toml` requires `~1.0`, `deny.toml` bans the ICU4X back
-  end of later lines, and `dependabot.yml` skips them); a 1.0.* release is
-  taken as usual. One hold-back that is no
+  workspace's graph uses looks unused to it, so prune no store from the other's
+  workspace (`ui/` has a store of its own for that reason). One exception:
+  `idna_adapter`, idna's back end chosen by its version, stays on its 1.0 line,
+  the ASCII-only one (`crates/net/Cargo.toml` requires `~1.0`, `deny.toml` bans
+  the ICU4X back end of later lines, and `dependabot.yml` skips them); a 1.0.*
+  release is taken as usual. One hold-back that is no
   one's choice: `libp2p-swarm` 0.48.0 requires `wasm-bindgen-futures`
   `=0.4.58` on wasm targets only, which holds `wasm-bindgen` and its macro
   and shared crates at 0.2.108 and `js-sys` and `web-sys` at 0.3.85 in
   `Cargo.lock` (no native build compiles them), so a refresh leaves them until `libp2p-swarm` moves.
-  A browser client's build would have to settle it: the app's web UI and the `wasm-bindgen-cli` the
-  browser tests use are on 0.2.129, and one wasm build holds one `wasm-bindgen`.
 
 The same review reads the result of the last `codecov` job on `main`, since
 that job may fail without turning the run red, so a broken upload shows only

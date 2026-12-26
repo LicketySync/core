@@ -34,9 +34,7 @@ words! {
         Relaying = "relaying",
         /// Answering strangers' DHT lookups.
         InternetDirectory = "internet-directory",
-        /// Accepting browsers over WebTransport.
-        BrowserConnections = "browser-connections",
-        /// Accepting browsers over a secure WebSocket.
+        /// Accepting devices over a secure WebSocket.
         BrowserWebSocket = "browser-web-socket",
     }
 

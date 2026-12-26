@@ -12,8 +12,7 @@
 //! with the phase that closes it, all required before 1.0. A new one is added
 //! there, not here. The bullets below are the ones that bear on these bounds,
 //! those of the swarm's QUIC and TCP, each with TM-22's letter where it has
-//! one; the WebTransport listener's (feature `webtransport`, off by default)
-//! are in TM-22 only.
+//! one.
 //!
 //! - At most [`Limits::max_established_total`] connections, each holding at
 //!   most [`Limits::connection_receive_window`] bytes a peer sent and this
@@ -172,9 +171,8 @@ pub struct Limits {
     pub close_timeout: Duration,
     /// Streams open at once on one connection, in both directions. The swarm's
     /// QUIC lets the remote open half of them, rounded down (and no
-    /// unidirectional one), and holds the next back; the WebTransport listener
-    /// lets it open all of them, of either kind; on yamux one past it, opened
-    /// by either side, ends the connection. Between 2 and
+    /// unidirectional one), and holds the next back; on yamux one past it,
+    /// opened by either side, ends the connection. Between 2 and
     /// [`YAMUX_MAX_STREAMS`]. The protocol runs one stream per connection
     /// (`protocol.md` 3.1) and nothing else opens one, so two are in use when
     /// each side opens one.

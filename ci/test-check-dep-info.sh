@@ -4,8 +4,8 @@
 # target directory, each with a module whose path attribute a macro assembles
 # from tokens passed one at a time, which no text rule sees; the check must
 # fail on the file each reads: one outside crates/, a registry source, a Rust
-# source named .rmeta, one reached through /proc/self/cwd/.., a name with a line break, a new file in the vendored
-# tree, and, in a release build only, a module under
+# source named .rmeta, one reached through /proc/self/cwd/.., a name with a
+# line break, and, in a release build only, a module under
 # #[cfg(not(debug_assertions))]; and must pass a name with a space. Other
 # cases feed the check made-up .d files: what a workspace crate may name
 # (untracked compiled artifacts under the target directory, the toolchain's
@@ -308,18 +308,6 @@ check "a Rust source dressed as a .dll under the target directory" "$t" 1 \
 printf 'rust\0\0\0 pub fn f() {}\n' > "$tmp/elsewhere/dressed.rmeta"
 fails_on "a UTF-8 file with rustc's metadata header outside the repository" \
   "$(read_line "$tmp/elsewhere/dressed.rmeta")" "$tmp/elsewhere/dressed.rmeta"
-
-# The vendored tree, which the rules scan only in part: a new Rust file there,
-# read by a workspace crate through an assembled path.
-t="$tmp/vendor"
-repo "$t"
-v="browser-tests/webtransport/vendor/x-1.0.0/src"
-mkdir -p "$t/$v"
-printf '#[link(name = "x", modifiers = "+verbatim")]\nunsafe extern "C" {}\n%s\n' "$hidden" > "$t/$v/new.rs"
-assembled "$t" "../../../$v/new.rs"
-build "$t"
-check "a workspace crate reading a file of the vendored tree" "$t" 1 \
-  "$(read_line "crates/toy/src/../../../$v/new.rs")"
 
 # A file whose name holds a space, which the .d escapes.
 t="$tmp/spaced"

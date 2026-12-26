@@ -9,7 +9,7 @@
 #   behind when the stand-in succeeds without a file, with an empty file, or
 #   fails after writing part of one (a failure or nothing: no file), also when
 #   the output file's name begins with a dash;
-# - ci/gitleaks-install.sh and ci/chrome-install.sh on the same stand-in: they
+# - ci/gitleaks-install.sh and ci/nfpm-install.sh on the same stand-in: they
 #   download their pinned URLs through it, with retries, and still refuse a
 #   download that is not the pinned file (the SHA-256 check);
 # - the real curl against a server on 127.0.0.1 (HTTPS with a certificate made
@@ -217,7 +217,7 @@ pids=()
 paths=()
 # timeout(1) by its path where it is there, else the first on PATH, as
 # ci/mutants.sh and ci/test-mutants.sh find it: a `timeout` earlier on PATH may
-# not kill grandchildren (ci/webtransport-chrome.sh also names the path).
+# not kill grandchildren.
 # timeout_for <preferred path>: the program to run the cases under.
 timeout_for() { if [ -x "$1" ]; then echo "$1"; else echo timeout; fi; }
 tmo=$(timeout_for /usr/bin/timeout)
@@ -380,8 +380,7 @@ exit_is() { [ "$rc" = "$1" ]; }
 # bound must fit the jobs that run the downloads, whose timeout-minutes are read
 # from the workflows: the gitleaks job (ci.yml) runs one, and leaves 10 minutes
 # for its checkout and scans; the ui job (ci.yml) and the build job (release.yml)
-# run one for nfpm, and leave 30 for their builds; the webtransport-chrome job (nightly.yml) runs
-# two, and leaves 15 of its minutes for the rest.
+# run one for nfpm, and leave 30 for their builds.
 workflows="$here/../.github/workflows"
 job_timeout() { # job_timeout <workflow file> <job>: the job's timeout-minutes, nothing when it has none
   awk -v job="$2" '
@@ -407,14 +406,11 @@ job_ends_within_an_hour() { # job_ends_within_an_hour <workflow file> <job>: not
   minutes=$(job_timeout "$workflows/$1" "$2")
   [[ $minutes =~ ^[1-9][0-9]*$ ]] && [ "$minutes" -le 60 ]
 }
-chrome_job_allows_two_downloads() { job_allows nightly.yml webtransport-chrome $((2 * $(stuck_bound) + 900)); }
-# The largest file is Chrome for Testing's chrome-linux64.zip at the version in
-# ci/pins.env: 208,053,173 bytes (a HEAD request). A try must let it arrive at
-# 1 MB/s or less (curl would otherwise cut a slow download that progresses, and
-# start again). A bump of CHROME_FOR_TESTING changes the size: set it to `wc -c
-# chrome-linux64.zip` of the new zip (the steps are in ci/chrome-install.sh).
-chrome_zip_bytes=208053173
-try_fits_chrome() { [ $(($(arg_after --max-time) * 1000000)) -ge "$chrome_zip_bytes" ]; }
+# The largest file is gitleaks's tarball at the version in ci/pins.env:
+# 8,230,402 bytes (a HEAD request). A try must let it arrive at 100 kB/s or less
+# (curl would otherwise cut a slow download that progresses, and start again).
+largest_bytes=8230402
+try_fits_the_largest() { [ $(($(arg_after --max-time) * 100000)) -ge "$largest_bytes" ]; }
 
 run_stub 0 "$url" "$out"
 check_ "curl is run, and succeeds when curl does" exit_is 0
@@ -435,15 +431,13 @@ check_ "limits each try (--max-time N)" arg_count --max-time
 check_ "limits opening a connection (--connect-timeout N)" arg_count --connect-timeout
 check_ "the retry window is longer than one try" retry_window_outlasts_a_try
 check_ "at most 10 retries (the doubling wait stays under curl's cap)" retries_within_curls_backoff_cap
-check_ "a try is long enough for the largest download (Chrome, 201 MB) at 1 MB/s" try_fits_chrome
+check_ "a try is long enough for the largest download (gitleaks, 8 MB) at 100 kB/s" try_fits_the_largest
 check_ "a stuck download ends inside the gitleaks job's timeout-minutes (ci.yml), with 10 minutes to spare" \
   gitleaks_job_allows_the_bound
 check_ "the gitleaks job's timeout-minutes is at most an hour (not the 6 hours of the default)" \
   job_ends_within_an_hour ci.yml gitleaks
 check_ "a stuck download ends inside the ui job's (ci.yml) and the build job's (release.yml), with 30 minutes to spare" \
   nfpm_jobs_allow_the_bound
-check_ "two stuck downloads end inside the Chrome job's timeout-minutes (nightly.yml), with 15 minutes to spare" \
-  chrome_job_allows_two_downloads
 check_ "does not resume a partial file (no -C, which would append)" no_arg -C
 check_ "does not resume a partial file (no --continue-at)" no_arg --continue-at
 check_ "does not skip the certificate check (-k)" no_arg -k
@@ -550,25 +544,16 @@ check_ "nfpm-install.sh's download retries" all_retry
 check_ "nfpm-install.sh downloads the pinned release to a file named for it" \
   called_with "nfpm_${v}_Linux_x86_64.tar.gz" \
   "https://github.com/goreleaser/nfpm/releases/download/v${v}/nfpm_${v}_Linux_x86_64.tar.gz"
-v=$(pin CHROME_FOR_TESTING)
-run_install chrome-install.sh
-check_ "chrome-install.sh downloads twice" ncalls_are 2
-check_ "chrome-install.sh's downloads retry" all_retry
-check_ "chrome-install.sh downloads the pinned Chrome" called_with chrome-linux64.zip \
-  "https://storage.googleapis.com/chrome-for-testing-public/$v/linux64/chrome-linux64.zip"
-check_ "chrome-install.sh downloads the pinned chromedriver" called_with chromedriver-linux64.zip \
-  "https://storage.googleapis.com/chrome-for-testing-public/$v/linux64/chromedriver-linux64.zip"
 
 # The SHA-256 checks still follow the downloads. The stand-in delivers a file of
 # a body chosen here; scripts copied beside a pins.env whose hash is that file's
 # get past the check (and fail at the next step, not a real archive), and with
-# the hash of another file they are refused and install nothing. The two Chrome
-# zips are tried one at a time.
+# the hash of another file they are refused and install nothing.
 body='the file the stand-in delivers'
 good=$(printf '%s\n' "$body" | sha256sum | cut -d ' ' -f 1)
 bad=$(printf '%s' "$good" | tr '0-9a-f' '1-9a-f0')
 mkdir "$tmp/ci2"
-cp "$here/download.sh" "$here/check-pins.sh" "$here/gitleaks-install.sh" "$here/chrome-install.sh" "$here/nfpm-install.sh" "$tmp/ci2/"
+cp "$here/download.sh" "$here/check-pins.sh" "$here/gitleaks-install.sh" "$here/nfpm-install.sh" "$tmp/ci2/"
 install_with_pins() { # install_with_pins <script> <KEY=value>...: sets rc; $tmp/ci2/pins.env has those values
   local script=$1 kv
   shift
@@ -590,12 +575,6 @@ install_with_pins nfpm-install.sh "NFPM_LINUX_X86_64_SHA256=$good"
 check_ "nfpm-install.sh: the tarball with the pinned hash passes the SHA-256 check" passed_sha256
 install_with_pins nfpm-install.sh "NFPM_LINUX_X86_64_SHA256=$bad"
 check_ "nfpm-install.sh: a tarball with another hash is refused" refused_by_sha256 _Linux_x86_64.tar.gz
-install_with_pins chrome-install.sh "CHROME_LINUX64_SHA256=$good" "CHROMEDRIVER_LINUX64_SHA256=$good"
-check_ "chrome-install.sh: both zips with their pinned hashes pass the SHA-256 checks" passed_sha256
-install_with_pins chrome-install.sh "CHROME_LINUX64_SHA256=$bad" "CHROMEDRIVER_LINUX64_SHA256=$good"
-check_ "chrome-install.sh: a Chrome zip with another hash is refused" refused_by_sha256 chrome-linux64.zip
-install_with_pins chrome-install.sh "CHROME_LINUX64_SHA256=$good" "CHROMEDRIVER_LINUX64_SHA256=$bad"
-check_ "chrome-install.sh: a chromedriver zip with another hash is refused" refused_by_sha256 chromedriver-linux64.zip
 
 # --- the real curl against a server that fails, then answers the file -------
 exit_of() { [ "$(cat "$tmp/f/$1.rc")" = "$2" ]; }                  # exit_of <path> <status>

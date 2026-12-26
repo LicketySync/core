@@ -324,10 +324,8 @@ rules:
   # block with it, so the keyword extern itself is banned in the word rule's
   # scope, extern crate and extern "C" fn included; no other file of a
   # workspace crate uses either. A keyword cannot be assembled from tokens, so
-  # the ban by spelling is whole. Left out: the one file of the vendored wasm-bindgen crate of
-  # browser-tests that holds extern blocks, which no build that ships compiles
-  # (ci/check-dep-info.sh fails a workspace crate that reads anything in that
-  # tree), and the platform-FFI file whose functions Windows calls back.
+  # the ban by spelling is whole. Left out: the platform-FFI file whose
+  # functions Windows calls back.
   - id: extern_keyword-only-in-ffi-crates
     languages: [regex]
     severity: ERROR
@@ -346,10 +344,8 @@ rules:
         - "/.[Cc][Ll][Ii][Pp][Pp][Yy].[Tt][Oo][Mm][Ll]"
         - "/fuzz/seeds/**"
         - "/.semgrep/tests/**"
-      # The vendored crate's one file with extern blocks (ci/scope.py keeps
-      # every crate from reading its tree), and the platform-FFI files that
-      # give the system a function to call back.
-      exclude: ["/browser-tests/webtransport/vendor/libp2p-webtransport-websys-0.6.0/src/bindings.rs", "/crates/net-windows/src/sys.rs"]
+      # The platform-FFI file that gives the system a function to call back.
+      exclude: ["/crates/net-windows/src/sys.rs"]
     pattern-regex: '\bextern\b'
   # TM-7: include! and the path attribute compile in another file, of any name
   # and from anywhere, beyond the reach of the rule above. So both are banned

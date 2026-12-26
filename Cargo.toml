@@ -1,6 +1,6 @@
 [workspace]
 # Not 3, edition 2024's default, which picks dependency versions whose
-# rust-version fits ours over the newest. Also in fuzz/ and browser-tests/.
+# rust-version fits ours over the newest. Also in fuzz/ and ui/.
 resolver = "2"
 members = ["crates/*"]
 

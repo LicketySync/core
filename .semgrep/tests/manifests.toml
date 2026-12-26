@@ -97,7 +97,7 @@ licketysync-index = { path = "../crates/index" }
 path = "src/main.rs"
 # ok: manifest_paths-name-crates-or-rust_files
 path = "fuzz_targets/frame_decode.rs"
-# ok: manifest_paths-name-crates-or-rust_files
-libp2p-webtransport-websys = { path = "vendor/libp2p-webtransport-websys-0.6.0" }
+# ruleid: manifest_paths-name-crates-or-rust_files
+vendored = { path = "vendor/vendored-0.6.0" }
 # ok: manifest_paths-name-crates-or-rust_files
 xpath = "x"

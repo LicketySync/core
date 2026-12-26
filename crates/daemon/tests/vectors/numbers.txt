@@ -209,7 +209,6 @@ port-mapping
 coordinating
 relaying
 internet-directory
-browser-connections
 browser-web-socket
 
 [levels of a setting]

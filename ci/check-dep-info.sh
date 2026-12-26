@@ -18,8 +18,7 @@
 # a line break or other control character fails), escaped spaces unescaped.
 # Every file it names must be, resolved as rustc resolved it (from the
 # workspace's root, symbolic links followed, no lexical shortcut):
-# - one the word rule scans (ci/scope.py's trusted: not under the vendored
-#   tree, part of which the extern rule leaves out), not a symbolic link;
+# - one the word rule scans (ci/scope.py), not a symbolic link;
 # - under the target directory, not listed by git (in any case), and a
 #   compiled artifact by its name and signature together: an rlib, an rmeta,
 #   or a proc-macro library (.so ELF, .dylib Mach-O, .dll PE with its PE
@@ -90,7 +89,7 @@ control = re.compile(r"[\x00-\x1f\x7f]")
 listing = subprocess.run(["git", "ls-files", "-z", "-co", "--exclude-standard"],
                          cwd=root, check=True, capture_output=True).stdout
 listed = {p.decode("utf-8", "surrogateescape") for p in listing.split(b"\0") if p}
-scanned = {p for p in listed if scope.trusted(p)}
+scanned = {p for p in listed if scope.in_scope(p)}
 # Compared in any case, as macOS and Windows open them.
 listed_any_case = {p.lower() for p in listed}
 

@@ -5,7 +5,7 @@
 # (not PATH, HOME, IFS, LC_ALL or any CARGO_ or RUSTUP_ setting that a tool
 # reads) and run nothing. A new pin adds its key here and in pins.env, in one
 # reviewed change. gate.sh, ci/toolchains.sh, ci/gitleaks-install.sh,
-# ci/chrome-install.sh, ci/nfpm-install.sh, packaging/linux's packages.sh and
+# ci/nfpm-install.sh, packaging/linux's packages.sh and
 # in-container.sh, and the parent directory's bootstrap.sh run it; tested by
 # ci/test-check-pins.sh.
 # Usage: ci/check-pins.sh [pins file] (defaults to this directory's pins.env).
@@ -18,7 +18,7 @@ CARGO_VET CARGO_MUTANTS CARGO_FUZZ CARGO_CAREFUL CARGO_GEIGER CARGO_AUDITABLE
 CARGO_CYCLONEDX CARGO_SEMVER_CHECKS
 TYPOS SEMGREP SEMGREP_IMAGE_DIGEST GITLEAKS GITLEAKS_LINUX_X64_SHA256 CODECOV_CLI
 ANDROID_NDK XCODE
-CHROME_FOR_TESTING CHROME_LINUX64_SHA256 CHROMEDRIVER_LINUX64_SHA256 WASM_BINDGEN_CLI
+WASM_BINDGEN_CLI
 NFPM NFPM_LINUX_X86_64_SHA256 BUILD_IMAGE_DIGEST'
 if [ ! -f "$pins" ]; then
   echo "$pins is missing" >&2

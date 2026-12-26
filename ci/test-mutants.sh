@@ -320,7 +320,7 @@ if [ -n "${FAKE_TESTS:-}" ]; then
 fi
 exit "${FAKE_EXIT:-0}"
 EOF
-# A stand-in test process, its Python run with -I (as ci/check-netlog.py is):
+# A stand-in test process, its Python run with -I:
 # `hog memory <bytes>` maps that much private writable memory, which counts
 # against the data cap, without touching it (MAP_NORESERVE: no memory is used;
 # by its value on x86_64 and aarch64 Linux, 0x4000, where Python lacks the
