@@ -408,8 +408,19 @@ fn the_service_restarts_and_stops_by_command() {
     let token = || std::fs::read(service.data.join("run/token")).unwrap();
     let before = token();
     let restart = service.run(&["restart"]);
-    assert_eq!(code(&restart), 0, "{}", text(&restart.stderr));
-    assert_ne!(token(), before);
+    let said = text(&restart.stderr);
+    if cfg!(target_os = "linux") {
+        assert_eq!(code(&restart), 0, "{said}");
+        assert_ne!(token(), before);
+    } else {
+        // It says that it cannot, and runs on.
+        assert_eq!(code(&restart), 1, "{said}");
+        assert!(
+            said.contains("cannot restart itself on this system"),
+            "{said}"
+        );
+        assert_eq!(token(), before);
+    }
     assert_eq!(code(&service.run(&["status"])), 0);
 
     let stop = service.run(&["stop"]);

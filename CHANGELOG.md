@@ -46,6 +46,9 @@ changed and why.
   when a record that arrives names many stored chunks, whatever lengths it names for them. Checking
   them only when they are used was the other choice; a chunk that went bad would then be found when
   the last good copy may be gone.
+- Tests: two that failed on macOS alone expect what is right there. `licketysync restart` says that it
+  cannot do so on that system yet, and the service runs on. A name that differs from an ignore file's
+  only in case finds that file where the disk ignores case, so the test tries it while there is none.
 - Gate and CI: every crate is linted as Windows compiles it, not only the two that call Windows
   themselves. The daemon had stopped compiling there, and only CI's daily Windows job could tell.
   `ci/cross-clippy.sh` does it from Linux as it did for macOS (it was `ci/macos-clippy.sh`), with a

@@ -545,6 +545,13 @@ fn a_link_in_the_place_of_an_ignore_file_closes_the_folder() {
 #[test]
 fn a_peers_ignore_file_is_not_placed_and_stops_nothing() {
     let mut files = holding(&["d/a"]);
+    // None that some file system would take for one: first, while nothing has
+    // the name, which would be found in its place where case is ignored.
+    for path in [".SyncIgnore", "d/.syncignore.", "d/.sync\u{200b}ignore. ."] {
+        files.fill(0, b"*");
+        let placed = files.place(path, Expected::Absent, 1);
+        assert_eq!(placed, cannot(Refusal::Name), "{path}");
+    }
     for path in [".syncignore", "d/.syncignore"] {
         files.fill(0, b"*");
         assert_eq!(
@@ -557,12 +564,6 @@ fn a_peers_ignore_file_is_not_placed_and_stops_nothing() {
         let old = Expected::Is(files.stamp(path));
         assert_eq!(files.place(path, old, 1), cannot(Refusal::Name));
         assert!(files.scratch.is_dir(path));
-    }
-    // Nor one that some file system would take for it.
-    for path in [".SyncIgnore", "d/.syncignore.", "d/.sync\u{200b}ignore. ."] {
-        files.fill(0, b"*");
-        let placed = files.place(path, Expected::Absent, 1);
-        assert_eq!(placed, cannot(Refusal::Name), "{path}");
     }
     // A directory of the name is one like any other.
     let placed = files.get(Action::Place {
