@@ -438,7 +438,6 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 fieldset:disabled label { cursor: default; }
 fieldset:disabled input, fieldset:disabled .choice-option span { color: var(--muted); background: var(--bg-alt); }
 .choice { display: flex; flex-wrap: wrap; gap: 0.4rem; }
-.choice-tall { flex-direction: column; align-items: flex-start; }
 .choice-option { cursor: pointer; }
 .choice-option input { position: absolute; opacity: 0; pointer-events: none; }
 .choice-option span {

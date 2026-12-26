@@ -615,7 +615,7 @@ say the same.
 
 - `GET /peers`: each device that proved a key to a folder here since the service started, at most
   256 (the longest gone make room): device ID, name (as it calls itself), whether connected, how
-  (`lan`, `direct`, `relayed`, `tor`), last seen, and the folders it shares.
+  (`lan`, `direct`), last seen, and the folders it shares.
 - `GET /folders/{ref}/peers`: the same devices for one folder, with its tier as it reports it, how
   much it has and needs, rates, whether it is paused, its free disk and its protocol version.
 - `GET /folders/{ref}/waiting`: files not in sync, each with its path, one `reason`, the peers

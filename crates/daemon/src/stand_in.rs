@@ -122,7 +122,7 @@ const DEVICES: [(&str, &str, Option<Connection>, u64); 4] = [
     (
         "made-up-device-2",
         "Robin's phone",
-        Some(Connection::Relayed),
+        Some(Connection::Direct),
         9 * GB,
     ),
     (
@@ -134,17 +134,15 @@ const DEVICES: [(&str, &str, Option<Connection>, u64); 4] = [
     ("made-up-device-4", "Old netbook", None, 3 * GB),
 ];
 
-/// Every connectivity setting but Tor and the browser's, which come later.
+/// Every connectivity setting but the secure WebSocket, which comes later.
 const HAS: Has = Has {
     connectivity: &[
         SettingId::LanDiscovery,
         SettingId::DirectConnections,
         SettingId::HolePunching,
         SettingId::InternetDiscovery,
-        SettingId::PublicRelays,
         SettingId::PortMapping,
-        SettingId::Coordinating,
-        SettingId::Relaying,
+        SettingId::InternetDirectory,
     ],
     archive: true,
     brake: true,

@@ -14,10 +14,6 @@ words! {
         Lan = "lan",
         /// Directly over the internet.
         Direct = "direct",
-        /// Through a public relay.
-        Relayed = "relayed",
-        /// Through Tor.
-        Tor = "tor",
     }
 
     /// Why a file is not in sync.

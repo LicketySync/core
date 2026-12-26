@@ -5,6 +5,15 @@ changed and why.
 
 ## Unreleased
 
+- Service, command line and page: the settings that version 1.0 does not have are gone: `tor`,
+  `public-relays`, `relaying` and `coordinating`, and hole punching's levels. Hole punching is on or
+  off, as `threat-model.md` TM-25 says, and its text tells of two devices that call each other at the
+  same moment. A line of `settings.ini` for one of the four is now a mistake that is shown. Before,
+  it was taken and did nothing, so that somebody who wrote `tor = on` could believe that it hid their
+  address. Keeping the names reserved was the other choice; ssh and Tor's own program refuse a name
+  they do not know too. A service's store that holds one of these settings or levels is not carried
+  over: no published version could write one. The API's `relayed` and `tor` connections are gone as
+  well, and the demo service (`serve --stand-in`) shows only what 1.0 will have.
 - Net: the WebTransport listener for browsers is gone, with its browser tests and the nightly job that
   dialed it from Chrome. No published build ever had it, it was behind a feature that is off, and
   1.0 has no browser client. Keeping it meant looking after 25 more crates in the lockfile, among them

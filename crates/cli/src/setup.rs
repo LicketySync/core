@@ -12,7 +12,7 @@ use licketysync_api::route::{
 };
 use licketysync_api::settings::{
     ChangeSettings, ChangedSetting, ConnectivitySetting, NumberSetting, PutBack, PutBackSettings,
-    SeenSettings, SettingChange, SettingId, SettingLevel, SettingState, Settings, SettingsFile,
+    SeenSettings, SettingChange, SettingId, SettingState, Settings, SettingsFile,
 };
 use licketysync_api::texts::{
     ADVANCED_NAME, ARCHIVE_NAME, ARCHIVE_OFF, CHANGED_OUTSIDE, DEVICE_NAME, ONLY_READ, OPENS_AGAIN,
@@ -191,7 +191,6 @@ impl<D: Dial, C: Console> App<D, C> {
         for setting in ask {
             let words = levels(setting.id);
             self.say("")?;
-            self.explain_levels(setting)?;
             // The file may be from another computer: it only comes first.
             let first = setting.in_file.unwrap_or(SettingState::Default);
             let enter = match first {
@@ -240,20 +239,6 @@ impl<D: Dial, C: Console> App<D, C> {
                 levels(setting.id),
                 setting.default
             ))?;
-            self.explain_levels(setting)?;
-        }
-        Ok(())
-    }
-
-    /// Says what each level of a setting means, if it is more than on or off
-    /// (TM-25).
-    fn explain_levels(&mut self, setting: &ConnectivitySetting) -> Result<(), Failure> {
-        let levels = setting.id.levels();
-        if levels.contains(&SettingLevel::On) {
-            return Ok(());
-        }
-        for level in levels {
-            self.say(&format!("    {level}: {}", level.label()))?;
         }
         Ok(())
     }

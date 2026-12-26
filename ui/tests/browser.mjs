@@ -350,10 +350,10 @@ test("a change taken back while Apply is under way stays staged", async (t) => {
   await page.click("Settings");
   await page.until(`document.querySelector(".settings")`, "the settings");
   const pick = (option) => page.run(`[...document.querySelectorAll(".setting")]
-    .find((s) => s.querySelector("h3").innerText === "Use public relays")
+    .find((s) => s.querySelector("h3").innerText === "Connect through home routers")
     .querySelectorAll(".choice-option input")[${option}].click()`);
   const picked = () => page.run(`return [...[...document.querySelectorAll(".setting")]
-    .find((s) => s.querySelector("h3").innerText === "Use public relays")
+    .find((s) => s.querySelector("h3").innerText === "Connect through home routers")
     .querySelectorAll(".choice-option input")].findIndex((i) => i.checked)`);
   const before = await picked();
   await page.run(`

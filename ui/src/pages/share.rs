@@ -27,8 +27,8 @@ use crate::parts::{
 };
 use crate::view::View;
 
-/// The ways to hand a key over. A link joins them once the browser client has
-/// the page it opens.
+/// The ways to hand a key over. A link joins them once licketysync.app
+/// has the page that it opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Way {
     Code,

@@ -366,9 +366,7 @@ const fn shows_strangers(id: SettingId) -> bool {
         id,
         SettingId::HolePunching
             | SettingId::InternetDiscovery
-            | SettingId::PublicRelays
             | SettingId::PortMapping
-            | SettingId::Relaying
             | SettingId::InternetDirectory
     )
 }
@@ -388,14 +386,12 @@ fn explained(
 fn asked_about(id: SettingId, at: SettingLevel) -> impl IntoView + use<> {
     let text = id.text();
     let on = at != SettingLevel::Off;
-    let level = (on && at != SettingLevel::On).then(|| at.label());
     view! {
         <li class="card">
             <h3>
                 <Pic icon=if on { Icon::Check } else { Icon::Minus }/>
                 {text.name}
             </h3>
-            {level.map(|level| view! { <p class="pill">{level}</p> })}
             <p>{text.gives}</p>
             <details class="more">
                 <summary>"What this shows, and to whom"</summary>
@@ -429,14 +425,14 @@ mod tests {
             restarts: false,
             in_file,
         };
-        let relays = SettingId::PublicRelays;
+        let port = SettingId::PortMapping;
         for (default, in_file, expected) in [
             (on, None, on),
             (on, Some(SettingState::Default), on),
             (on, Some(SettingState::At(off)), off),
             (off, Some(SettingState::At(on)), on),
         ] {
-            let setting = setting(relays, default, in_file);
+            let setting = setting(port, default, in_file);
             assert_eq!(level(&setting), expected);
             assert_eq!(opens_to_strangers(&[setting], level), expected == on);
         }

@@ -852,8 +852,8 @@ mod tests {
         assert_eq!(task_of(&["settings", "reload"]), Task::SettingsReload);
         assert_eq!(task_of(&["settings", "confirm"]), Task::SettingsConfirm);
         assert_eq!(
-            task_of(&["settings", "apply", "tor"]),
-            Task::SettingsApply(SettingId::Tor)
+            task_of(&["settings", "apply", "hole-punching"]),
+            Task::SettingsApply(SettingId::HolePunching)
         );
         assert_eq!(
             task_of(&["open", "--no-browser"]),
@@ -920,7 +920,7 @@ mod tests {
             "/data/Photos",
             "--create",
             "--set",
-            "tor=on",
+            "hole-punching=on",
             "--name",
             "Pictures",
         ];
@@ -929,7 +929,7 @@ mod tests {
             name: Some("Pictures".to_owned()),
             create: true,
             switches: vec![SettingChange {
-                id: SettingId::Tor,
+                id: SettingId::HolePunching,
                 state: SettingState::At(licketysync_api::settings::SettingLevel::On),
             }],
         };
@@ -1067,7 +1067,7 @@ mod tests {
         let line = [
             "settings",
             "set",
-            "tor=default",
+            "hole-punching=default",
             "device-name=a=b",
             "archive-days=9",
         ];
@@ -1078,10 +1078,10 @@ mod tests {
         assert_eq!((change.archive_days, change.advanced), (Some(9), None));
         assert_eq!(change.connectivity.unwrap().len(), 1);
         let wrong = [
-            (vec!["tor"], "NAME=VALUE"),
-            (vec!["tor=unconfirmed"], "off, on, default"),
-            (vec!["hole-punching=on"], "known-devices, default"),
-            (vec!["tor=on", "tor=off"], "once"),
+            (vec!["hole-punching"], "NAME=VALUE"),
+            (vec!["hole-punching=unconfirmed"], "off, on, default"),
+            (vec!["tor=on"], "no setting called"),
+            (vec!["hole-punching=on", "hole-punching=off"], "once"),
             (vec!["advanced=on", "advanced=on"], "only once"),
             (vec!["advanced=maybe"], "on or off"),
             (vec!["archive-days=many"], "number"),
@@ -1092,7 +1092,7 @@ mod tests {
             assert_eq!(error.exit_code(), 2);
             assert!(error.to_string().contains(reason), "{error}");
         }
-        let error = read(&["folder", "add", "x", "--set", "relaying=on"]).unwrap_err();
+        let error = read(&["folder", "add", "x", "--set", "port-mapping=on"]).unwrap_err();
         assert!(error.to_string().contains("whole device"));
     }
 

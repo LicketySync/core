@@ -378,7 +378,8 @@ fn rank(id: SettingId, level: SettingLevel) -> Option<usize> {
 
 fn level(state: SettingState, default: SettingLevel) -> SettingLevel {
     match state {
-        SettingState::Unconfirmed => SettingLevel::Off,
+        // A level this version does not know could allow more than it says.
+        SettingState::Unconfirmed | SettingState::At(SettingLevel::Other) => SettingLevel::Off,
         SettingState::Default => default,
         SettingState::At(level) => level,
     }
@@ -717,14 +718,29 @@ mod tests {
     }
 
     #[test]
-    fn a_level_turns_on_only_where_it_is_lower() {
+    fn tm_25_a_stored_level_this_version_does_not_know_is_off() {
         let id = SettingId::HolePunching;
-        let folder = |level: &str| {
-            let switch = json!([{ "id": "hole-punching", "state": level }]);
+        let unknown = json!({ "hole-punching": "folder-peers" });
+        let book = json!({ "connectivity": unknown });
+        let book: Book = serde_json::from_str(&book.to_string()).unwrap();
+        assert_eq!(book.effective(id), SettingLevel::Off);
+        let folder = json!({ "switches": unknown });
+        let folder: FolderBook = serde_json::from_str(&folder.to_string()).unwrap();
+        let on = json!({ "connectivity": { "hole-punching": "on" } });
+        let on: Book = serde_json::from_str(&on.to_string()).unwrap();
+        assert_eq!(on.effective(id), SettingLevel::On);
+        assert!(!folder.is_on(id, &on));
+    }
+
+    #[test]
+    fn a_switch_turns_on_only_where_it_is_off() {
+        let id = SettingId::HolePunching;
+        let folder = |state: &str| {
+            let switch = json!([{ "id": "hole-punching", "state": state }]);
             let switch = serde_json::from_str(&switch.to_string()).unwrap();
             FolderBook::new(None, Some(&switch), &ALL).unwrap()
         };
-        let folders = ["off", "folder-peers", "known-devices"].map(folder);
+        let folders = ["off", "on", "default"].map(folder);
         let turned_on = |device: &str| {
             let book = json!({ "connectivity": { "hole-punching": device } });
             let book: Book = serde_json::from_str(&book.to_string()).unwrap();
@@ -738,7 +754,6 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(turned_on("off"), [] as [u64; 0]);
-        assert_eq!(turned_on("folder-peers"), [1]);
-        assert_eq!(turned_on("known-devices"), [1, 2]);
+        assert_eq!(turned_on("on"), [1]);
     }
 }

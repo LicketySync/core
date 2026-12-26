@@ -9,7 +9,7 @@
       ],
       "connectivity": {
         "direct-connections": "default",
-        "hole-punching": "folder-peers",
+        "hole-punching": "off",
         "lan-discovery": "on"
       },
       "defaults": {

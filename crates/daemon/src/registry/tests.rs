@@ -2019,15 +2019,15 @@ fn a_setting_that_does_nothing_yet_is_neither_shown_nor_taken() {
         brake: None,
         archive_days: None,
     };
-    let tor = Some(vec![SettingChange {
-        id: SettingId::Tor,
+    let punch = Some(vec![SettingChange {
+        id: SettingId::HolePunching,
         state: SettingState::At(SettingLevel::On),
     }]);
     let mut add = rig.ask("Music", None);
-    add.switches.clone_from(&tor);
+    add.switches.clone_from(&punch);
     let refused = rig.add(&registry, &add).unwrap_err();
     assert_eq!(refused.code, ErrorCode::BadSetting);
-    assert_eq!(refused.details.setting, Some(SettingId::Tor));
+    assert_eq!(refused.details.setting, Some(SettingId::HolePunching));
     let brake = SetBrake {
         on: true,
         percent: 1,
@@ -2043,7 +2043,7 @@ fn a_setting_that_does_nothing_yet_is_neither_shown_nor_taken() {
             ..none.clone()
         },
         ChangeFolder {
-            switches: tor.clone(),
+            switches: punch.clone(),
             ..none
         },
     ] {

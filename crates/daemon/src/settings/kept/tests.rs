@@ -25,7 +25,7 @@ const HAS: Has = Has {
     brake: false,
 };
 const MORE: Has = Has {
-    connectivity: &[LAN, DIRECT, SettingId::PublicRelays],
+    connectivity: &[LAN, DIRECT, SettingId::HolePunching],
     ..HAS
 };
 
@@ -348,20 +348,20 @@ fn tm_25_a_file_from_another_computer_answers_nothing() {
 #[test]
 fn tm_25_a_line_for_a_setting_a_later_release_adds_answers_nothing() {
     let mut rig = Rig::answered();
-    rig.put(&format!("{}public-relays = on\n", rig.text()));
+    rig.put(&format!("{}hole-punching = on\n", rig.text()));
     assert!(rig.look().is_none());
     assert!(rig.look_with(&MORE).is_none());
-    assert!(!rig.is_on(SettingId::PublicRelays));
+    assert!(!rig.is_on(SettingId::HolePunching));
     // Nor when another line changes.
     let text = rig.text().replace("connections = on", "connections = off");
     rig.put(&text);
     assert!(rig.look_with(&MORE).is_none());
     assert_eq!(rig.on(), (true, false));
-    assert!(!rig.is_on(SettingId::PublicRelays));
+    assert!(!rig.is_on(SettingId::HolePunching));
     // A line changed by hand does.
-    rig.put(&text.replace("relays = on", "relays = default"));
+    rig.put(&text.replace("punching = on", "punching = default"));
     assert!(rig.look_with(&MORE).is_none());
-    assert!(rig.is_on(SettingId::PublicRelays));
+    assert!(rig.is_on(SettingId::HolePunching));
 }
 
 #[test]
@@ -379,12 +379,33 @@ fn tm_25_a_default_that_allows_more_is_unconfirmed_until_asked() {
     assert!(rig.look().is_none());
     assert_eq!(rig.on(), (true, true));
     // One that allows less needs no answer.
-    let id = SettingId::Coordinating;
+    let id = SettingId::InternetDirectory;
     let book = &mut rig.kept.book;
     book.connectivity.insert(id, SettingState::Default);
-    book.defaults.insert(id, SettingLevel::Anyone);
+    book.defaults.insert(id, SettingLevel::On);
     book.check_defaults();
-    assert_eq!(book.effective(id), SettingLevel::OwnFolders);
+    assert_eq!(book.state(id), SettingState::Default);
+    assert_eq!(book.effective(id), SettingLevel::Off);
+}
+
+#[test]
+fn tm_25_a_line_for_a_way_to_connect_that_no_release_has_opens_nothing() {
+    for line in [
+        "tor = on",
+        "public-relays = on",
+        "relaying = default",
+        "coordinating = off",
+    ] {
+        let mut rig = Rig::answered();
+        let text = format!("{}{line}\n", rig.text());
+        rig.put(&text);
+        assert!(rig.look().is_some(), "{line}");
+        assert_eq!(rig.on(), (true, true), "{line}");
+        // What the same file turns off is off at once.
+        rig.put(&text.replace("connections = on", "connections = off"));
+        assert!(rig.look().is_some(), "{line}");
+        assert_eq!(rig.on(), (true, false), "{line}");
+    }
 }
 
 #[test]
@@ -784,13 +805,13 @@ fn what_no_level_is_called_is_not_offered() {
     let mut rig = Rig::answered();
     let text = rig.text();
     for (word, offered) in [("maybe", false), ("off", true)] {
-        rig.put(&format!("{text}public-relays = {word}\n"));
+        rig.put(&format!("{text}hole-punching = {word}\n"));
         assert!(rig.look().is_none());
         let looked = rig.kept.look(&MORE, || false);
         let shown = looked.kept.view(&looked.standing, &MORE, "tower");
-        let relays = &shown.connectivity[2];
-        assert_eq!(relays.state, SettingState::Unconfirmed);
-        assert_eq!(relays.in_file.is_some(), offered, "{word}");
+        let punching = &shown.connectivity[2];
+        assert_eq!(punching.state, SettingState::Unconfirmed);
+        assert_eq!(punching.in_file.is_some(), offered, "{word}");
     }
 }
 

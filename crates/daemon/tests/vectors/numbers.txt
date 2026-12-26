@@ -203,22 +203,13 @@ lan-discovery
 direct-connections
 hole-punching
 internet-discovery
-public-relays
-tor
 port-mapping
-coordinating
-relaying
 internet-directory
 browser-web-socket
 
 [levels of a setting]
 off
 on
-folder-peers
-connected-devices
-known-devices
-own-folders
-anyone
 
 [constants]
 protocol: "/licketysync/sync/0.1"

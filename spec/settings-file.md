@@ -33,7 +33,7 @@ there are no quotes, sections or comments behind a value.
 
 | Name | Value |
 | --- | --- |
-| A connectivity setting, by its `id` in the API | `on` or `off` (or one of its levels, where it has some), or `default` |
+| A connectivity setting, by its `id` in the API | `on`, `off` or `default` |
 | `device-name` | 1 to 64 characters, no control characters |
 | `archive-days` | 0 to 3650; 0 keeps nothing (TM-35) |
 | `advanced` | `on` or `off` |

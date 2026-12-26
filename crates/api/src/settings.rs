@@ -18,20 +18,13 @@ words! {
         LanDiscovery = "lan-discovery",
         /// Connecting straight to other devices.
         DirectConnections = "direct-connections",
-        /// Which devices may help two others connect directly.
+        /// Meeting devices that are behind home routers too, with no third
+        /// device.
         HolePunching = "hole-punching",
         /// Finding devices over the internet (the DHT, as a client).
         InternetDiscovery = "internet-discovery",
-        /// Going through public relays.
-        PublicRelays = "public-relays",
-        /// Connecting through Tor.
-        Tor = "tor",
         /// Asking the router to open a port.
         PortMapping = "port-mapping",
-        /// Helping other devices connect directly.
-        Coordinating = "coordinating",
-        /// Carrying strangers' encrypted traffic.
-        Relaying = "relaying",
         /// Answering strangers' DHT lookups.
         InternetDirectory = "internet-directory",
         /// Accepting devices over a secure WebSocket.
@@ -53,17 +46,6 @@ words! {
         Off = "off",
         /// What it says.
         On = "on",
-        /// Hole punching: helped by peers of a folder this device has.
-        FolderPeers = "folder-peers",
-        /// Hole punching: helped also by any device connected directly.
-        ConnectedDevices = "connected-devices",
-        /// Hole punching: helped also by any device this one knows, and by
-        /// public relays where they are on.
-        KnownDevices = "known-devices",
-        /// Coordinating: for the devices of this device's own folders.
-        OwnFolders = "own-folders",
-        /// Coordinating: for anyone.
-        Anyone = "anyone",
     }
 }
 
@@ -77,22 +59,15 @@ impl SettingId {
                 | Self::DirectConnections
                 | Self::HolePunching
                 | Self::InternetDiscovery
-                | Self::PublicRelays
-                | Self::Tor
         )
     }
 
     /// The levels a person can choose, the most private first.
     #[must_use]
     pub const fn levels(self) -> &'static [SettingLevel] {
-        use SettingLevel::{
-            Anyone, ConnectedDevices, FolderPeers, KnownDevices, Off, On, OwnFolders,
-        };
         match self {
-            Self::HolePunching => &[Off, FolderPeers, ConnectedDevices, KnownDevices],
-            Self::Coordinating => &[Off, OwnFolders, Anyone],
             Self::Other => &[],
-            _ => &[Off, On],
+            _ => &[SettingLevel::Off, SettingLevel::On],
         }
     }
 
@@ -102,11 +77,9 @@ impl SettingId {
         match self {
             Self::LanDiscovery
             | Self::DirectConnections
+            | Self::HolePunching
             | Self::InternetDiscovery
-            | Self::PublicRelays
             | Self::PortMapping => SettingLevel::On,
-            Self::HolePunching => SettingLevel::KnownDevices,
-            Self::Coordinating => SettingLevel::OwnFolders,
             _ => SettingLevel::Off,
         }
     }

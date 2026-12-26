@@ -35,13 +35,12 @@ fn entry(name: Which, value: &str) -> Entry {
 #[test]
 fn a_right_file_is_read_whole() {
     let text = "\u{feff}# a comment = here\r\n\r\n  ; another\r\n lan-discovery=on\r\n\
-        hole-punching = folder-peers\r\ndirect-connections\t=\tdefault  \r\n\
+        hole-punching = off\r\ndirect-connections\t=\tdefault  \r\n\
         device-name =  Tom's = desk \r\narchive-days = 7\nadvanced = on";
     let values = read(text.as_bytes(), &ALL).unwrap();
-    let peers = SettingState::At(SettingLevel::FolderPeers);
     let connectivity = BTreeMap::from([
         (SettingId::LanDiscovery, ON),
-        (SettingId::HolePunching, peers),
+        (SettingId::HolePunching, OFF),
         (SettingId::DirectConnections, SettingState::Default),
     ]);
     let expected = Values {
@@ -71,7 +70,6 @@ fn any_mistake_makes_the_file_wrong_and_names_the_first_line() {
         "lan-discovery = on # why",
         "lan-discovery = unconfirmed",
         "lan-discovery = other",
-        "lan-discovery = folder-peers",
         "device-name = ",
         "device-name = a\u{7}b",
         "archive-days = 3651",
@@ -87,7 +85,7 @@ fn any_mistake_makes_the_file_wrong_and_names_the_first_line() {
             "{bad}"
         );
     }
-    let twice = "advanced = on\ntor = off\nadvanced = on\n";
+    let twice = "advanced = on\nport-mapping = off\nadvanced = on\n";
     assert_eq!(read(twice.as_bytes(), &ALL).unwrap_err().mistake.line, 3);
     let not_text = b"advanced = on\n# \xff\n";
     assert_eq!(read(not_text, &ALL).unwrap_err().mistake.line, 2);
@@ -100,7 +98,11 @@ fn a_mistake_says_how_to_mend_it() {
     for (line, expected, fix) in [
         ("lan-discovery", Why::NoSetting, "name = value"),
         ("lan = on", Why::UnknownName, "no setting of that name"),
-        ("tor = on\ntor = on", Why::Twice, "Remove one"),
+        (
+            "port-mapping = on\nport-mapping = on",
+            Why::Twice,
+            "Remove one",
+        ),
         ("lan-discovery = of", Why::Value(lan), "off, on or default."),
         ("device-name = ", Why::Value(Which::DeviceName), "1 to 64"),
         (
@@ -120,7 +122,10 @@ fn a_mistake_says_how_to_mend_it() {
 #[test]
 fn a_wrong_line_is_shown_cut_and_without_control_characters() {
     let shown = |line: &str| read(line.as_bytes(), &ALL).unwrap_err().mistake.text;
-    assert_eq!(shown("  tor = maybe\t\r").as_deref(), Some("tor = maybe"));
+    assert_eq!(
+        shown("  port-mapping = maybe\t\r").as_deref(),
+        Some("port-mapping = maybe")
+    );
     assert_eq!(
         shown("a\u{1b}[2Jb\u{85}c").as_deref(),
         Some("a\u{fffd}[2Jb\u{fffd}c")
@@ -211,7 +216,7 @@ fn tm_25_a_wrong_file_closes_what_it_does_not_clearly_leave_open() {
 /// A file from a later release, or an earlier one.
 #[test]
 fn a_setting_this_release_does_not_have_does_nothing() {
-    let text = "tor = whatever\narchive-days = many\nlan-discovery = off\n";
+    let text = "port-mapping = whatever\narchive-days = many\nlan-discovery = off\n";
     let values = read(text.as_bytes(), &LAN).unwrap();
     let connectivity = BTreeMap::from([(SettingId::LanDiscovery, OFF)]);
     let expected = Values {
@@ -221,14 +226,32 @@ fn a_setting_this_release_does_not_have_does_nothing() {
     assert_eq!(values, expected);
     // Not even that may be there twice.
     assert_eq!(
-        read(b"tor = on\ntor = on", &LAN).unwrap_err().mistake.line,
+        read(b"port-mapping = on\nport-mapping = on", &LAN)
+            .unwrap_err()
+            .mistake
+            .line,
         2
     );
 }
 
+/// A line for a relay or for Tor that was taken and did nothing would look like
+/// a choice that counts.
+#[test]
+fn a_way_to_connect_that_no_release_has_is_a_mistake() {
+    for name in ["tor", "public-relays", "relaying", "coordinating"] {
+        let wrong = read(format!("{name} = on").as_bytes(), &LAN).unwrap_err();
+        assert_eq!(wrong.mistake.why, Why::UnknownName, "{name}");
+    }
+    for level in ["folder-peers", "connected-devices", "known-devices"] {
+        let wrong = read(format!("hole-punching = {level}").as_bytes(), &ALL).unwrap_err();
+        let punching = Which::Connectivity(SettingId::HolePunching);
+        assert_eq!(wrong.mistake.why, Why::Value(punching), "{level}");
+    }
+}
+
 #[test]
 fn a_change_keeps_every_other_byte() {
-    let text = "\u{feff} lan-discovery = on\r\n; mine\r\n\r\nadvanced=off \r\ntor = x";
+    let text = "\u{feff} lan-discovery = on\r\n; mine\r\n\r\nadvanced=off \r\nport-mapping = x";
     let entries = [
         entry(Which::Connectivity(SettingId::LanDiscovery), "off"),
         entry(Which::DeviceName, "desk"),
@@ -239,7 +262,7 @@ fn a_change_keeps_every_other_byte() {
         },
     ];
     let new = edited(Some(text), &entries);
-    let expected = "\u{feff}lan-discovery = off\r\n; mine\r\n\r\nadvanced=off \r\ntor = x\r\n\
+    let expected = "\u{feff}lan-discovery = off\r\n; mine\r\n\r\nadvanced=off \r\nport-mapping = x\r\n\
         \r\n# This device's name\r\ndevice-name = desk\r\n";
     assert_eq!(new, expected);
     assert_eq!(edited(Some(&new), &entries), new);
@@ -253,8 +276,7 @@ fn a_new_file_says_what_each_setting_is() {
     ];
     let expected = format!(
         "{TOP}\n# Find devices on my network: off, on or default\nlan-discovery = default\n\n\
-         # Get help connecting directly: off, folder-peers, connected-devices, known-devices or \
-         default\nhole-punching = off\n"
+         # Connect through home routers: off, on or default\nhole-punching = off\n"
     );
     assert_eq!(edited(None, &entries), expected);
     // A line at its default is changed where it is there.
@@ -267,8 +289,11 @@ fn a_new_file_says_what_each_setting_is() {
 
 #[test]
 fn what_lines_said_is_known_also_where_it_was_wrong() {
-    let said = said("\u{feff}tor = x\nnonsense\nadvanced = on\nlan-discovery = on\n");
-    let expected = [(SettingId::LanDiscovery, "on"), (SettingId::Tor, "x")];
+    let said = said("\u{feff}port-mapping = x\nnonsense\nadvanced = on\nlan-discovery = on\n");
+    let expected = [
+        (SettingId::LanDiscovery, "on"),
+        (SettingId::PortMapping, "x"),
+    ];
     assert_eq!(said, BTreeMap::from(expected));
 }
 
@@ -281,7 +306,7 @@ fn some_line() -> impl Strategy<Value = String> {
         Just(String::new()),
         "[#;][ -~]{0,12}".prop_map(|text| text),
         "[ \t]{0,2}".prop_map(|text| text),
-        Just("tor = later".to_owned()),
+        Just("port-mapping = later".to_owned()),
     ]
 }
 
@@ -303,7 +328,7 @@ proptest! {
             let text = format!("{first}\nlan-discovery = {lan}\n{last}");
             if crlf { text.replace('\n', "\r\n") } else { text }
         });
-        // The middle one could have been a second line for tor.
+        // The middle one could have been a second line for the port.
         prop_assume!(text.as_deref().is_none_or(|text| read(text.as_bytes(), &LAN).is_ok()));
         let Ok(name) = checked_name(&name) else { return Ok(()) };
         let on = if advanced { "on" } else { "off" };

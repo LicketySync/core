@@ -703,7 +703,7 @@ fn detail(number: u64, place: &str) -> FolderDetail {
         revision: 1,
         path: place.to_owned(),
         folder_id: "abc".to_owned(),
-        switches: vec![connectivity(SettingId::Tor, SettingState::Default)],
+        switches: vec![connectivity(SettingId::HolePunching, SettingState::Default)],
         brake: Some(Brake {
             on: true,
             percent: 25,
@@ -896,11 +896,7 @@ async fn tm_25_no_answer_sends_nothing() {
     let ran = run(&fake, Lines::default(), &["setup"]).await;
     assert_eq!(ran.code(), 1);
     assert!(ran.console.out().contains("setup --recommended"));
-    assert!(
-        ran.console
-            .out()
-            .contains(SettingLevel::FolderPeers.label())
-    );
+    assert!(ran.console.out().contains("hole-punching=VALUE   (off, on"));
     assert_eq!(fake.bodies("PATCH /settings").len(), 0);
 }
 
@@ -915,11 +911,6 @@ async fn tm_25_after_no_only_what_the_person_picked_is_sent() {
         { "id": "hole-punching", "state": "default" },
     ]});
     assert_eq!(fake.bodies("PATCH /settings"), [expected]);
-    // Every level is explained before it is chosen.
-    for level in SettingId::HolePunching.levels() {
-        let line = format!("    {level}: {}", level.label());
-        assert!(ran.console.out.contains(&line), "{line}");
-    }
 }
 
 const SIGN_IN_START: &str = "/service/sign-in-start";
@@ -1597,11 +1588,16 @@ async fn doctor_names_the_firewall_and_what_opens_it() {
 
 #[tokio::test]
 async fn a_setting_is_applied_to_every_folder_once_confirmed() {
-    let route = "POST /settings/tor/apply-to-folders";
+    let route = "POST /settings/hole-punching/apply-to-folders";
     let fake = with_folder()
         .with(route, 409, confirm_needed("c", "This turns on."))
         .on(route, json!({}));
-    let ran = run(&fake, Lines::typing(&["y"]), &["settings", "apply", "tor"]).await;
+    let ran = run(
+        &fake,
+        Lines::typing(&["y"]),
+        &["settings", "apply", "hole-punching"],
+    )
+    .await;
     assert_eq!(ran.code(), 0);
     assert_eq!(fake.bodies(route).len(), 2);
 }

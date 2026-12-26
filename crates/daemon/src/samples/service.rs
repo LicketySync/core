@@ -216,7 +216,7 @@ fn the_kept_rows_of_the_services_store_are_read() {
                 "connectivity": {
                     "lan-discovery": "on",
                     "direct-connections": "default",
-                    "hole-punching": "folder-peers",
+                    "hole-punching": "off",
                 },
                 "defaults": { "direct-connections": "on" },
                 "device_name": "Kitchen laptop",

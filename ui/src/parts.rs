@@ -528,11 +528,6 @@ pub fn Choice<T>(
 where
     T: Copy + PartialEq + Send + Sync + 'static,
 {
-    let class = if options.len() > 3 {
-        "choice choice-tall"
-    } else {
-        "choice"
-    };
     let options = options.into_iter().map(|(option, label)| {
         view! {
             <label class="choice-option">
@@ -547,7 +542,7 @@ where
         }
     });
     view! {
-        <fieldset class=class disabled=move || disabled.get()>
+        <fieldset class="choice" disabled=move || disabled.get()>
             <legend class="unseen">{legend}</legend>
             {options.collect_view()}
         </fieldset>

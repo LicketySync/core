@@ -416,12 +416,12 @@ pub mod tests {
             revision: 4,
             setup: Setup {
                 answered: false,
-                ask: vec![SettingId::LanDiscovery, SettingId::Tor],
+                ask: vec![SettingId::LanDiscovery, SettingId::PortMapping],
             },
             connectivity: vec![
                 setting(SettingId::LanDiscovery, state, true),
-                setting(SettingId::Tor, state, false),
-                setting(SettingId::Relaying, SettingState::Default, false),
+                setting(SettingId::PortMapping, state, false),
+                setting(SettingId::InternetDirectory, SettingState::Default, false),
             ],
             device_name: TextSetting {
                 value: "Desk".into(),
@@ -455,7 +455,7 @@ pub mod tests {
         // "No, let me choose" starts from the file, "Yes" never does.
         let mut draft = SettingsDraft::default();
         draft.answer_setup(&now);
-        let (first, second) = (SettingId::LanDiscovery, SettingId::Tor);
+        let (first, second) = (SettingId::LanDiscovery, SettingId::PortMapping);
         assert_eq!(
             states(draft),
             [(first, off), (second, SettingState::Default)]
@@ -479,7 +479,7 @@ pub mod tests {
         let request = draft.request().unwrap();
         let changes = request.connectivity.unwrap();
         let ids: Vec<_> = changes.iter().map(|c| c.id).collect();
-        assert_eq!(ids, [SettingId::LanDiscovery, SettingId::Tor]);
+        assert_eq!(ids, [SettingId::LanDiscovery, SettingId::PortMapping]);
         assert!(changes.iter().all(|c| c.state == SettingState::Default));
     }
 
@@ -535,12 +535,12 @@ pub mod tests {
         draft.switch(
             &now,
             &now.connectivity[2],
-            SettingState::At(SettingLevel::Anyone),
+            SettingState::At(SettingLevel::On),
         );
         draft.reset(&now);
         let request = draft.request().unwrap();
         let changes = request.connectivity.unwrap();
-        // Relaying is at its default already.
+        // The directory is at its default already.
         assert_eq!(changes.len(), 2);
         assert!(changes.iter().all(|c| c.state == SettingState::Default));
         assert_eq!(request.device_name.as_deref(), Some("Den"));

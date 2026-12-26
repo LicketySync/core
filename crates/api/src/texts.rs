@@ -106,13 +106,16 @@ impl SettingId {
                  has, and can recognise this device again later.",
             ),
             Self::HolePunching => (
-                "Get help connecting directly",
-                "Most home routers block connections from outside. Another device can introduce \
-                 two of yours to each other, and then steps aside.",
-                "The device that helps learns that your two devices connect, when, and their \
-                 internet addresses. A few helpers also learn when this device is online. \
-                 Helping shows no one a folder or a file. With the recommended choice, a helper \
-                 can be a stranger's.",
+                "Connect through home routers",
+                "Most home routers block connections from outside. Two devices behind such routers \
+                 can still get through when both call at the same moment, which is called hole \
+                 punching. The first time can take a quarter of an hour or more, and some routers \
+                 never allow it. It also needs \"Connect directly\" and \"Find devices over the \
+                 internet\".",
+                "Anyone who was ever given a key to a folder can see your internet address and \
+                 roughly when this device is online. They can also make it send a few packets to \
+                 public addresses they choose, and whoever is there sees your internet address \
+                 too.",
             ),
             Self::InternetDiscovery => (
                 "Find devices over the internet",
@@ -122,20 +125,6 @@ impl SettingId {
                  that change every day. Anyone who was ever given a key to a folder can work \
                  out its codes and see which addresses have it.",
             ),
-            Self::PublicRelays => (
-                "Use public relays",
-                "When two devices cannot reach each other, a volunteer's computer passes the \
-                 encrypted files along.",
-                "Whoever runs the relay sees the internet addresses of both devices, when they \
-                 sync and how much, but no folder, name or file.",
-            ),
-            Self::Tor => (
-                "Connect through Tor",
-                "Your devices reach each other through a network of volunteers' computers. It \
-                 is slower.",
-                "Your internet provider can see that you use Tor, but not what for. While other \
-                 ways to connect are on, they still show your internet address.",
-            ),
             Self::PortMapping => (
                 "Let my router open a door",
                 "LicketySync asks your router to let your other devices in, so that more of \
@@ -144,23 +133,6 @@ impl SettingId {
                  and roughly how many folders it has, and can recognise this device again \
                  later. Without a key they see no folder and no file. Your router, and others \
                  on your network, see the request.",
-            ),
-            Self::Coordinating => (
-                "Help devices connect directly",
-                "This device introduces other devices to each other, so that they can connect. \
-                 It never carries their files.",
-                "With \"only for my own folders\" it helps only devices that share a folder \
-                 with this one, and learns when they connect to each other. With \"for \
-                 anyone\", strangers see your internet address and use a little of your \
-                 connection.",
-            ),
-            Self::Relaying => (
-                "Be a public relay",
-                "This device passes strangers' encrypted files along when they cannot connect \
-                 directly, within the limits you set.",
-                "Strangers see your internet address and use your connection. You cannot see \
-                 what they send. A relay also helps strangers connect to each other directly, \
-                 whatever you chose for that.",
             ),
             Self::InternetDirectory => (
                 "Be part of the internet directory",
@@ -235,7 +207,7 @@ impl PutBack {
 }
 
 impl ChangedSetting {
-    /// The change in words, such as "Use public relays: was Off, now On". A value
+    /// The change in words, such as "Connect directly: was Off, now On". A value
     /// may be another program's text.
     #[must_use]
     pub fn words(&self) -> String {
@@ -346,11 +318,6 @@ impl SettingLevel {
         match self {
             Self::Off => "Off",
             Self::On => "On",
-            Self::FolderPeers => "Only devices that share a folder with me",
-            Self::ConnectedDevices => "Also devices I am connected to",
-            Self::KnownDevices => "Any device I know, and public relays if I use them",
-            Self::OwnFolders => "Only for my own folders",
-            Self::Anyone => "For anyone",
             Self::Other => "Other",
         }
     }
@@ -542,8 +509,6 @@ impl Connection {
         match self {
             Self::Lan => "On the same network",
             Self::Direct => "Directly over the internet",
-            Self::Relayed => "Through a relay",
-            Self::Tor => "Through Tor",
             Self::Other => "Other",
         }
     }

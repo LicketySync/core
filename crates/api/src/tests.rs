@@ -143,7 +143,7 @@ fn a_request_refuses_a_value_it_does_not_know() {
         assert!(read::<ShowKey>(&body).is_err(), "{body}");
     }
     // Inside a list, too.
-    for (id, state) in [("tor", "sideways"), ("smoke-signals", "on")] {
+    for (id, state) in [("lan-discovery", "sideways"), ("smoke-signals", "on")] {
         let body = json!({ "revision": 1, "connectivity": [{ "id": id, "state": state }] });
         assert!(read::<ChangeSettings>(&body).is_err(), "{body}");
     }
@@ -213,7 +213,7 @@ fn every_word_reads_back() {
         Tier,
         UpdateState,
     );
-    for word in ["unconfirmed", "default", "off", "own-folders"] {
+    for word in ["unconfirmed", "default", "off", "on"] {
         assert_eq!(SettingState::from_word(word).to_string(), word);
     }
 }
@@ -510,15 +510,9 @@ fn tm_25_the_recommended_set_turns_on_nothing_for_strangers() {
         SettingId::DirectConnections,
         SettingId::HolePunching,
         SettingId::InternetDiscovery,
-        SettingId::PublicRelays,
         SettingId::PortMapping,
-        SettingId::Coordinating,
     ];
     assert_eq!(on, recommended);
-    assert_eq!(
-        SettingId::Coordinating.recommended(),
-        SettingLevel::OwnFolders
-    );
     for id in SettingId::ALL {
         assert!(id.levels().contains(&id.recommended()), "{id}");
         assert_eq!(id.levels().first(), Some(&SettingLevel::Off));
@@ -528,32 +522,36 @@ fn tm_25_the_recommended_set_turns_on_nothing_for_strangers() {
 #[test]
 fn changes_are_checked_before_any_applies() {
     let change = |id, state| SettingChange { id, state };
-    let tor = change(SettingId::Tor, SettingState::At(SettingLevel::On));
-    let punch = change(
-        SettingId::HolePunching,
-        SettingState::At(SettingLevel::FolderPeers),
-    );
-    let relay = change(SettingId::Relaying, SettingState::Default);
-    assert_eq!(check_changes(&[], true), Ok(()));
-    assert_eq!(check_changes(&[tor.clone(), punch.clone()], true), Ok(()));
-    assert_eq!(check_changes(&[tor.clone(), relay.clone()], false), Ok(()));
     let on = SettingState::At(SettingLevel::On);
+    let lan = change(SettingId::LanDiscovery, on);
+    let punch = change(SettingId::HolePunching, on);
+    let port = change(SettingId::PortMapping, SettingState::Default);
+    assert_eq!(check_changes(&[], true), Ok(()));
+    assert_eq!(check_changes(&[lan.clone(), punch.clone()], true), Ok(()));
+    assert_eq!(check_changes(&[lan.clone(), port.clone()], false), Ok(()));
     for (changes, folder, wrong) in [
         // A device's setting in a folder.
-        (vec![tor.clone(), relay], true, SettingId::Relaying),
+        (vec![lan.clone(), port], true, SettingId::PortMapping),
         // The same setting twice.
-        (vec![tor.clone(), punch, tor], false, SettingId::Tor),
+        (
+            vec![lan.clone(), punch, lan],
+            false,
+            SettingId::LanDiscovery,
+        ),
         // Back to unconfirmed.
         (
-            vec![change(SettingId::Tor, SettingState::Unconfirmed)],
+            vec![change(SettingId::PortMapping, SettingState::Unconfirmed)],
             false,
-            SettingId::Tor,
+            SettingId::PortMapping,
         ),
-        // A level it does not have.
+        // A level this version does not know.
         (
-            vec![change(SettingId::Coordinating, on)],
+            vec![change(
+                SettingId::HolePunching,
+                SettingState::At(SettingLevel::Other),
+            )],
             false,
-            SettingId::Coordinating,
+            SettingId::HolePunching,
         ),
         // A setting this version does not know.
         (
@@ -570,7 +568,7 @@ fn changes_are_checked_before_any_applies() {
 
 #[test]
 fn a_request_checks_its_values_before_any_applies() {
-    let bad = json!([{ "id": "tor", "state": "unconfirmed" }]);
+    let bad = json!([{ "id": "lan-discovery", "state": "unconfirmed" }]);
     let add: folders::AddFolder = read(&json!({ "path": "/a", "switches": bad })).unwrap();
     let change: folders::ChangeFolder = read(&json!({ "revision": 1, "switches": bad })).unwrap();
     let settings: ChangeSettings = read(&json!({ "revision": 1, "connectivity": bad })).unwrap();
@@ -847,14 +845,14 @@ fn what_a_wrong_settings_file_closes_is_named() {
         };
         problem.effect()
     };
-    let (lan, tor) = (SettingId::LanDiscovery, SettingId::Tor);
+    let (lan, port) = (SettingId::LanDiscovery, SettingId::PortMapping);
     let name = |id: SettingId| format!("\"{}\"", id.text().name);
     assert!(effect(&[]).contains("your settings stay"));
     let one = format!("fixed, {} is off", name(lan));
     assert!(effect(&[lan]).contains(&one));
-    let relays = SettingId::PublicRelays;
-    let three = format!("{}, {} and {} are off", name(lan), name(relays), name(tor));
-    let said = effect(&[lan, relays, tor]);
+    let punch = SettingId::HolePunching;
+    let three = format!("{}, {} and {} are off", name(lan), name(punch), name(port));
+    let said = effect(&[lan, punch, port]);
     assert!(said.contains(&three), "{said}");
 }
 
