@@ -33,7 +33,7 @@ there are no quotes, sections or comments behind a value.
 
 | Name | Value |
 | --- | --- |
-| A connectivity setting, by its `id` in the API | One of its levels, or `default` |
+| A connectivity setting, by its `id` in the API | `on` or `off` (or one of its levels, where it has some), or `default` |
 | `device-name` | 1 to 64 characters, no control characters |
 | `archive-days` | 0 to 3650 |
 | `advanced` | `on` or `off` |
@@ -65,7 +65,8 @@ is asked to (`local-api.md` §7.2, `POST /settings/reload`). It does not watch i
   synced folder, answers nothing either once that is mended: the lines may be theirs. The last right
   file, put back, is as good as before.
 - **`default`** stands for the default that the person confirmed. If a release's default allows
-  more, the setting is unconfirmed again.
+  more, the setting is unconfirmed again (but hole punching that was on stays on when coordinators
+  come, `threat-model.md` TM-25).
 - **A file with a mistake** is not used at all, and the last right settings stay, with one exception
   on the safe side: a connectivity setting is off if its line says `off`, has a mistake, is there
   twice or is missing. So a misspelled `off`, or a misspelled name, never leaves a setting on. It

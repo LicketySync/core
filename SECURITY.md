@@ -17,10 +17,11 @@ advisory unless you ask us not to.
 
 ## Scope
 
-In scope: the service, command line, apps, browser client, protocol, key model,
-the website build and release pipeline. Out of scope: the operating systems and
-networks the program runs on, and denial of service that needs a volume of
-traffic any home connection would already fail under.
+In scope: the service, command line, apps, protocol, key model, the builds of
+the websites (the page at licketysync.app behind join links among them) and
+the release pipeline. Out of scope: the operating systems and networks the
+program runs on, and denial of service that needs a volume of traffic any home
+connection would already fail under.
 
 ## What we promise about keys
 

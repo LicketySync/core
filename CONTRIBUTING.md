@@ -456,10 +456,9 @@ change:
   one's choice: `libp2p-swarm` 0.48.0 requires `wasm-bindgen-futures`
   `=0.4.58` on wasm targets only, which holds `wasm-bindgen` and its macro
   and shared crates at 0.2.108 and `js-sys` and `web-sys` at 0.3.85 in
-  `Cargo.lock` (no native build compiles them), so a refresh leaves them
-  until `libp2p-swarm` moves. Phase 6's browser build must settle it: the
-  app's web UI and the `wasm-bindgen-cli` the browser tests use are on 0.2.129, and
-  one wasm build holds one `wasm-bindgen`.
+  `Cargo.lock` (no native build compiles them), so a refresh leaves them until `libp2p-swarm` moves.
+  A browser client's build would have to settle it: the app's web UI and the `wasm-bindgen-cli` the
+  browser tests use are on 0.2.129, and one wasm build holds one `wasm-bindgen`.
 
 The same review reads the result of the last `codecov` job on `main`, since
 that job may fail without turning the run red, so a broken upload shows only

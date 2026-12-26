@@ -7,11 +7,8 @@ WebAssembly.
 
 LicketySync syncs folders between your own devices and the people you share
 with, and contacts no server you did not turn on: there are no accounts and no
-tracker; no relay is used, and your devices relay for no one, unless you turn
-that on (a relay passes encrypted traffic, which it cannot read, between
-devices that cannot reach each other). Every connection is encrypted; only
-devices that hold one of a folder's keys can join it, and anyone who holds a
-key can pass it on.
+tracker, and no relay. Every connection is encrypted; only devices that hold one
+of a folder's keys can join it, and anyone who holds a key can pass it on.
 Licensed under the Mozilla Public License 2.0.
 
 - Plan and design: "LicketySync: Project Plan" (the living document).
@@ -108,7 +105,7 @@ daemon does not sync files yet, and there is nothing to install.
 Phase 1 builds, by the plan's roadmap: the folder keys in use, QUIC, scanning
 and watching the disk, the change brake, the Trash can archive, conflicts and
 ignore files on a real disk, and a per-path sync status. It also builds the
-engine side of the relay, coordinator and unreadable-copy spec change, the
-guided setup's starting values, the handling of device problems, the transport limits
-required before 1.0 and the mutation-testing mandate. The roadmap and the later
-phases' gates are in the plan.
+engine side of the unreadable-copy spec change, the guided setup's starting
+values, the handling of device problems, the transport limits required before
+1.0 and the mutation-testing mandate. The roadmap and the later phases' gates
+are in the plan.

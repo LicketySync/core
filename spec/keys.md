@@ -347,14 +347,13 @@ announces under `dht_id(today)` and looks up `dht_id(today - 1)`, `dht_id(today)
 is a BEP 44 mutable item signed by the device's DHT key (§8.1) and carries addresses only, never the
 libp2p peer ID, so the separate DHT key buys real unlinkability: a crawler ties announcements to a
 DHT key, not to the identity the transport will authenticate; how the item is placed under `dht_id`
-is phase 2's design. It never carries the list of hole-punch coordinators the device keeps
-reservations with either, nor the public relays it keeps reservations with (phase 7), since an
-address through a coordinator or a relay names the device's peer ID and the coordinator's or
-relay's: those go only to the peers of the device's folders and in invites (§6.3;
-`threat-model.md` TM-25). **Phase 2
-item**: a rotating alias that coordinators accept in place of the device's peer
-ID, so that the address record can carry the list without the peer ID. Announcements cannot be
-linked across days without the folder ID, except through the stable DHT key itself (§8.1).
+is phase 2's design. It never carries, in a version that has them, the list of hole-punch
+coordinators the device keeps reservations with, nor the public relays, since an address through a
+coordinator or a relay names the device's peer ID and the coordinator's or relay's: those go only to
+the peers of the device's folders and in invites (§6.3; `threat-model.md` TM-25). Still to design
+with them: a rotating alias that coordinators accept in place of the device's peer ID, so that the
+address record can carry the list without the peer ID. Announcements cannot be linked across days
+without the folder ID, except through the stable DHT key itself (§8.1).
 
 ## 3. Data encryption
 
@@ -800,33 +799,37 @@ choice, current addresses:
 https://licketysync.app/join#k=<key_string>[&a=<multiaddr>]...[&c=<base64url(cert_hash)>]
 ```
 
-Rules: a link begins with exactly `https://licketysync.app/join#`, on the browser client's own
-domain, and any other beginning, whatever its host, is refused (TM-18). A secret appears **only
-after `#`**, never in the path or query, and the client never puts the fragment into a request,
-referrer or log, and removes it from the page's address whenever the page has one, a refused link's
-included (TM-18). `a` and `c` are appended only when the sender chooses, or automatically for
-browser invites and parcel links (phase 6); `c` is base64url without padding. A **browser invite**
-is a link made for someone to open in the browser client, which cannot use LAN discovery or the DHT
-and so must be told where to dial:
-a native device makes one when its person says, as they make the link, that it is for a
-browser, and appends then the addresses at which a browser can reach it at that moment (its
-WebTransport listener's, phase 6) and, in `c`, the hash of the certificate that listener serves,
-which lasts at most 14 days (`suites.md`, transport). That listener is a setting of the device, off
-until its person turns it on (`threat-model.md` TM-25), and making a browser invite asks to turn it
-on, saying what it shows (`threat-model.md` §5, "To a network observer"). The link reaches the
-device only while that certificate and one of those addresses hold, but that is no expiry: its key
-string is the folder's key, and a leaked browser invite gives the folder away like any other key
-(`threat-model.md` §3.5). The app or the CLI says, as it makes a browser invite or a parcel link,
-that the link carries the device's addresses (`threat-model.md` TM-37). The browser client that
-opens a browser invite dials only that invite's addresses, and relays only as its own settings
-allow; its own setup is phase 6's design. The folder is the one the key string names: its ID derives
-from the key, and `a` is a hint for dialling, never an identity. From phase 2 an `a` may be an
-address through a hole-punch coordinator, which names the sender's libp2p peer ID and the
-coordinator's, and only one that the folder's own settings allow a punch through, never one that is
-a peer of one of the sender's folders, which travels only in the peer exchange of the folders open
-between the two, whatever its mode; an invite
-and the peer exchange of a folder's peers are the only places the sender's coordinators travel
-(`threat-model.md` TM-25). The drafts' `g=` (a grant chain) is gone with grants.
+Rules: a link begins with exactly `https://licketysync.app/join#`, on a domain that serves nothing
+but the plain page behind join links (and, in a version that has it, the browser client), and any
+other beginning, whatever its host, is refused (TM-18). A secret appears **only after `#`**, never
+in the path or query, and no page on that domain puts the fragment into a request, referrer or log.
+The plain page never reads it; the browser client removes it from the page's address whenever the
+page has one, a refused link's included (TM-18). `a` is appended only when the sender chooses. In
+1.0 no program writes `c` (base64url without padding), and one that reads a link with it checks its
+form and otherwise ignores it.
+
+The rest of this paragraph is for a version with the browser client. A **browser invite**, whose
+addresses and `c` are appended without a further choice, is a link made for someone to open in the
+browser client, which cannot use LAN discovery or the DHT and so must be told where to dial: a
+native device makes one when its person says, as they make the link, that it is for a browser, and
+appends then the addresses at which a browser can reach it at that moment (its WebTransport
+listener's) and, in `c`, the hash of the certificate that listener serves, which lasts at most 14
+days (`suites.md`, transport). That listener is a setting of the device, off until its person turns
+it on (`threat-model.md` TM-25), and making a browser invite asks to turn it on, saying what it
+shows (`threat-model.md` §5, "To a network observer"). The link reaches the device only while that
+certificate and one of those addresses hold, but that is no expiry: its key string is the folder's
+key, and a leaked browser invite gives the folder away like any other key (`threat-model.md` §3.5).
+The app or the CLI says, as it makes a browser invite, that the link carries the device's addresses
+(`threat-model.md` TM-37). The browser client that opens a browser invite dials only that invite's
+addresses, and relays only as its own settings allow; its own setup is still to be designed.
+
+The folder is the one the key string names: its ID derives from the key, and `a` is a hint for
+dialling, never an identity. In a version with hole-punch coordinators an `a` may be an address
+through one, which names the sender's libp2p peer ID and the coordinator's, and only one that the
+folder's own settings allow a punch through, never one that is a peer of one of the sender's
+folders, which travels only in the peer exchange of the folders open between the two, whatever its
+mode; an invite and the peer exchange of a folder's peers are the only places the sender's
+coordinators travel (`threat-model.md` TM-25). The drafts' `g=` (a grant chain) is gone with grants.
 
 ### 6.4 File form
 
@@ -925,10 +928,9 @@ ID arrives with a counter above its high-water mark (`counter > hw`; `protocol.m
 before transmission"), and an image meant for cloning carries no key store. A device's counters
 follow its clock and rise past every counter it has seen; one whose next counter would pass
 `MAX_COUNTER`, the fixed ceiling 10 000 years after 1970 (`protocol.md` §4.4, "The counter
-ceiling"), can write nothing more in that folder, and a new device seed
-would not help, so the folder is shared again (§7). The browser client keeps one device seed per
-installation, so clearing a session does not add a device to the vectors of the files it writes
-(plan, "Stable browser device ID", phase 6).
+ceiling"), can write nothing more in that folder, and a new device seed would not help, so the
+folder is shared again (§7). A browser client would keep one device seed per installation, so that
+clearing a session adds no device to the vectors of the files it writes.
 
 ### 8.2 The local key store
 
@@ -951,7 +953,7 @@ keeps here a second copy of `folder_vk`, which is public, beside the one in the 
   key may still be there and how to delete it, because it opens every earlier copy of the file. It is
   certain only when every collection of the keyring is unlocked and none has it. Until then the file
   names it (`left`): each unlock tries again in silence, once the file is durable, and setting a
-  passphrase again tries again and may ask. The browser client's store is phase 6's design.
+  passphrase again tries again and may ask.
 - A device erases a folder's key from the store when the folder is unlinked (§7.3) or lowered
   (§1.3, replaced by the lower key); unlinking also removes the copy of `folder_vk` here. The file is
   written anew without it; what an SSD, a snapshot or a backup keeps of old files is out of its
@@ -1213,7 +1215,7 @@ Ed25519 to ML-DSA-65, so that no seed serves two algorithms: `folder/signing-key
 | 2.2 LAN, 6.3 link, 6.4 file, 7 (making, unlinking, sharing an existing directory), 8.2 key store and Argon2id | 1 |
 | 2.2 DHT, 8.1 DHT key; sealed tier in real use | 2 |
 | 6 showing and exporting keys in the app, with the operating system's authentication for a write key | 3 (the CLI's export in phase 1) |
-| 6.3 parcel links, the browser client's key store | 6 |
+| 6.3 `c` and browser invites | with the browser client, not in 1.0 |
 
 The keys crate implements the encodings of 6.1 and 6.2 in phase 0, with their vectors, since it
 already has both; the app's entry and display of them are phase 1 and phase 3.

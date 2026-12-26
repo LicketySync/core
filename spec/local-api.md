@@ -318,8 +318,7 @@ is open. An event names what changed, not its new value; the client reads that a
 
 All paths are under `/api/v1`. † needs confirming (§4). To come, each with its feature: restoring
 from the archive, moving a folder or pointing it at a directory that moved, ignore files, lowering a
-key, selective sync, the schedule, history, diagnostics, and a stream of per-path states for
-file-manager icons.
+key, the schedule, history, diagnostics, and a stream of per-path states for file-manager icons.
 
 ### 7.1 Service
 
@@ -441,12 +440,12 @@ setting (TM-25 lists them; a release returns only those it has) is
 
 where `state` is `on`, `off`, `default` or `unconfirmed`, `default` and `effective` are `on` or
 `off`, and `restarts` says that applying it interrupts connections. `in_file` is what the settings
-file says of an unconfirmed one: clients offer it, and it counts once it is confirmed. The
-hole-punch level and coordinating have their levels in place of `on`. Other settings (device name,
-archive days, whether advanced views show, …) have `value` and `default`. Here and in a folder
-(§7.3), what does nothing yet in a release is left out, and a change to it is refused with
-`bad-setting`: today the archive days and the change brake, and each connectivity setting but LAN
-discovery and direct connections.
+file says of an unconfirmed one: clients offer it, and it counts once it is confirmed. In a version
+with hole-punch coordinators, the hole-punch level and coordinating have their levels in place of
+`on`. Other settings (device name, archive days, whether advanced views show, …) have `value` and
+`default`. Here and in a folder (§7.3), what does nothing yet in a release is left out, and a change
+to it is refused with `bad-setting`: today the archive days and the change brake, and each
+connectivity setting but LAN discovery and direct connections.
 
 - **Apply** is `PATCH /settings` with every staged change at once. **Discard** is the client's
   alone: the service never sees a staged change. `unconfirmed` cannot be set.
@@ -581,7 +580,7 @@ say the same.
 | `no-peer-has-it` | No connected peer has the contents |
 | `queued` | Behind other files |
 | `slow` | On its way; from whom and how fast |
-| `held` | By the change brake, selective sync, an ignore rule, the schedule or a pause (`by` says which) |
+| `held` | By the change brake, an ignore rule, the schedule or a pause (`by` says which) |
 | `peer-cannot-take` | The peer is paused, full or too old |
 | `cannot-write` | This device cannot write it; names the issue |
 | `cannot-read` | This device cannot read the records at this path |

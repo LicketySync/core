@@ -5,6 +5,32 @@ changed and why.
 
 ## Unreleased
 
+- Specs: version 1.0 has no public relays, hole-punch coordinators, selective sync or browser
+  client, and links that send a single file are gone (`threat-model.md`, its start, TM-25, TM-28 and
+  TM-37; `protocol.md` 3.1 and 9; `keys.md` 6.3; `suites.md` 2.6). None is needed to sync a person's
+  own devices or a shared folder, and all are large to build and to keep safe: a relay needs limits
+  and fair queues for strangers, a coordinator much the same, a browser client a second build of the
+  cryptography and a host that every visitor must trust. What was worked out stays in the specs for
+  a later version. Taking it out was the other choice, but whoever adds one of these would have to
+  work it all out again.
+  - Two devices behind home routers meet by dialing at times that each works out for itself, with no
+    third device. A first meeting can take a quarter of an hour or more, and some routers never
+    allow it. Such devices sync through a device of the folder that both can reach, or not at all
+    until a direct connection is possible.
+  - Hole punching is a switch, on in the recommended set, in place of four levels that say who may
+    help. Nothing asks whether a computer helps others.
+  - A device of 1.0 has no circuits at all, so a later one that tries to reach it through a relay or
+    a coordinator is turned down and goes on to other ways.
+  - licketysync.app serves one plain page behind join links, without a script. The specs now say
+    what it may do, and that whoever takes over that site could read the key of a link opened in a
+    browser (TM-18, section 3.8).
+  - Choosing which files a device keeps, and freeing space, come after 1.0 too, so no device of 1.0
+    can choose to keep only a part of a folder.
+  - The setup asks about no relay. Each folder has four connectivity switches in place of five.
+  - Secure WebSocket stays, for networks that let nothing else out, off until its person turns it
+    on.
+  - The limits still missing in the WebTransport listener, which no published build has, are
+    required before one does, no longer before 1.0.
 - Packaging: LicketySync is also built as one static file that runs on any Linux distribution, for
   x86-64, 64-bit ARM and 32-bit ARM (ARMv7), and the `.deb` and the `.rpm` are made for both kinds
   of ARM too. Nothing is signed or published yet.
@@ -121,9 +147,9 @@ changed and why.
     a switch that did would also hide a change that nobody meant.
 - Specs: Tor is no longer planned (`threat-model.md` TM-25, `protocol.md` 9, `suites.md` 2.6). It
   needed a second program with cryptography of its own that is not post-quantum, and it is slow for
-  files; direct connections, hole punching and public relays connect most devices without it. It
-  can come back if people ask for it. The code still knows a setting and a kind of connection
-  named `tor` (`local-api.md` 7.4), which no version offers or uses.
+  files; direct connections and hole punching connect most devices without it. It can come back if
+  people ask for it. The code still knows a setting and a kind of connection named `tor`
+  (`local-api.md` 7.4), which no version offers or uses.
 - Daemon, cli: on Linux a write key can be shown where no program is there to ask for the person's
   password, as over SSH with nobody signed in to the desktop (`local-api.md` 5, TM-39). polkit then
   says that it would ask, so the passphrase was refused as if there were a prompt, and the key could
