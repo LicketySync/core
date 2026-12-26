@@ -526,7 +526,7 @@ Padmé (`suites.md` §2.3).
 ### 3.4 Sealed metadata
 
 Everything that would name a file or date it (path, kind, true size, times, mode, plaintext chunk
-hashes, the writer's device ID and counter, the version vector and the
+hashes, the writer ID and counter, the version vector and the
 deletion marks) sits in the sealed part of its index record (`protocol.md` §4.4, `SealedMeta`),
 which only read and write holders open; a cleanup's issuer, counter and the
 watermark it carries sit in its own sealed part (`CleanupMeta`), which still fits 256 bytes.
@@ -611,8 +611,7 @@ proof_key   = BLAKE3_keyed(payload_key, folder_id || th)                  # 32 b
   reflected back to its sender. The payload names the tier the prover reports, and says whether the
   prover needs the folder's verification key (§1.4); nothing checks the tier,
   and it is shown marked "reported", like a device name, and relied on only to tell how soon a
-  change of the greatest watermark, or, to come, a record that sets a version aside, owes a round on
-  the connection (`protocol.md` §3.5), since
+  change of the greatest watermark owes a round on the connection (`protocol.md` §3.5), since
   nothing else in the protocol gives a peer more for a higher tier: records and chunks are verified
   by signature and hash whoever sends them, and only a key holder can open what it receives.
 - Every tier holds `ak` (write and read holders derive it from `dk`), so every holder computes the
@@ -696,12 +695,13 @@ An index record's body, and a cleanup's, are `protocol.md` §4.4's. Any write ho
 `Sign(folder_sk, "licketysync/v1/sig/index", body)` and `Sign(folder_sk,
 "licketysync/v1/sig/cleanup", body)`; every peer, sealed ones included, verifies them with
 `folder_vk`, and nothing in them is charged to anyone until that signature has verified; their
-sealed metadata is §3.4's. The `device_id` inside a record's seal is the device ID of the device
-that wrote it (§8.1), as the signer claims it, and nothing proves it: every write holder signs with
-the same key. With the record's `counter` it is the record's dot, which orders that device's records
-and which other records' vectors name (`protocol.md` §4.4); it is never shown as the record's
-author. Two records with one dot are concurrent versions (`protocol.md` §4.4); nothing in a
-record says which person made it.
+sealed metadata is §3.4's. The `writer_id` inside a record's seal is the random ID that the device
+which wrote it uses in this folder (`protocol.md` §4.4, "Writer IDs"; to come, its device ID until
+then), as the signer claims it, and nothing proves it: every write holder signs with the same key.
+With the record's `counter` it is the record's dot, which orders that device's records and which
+other records' vectors name (`protocol.md` §4.4); it is never shown as the record's author. Two
+records with one dot are concurrent versions (`protocol.md` §4.4); nothing in a record says which
+person made it.
 
 ## 6. Key strings, words, QR codes, links and files
 
@@ -918,20 +918,22 @@ keeps it in its key store (§8.2). From it:
   it is itself stable for the life of the device seed and so a handle for linking that device's
   announcements across days and folders, which the threat model lists ("What stays visible").
 
-The device ID is proven only at the handshake (the DeviceProof). Inside a folder it is only the
-device of a record's dot (§5.3). A device seed belongs to one device: two devices with one seed (a
-disk image cloned with its key store, or one seed given to machines that can run at the same time)
-write under one device ID, and an edit of one, or of a third device that wrote from one of its
-records, can then replace a concurrent edit of the other at the same path, the replaced file going
-to the archive (`protocol.md` §4.4, "Why it is safe" 8b). A seed may pass from one machine to its
-successor only when the two never run at once. The engine raises a hint when a record under its own
-ID arrives with a counter above its high-water mark (`counter > hw`; `protocol.md` §4.5, "Durability
-before transmission"), and an image meant for cloning carries no key store. A device's counters
+The device ID is proven only at the handshake (the DeviceProof). Inside a
+folder, records carry a writer ID instead (§5.3; to come), so they do not tell which device ID wrote
+them. A device seed belongs to one device: two devices with one seed (a disk image cloned with its
+key store, or one seed given to machines that can run at the same time) are one device to their
+peers. Cloned with the index store too, they write under one writer ID until either holds a record
+of the other's (to come; for good until then), and an edit made from what either wrote meanwhile can
+replace a concurrent edit of the other at the same path, the replaced file going to the archive
+(`protocol.md` §4.4, "Why it is safe" 8b). A seed may pass from one machine to its successor only
+when the two never run at once. The engine raises a hint when a record shows that another store
+wrote under its writer ID (`protocol.md` §4.5, "Durability before transmission"), and an image meant
+for cloning carries no key store. A device's counters
 follow its clock and rise past every counter it has seen; one whose next counter would pass
 `MAX_COUNTER`, the fixed ceiling 10 000 years after 1970 (`protocol.md` §4.4, "The counter
-ceiling"), can write nothing more in that folder, and a new device seed would not help, so the
-folder is shared again (§7). A browser client would keep one device seed per installation, so that
-clearing a session adds no device to the vectors of the files it writes.
+ceiling"), can write nothing more in that folder, and a new device seed
+would not help, so the folder is shared again (§7). A browser client would keep one
+device seed per installation, so that clearing a session does not make it a new device to its peers.
 
 ### 8.2 The local key store
 

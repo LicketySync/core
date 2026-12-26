@@ -82,6 +82,28 @@ changed and why.
   - They no longer have the writer that puts session secrets in a file when `SSLKEYLOGFILE` is set. A
     node is still not built while it is (TM-6).
   - The Mainline DHT is not affected: its messages are plain UDP, with no TLS.
+- Specs: a device that was restored from a backup goes on under a new writer ID, before it is built
+  (`protocol.md` §4.4, "Writer IDs" and "Why it is safe" 3 and 8; TM-40, TM-41). It used to number
+  its versions on under its old ID, so a file it saved could count as made after a version it no
+  longer knew, and replace it. Where it noticed, it refused to save that file instead, for ever when
+  nobody had the lost version any more.
+  - The ID in a record is now random, one for each device and folder, and no longer the device ID. A
+    device draws a new one with a new store, when the folder's files or its store came from a
+    backup, when another device shows it a version it does not remember, and before a save that
+    would skip a version of its own. A lost version then stands beside the new one, and is a
+    conflict copy if it turns up. Files put back from a backup alone stand beside the newer versions
+    in the same way.
+  - Two other ways were weighed. A signed list of versions given up, in every later record of the
+    file, needed five rules, a day's wait and two questions to the person. Listing a version only
+    once its content had arrived still replaced some wrongly.
+  - A version whose content is not here no longer holds up one that is, and the file it would
+    replace stays on the disk until something that is here replaces it. Otherwise the last copy of
+    what a lost version was made from could go.
+  - After a start a device waits for up to a minute to hear from another one before it records
+    changes. A whole computer put back from an image, files and store together, can learn only from
+    another device that it went back. If it saves a file before it learns that, and had saved the
+    same file between the backup and the restore, one of the two can still be replaced, and goes to
+    the archive.
 - Packaging: LicketySync is also built as one static file that runs on any Linux distribution, for
   x86-64, 64-bit ARM and 32-bit ARM (ARMv7), and the `.deb` and the `.rpm` are made for both kinds
   of ARM too. Nothing is signed or published yet.
@@ -400,31 +422,6 @@ changed and why.
   record again; for 100 000 files on all eight threads of a laptop that is 1.3 s of 7 s with
   ML-DSA-65. The rest rebuilds the folder's state in memory, and reads and checks every chunk
   stored. The open takes about 1.3 GB of memory at its peak.
-- Specs: how a folder stops waiting for a version whose content nobody seems to have, before it is
-  built (`protocol.md` §4.4, "Giving up a version" and "Why it is safe" 15; TM-40). After a restore
-  from a backup, a device could refuse for ever to save a file, since it lacked a version it had
-  written itself, and every other device waited for that version.
-  - The version is set aside, not replaced: a signed list in the file's next record (`given_up`)
-    says not to wait for it, and it returns as a conflict copy if its content ever turns up.
-    Replacing it was the other choice, but no device can tell that nobody has a content: one that is
-    switched off, or wrong, would have lost the last copy.
-  - A record does not replace what it lists, whatever its version vector says, and what is saved
-    over it carries the list on. Otherwise the next save would count as made from the lost version.
-    Each entry also keeps the record from replacing the versions just before the lost one that its
-    writer never had: listing the lost version alone let the second save replace them.
-  - Nobody is asked. A save that waits for a lost version goes out by itself after a day, once the
-    device has asked every peer connected for the content and none sent it. Asking the person was
-    the other choice, but it protects nothing: the answer cannot be known, and a wrong guess costs a
-    conflict copy. An issue comes only when a save has waited 7 days all the same, or when more than
-    32 versions block the file.
-  - A device that still shows the version before the lost one writes it again, since the device that
-    gave up may have had only an older one.
-  - A full list keeps a path from being written only where more than 32 versions of the device's own
-    are there: entries for versions that the writer does not hold give way first. Refusing the write
-    would have let two forged records freeze a file.
-  - The proof found an older gap, now stated (8d): a device restored from a backup that saves a file
-    before it meets its own later version of it can lead another device to replace that version,
-    which goes to the archive.
 - Fs, engine, sim: a folder's marker holds a tag, to be changed while the folder is in use (TM-35).
   After a backup of the folder is put back, the files deleted since are there again and the newer
   ones are missing, which looks like a person's changes; the same goes for a copy of the directory.

@@ -40,7 +40,8 @@ or file. A **device** has a device key, a **device ID** (the labelled hash of it
 self-chosen name; **Hello** is the first message of the handshake, listing what a device supports
 and its limits; the **index** is the folder's set of signed **records**, each carrying in the clear
 a keyed **path tag** (its file ID, which names its path to key holders only) and the fingerprints of
-the versions it replaces, and, sealed, the device ID its signer claims, a counter of that device's
+the versions it replaces, and, sealed, the **writer ID** its signer claims (random, one per device
+and folder, drawn anew after a restore; to come, the device ID until then), a counter under that ID
 and a **version vector**; a device keeps only the latest versions of each path, a **tombstone**
 marks a deleted file, one **tree delete** a deleted directory with everything beneath it, and a
 write holder's signed **cleanup** tells sealed peers which records to forget; a **chunk** is a piece
@@ -147,12 +148,13 @@ SNTP, a time server a DHCP server names, or a fake cell tower's NITZ), so that t
 genuine watermark early, and, a year or more ahead, one at the greatest counter it holds, which
 makes every device forget every deletion in the folder at once and undoes the deletions still on
 their way, bringing deleted files back wherever a copy survives and losing none (no guard; TM-40,
-`protocol.md` §4.4, "A wrong clock, or a faked one"); **make a device give up early**, to come, by
-setting its clock ahead and cutting off the peer that has a version it lost, which costs a conflict
-copy, or delay it by setting the clock back (TM-40); and **delay forgetting** by cutting a write
+`protocol.md` §4.4, "A wrong clock, or a faked one"); **delay forgetting** by cutting a write
 holder off and later letting through, together, the deletions it missed, so that it holds them young
 and signs nothing past them for a year, again each time, which costs storage and never a file, and
-matters only where no other write holder signs (`protocol.md` §4.4, "What holds forgetting back").
+matters only where no other write holder signs (`protocol.md` §4.4, "What holds forgetting back");
+and **keep a restored device from noticing** by cutting it off for a minute after its start, so that
+what it then writes can replace what it wrote after the backup, the file going to the archive (to
+come; `protocol.md` §4.4, "Why it is safe" 8c).
 
 Cannot: read contents, names, index records, keys or key material; learn the folder ID, a device's
 identity key or any key from the hashes, or link two beacons to one folder or to one device by their
@@ -206,12 +208,12 @@ which cost nothing, a holder of any of them can also make up to 256 issues say t
 an update (`local-api.md` §7.5); they come after what is wrong on this device.
 
 **Write key.** Can: read and change files, names and structure; delete everything; give out any of
-the three keys, to anyone, any number of times; sign records under any device ID, its own or
+the three keys, to anyone, any number of times; sign records under any writer ID, its own or
 another's, with any vector, so that its version of a path replaces whatever versions that vector
 covers, or concurrent versions that every peer keeps (TM-41); delete a directory and everything
-beneath it with one record; sign under any number of new device IDs, which costs peers only the
+beneath it with one record; sign under any number of new writer IDs, which costs peers only the
 records it signs (section 3.6); see every other peer's device ID and name; act without being
-identified, since a record names only a device ID its signer chooses and nothing shows it as an
+identified, since a record names only a writer ID its signer chooses and nothing shows it as an
 author. Cannot: be removed, except by the people who stay unlinking the folder and sharing it again
 by hand, after which it keeps the old folder and everything it held (TM-42); make honest peers that
 meet disagree about which records exist (TM-41); make a peer with persisted state go backwards
@@ -224,9 +226,10 @@ limit how much is lost for good, not what it can do.
 revokes one); give out read and sealed keys; keep the folder's genuine old records and offer them
 again, which costs write holders what section 3.3 says of a sealed peer's replays; as a write
 holder's only link, hold forgetting back as section 3.3 says of a sealed peer, by releasing the
-folder's deletions to it slowly (`protocol.md` §4.4, "What holds forgetting back"). Cannot: change
-anything, because every peer rejects a record the folder key did not sign (TM-9); forge; derive the
-write key or the signing key (`keys.md` §1.2); raise its tier.
+folder's deletions to it slowly (`protocol.md` §4.4, "What holds forgetting back"); keep a restored
+device from noticing, and make a write holder draw a new writer ID, as section 3.3 says of a sealed
+peer (to come). Cannot: change anything, because every peer rejects a record the folder key did not
+sign (TM-9); forge; derive the write key or the signing key (`keys.md` §1.2); raise its tier.
 
 **Sealed key.** Can: hold a complete copy, verify ciphertext against the hashes the signed records
 name, serve it, forward it for others, give out sealed keys. Cannot: read contents, names or
@@ -258,19 +261,14 @@ a lightly edited copy of a known file can show by its chunk lengths, and every o
 pseudorandom to it (section 5, `keys.md` §3.2); that a record with no chunks is a deletion, a
 directory or an empty file, without telling which; the size class of its sealed part, a power of two
 from 256 bytes, which says only whether its
-path, its chunk count, the number of devices that wrote the file and, to come, the number of
-versions set aside there together are small or large;
+path, its chunk count and the number of devices that wrote the file together are small or large;
 which records a cleanup named together, at a deletion or a cleanup; and when each record arrived and
 from which peer, which usually shows which device wrote it. Besides: device IDs and names of the
 peers it connects to, and folder IDs (no Hello carries a clock).
 It can ask any peer for any chunk by its ciphertext hash; tell that two chunks are identical
 (convergent encryption, section 5); withhold data, go offline, or serve slowly (delaying a chunk
 another peer holds by at most the chunk patience per connection ahead of the honest holder,
-and the 31 s hold, TM-22); to come, hold back a save that waits for a lost version: an hour by
-silence, again with each new connection or useful chunk, and until the issue after 7 days by sending
-a chunk of it a day, where it has some, or, as the only peer, by ending no round (`protocol.md`
-§4.4, "Giving up a version"), as a reader can; learn from a request out of hash order, and a new
-version of the file after it, that its writer probably gave a version up; store far more than
+and the 31 s hold, TM-22); store far more than
 asked; **keep stale copies and replay them**: a sealed peer cannot tell an old version from a
 concurrent one, so it keeps every version no signed record or cleanup names, and a hostile holder of
 the sealed key (or the read key) that kept the folder's history can replay every genuine old version
@@ -282,18 +280,21 @@ but old versions sent again after it stay at that sealed peer until
 the cleanup that named them is forgotten (`protocol.md` §4.4, "Stale copies at a sealed peer, and
 their bound"; TM-22), and can offer such versions to read and write holders, which drop them as
 replaced, or, for a file more than 32 devices wrote since, keep them as conflict copies
-(`protocol.md` §4.4, "Why it is safe" 5), as they do, to come, those that a version given up as lost
-had replaced and the device that gave it up never had ("Giving up a version"); **make write holders
-name them**: each such version a
-write holder meets costs it one signature check and one name in a cleanup that every peer receives,
-at most once per life of the cleanup that names it, however often its file is written meanwhile, at
-most `MAX_PEER_NAMES` names a window for each device identity it connects under, and at most
-`MAX_NOTE_VERIFICATIONS` (4 096) checks per connection in each 10 s, one budget shared by every
-folder open on it, about 0.24 s of one core every 10 s at most (`protocol.md` §4.5, "Stale copies");
-**learn which records were old deletions**: a cleanup group with an empty `because` (case (c)) names
-only records a watermark has expired, which for an index record means a tombstone or tree delete
-dated below a watermark, so the sealed peer learns that the index records such a group names were
-deletions, and, since a group's `because` whose named records lie at other file IDs
+(`protocol.md` §4.4, "Why it is safe" 5), and, for a version of the device's own, draw a new writer
+ID, once for each ID (to come); **keep a restored device from noticing**: withhold what the device
+wrote after its backup, and what was made from it, so that what the device writes before another
+peer shows it can replace those versions, the files going to the archive (to come; `protocol.md`
+§4.4, "Why it is safe" 8c); claim that a write holder's index went back, so that it draws a new
+writer ID, once each time its folder opens (to come); **make write holders name them**: each such
+version a write holder meets costs it one signature check and one name in a cleanup that every peer
+receives, at most once per life of the cleanup that names it, however often its file is written
+meanwhile, at most `MAX_PEER_NAMES` names a window for each device identity it connects under, and
+at most `MAX_NOTE_VERIFICATIONS` (4 096) checks per connection in each 10 s, one budget shared by
+every folder open on it, about 0.24 s of one core every 10 s at most (`protocol.md` §4.5, "Stale
+copies"); **learn which records were old deletions**: a cleanup group with an empty `because` (case
+(c)) names only records a watermark has expired, which for an index record means a tombstone or tree
+delete dated below a watermark, so the sealed peer learns that the index records such a group names
+were deletions, and, since a group's `because` whose named records lie at other file IDs
 can only be a tree delete, which records are tree deletes, and, from a cleanup with no group (case
 (d)), when a write holder signed a watermark; **take a version away from another sealed peer for a
 while**: replaying a
@@ -324,7 +325,7 @@ offering again a tombstone or tree delete it kept, above `H`, that pruning left 
 write holder then holds again with a fresh arrival, a year's more delay of the same kind. It reads
 no watermark and cannot sign one.
 
-Cannot: see a path, a directory's contents, a kind, a true size, a time, a mode, a device ID inside
+Cannot: see a path, a directory's contents, a kind, a true size, a time, a mode, a writer ID inside
 a record, a counter, a vector, or whether a record is a tombstone, short of the old deletions and
 the tree deletes above; resolve a conflict, apply a deletion or forget anything by itself, since it
 drops a record only when a signed record or a write holder's signed cleanup names it (TM-17); make a
@@ -424,22 +425,25 @@ holds. A write holder acting on purpose is in scope and accepted, not out of sco
 Can: make any change, including destroying everything, which the archive limits only in how much is
 lost for good: deletions that arrive from peers are applied without asking, and the archive keeps
 every file they removed, 30 days by default, on each device whose
-versioning is on (TM-35); sign two different records with one dot (device ID and counter), which
+versioning is on (TM-35); sign two different records with one dot (writer ID and counter), which
 every peer keeps as concurrent versions, never as evidence against anyone (TM-41); give a record any
-vector, under its own device ID or another's, so that its version of a path replaces whatever
+vector, under its own writer ID or another's, so that its version of a path replaces whatever
 versions the vector covers, or a tree delete any vector, so that it deletes whatever beneath its
 directory the vector covers, the replaced and deleted versions going to the archive (`protocol.md`
-§4.4); **make vectors churn**: sign under any number of device IDs, which costs peers the records it
-signs and, for the device IDs that connect, per-peer state bounded at `MAX_PEER_STATES` per folder,
-since there is no per-writer table and a vector never holds more than 32 entries; what it costs
-others is that a device that was away while more than 32 device IDs wrote one path sees an old
+§4.4); **make vectors churn**: sign under any number of writer IDs, or under an honest device's,
+which makes
+that device draw a new one, at most once for each record it has written that shows its ID
+(`protocol.md` §4.4, "Writer IDs"; to come), which costs peers the records it signs, since there is
+no per-writer table and a vector never holds more than 32 entries, and, for the device IDs it
+connects under, per-peer state bounded at `MAX_PEER_STATES` per folder; what it costs others is that
+a device that was away while more than 32 writer IDs wrote one path sees an old
 version of it as a conflict copy once (`protocol.md` §4.4, "Why it is safe" 5, TM-41); **flood
 heads**: sign any number of concurrent versions of one path, which every peer keeps until a write
 covers them, at most 32 per write (`protocol.md` §4.4), versions of one content (twins) as much as
 others: a write covers the twins of what its writer has on its disk, up to 32, and those left over
 are conflict copies of that content after an edit, or the file back after a delete, until the next
 write; and a tree delete names at most 32 records at its directory's own path, so records there
-from more than 32 device IDs (identical directories, or conflict copies) come back after it, until
+from more than 32 writer IDs (identical directories, or conflict copies) come back after it, until
 the next delete (`protocol.md` §4.4, "A tree delete"); **forge twins**: sign a version whose
 plaintext hashes are those of an honest device's version at a path, concurrent with it, after it in
 display order and not the first head there, which that device's next write there then covers and
@@ -466,11 +470,7 @@ bounded as flooding heads is, since each copy kept is a version
 the device downloaded and had on its disk, which the write holder could as well keep there as a
 conflict copy, so nothing is amplified, and the index remembers one archived version for each; a
 sealed peer that kept such a record can replay it later, to have a version that came back after its
-deletion was forgotten archived and kept so again, bounded by the folder's history (section 3.3); to
-come, sign a version over the one at a path, its content withheld, and a record that sets it aside:
-a read holder that showed the version before then keeps it in the archive likewise, and each write
-holder that showed it writes it again, unasked, one record each time, of files they had downloaded
-already (`protocol.md` §4.4, "Giving up a version");
+deletion was forgotten archived and kept so again, bounded by the folder's history (section 3.3);
 **exhaust counters**: sign a record
 whose counter is at or just below `MAX_COUNTER`, the fixed ceiling 10 000 years after 1970, after
 which no device can write in the folder until it is shared again: the ceiling refuses only a counter
@@ -491,7 +491,7 @@ verification per deletion kept at each open, and never a file (`protocol.md` §4
 forgetting back"); write names that are not in
 Unicode NFC, which readers do not check and which are then paths distinct from their NFC forms
 (`protocol.md` §4.4); flood with records and chunks; give the write key to anyone; act without being
-identified, since records name only a device ID their signer chooses, never shown as an author, and
+identified, since records name only a writer ID their signer chooses, never shown as an author, and
 nothing records who changed what.
 
 **Files that harm when opened.** A writer can put any file in the folder, programs and scripts
@@ -717,23 +717,26 @@ These are stated so that nobody mistakes silence for a promise.
   and nothing more: every record in it is verified again when the folder opens, and one that fails
   is dropped and reported (TM-9), so corruption or tampering at rest cannot make the device apply or
   serve a change no write holder signed. What a store changed at rest can still do is lose or
-  withhold records, as an older backup would, and, on a write holder, change the arrivals it keeps
-  and the stored reading of its last signing, which no signature covers: earlier arrivals make the
-  device sign a watermark early, so that deletions are forgotten early and files come back, never
-  lost, and a changed last signing lets it sign once more per open, sooner than
-  `WATERMARK_INTERVAL` after the last, still only a candidate that conditions (1) and (2) allow
+  withhold records, as an older backup would, and, on a write holder, change its writer ID and the
+  greatest counter written under it, the arrivals it keeps and the stored reading of its last
+  signing, which no signature covers: set to another device's, the writer ID (to come) makes the two
+  replace each other's concurrent edits as clones do, until a record shows it (`protocol.md` §4.4,
+  "Why it is safe" 8b), and that counter, raised, can keep a restore from being noticed (8c);
+  earlier arrivals make the device sign a watermark early, so that deletions are forgotten early and
+  files come back, never lost, and a changed last signing lets it sign once more per open, sooner
+  than `WATERMARK_INTERVAL` after the last, still only a candidate that conditions (1) and (2) allow
   (`protocol.md` §4.4, "Expiry by the watermark"). Nor does a signature cover what it keeps of the
-  files last seen on this disk (`protocol.md` §4.7 item 6): changed, it can make a write holder write
-  a deletion of a file that is gone but that nobody deleted, and any device miss a person's change to
-  a file until the next one, or replace that file, which then goes to the archive. These entries name
-  the folder's files in plain, in a store only this user can open. No stored record keeps a folder closed for its
-  counter. The device fetches the records again from its peers, with these stated residuals: a
-  record that no peer holds stays missing; a record that a missing
-  one covered may be live here again until the missing one returns; withholding this device's own
+  files last seen on this disk (`protocol.md` §4.7 item 6): changed, it can make a write holder
+  write a deletion of a file that is gone but that nobody deleted, and any device miss a person's
+  change to a file until the next one, or replace that file, which then goes to the archive. These
+  entries name the folder's files in plain, in a store only this user can open. No stored record
+  keeps a folder closed for its counter. The device fetches the records again from its peers, with
+  these stated residuals: a record that no peer holds stays missing; a record that a missing one
+  covered may be live here again until the missing one returns; withholding this device's own
   records lowers its high-water mark only to its clock floor, so its next counters stay above those
   it used unless its clock reads earlier than its last write (`protocol.md` §4.4, "Why it is safe",
-  A2); and records that only this device held are lost. **The key
-  store** stays trusted, since whatever can change it can replace the folder's keys.
+  A2); and records that only this device held are lost. **The key store** stays trusted, since
+  whatever can change it can replace the folder's keys.
 - **Denial of service by traffic volume** that a home connection would already fail under. The
   program bounds what it allocates and accepts; it cannot keep a saturated link usable.
 - **Multi-file atomicity.** A git repository, an SQLite database, a password manager's vault or any
@@ -1005,7 +1008,8 @@ sign early, or once more per open, which forgets deletions early and loses nothi
 §4.4, "Opening a folder", "Expiry by the watermark"). The live records, tree deletes and set digests
 are rebuilt from the records held, and the device draws a new index epoch, so index sync fetches
 every genuine record dropped or missing again from the peers that hold it. A store changed at rest
-can therefore at worst lose or withhold records, or bring a watermark forward, with the residuals
+can therefore at worst lose or withhold records, give a write holder another device's writer ID, or
+bring a watermark forward, with the residuals
 section 3.12 states; it can no longer make the device apply a change no write holder signed, serve
 records its peers refuse as forged, or count a junk record in a set digest. The verification key a
 read or sealed holder keeps in the same store is checked against the folder ID first; one that fails
@@ -1131,7 +1135,7 @@ the chunker, whose longest chunk is `MAX_CHUNK_PLAINTEXT`) and `engine` (its chu
 
 **TM-16. Retired.** Was "Records name their predecessors; equivocation is flagged", with
 per-key device admission. With one shared write key whose holders are all trusted, two records with
-one dot (device ID and counter) are concurrent versions, kept and applied, never evidence against
+one dot (writer ID and counter) are concurrent versions, kept and applied, never evidence against
 anyone; TM-41 states what holds instead. Per-key device admission went with per-person keys.
 
 **TM-17. Peers persist what they have seen and refuse regressions.** Each peer persists, per folder,
@@ -1230,8 +1234,7 @@ writers or records in a folder, since an index request carries one cursor and a 
 one prefix, and the tables that outlive a connection are of a fixed size: per-peer state, at most
 `MAX_PEER_STATES` entries per folder (`protocol.md` §4.5), with, in a version with coordinators, its
 lookup by libp2p peer ID, one entry per state, by which hole punching tells a peer of a shared
-folder (TM-25); to come, at most as many remembered answers per folder that a missing chunk was not
-found (`protocol.md` §4.4, "Giving up a version"); at a public relay or a hole-punch coordinator,
+folder (TM-25); at a public relay or a hole-punch coordinator,
 its per-requester counters, in tables of a fixed number of peer IDs and source addresses, sized
 above its caps in all, whose entries with a live circuit or reservation are never evicted (TM-25); a
 device's own punch counters, per coordinator in a table of a fixed size and in all (TM-25); the
@@ -1565,11 +1568,7 @@ connection; a reconcile pass sends at most
 only as it is sent, a requester keeps one `CHUNK_BUSY` backoff timer per connection and no state per
 hash after `CHUNK_NOT_FOUND`; a hash asked of several connections follows `protocol.md` §4.6,
 "Several connections": it goes to another connection only once every connection holding it was asked
-at least the chunk patience ago (two `STATUS_INTERVAL`s, 60 s) or a chunk for it arrived (but, to
-come, in a last ask, `protocol.md` §4.6, one chunk each of at most 64 versions a folder is asked of
-every connection at once, which can bring one copy of it per connection, all but the first dropped,
-and keeps one bit per version and connection; beside it a device stores a few clock readings for
-each version it lacks and each save that waits), one ask
+at least the chunk patience ago (two `STATUS_INTERVAL`s, 60 s) or a chunk for it arrived, one ask
 time kept per connection and dropped by its refusal or disconnect, and then round the connections in
 the order the device made them, from the one after the connection asked last, one made since the
 round began or passed by it waiting for the next round. A connection whose pass waits for a trigger
@@ -2344,9 +2343,8 @@ proof is one proof for every tier: a payload sealed under a key derived from the
 folder's access key, which every tier holds and nobody else does, with a hint keyed under a sibling
 key, both bound to the session's transcript and the prover's role, so it cannot be replayed into
 another connection or reflected to its sender (`keys.md` §4). The tier the payload names is the
-prover's report, shown, and relied on only to tell how soon a change of the greatest watermark,
-or, to come, a record that sets a version aside (`protocol.md` §4.4, "Giving up a version"), owes a
-round on the connection: at once toward a peer that reports the read or write tier, and at
+prover's report, shown, and relied on only to tell how soon a change of the greatest watermark
+owes a round on the connection: at once toward a peer that reports the read or write tier, and at
 most once per `WATERMARK_INTERVAL` (a day) toward one that reports the sealed tier (`protocol.md`
 §3.5, §4.5 "Round owed"), since records and chunks are verified by signature and hash whoever sends
 them: a false report gains a peer nothing it could not have by withholding records or by opening the
@@ -2413,7 +2411,7 @@ forgery of updates by a future quantum computer. Enforced by `keys`; the constru
 section 2.
 
 **TM-34. Retired.** Was "Every change is attributable to a key, and to the device its holder
-claims". Nobody records who changed what: a record names only a device ID its signer chooses, used
+claims". Nobody records who changed what: a record names only a writer ID its signer chooses, used
 to sync and never shown as an author (`keys.md` §5.3),
 and section 3.6 says what that leaves.
 
@@ -2423,21 +2421,20 @@ record, then renamed into place; replaced and deleted files go to the archive (T
 included), which keeps them 30 days by default, a setting; the copies a device moves there because a
 path's records became unreadable stay, past that retention and with versioning off, with a warning,
 until a version the device reads covers theirs, a head that does not cover it leaving them there
-(`protocol.md` §4.4, "A path with no heads"), and so, to come, does the file whose replacement was
-given up as lost, on a device that cannot write it again (§4.4, "Giving up a version"); a scan that
-finds the folder's marker (below) gone or
-another's or the path unmounted pauses it, while a folder that is empty but for its right marker
-was emptied, and its files are deleted like any others (a large change, below); a file is taken for
-deleted only once two listings, 2 s apart, and a look found nothing at its path, or a file is found in
-the place of a directory that held it (`protocol.md` §4.7 item 6). What that cannot tell from a
-deletion, and so is deleted on the other devices, is a file moved to where no record can name it:
-into a directory whose name no record can hold, or to such a name itself, where the file system does
-not say when a file was made; and one that the file system no longer shows, without an error: from
-one directory made of several disks of which one dropped out (mergerfs, overlayfs), or after a
-repair that lost directory entries. The other devices keep those (below), and files that come back
-are written again. Nothing from a peer is placed
-at a path of more than 128 levels, which scans could not bear (TM-22). A file that a link hid,
-itself or a directory above it, and that is gone once the link is, was not deleted: it is put
+(`protocol.md` §4.4, "A path with no heads"), and so, to come, does a replaced file that has no
+place beside its path while what replaces it is not here (there, "A version whose content is not
+here"); a scan that finds the folder's marker (below) gone or another's or the path unmounted pauses
+it, while a folder that is empty but for its right marker was emptied, and its files are deleted
+like any others (a large change, below); a file is taken for deleted only once two listings, 2 s
+apart, and a look found nothing at its path, or a file is found in the place of a directory that
+held it (`protocol.md` §4.7 item 6). What that cannot tell from a deletion, and so is deleted on the
+other devices, is a file moved to where no record can name it: into a directory whose name no record
+can hold, or to such a name itself, where the file system does not say when a file was made; and one
+that the file system no longer shows, without an error: from one directory made of several disks of
+which one dropped out (mergerfs, overlayfs), or after a repair that lost directory entries. The
+other devices keep those (below), and files that come back are written again. Nothing from a peer is
+placed at a path of more than 128 levels, which scans could not bear (TM-22). A file that a link
+hid, itself or a directory above it, and that is gone once the link is, was not deleted: it is put
 back, readable by its owner alone, or another account that may write to the directory could make a
 private file readable (`protocol.md` §4.7 item 6). A directory that no record names is made again
 with the system's default permissions, and one that someone else puts there first keeps its own:
@@ -2651,62 +2648,38 @@ whose seal opens and that is not a writer fault is applied, and which versions o
 and so its heads, follows only from which records replace which, by the version vectors and the
 signed names (`protocol.md` §4.4), in any arrival order (TM-41). The only timestamp use in conflict
 handling is a deterministic tie-break among the heads of one path, all of which are kept: in the
-display order (non-tombstones first, directories before files, versions set aside after them, then
-the later modification time, then the smaller record hash; `protocol.md` §4.4) the first sits at the
-path, and the others, where their content differs, become named conflict copies. It never outranks
-coverage, and every head stays a head, so a writer who sets a future modification time or grinds
-record hashes gains only
-which copy is shown first; a later record that covers them all replaces them. A write holder can
-also keep an honest device from writing a path, with no grinding: one record signed under that
-device's ID at the path, its content withheld, is a version of that device's that is not on its
-disk, so the device refuses to write or rename the path (`protocol.md` §4.4), at the cost of
-one record per path; where no name fits, or for two copies that share a name, the display order also
-decides which writer is refused. Since no device has that content, no other honest device's write,
-earlier or later, delete or rename ends the refusal (a version beats a tombstone, and no device's
-`S` holds it): only the content arriving, a write holder's record that covers or names it (the
-forger relenting, for example), a tree delete above the path by a device that never held its record
-(`protocol.md` §4.4, "Why it is safe" 8a), sharing the folder again, or, to come, that device giving
-the version up, by itself after a day where a save waits for it (`protocol.md` §4.4, "Giving up a
-version"), which sets it aside and replaces nothing; the forger can do the same again, up to 32 at a
-path, past which the path stays refused, one record for about a day's delay each time, or, sending a
-chunk of that version a day, until the issue asks after 7 days and the person gives it up; and it
-can take the places in a file's list with invented versions, which give way to those that a writer
-holds, so that a version nobody here holds yet can then be replaced unlisted, as the forger could
-replace it itself. A forged head with more than 32 withheld versions beneath it stays at the path or
-beside it, comes back as the file after a delete, and ends only when the folder is shared again.
-Giving up rests on nothing a peer says: no answer, a lying one included, makes a device drop a
-version it has, and a write holder that lists a version nobody lost moves it behind the path's other
-heads and stops the devices that lack it from waiting for it, which their status for the path says.
-It can still delete what its disk shows at the path, or a directory above it, and that version stays
-with the directories it needs; only while a tree delete of the path itself would cover that version,
-through a later record under the device's ID at the path or beneath it, or another version whose
-content is still to come, while its join has more than 32 entries, or, to come, while a base or live
-record there has an entry in `given_up`, does the path stay on the other devices,
-what was beneath it gone (`protocol.md` §4.4, "A tree delete").
-Another device keeps the file it has at the path while the content of the version now shown there is
-awaited, for ever if it is withheld. A version still to come, and a later record of its device
-beneath the same directory, also make the deletion of that directory cost a look and a record for
-each path in the directories that hold it, instead of one record for all, linear in what the folder
-holds. That is within §3.6: a
-write holder can write over or delete the file anyway, other devices can still write the path, and
-counter exhaustion, already accepted, is worse. The modification time is only ever compared, never
-subtracted, and a value the local file system cannot set is an issue raised against the record,
-never a panic (TM-23). A device's clock enters the index in two places only, to come three, and none
-orders versions or decides by itself what another device holds. First, a new record's counter is at
-least
-its writer's wall clock, up to `CLOCK_FLOOR_MAX` (the clock floor, which keeps a device restored
-from a backup from reusing counters, a protection of the writer's own that no other device checks),
-so counters roughly follow time and rank a vector's entries when it is pruned.
-Second, a write holder's clock decides when it signs a **watermark**: each write holder
-notes, by its own calendar, when each tombstone, tree delete and cleanup arrived there, and signs,
-in a cleanup, the greatest counter of one it has held for the 365-day deletion horizon that lies
-below every one it has held for less; every read and write holder that holds the watermark forgets
-every tombstone, tree delete and cleanup at or below it, all together, and ignores one offered again
-(`protocol.md` §4.4, "Expiry by the watermark"). What is forgotten is then a function of the records
-held, by the greatest watermark among them, so two devices that hold the same records forget the
-same ones whatever their clocks say (TM-41). A wrong or faked clock costs at most deletions
-forgotten early, never a version (no guard, stated plainly here). **The worst case**: one write
-holder whose clock jumps a year or more ahead signs, at
+display order (non-tombstones first, directories before files, then the later modification time,
+then the smaller record hash; `protocol.md` §4.4) the first sits at the path, and the others, where
+their content differs, become named conflict copies. It never outranks coverage, and every head
+stays a head, so a writer who sets a future modification time or grinds record hashes gains only
+which copy is shown first; a later record that covers them all replaces them. A write holder that
+signs a version and withholds its content, under its own writer ID or an honest device's, keeps
+nobody from writing the path, nor takes the file from a device that has it (to come; until then a
+device refuses to write a path with a version of its own that it lacks): a version whose content is
+not here is passed over, the file it would replace stays on the disk, and a write that would leave
+out a version under the device's own writer ID goes out under a new one (`protocol.md` §4.4, "A
+version whose content is not here", "Writer IDs"). It costs every peer that record for good, and the
+path's status says that a version is not here. A version still to come, and a later record of its
+device beneath the same directory, also make the deletion of that directory cost a look and a record
+for each path in the directories that hold it, instead of one record for all, linear in what the
+folder holds. That is within §3.6: a write holder can write over or delete the file anyway, other
+devices can still write the path, and counter exhaustion, already accepted, is worse. The
+modification time is only ever compared, never subtracted, and a value the local file system cannot
+set is an issue raised against the record, never a panic (TM-23). A device's clock enters the index
+in two places only, and neither orders versions nor decides by itself what another device holds.
+First, a new record's counter is at least its writer's wall clock, up to `CLOCK_FLOOR_MAX` (the
+clock floor, which keeps a device set back unnoticed from reusing counters, a protection of the
+writer's own that no other device checks), so counters roughly follow time and rank a vector's
+entries when it is pruned. Second, a write holder's clock decides when it signs a **watermark**:
+each write holder notes, by its own calendar, when each tombstone, tree delete and cleanup arrived
+there, and signs, in a cleanup, the greatest counter of one it has held for the 365-day deletion
+horizon that lies below every one it has held for less; every read and write holder that holds the
+watermark forgets every tombstone, tree delete and cleanup at or below it, all together, and ignores
+one offered again (`protocol.md` §4.4, "Expiry by the watermark"). What is forgotten is then a
+function of the records held, by the greatest watermark among them, so two devices that hold the
+same records forget the same ones whatever their clocks say (TM-41). A wrong or faked clock costs at
+most deletions forgotten early, never a version (no guard, stated plainly here). **The worst case**:
+one write holder whose clock jumps a year or more ahead signs, at
 its next check, the greatest counter it holds, so that every device forgets every deletion in the
 folder at once, and deletions still on their way, dated below it, are undone on arrival. Its clock
 can get there by a mistyped year; by being a new device first synced with a wrong clock and then
@@ -2728,32 +2701,27 @@ browser client, whose `performance.now()` may pause while the device sleeps) can
 sleep (`protocol.md` §4.4, "When a write holder signs one"); and, once deletions stop, a folder
 keeps the watermark-only and case-(c) cleanups of its last year, since no write holder signs only to
 forget them, until a watermark that the next deletion, or a cleanup with a `because`, brings, all
-of which costs storage and never a file. Third, to come, a device's clock decides, with other
-conditions, when it gives up a version of its own that holds back a save (`protocol.md` §4.4,
-"Giving up a version"). A clock ahead does it early, which costs a conflict copy when the version
-could still have been fetched; one set back again and again starts the day, and the issue's 7 days,
-anew, and only the path's status then says that the save waits. No Hello carries a clock, no device
-refuses a peer or a record for its clock, and no store is kept closed for one. Counters have a fixed
-ceiling, `MAX_COUNTER`, 10 000 years after 1970, which every read and write holder checks alike and
-with no clock; it cannot stop a write holder that signs a counter just below it from exhausting the
-folder's counters, a dishonest writer's stated residual (section 3.6). Sealed peers read no counter
-and no watermark, and forget deletions only by a write holder's cleanup. The one door-keeping
-decision that reads the clock is the LAN beacon window: a listener matches a beacon's folder hashes
-only for the minutes within 5 of its own; no key expires. Everything else the local clock serves is
-advisory: lease lengths, the daily discovery hash (looked up for the neighbouring days too),
-protocol timeouts, per-peer state's age, the window that bounds the names a write holder issues for
-one peer, the hour and the 30 days of a large change, and the informational `written_at` field,
-which is what a key holder's views show as a version's write time, never its counter. Stops a clock
-from ordering versions, from deciding whether two conflict and from having a
-peer or a record refused, and stops the clock of a device without the write key from moving what
-any device forgets; a write holder's clock wrong by the same amount all year counts the year right.
-Does not stop a write holder's clock, read when it signs, from bringing forgetting forward: a
-person's mistake or an outsider's faked time can set it a year or more ahead, so that every deletion
-in the folder is forgotten at once and deleted files come back, never a version lost (the stated
-and accepted worst case above). Enforced by `index` (expiry by
-the watermark, the index by counter, arrivals and the candidate, the counter ceiling) and `engine`
-(when a write holder checks and signs, and the rounds a change of the greatest watermark owes); no
-clock check remains in `protocol` or `engine`.
+of which costs storage and never a file. No Hello carries a clock, no device refuses a peer or a
+record for its clock, and no store is kept closed for one. Counters have a fixed ceiling,
+`MAX_COUNTER`, 10 000 years after 1970, which every read and write holder checks alike and with no
+clock; it cannot stop a write holder that signs a counter just below it from exhausting the folder's
+counters, a dishonest writer's stated residual (section 3.6). Sealed peers read no counter and no
+watermark, and forget deletions only by a write holder's cleanup. The one door-keeping decision that
+reads the clock is the LAN beacon window: a listener matches a beacon's folder hashes only for the
+minutes within 5 of its own; no key expires. Everything else the local clock serves is advisory:
+lease lengths, the daily discovery hash (looked up for the neighbouring days too), protocol
+timeouts, per-peer state's age, the window that bounds the names a write holder issues for one peer,
+the hour and the 30 days of a large change, and the informational `written_at` field, which is what
+a key holder's views show as a version's write time, never its counter. Stops a clock from ordering
+versions, from deciding whether two conflict and from having a peer or a record refused, and stops
+the clock of a device without the write key from moving what any device forgets; a write holder's
+clock wrong by the same amount all year counts the year right. Does not stop a write holder's clock,
+read when it signs, from bringing forgetting forward: a person's mistake or an outsider's faked time
+can set it a year or more ahead, so that every deletion in the folder is forgotten at once and
+deleted files come back, never a version lost (the stated and accepted worst case above). Enforced
+by `index` (expiry by the watermark, the index by counter, arrivals and the candidate, the counter
+ceiling) and `engine` (when a write holder checks and signs, and the rounds a change of the greatest
+watermark owes); no clock check remains in `protocol` or `engine`.
 
 **TM-41. Concurrent versions are kept, peers that exchange converge, and sealed peers lose
 nothing.** At a read or write holder every validly signed index record is kept until a held record,
@@ -2772,7 +2740,7 @@ cleanup names exact fingerprints and
 can never remove a later version, however late it is replayed (12). Two records that do not replace
 each other are concurrent and both kept, whatever made them: two devices editing apart, a write
 holder's own choice of vectors, or **equivocation**, two different records with one dot (a write
-holder signing twice under one device ID, a write holder writing under another device's ID, two
+holder signing twice under one writer ID, a write holder writing under another device's, two
 devices cloned from one disk image, or a device restored from a backup). Equivocated records have
 two fingerprints: read and write holders hold both, since no record covers its own dot, as a
 conflict that a later write covers (a write made from either covers both, since coverage reads only
@@ -2785,10 +2753,8 @@ record hashes, never by vectors or counters, subtree by subtree of the file IDs,
 what differs (`protocol.md` §4.5); pushes start when a folder opens, a dropped push makes the
 receiver owe a round, so does, toward a peer that reports the read or write tier, a commit that
 raises the greatest watermark held and expires a record (a version a peer pushed, which the expired
-deletion had replaced here, is no longer replaced), lowers it (a deletion a peer pushed, which
-had expired here, is no longer expired), or, to come, drops a record for one with an entry in
-`given_up` (a version the dropped one replaced may not be any more), and every round ends with that
-comparison, so no record
+deletion had replaced here, is no longer replaced), or lowers it (a deletion a peer pushed, which
+had expired here, is no longer expired), and every round ends with that comparison, so no record
 either side holds is left unasked
 for; toward a sealed peer, which judges by names alone, such a change owes a round at most once a
 day (`WATERMARK_INTERVAL`), so what it leaves there waits at most about a day. So two
@@ -2831,15 +2797,17 @@ also covers a version beneath its directory that its writer never held, or held 
 when that version's device later wrote another record there that the writer had on its disk, as a
 base or a twin, or knew of through one, which a sealed peer or the order of a reconciliation can
 bring about for a file renamed within the directory (§3.3); two devices
-under one device ID (a cloned disk image) can replace each
-other's concurrent edits of a path one of them had written before, and so can a third device's edit
-made from one of their records; a device restored from a backup, its clock right, that writes a path
-before it meets its own later
-version there can lead another device's save to replace that version (`protocol.md` §4.4, "Why it is
-safe" 8d); and a device restored from a backup while its clock reads earlier
-than its last write can have a new edit replaced by any record, its own or another device's, that
-carries one of its earlier counters, after a single write of that path since the backup, a tree
-delete included (`protocol.md` §4.4, "Why it is safe" 8). Stops honest peers diverging when a writer
+under one writer ID (a cloned disk image, until one of them holds a record of the other's, and later
+through what they wrote until then) can replace each other's concurrent edits of a path one of them
+had written before, and so can a third device's edit made from one of their records; and a device
+whose files and store were set back together (a disk image, a virtual machine's snapshot, an
+ordinary backup of both), or its store alone from a backup made since the tag last changed, that
+writes a path, or in a directory, again before a peer shows it that it went back can lead any
+device, itself included and later too, to replace the version it had written there since the backup,
+or, while its clock reads earlier than its last write, to replace the new one (`protocol.md` §4.4,
+"Why it is safe" 8). To come, the device draws a new writer ID as soon as it notices, and waits up
+to a minute after a start for a peer that can tell it, before it writes; until then every restore
+from a backup is in that case, not only an unnoticed one. Stops honest peers diverging when a writer
 signs two histories, which per-writer sequence numbers or version vectors alone let both sides miss
 (Kleppmann 2022, "Making CRDTs Byzantine fault tolerant"), answered by keeping every concurrent
 version and comparing hashes of records; stops a storage party resolving or discarding anything;
@@ -2868,18 +2836,15 @@ harmful than an honest leak, and the loss of what they destroyed on the way out.
 and `cli` (what they say and offer); `keys.md` §7 defines the actions.
 
 **TM-43. Pruning and expiry may cost spurious conflicts or reappearance, never silent loss.**
-Bounding the index has two costs, and giving up a lost version a third (to come), all visible, none
-a loss. Pruning a vector to
+Bounding the index has two costs, both visible, neither a loss. Pruning a vector to
 `MAX_VECTOR_ENTRIES` (the least recently active writer dropped first) can leave an older version
 live beside a newer one, shown as a conflict copy; forgetting a tombstone, tree delete or cleanup by
 a watermark, a year or more after it arrived at the write holder that signs it (sooner where that
 write holder's clock is wrong, TM-40), can bring a deleted file back, as the file or as a conflict
 copy, when a device, a sealed peer or a key holder that kept an old copy offers it again. The same
 bound on a tree delete's names, 32 records at its directory's own path with their devices mandatory
-in its vector, brings back records there from more than 32 device IDs (identical directories, or
-conflict copies), until the next delete (`protocol.md` §4.4, "A tree delete"). Giving up a version
-can bring back, as conflict copies, versions of its device just before it, when a device or sealed
-peer that kept them offers them (`protocol.md` §4.4, "Giving up a version"). None ever lets an
+in its vector, brings back records there from more than 32 writer IDs (identical directories, or
+conflict copies), until the next delete (`protocol.md` §4.4, "A tree delete"). None ever lets an
 older version replace a newer one, and nothing drops a version that no later signed record or
 cleanup replaces (`protocol.md` §4.4, "Why it is safe" 4 to 7 and 10 to 14). The same holds for a
 wrong or faked clock: a write holder whose clock was set forward signs a watermark early, at the
@@ -3052,10 +3017,9 @@ only what is in the clear (`protocol.md` §4.4):
   telling which;
 - the **size class of each sealed part**: it is padded to the least power of two of at least 256
   bytes that holds it, so it says
-  only whether the path, the plaintext hashes of the chunks, the vector and, to come, the versions
-  set aside (about 54 bytes each) together fit 256, 512, 1 024 or 2 048 bytes or more, not how many
-  of these there are nor how long the path is, beyond those classes: a small file whose class grows
-  while its chunks stay may be one that set a version aside;
+  only whether the path, the plaintext hashes of the chunks and the vector together fit 256, 512,
+  1 024 or 2 048 bytes or more, not how many devices wrote the file nor how long its path is, beyond
+  those classes;
 - **cleanups**: which records went together at a deletion or a cleanup, and so, for a deleted
   directory, how many files it held; from a group with an empty `because` (case (c)), which names
   only records a watermark has expired, that the index records it names were deletions, tombstones
@@ -3079,7 +3043,7 @@ only what is in the clear (`protocol.md` §4.4):
   ciphertext hash; a key holder can name them); the approximate total size of the folder.
 
 Not the path, a directory's contents, the kind, the true size, any time stamp, the mode, plaintext
-hashes, `written_at`, the device ID, counter or vector inside a record, nor whether a record is a
+hashes, `written_at`, the writer ID, counter or vector inside a record, nor whether a record is a
 tombstone, short of the old deletions a cleanup group with an empty `because` names and the tree
 deletes that cleanup groups are issued `because` of: those sit in the sealed part, padded to a power
 of two. Padmé padding blurs each chunk's size, which still shows to within about 3% from 64 KiB, 6%
@@ -3103,15 +3067,17 @@ one states this channel on the site before it ships (TM-15).
 **To a key holder.** A write or read key holder sees everything in the folder, every other peer's
 device ID, name and reported tier (shown marked "reported", like the name), and, through chunk
 requests, which files each device keeps locally. Inside every record's seal it reads the dot, the
-vector and `written_at`: which device ID wrote each version (as the signer claims it) and when, to
+vector and `written_at`: which writer ID wrote each version (as the signer claims it) and when, to
 the microsecond, as the writer's clock read it (`written_at`) and, about as closely, from the
 counter, which follows the writer's clock unless carried forward past it, offline edits included;
 and, from each cleanup's watermark, roughly when deletions were forgotten (microseconds rather than
 minutes, since a person can work on files in several places nearly at once and a minute does not
-tell their versions apart); which devices wrote the file before; and the
-deletion marks, sizes, times and modes. Holders of one tier look alike: nothing in the folder says
-which person holds which key or made which change. A key holder with the chunk-hash key can test
-whether a guessed file is in the folder: keyed hashes stop outsiders, not members.
+tell their versions apart); which writer IDs wrote the file before (random, but a new record
+comes first from its writer or a peer close to it, which usually shows whose an ID is, and a new one
+shows about when a device was restored); and the deletion marks, sizes, times and modes. Holders of
+one tier look alike: nothing in the folder says which person holds which key or made which change. A
+key holder with the chunk-hash key can test whether a guessed file is in the folder: keyed hashes
+stop outsiders, not members.
 
 **To another user of the same machine** (section 3.7). While the chunker cuts a file, its table
 loads are indexed by the file's bytes (`suites.md`, chunk boundaries): a process that shares the
