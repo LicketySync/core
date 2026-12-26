@@ -4,7 +4,7 @@
 
 //! The engine's timers: one id per purpose (a connection's wake-up, its send
 //! poll, the resume probe, the chunk patience, the deferred commit, the
-//! watermark check, the free tick, the local retry), allocated from a counter
+//! watermark check, the free tick, the local retry, the next walk), allocated from a counter
 //! that never repeats within an instance, and every id below [`HARNESS_TIMERS`].
 //!
 //! Ids of 2^63 and up belong to whatever wraps the engine (the simulator's
@@ -51,6 +51,9 @@ pub(crate) enum Purpose {
     /// A change on the disk could not be read or written down: look at its
     /// path again (`crate::local`).
     LocalRetry,
+    /// A path found gone is to be looked for again, or a folder walked
+    /// (`crate::walks`).
+    Walks,
 }
 
 impl Purpose {
@@ -63,7 +66,8 @@ impl Purpose {
             | Self::Carried
             | Self::WatermarkCheck
             | Self::FreeTick
-            | Self::LocalRetry => None,
+            | Self::LocalRetry
+            | Self::Walks => None,
         }
     }
 }

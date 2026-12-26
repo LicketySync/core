@@ -36,7 +36,7 @@
 //! **Reports.** The disk looks for changes when it is told to: whoever runs it
 //! calls [`FolderDisk::scan`] for each area a watcher names, on a timer for the
 //! whole folder, and again soon while [`FolderDisk::has_suspects`]. The first
-//! scan, as the folder opens, and a rescan are the disk's own.
+//! scan, as the folder opens, is the disk's own.
 //!
 //! **A listing** ([`Action::List`]) is a scan of its own whose pages are kept in
 //! memory until the last is asked for. It hides what a scan skips and every
@@ -188,7 +188,7 @@ struct Open {
     kept: Kept,
     /// The walk whose pages the engine asks for (`engine::disk`, item 13).
     walk: Option<Walk<Entry>>,
-    /// The whole folder is to be scanned.
+    /// No scan of the whole folder has ended since it opened.
     scan_due: bool,
     /// What the engine is told by the last look; `None` for an absence.
     saw: Option<Told>,
@@ -378,11 +378,9 @@ fn about(action: &Action) -> Option<(&str, bool)> {
         Action::Place { path, .. } | Action::Archive { path, .. } | Action::Remove { path, .. } => {
             Some((path, true))
         }
-        Action::Fill { .. }
-        | Action::Drop { .. }
-        | Action::Rescan { .. }
-        | Action::List { .. }
-        | Action::Mark { .. } => None,
+        Action::Fill { .. } | Action::Drop { .. } | Action::List { .. } | Action::Mark { .. } => {
+            None
+        }
     }
 }
 
@@ -796,10 +794,6 @@ impl FolderDisk {
 
     /// The next report, if there is one.
     fn report(&mut self) -> Option<DiskEvent> {
-        self.open.as_ref()?;
-        if self.open.as_ref().is_some_and(|o| o.scan_due) {
-            self.scan(&Area::WHOLE);
-        }
         if !self.open.as_ref()?.news.has_next() || !self.is_present() {
             return None;
         }
@@ -1002,7 +996,7 @@ impl Open {
             self.news.forget(&path);
         }
         if std::mem::take(&mut self.all_stuck) {
-            self.news.forget_from("");
+            self.news.forget_all();
         }
         for path in &settled.put_back {
             self.news.forget(path.as_str());
@@ -1044,12 +1038,13 @@ impl Open {
             return Ok(Err(barred));
         }
         let found_nothing = is_empty(area, &scan);
-        Ok(Ok((self.walked(scan), found_nothing)))
+        Ok(Ok((self.walked(scan, area.dir.as_ref()), found_nothing)))
     }
 
     /// What `scan` found, for the engine. A path whose file is out of place, or
-    /// whose file nobody deleted, is hidden and not gone.
-    fn walked(&mut self, scan: Scan) -> Walk<Entry> {
+    /// whose file nobody deleted, is hidden and not gone; so is `dir`, the
+    /// directory scanned, if it went.
+    fn walked(&mut self, scan: Scan, dir: Option<&IndexPath>) -> Walk<Entry> {
         let (found, skipped) = scan.into_parts();
         for there in &found {
             self.kept.lost.remove(there.path.as_str());
@@ -1067,6 +1062,8 @@ impl Open {
                 _ => {}
             }
             match skipped.path {
+                // It went since the directory above it was listed.
+                Some(path) if matches!(skipped.why, Skip::Vanished) && Some(&path) != dir => {}
                 Some(path) => hidden.push(path.as_str().to_owned()),
                 // The listing of the root itself was cut short.
                 None if skipped.raw.is_empty() => hidden.push(String::new()),
@@ -1142,11 +1139,6 @@ impl Open {
             }
             Action::Archive { path, old } => self.remove(&path, old, Versioning::TrashCan, clock()),
             Action::Remove { path, old } => self.remove(&path, old, Versioning::Off, clock()),
-            Action::Rescan { from } => {
-                self.news.forget_from(&from);
-                self.scan_due = true;
-                Ok(Outcome::Done(None))
-            }
             // Answered by `FolderDisk::list` and `FolderDisk::change_tag`, which
             // need the whole folder.
             Action::List { .. } | Action::Mark { .. } => Ok(Outcome::Cannot(Refusal::NoWalk)),

@@ -1418,15 +1418,6 @@ fn held_files_that_cannot_be_listed_stop_every_path() {
 }
 
 #[test]
-fn a_rescan_needs_no_scan_from_outside() {
-    let mut files = holding(&["a"]);
-    drain(&mut files);
-    let from = String::new();
-    assert_eq!(files.get(Action::Rescan { from }), Outcome::Done(None));
-    assert_eq!(told(&drain(&mut files)), ["a"]);
-}
-
-#[test]
 fn a_look_at_a_directory_is_flushed() {
     let mut files = holding(&["d/a"]);
     assert!(flushes(|| drop(files.look("d"))).1 >= 1);
@@ -1946,9 +1937,38 @@ fn a_listing_of_a_folder_read_in_part_hides_all() {
     files.scratch.chmod("", 0o300);
     let scan = scan_area(&open.root, &Area::WHOLE, &|_: &IndexPath, _| false);
     files.scratch.chmod("", 0o755);
-    let walk = open.walked(scan.unwrap());
+    let walk = open.walked(scan.unwrap(), None);
     let page = walk.page(None, 9, |_, entry| sight::listed(entry));
     assert!(page.found.is_empty() && page.hides("a"));
+}
+
+/// Else the engine would put back what a person deleted while it listed.
+#[test]
+fn a_listing_hides_nothing_that_went_while_it_was_made() {
+    let mut files = holding(&["d/a", "e"]);
+    let open = files.disk.open.as_mut().unwrap();
+    let race = |path: &IndexPath, _| {
+        if path.as_str() == "d" {
+            files.scratch.rename("d", "moved");
+        }
+        false
+    };
+    let scan = scan_area(&open.root, &Area::WHOLE, &race);
+    let walk = open.walked(scan.unwrap(), None);
+    let page = walk.page(None, 9, |_, entry| sight::listed(entry));
+    assert_eq!(paths_of(&page), ["e"]);
+    assert_eq!(page.hidden, [""; 0]);
+    // The directory asked for tells that it is not there.
+    let list = Action::List {
+        dir: Some("d".into()),
+        deep: false,
+        after: None,
+        max: 9,
+    };
+    let Outcome::Listed(page) = files.get(list) else {
+        panic!("not listed");
+    };
+    assert!(page.found.is_empty() && page.hides("d/a"));
 }
 
 /// A file renamed to a name that no record can hold has not been deleted.
@@ -2420,4 +2440,18 @@ fn a_file_away_for_one_look_asks_for_scans_until_one_finds_it() {
     assert!(files.disk.has_suspects());
     files.disk.scan(&Area::WHOLE);
     assert!(!files.disk.has_suspects());
+}
+
+#[test]
+fn a_directory_that_goes_just_before_its_own_listing_hides_itself() {
+    let mut files = holding(&["d/a", "e"]);
+    let open = files.disk.open.as_mut().unwrap();
+    files.scratch.rename("d", "moved");
+    let area = Area::listing(Some(POLICY.index_path("d").unwrap()));
+    let scan = scan_area(&open.root, &area, &|_: &IndexPath, _| false).unwrap();
+    let walk = open.walked(scan, area.dir.as_ref());
+    assert!(
+        walk.page(None, 9, |_, entry| sight::listed(entry))
+            .hides("d/a")
+    );
 }

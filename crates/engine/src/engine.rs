@@ -781,6 +781,7 @@ impl Engine {
             Purpose::Deferred | Purpose::Carried => {}
             Purpose::WatermarkCheck => self.watermark_checks_due(cx),
             Purpose::LocalRetry => self.retry_local(cx),
+            Purpose::Walks => self.next_local(cx),
             Purpose::FreeTick => {
                 self.reread_blobs(cx, work);
                 let alone: Vec<FolderId> = self
@@ -926,9 +927,15 @@ mod tests {
         // index work; an engine with nothing waiting sets no timer but the
         // write holder's hourly check for a watermark (4.4), and a read
         // holder's none at all.
-        let mut net = Net::new(vec![config(0, vec![folder_key(1, 1)])]);
-        let check =
-            |net: &Net| Instant::from_nanos(net.now).saturating_add(Duration::from_secs(3_600));
+        let walked = |mut net: Net| {
+            // The timer of the walk after the start.
+            net.settle();
+            net.advance(crate::local::LOCAL_RETRY);
+            net
+        };
+        let mut net = walked(Net::new(vec![config(0, vec![folder_key(1, 1)])]));
+        let hour = Duration::from_secs(3_600);
+        let check = |net: &Net| Instant::from_nanos(net.now).saturating_add(hour);
         let idle = |net: &Net| {
             let at: Vec<Instant> = net.nodes[0].cx.timers.values().copied().collect();
             at.len() == 1 && at[0] <= check(net)
@@ -936,10 +943,10 @@ mod tests {
         assert!(idle(&net), "{:?}", net.nodes[0].cx.timers);
         assert_eq!(
             net.nodes[0].cx.timers.values().copied().collect::<Vec<_>>(),
-            vec![check(&net)],
+            vec![Instant::ZERO.saturating_add(hour)],
             "the hourly check"
         );
-        let reader = Net::new(vec![config(0, vec![folder_key(1, 2)])]);
+        let reader = walked(Net::new(vec![config(0, vec![folder_key(1, 2)])]));
         assert!(reader.nodes[0].cx.timers.is_empty(), "a read holder's none");
         // A second version leaves the first one's chunks unnamed: listed to
         // be freed, on no connection.

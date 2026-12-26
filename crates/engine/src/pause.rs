@@ -110,7 +110,7 @@ impl Engine {
             // changes, chunk frees) commits in a handler of its own at once.
             self.deferred.entry(folder).or_default();
             // What was to be placed or committed when it paused.
-            self.look_at_all(folder, "");
+            self.walk_all(folder);
             self.hold_paused(cx, work, folder, false);
         }
     }

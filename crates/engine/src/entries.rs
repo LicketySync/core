@@ -272,12 +272,22 @@ pub(crate) struct Moves {
     /// The base of a file that goes from one version to another of the same
     /// content.
     same: BTreeMap<(String, RecordHash), RecordHash>,
+    /// Files whose bases follow what the engine left there.
+    followed: Vec<String>,
 }
 
 impl Moves {
     /// The base of `file` moves.
     pub(crate) fn moved(&mut self, file: &str) {
         self.files.insert(file.to_owned());
+    }
+
+    /// The base of `file` moves to what the engine left there, which is forgotten
+    /// once that is committed: if it fails, only that tells a file that a person
+    /// put there from the engine's own.
+    pub(crate) fn follows(&mut self, file: &str) {
+        self.moved(file);
+        self.followed.push(file.to_owned());
     }
 
     /// The base of `file` goes from `was` to `now`, of the same content.
@@ -362,6 +372,8 @@ pub(crate) fn copied(index: &Index, changes: &[Change]) -> Vec<(String, RecordHa
 #[derive(Default)]
 pub(crate) struct Saved {
     files: Vec<(String, After)>,
+    /// [`Moves::follows`].
+    followed: Vec<String>,
     /// All that waited, and the trust.
     all: bool,
     /// Something was staged.
@@ -394,6 +406,7 @@ pub(crate) fn save(
 ) -> Result<Saved, StorageError> {
     let mut out = Saved {
         all: disk.save_now,
+        followed: moves.followed.clone(),
         ..Saved::default()
     };
     let waiting = disk.unsaved.iter().filter(|_| out.all);
@@ -541,6 +554,9 @@ impl Overtaken {
 impl OnDisk {
     /// What a transaction saved is committed.
     pub(crate) fn saved(&mut self, saved: Saved) {
+        for file in saved.followed {
+            self.left.remove(&file);
+        }
         for (file, after) in saved.files {
             self.unsaved.remove(&file);
             self.unread.remove(&file);
@@ -640,6 +656,15 @@ impl Folder {
         // away since.
         disk.used = kept.trust.is_some_and(|t| t.running != Running::No);
         disk.save_now = !disk.trust_saved;
+    }
+
+    /// The file at `path` may have changed though its stamp did not: it is read
+    /// again before the stamp is believed.
+    pub(crate) fn forget_stamp(&mut self, path: &str) {
+        if let Some(record) = live(&self.index, &self.disk.copies, path).first() {
+            let (record, stamp) = (*record, None);
+            self.disk.holds(path, Sight { record, stamp });
+        }
     }
 
     /// The engine stops in order: the stamps kept are believed at the next

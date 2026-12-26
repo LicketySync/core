@@ -234,6 +234,15 @@ impl Slot {
     }
 }
 
+/// What the engine left at a path.
+#[derive(Clone)]
+pub(crate) struct Left {
+    pub(crate) is: State,
+    /// It was there, by the disk's answer or a look: a file with other content
+    /// that is there later was put there by a person.
+    pub(crate) done: bool,
+}
+
 /// What the engine keeps of a folder's files beside their bases.
 #[derive(Default)]
 pub(crate) struct OnDisk {
@@ -249,9 +258,10 @@ pub(crate) struct OnDisk {
     /// What the engine's last change of a path left there, or may have, while
     /// its base does not say so: its record may be replaced before the base
     /// follows. Bounded by the paths held.
-    pub(crate) left: BTreeMap<String, State>,
+    pub(crate) left: BTreeMap<String, Left>,
     /// Files not looked at since the program started or the folder resumed: the
-    /// last change of one may have been made and its base not have followed.
+    /// last change of one may have been made and its base not have followed. And
+    /// those that a listing, a report or a look has missed since.
     /// Bounded by the paths held.
     pub(crate) unsure: BTreeSet<String>,
     /// Paths where a file a person changed is in the way of a version of this
@@ -450,10 +460,15 @@ fn apply_path(
 impl OnDisk {
     /// The file of `slot` is to be seen to.
     pub(crate) fn take_up(&mut self, slot: &Slot) {
+        self.names_copy(slot);
+        self.due.insert(slot.file().to_owned());
+    }
+
+    /// The conflict copy of `slot`, if it is for one, is on the disk or is to be.
+    pub(crate) fn names_copy(&mut self, slot: &Slot) {
         if let Place::Copy(name) = &slot.place {
             self.copies.insert(name.clone(), slot.path.clone());
         }
-        self.due.insert(slot.file().to_owned());
     }
 
     /// No conflict copy is at `name`, or is to be.

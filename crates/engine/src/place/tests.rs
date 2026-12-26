@@ -21,11 +21,13 @@ use crate::issues::IssueKind;
 use crate::local::{LOCAL_RETRY, LocalChange};
 use crate::place::FULL_RETRY;
 use crate::store::chunk_key;
-use crate::sync::disk::{OnDisk, State};
+use crate::sync::disk::{Left, OnDisk, State};
 use crate::testkit::{Content, Files, Hold, Net, Upset, config, folder_key, noise};
 use crate::tests::{folder, write};
+use crate::walks::APART;
 
 mod entries;
+mod gone;
 
 /// The paths and bytes of some files.
 type Bytes = Vec<(String, Vec<u8>)>;
@@ -1348,9 +1350,13 @@ fn a_file_put_where_a_directory_was_takes_no_file_that_was_still_to_come() {
 fn a_directory_deleted_in_part_when_the_program_ends_goes_after_a_start() {
     let mut net = with_one_still_to_come();
     edit(&mut net, "x", None);
-    // The look at `x` alone is answered.
+    // Nothing is answered past the look at `x`, after two listings.
     files(&mut net).by_hand = true;
     report(&mut net, "x");
+    for _ in 0..2 {
+        step(&mut net);
+        net.advance(APART);
+    }
     step(&mut net);
     let left = versions(&net, 1).into_iter().map(|(path, _)| path);
     assert_eq!(
@@ -1583,7 +1589,8 @@ fn a_directory_gone_before_its_look_is_not_taken_for_a_persons_later() {
 fn what_a_change_left_is_forgotten_once_its_base_says_so() {
     let mut net = pair(1);
     send(&mut net, "a", b"one");
-    let plain = State::File(Vec::new());
+    let is = State::File(Vec::new());
+    let plain = Left { is, done: true };
     let f = net.nodes[1].engine.folders.get_mut(&folder()).unwrap();
     f.disk.left.insert("a".to_owned(), plain);
     report(&mut net, "a");
@@ -1655,4 +1662,64 @@ fn a_directory_made_for_a_file_goes_once_a_person_deletes_the_file() {
         }
         settled(&net);
     }
+}
+
+/// The bug: while the store failed, the same bytes that a person put back were
+/// taken for what the engine had just taken away, and archived again.
+#[test]
+fn a_file_put_back_while_the_store_fails_is_kept_though_its_base_names_its_content() {
+    for next in [None, Some(b"two")] {
+        for again in [false, true] {
+            let mut net = pair(1);
+            send(&mut net, "a", b"one");
+            files(&mut net).by_hand = true;
+            match next {
+                None => delete(&mut net, "a"),
+                Some(bytes) => send(&mut net, "a", bytes),
+            }
+            while on_disk(&net, "a") == file(b"one") {
+                let asked = files(&mut net).asked.front().unwrap().1.action.name();
+                net.nodes[1].cx.storage.commit_fails = ["archive", "place"].contains(&asked);
+                step(&mut net);
+            }
+            files(&mut net).by_hand = false;
+            assert_eq!(on_disk(&net, "a"), next.map(|b| Some(b.to_vec())));
+            edit(&mut net, "a", file(b"one"));
+            report(&mut net, "a");
+            if again {
+                // Looked at more than once before the store works.
+                net.advance(LOCAL_RETRY * 2);
+            }
+            assert_eq!(on_disk(&net, "a"), file(b"one"));
+            net.nodes[1].cx.storage.commit_fails = false;
+            net.advance(Duration::from_secs(60));
+            let paths = files(&mut net).paths(&folder());
+            let mut held: Vec<_> = paths.iter().map(|p| on_disk(&net, p).unwrap()).collect();
+            held.sort();
+            // It does not replace the version that came: both stay.
+            let mut both = vec![Some(b"one".to_vec())];
+            both.extend(next.map(|b| Some(b.to_vec())));
+            assert_eq!(held, both);
+            assert_eq!(versions(&net, 0), [("a".to_owned(), both.len())]);
+            settled(&net);
+        }
+    }
+}
+
+/// What the engine only asked for says nothing of who put a file there.
+#[test]
+fn a_file_that_was_in_use_when_it_was_to_go_is_not_taken_for_one_put_back() {
+    let mut net = pair(1);
+    send(&mut net, "a", b"one");
+    let busy = Outcome::Later(Delay::Busy);
+    says(&mut net, "archive", busy);
+    net.with(0, |e, cx| e.delete(cx, folder(), "a", 1)).unwrap();
+    net.settle();
+    assert_eq!(on_disk(&net, "a"), file(b"one"));
+    // As if its stamp were not known.
+    edit(&mut net, "a", file(b"one"));
+    net.advance(LOCAL_RETRY * 2);
+    assert_eq!(on_disk(&net, "a"), None);
+    assert_eq!(versions(&net, 0), []);
+    settled(&net);
 }

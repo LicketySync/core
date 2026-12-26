@@ -546,8 +546,7 @@ fn placed(
         if !still || txn.set_base(&p.path, p.place, p.now).is_err() {
             disk.due.insert(file);
         } else {
-            disk.left.remove(&file);
-            moves.moved(&file);
+            moves.follows(&file);
             if copy_gone {
                 disk.forget_copy(&file);
             }

@@ -875,3 +875,58 @@ fn a_forged_key_closes_the_connection_and_the_folder_still_waits() {
     assert_eq!(state(&net, 1), FolderState::UpToDate);
     assert_eq!(stored_key(&net, 1), Some(vk()));
 }
+
+#[test]
+fn what_went_during_the_wait_is_put_back_however_much_was_told() {
+    // Told of none, of some, or of more than is kept; and the write key comes
+    // with a restart instead of the verification key from a peer, or right
+    // after it.
+    for told in [0, 3, crate::local::MAX_WAITING + 50] {
+        for (learns, restarts) in [(true, false), (false, true), (true, true)] {
+            let mut net = writer_and(folder_key(1, 2));
+            net.nodes[1].cx.files.edited = true;
+            let files: Vec<String> = (0..12).map(|n| format!("d/f{n:02}")).collect();
+            for path in &files {
+                write(&mut net, 0, path, path.as_bytes()).unwrap();
+            }
+            connect(&mut net, 0, 1);
+            net.advance(Duration::from_secs(20));
+            let all = net.nodes[1].cx.files.paths(&folder());
+            assert!(all.len() >= 14, "all came");
+            net.disconnect(0, 1);
+            net.nodes[1].cx.storage.flip(&verifying_key(&folder()));
+            net.restart(1, with(1, bare(2)));
+            let disk = &mut net.nodes[1].cx.files;
+            disk.log.clear();
+            for path in files.iter().map(String::as_str).chain(["d", "a.txt"]) {
+                disk.edit(folder(), path, None);
+            }
+            for n in 0..told {
+                let other = format!("z{n}");
+                reports(&mut net, files.get(n).unwrap_or(&other));
+            }
+            net.advance(Duration::from_secs(30));
+            assert!(net.nodes[1].cx.files.log.is_empty(), "asks for nothing");
+            if learns {
+                // The disk has answered nothing when it stops.
+                net.nodes[1].cx.files.by_hand = restarts;
+                connect(&mut net, 0, 1);
+                assert_ne!(state(&net, 1), FolderState::WaitingForKey);
+            }
+            if restarts {
+                net.disconnect(0, 1);
+                net.nodes[1].cx.files.by_hand = false;
+                net.restart(1, with(1, folder_key(1, 1)));
+                connect(&mut net, 0, 1);
+            }
+            net.advance(Duration::from_secs(60));
+            let case = format!("{told} {learns} {restarts}");
+            assert_eq!(net.nodes[1].cx.files.paths(&folder()), all, "{case}");
+            for node in &net.nodes {
+                let view = node.engine.folder(&folder()).unwrap();
+                assert_eq!(view.records.len(), 14, "{case}");
+            }
+            honest(&net);
+        }
+    }
+}

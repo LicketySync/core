@@ -15,7 +15,7 @@ use licketysync_protocol::record::Kind;
 
 use crate::disk::{
     Action, Displaced, Found, MAX_READ, New, Old, Outcome, Refusal, Request, STAMP_LEN, Seen,
-    Stamp, Ticket,
+    Stamp, Ticket, Walk,
 };
 use crate::engine::Engine;
 use crate::runtime::Storage;
@@ -63,7 +63,12 @@ pub(crate) struct Files {
     held: BTreeMap<(FolderId, String), File>,
     /// Paths where a person put a link.
     links: BTreeSet<(FolderId, String)>,
+    /// What is not there cannot be seen, as after a crash that left files
+    /// nobody can tell the paths of.
+    pub(crate) unsure: bool,
     pub(crate) temps: BTreeMap<(FolderId, RecordHash), Vec<u8>>,
+    /// The last walk.
+    walk: Option<Walk<Found>>,
     last: u64,
 }
 
@@ -192,7 +197,12 @@ impl Files {
         if above.any(|dir| self.links.contains(&(at.0, dir.to_owned()))) {
             return Seen::Unseen;
         }
-        self.held.get(at).map_or(Seen::Absent, |f| {
+        let none = if self.unsure {
+            Seen::Unseen
+        } else {
+            Seen::Absent
+        };
+        self.held.get(at).map_or(none, |f| {
             Seen::Here(Found {
                 kind: match f.content {
                     Some(_) => Kind::File,
@@ -231,6 +241,32 @@ impl Files {
         self.held
             .keys()
             .any(|(f, p)| *f == at.0 && p.starts_with(&dir))
+    }
+
+    /// What there is in `dir`, and beneath it if `deep`.
+    fn walk_of(&self, folder: FolderId, dir: Option<&str>, deep: bool) -> Walk<Found> {
+        let within = dir.map_or(String::new(), |dir| format!("{dir}/"));
+        let is_in = |(f, path): &&(FolderId, String)| {
+            let rest = path.strip_prefix(&within);
+            *f == folder && rest.is_some_and(|rest| deep || !rest.contains('/'))
+        };
+        let links = self.links.iter().filter(is_in);
+        let mut hidden: Vec<String> = links.map(|(_, path)| path.clone()).collect();
+        let is_dir = |dir: &str| matches!(self.content(&folder, dir), Some(None));
+        hidden.extend(dir.filter(|dir| !is_dir(dir)).map(str::to_owned));
+        hidden.extend(self.unsure.then(String::new));
+        let found = self.held.keys().filter(is_in);
+        let found = found.filter_map(|at| match self.seen(at) {
+            Seen::Here(found) => Some((
+                at.1.clone(),
+                Found {
+                    mode: None,
+                    ..found
+                },
+            )),
+            _ => None,
+        });
+        Walk::new(found.collect(), hidden, Vec::new())
     }
 
     /// The answer to the oldest request.
@@ -354,9 +390,21 @@ impl Files {
                 self.held.remove(&at);
                 Outcome::Done(None)
             }
-            Action::Rescan { .. } => Outcome::Done(None),
             // The engine asks for none.
-            Action::List { .. } | Action::Mark { .. } => Outcome::Cannot(Refusal::NoWalk),
+            Action::Mark { .. } => Outcome::Cannot(Refusal::NoWalk),
+            Action::List {
+                dir,
+                deep,
+                after,
+                max,
+            } => {
+                if after.is_none() {
+                    self.walk = Some(self.walk_of(folder, dir.as_deref(), deep));
+                }
+                let walk = self.walk.as_ref();
+                let walk = walk.ok_or(Outcome::Cannot(Refusal::NoWalk))?;
+                Outcome::Listed(walk.page(after.as_deref(), max, |_, found| *found))
+            }
         })
     }
 }

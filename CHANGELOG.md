@@ -62,6 +62,31 @@ changed and why.
 - Daemon: a folder held by a key string alone is announced on the local network and proven to peers.
 - Sim: `engine-new-holders`, in which the key and the records go down a chain of new holders while one
   has a full disk and another crashes.
+- Engine: a file is deleted on the other devices only once it is proven gone on this one
+  (`protocol.md` 4.7 item 6, TM-35). One look that found nothing was enough before, so a file caught
+  between the two steps of a save, or missed by a scan while it was moved, could be deleted
+  everywhere.
+  - Two listings in a row must miss it, the second at least 2 s after the first ended, and a look must
+    then find nothing. Whatever is found there meanwhile starts the count again. A deletion so
+    reaches the other devices some 2 to 5 s later than it did.
+  - The engine now lists the folder itself, a page at a time (`Action::List`): after a start, once a
+    folder that was gone is back, and when more changes waited than it remembers. A start asked for
+    each file by name before; files that did not change now cost no request of their own. To look for
+    a missing file, only the directory it was in is listed.
+  - `Action::Rescan` is gone. It made the disk report everything again, which a listing replaces.
+  - A file that an event named is read again though its size and times are the same: a program can
+    change a file and set its old times back.
+  - A listing no longer counts a directory that went while it ran as hidden, on the real disk or the
+    simulated one; the engine would have put back what a person deleted.
+  - While a file or directory is looked for, nothing from another device is put beneath it: the
+    directory made for it would have hidden the deletion.
+  - A later version that another device puts at the path meanwhile stays, also with the content of the
+    missing file. That was taken to be on the disk already, and the deletion took it from every
+    device. One saved there without having seen the missing file's version can still go with it, as
+    two files with the same content count as one (`protocol.md` 4.4, "Bases").
+  - A file that a person puts back just after the engine took it away or replaced it is kept, also if
+    the engine could not write its change down (a full disk). It was taken for what the engine had
+    left there, and went to the Trash can.
 - Net, daemon: strangers can no longer take every connection a device accepts, nor much of its
   memory over TCP (TM-22 (b), (c) and (i)).
   - Anyone can finish a handshake, and such a connection could be kept open for ever without a word

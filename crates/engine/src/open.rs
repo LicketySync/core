@@ -189,7 +189,7 @@ impl Engine {
                 signed_at: None,
             },
         );
-        self.look_at_all(id, "");
+        self.walk_all(id);
         self.made_before(id);
         let generation = entries::draw(cx);
         let gone = self.local.pending(id).gone();

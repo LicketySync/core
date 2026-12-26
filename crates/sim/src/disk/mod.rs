@@ -42,7 +42,7 @@
 //! its path is free, else to the archive, and temporary files go.
 //!
 //! What the disk has to say unasked is [`SimDisk::news`]: the paths to report
-//! after an edit, a start, a rescan or the end of a refusal, and how a folder
+//! after an edit, a start or the end of a refusal, and how a folder
 //! stands. [`SimDisk::report`] then looks at one, and says nothing if it is as
 //! it was last reported, stamp and all, as a scanner that compares stamps
 //! does; so it must forget what it said of a path once an answer said
@@ -214,11 +214,9 @@ fn about(request: &Request) -> Option<(At, bool)> {
         Action::Place { path, .. } | Action::Archive { path, .. } | Action::Remove { path, .. } => {
             (path, true)
         }
-        Action::Fill { .. }
-        | Action::Drop { .. }
-        | Action::Rescan { .. }
-        | Action::List { .. }
-        | Action::Mark { .. } => return None,
+        Action::Fill { .. } | Action::Drop { .. } | Action::List { .. } | Action::Mark { .. } => {
+            return None;
+        }
     };
     Some(((request.folder, path.clone()), changing))
 }
@@ -1038,6 +1036,8 @@ impl SimDisk {
             // What a person put there since, or nothing, is not read.
             let here = match self.look(&(folder, path.clone())) {
                 Seen::Here(here) if here.kind == Kind::Directory => here,
+                // It went since the one above it was listed.
+                Seen::Absent if dir.as_ref() != Some(&path) => return,
                 _ => {
                     walking.hidden.push(path);
                     return;
@@ -1179,15 +1179,6 @@ impl SimDisk {
                     self.sync_file(&at);
                 }
                 Outcome::Seen(seen)
-            }
-            Action::Rescan { from } => {
-                self.known.extend(self.live.files.keys().cloned());
-                let rest = self.known.range((folder, from)..);
-                for at in rest.take_while(|at| at.0 == folder) {
-                    self.told.remove(at);
-                    self.news.push(News::Path(at.clone()));
-                }
-                Outcome::Done(None)
             }
             // `step` answers these.
             Action::List { .. } | Action::Mark { .. } => Outcome::Cannot(Refusal::NoWalk),
@@ -2190,7 +2181,7 @@ mod tests {
     }
 
     #[test]
-    fn a_directory_that_goes_while_a_walk_runs_is_hidden() {
+    fn a_directory_a_link_takes_while_a_walk_runs_is_hidden_and_one_deleted_is_not() {
         for link in [false, true] {
             let mut d = SimDisk::new();
             d.edit(F, write("d/a", b"one"), 1);
@@ -2204,7 +2195,8 @@ mod tests {
             };
             d.edit(F, edit, 1);
             let page = listed(answer(&mut d));
-            assert!(page.found.is_empty() && page.hides("d/a"));
+            assert_eq!(page.found.len(), 0);
+            assert_eq!(page.hides("d/a"), link);
         }
     }
 

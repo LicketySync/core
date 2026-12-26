@@ -2483,6 +2483,8 @@ fn an_unchanged_file_is_not_sealed_and_its_stored_chunks_are_not_read() {
     // The bug: every start sealed each file and read its stored chunks back;
     // one found changed at rest was reported and then left as it was.
     let mut net = Net::new(vec![key_config(0)]);
+    // The walk after the start.
+    net.advance(Duration::ZERO);
     net.nodes[0].cx.files.by_hand = true;
     let content = [5u8; 900];
     let r = write(&mut net, 0, "a.bin", &content).unwrap();
@@ -2533,15 +2535,23 @@ fn more_changes_that_wait_for_this_devices_own_versions_than_are_kept_are_all_wr
         assert_eq!(refused.result, Err(WriteFailure::OwnVersionNotOnDisk));
     }
     net.advance(Duration::from_secs(600));
-    assert!(
-        net.nodes[0].cx.files.asked.is_empty(),
-        "no polling, no rescan"
-    );
+    assert!(net.nodes[0].cx.files.asked.is_empty(), "no polling");
     net.connect(0, 1);
     net.advance(Duration::from_secs(70));
     let mut written = std::collections::BTreeSet::new();
     let mut copies = std::collections::BTreeSet::new();
-    while let Some((ticket, request)) = net.nodes[0].cx.files.asked.pop_front() {
+    let mut turns = 0;
+    loop {
+        let Some((ticket, request)) = net.nodes[0].cx.files.asked.pop_front() else {
+            if !net.nodes[0].engine.local_changes_pending() {
+                break;
+            }
+            // This disk keeps no file but the four: the others are found gone.
+            turns += 1;
+            assert!(turns < 9, "it comes to an end");
+            net.advance(crate::local::LOCAL_RETRY);
+            continue;
+        };
         if let crate::disk::Action::Place { path, new, .. } = &request.action {
             copies.insert(path.clone());
             if let crate::disk::New::File { mode, .. } = new
@@ -2567,6 +2577,13 @@ fn more_changes_that_wait_for_this_devices_own_versions_than_are_kept_are_all_wr
             }
             crate::disk::Action::Place { .. } => crate::disk::Outcome::Done(Some(found.stamp)),
             crate::disk::Action::Read { .. } => crate::disk::Outcome::Bytes(b"mine".to_vec()),
+            crate::disk::Action::List { .. } => {
+                let found = paths.map(|path| (path.to_owned(), found)).to_vec();
+                crate::disk::Outcome::Listed(crate::disk::Page {
+                    found,
+                    ..Default::default()
+                })
+            }
             _ => crate::disk::Outcome::Done(None),
         };
         let event = crate::disk::DiskEvent::Answer { ticket, outcome };
@@ -2588,7 +2605,6 @@ fn more_changes_that_wait_for_this_devices_own_versions_than_are_kept_are_all_wr
         let copy = format!("{path} (conflict");
         assert!(copies.iter().any(|c| c.starts_with(&copy)), "{copies:?}");
     }
-    assert!(!net.nodes[0].engine.local_changes_pending());
 }
 
 #[test]

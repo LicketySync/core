@@ -24,9 +24,9 @@
 //!   are kept. A device whose key cannot write puts the new version there, and
 //!   the person's file is in the archive.
 //!
-//! Where there is nothing, a person deleted what was there, unless it was
-//! hidden before, by a link in its place or above it, and not seen since: then
-//! it is put back (`crate::entries`).
+//! Where there is nothing, a person deleted what was there once that is proven
+//! (`crate::walks`), unless it was hidden before, by a link in its place or above
+//! it, and not seen since: then it is put back (`crate::entries`).
 //!
 //! **The base moves only after [`Outcome::Done`]**, in a commit of its own,
 //! and each request names the state the engine saw, so a change made at any
@@ -105,7 +105,7 @@ use crate::issues::{IssueKind, bump};
 use crate::local::{At, LocalChange, MAX_LOCAL_FILE, What, file};
 use crate::runtime::Context;
 use crate::store::chunk_key;
-use crate::sync::disk::{Slot, State, Version, slots, state};
+use crate::sync::disk::{Left, Slot, State, Version, slots, state};
 use crate::sync::{Op, Placed};
 use crate::write::{Edit, WriteFailure};
 
@@ -123,7 +123,7 @@ const PRIVATE_DIR: u32 = 0o700;
 
 /// What the file at one path is to hold, by every base slot it is the file
 /// of: the path's own, and that of a conflict copy with this name.
-struct Target {
+pub(crate) struct Target {
     slots: Vec<Slot>,
     /// The version it is to hold.
     now: Option<Version>,
@@ -137,12 +137,17 @@ struct Target {
 
 impl Target {
     /// Whether every base is what it is to be.
-    fn settled(&self) -> bool {
+    pub(crate) fn settled(&self) -> bool {
         self.slots.iter().all(Slot::settled)
     }
 
+    /// The version it is to hold.
+    pub(crate) fn record(&self) -> Option<RecordHash> {
+        self.now.as_ref().map(|v| v.record)
+    }
+
     /// The path's own base.
-    fn own(&self) -> &State {
+    pub(crate) fn own(&self) -> &State {
         let own = self.slots.iter().find(|s| s.place == Place::Path);
         state(own.and_then(|s| s.base.as_ref()))
     }
@@ -194,7 +199,7 @@ pub(crate) struct Change {
     moves: Vec<Placed>,
     /// What [`OnDisk::left`](crate::sync::disk::OnDisk::left) said of the path
     /// before it was asked for.
-    before: Option<State>,
+    before: Option<Left>,
 }
 
 /// The one temporary file a folder has.
@@ -258,7 +263,7 @@ pub(crate) fn parent(path: &str) -> Option<&str> {
 }
 
 /// The directories `path` is in, from its own up.
-fn above(path: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn above(path: &str) -> impl Iterator<Item = &str> {
     core::iter::successors(parent(path), |dir| parent(dir))
 }
 
@@ -278,7 +283,7 @@ fn beneath(paths: &BTreeSet<String>, dir: &str) -> bool {
 
 impl Engine {
     /// What the file at `at` is to hold.
-    fn target(&self, at: &At) -> Option<Target> {
+    pub(crate) fn target(&self, at: &At) -> Option<Target> {
         let f = self.folders.get(&at.0)?;
         let of = |path: &str| slots(&f.index, &f.book, &f.disk.aside, path).0;
         let mut all = of(&at.1);
@@ -301,7 +306,7 @@ impl Engine {
             slots: all,
             now,
             arriving,
-            left: matches!(f.disk.left.get(&at.1), Some(State::File(_))),
+            left: matches!(f.disk.left.get(&at.1), Some(l) if matches!(l.is, State::File(_))),
         })
     }
 
@@ -310,9 +315,10 @@ impl Engine {
         self.target(at).is_some_and(|t| !t.settled())
     }
 
-    /// Every file of `folder` from `from` on that has something on the disk by
-    /// its base, or is to, is due a look.
-    pub(crate) fn look_at_all(&mut self, folder: FolderId, from: &str) {
+    /// Every file of `folder` that does not hold what it is to, by its bases, is
+    /// due a look. What any other holds is not believed before it was seen
+    /// (`crate::walks`).
+    pub(crate) fn look_at_unsettled(&mut self, folder: FolderId) {
         let Some(f) = self.folders.get_mut(&folder) else {
             return;
         };
@@ -324,10 +330,13 @@ impl Engine {
             let (slots, _) = slots(&f.index, &f.book, &f.disk.aside, &path);
             for slot in slots {
                 let live = !matches!(state(slot.base.as_ref()), State::Nothing);
-                if (live || !slot.settled()) && slot.file() >= from {
+                if !slot.settled() {
                     f.disk.take_up(&slot);
-                    f.disk.unsure.insert(slot.file().to_owned());
+                } else if !live {
+                    continue;
                 }
+                f.disk.names_copy(&slot);
+                f.disk.unsure.insert(slot.file().to_owned());
             }
         }
     }
@@ -396,6 +405,9 @@ impl Engine {
         let target = self.target(&at)?;
         let f = self.folders.get_mut(&at.0)?;
         f.disk.used = true;
+        if !matches!(seen, Seen::Here(f) if f.kind == Kind::File && f.size > 0) {
+            self.local.pending(at.0).named.remove(&at.1);
+        }
         if target.slots.iter().all(|s| s.place == Place::Path) {
             f.disk.forget_copy(&at.1);
         }
@@ -449,6 +461,11 @@ impl Engine {
         found: Found,
         target: Target,
     ) -> Option<LocalChange> {
+        if self.local.pending(at.0).named.remove(&at.1)
+            && let Some(f) = self.folders.get_mut(&at.0)
+        {
+            f.forget_stamp(&at.1);
+        }
         if let Some(record) = self.held_with(cx, at.0, &at.1, found.stamp) {
             let now = target.now.as_ref();
             if now.is_some_and(|v| v.record == record) {
@@ -498,7 +515,7 @@ impl Engine {
     }
 
     /// The file at `at` holds what its bases say, or will once they moved.
-    fn follows(&mut self, at: &At) {
+    pub(crate) fn follows(&mut self, at: &At) {
         if let Some(f) = self.folders.get_mut(&at.0) {
             f.disk.left.remove(&at.1);
             f.disk.unsure.remove(&at.1);
@@ -558,16 +575,23 @@ impl Engine {
             _ => None,
         };
         let mut own = held.is_some();
+        // A file that is there after the engine's own change was made is no
+        // leftover of that change, though a base that has not followed yet names
+        // its content: a person put it there.
+        let mut put_back = false;
         if looked && let Some(f) = self.folders.get_mut(&at.0) {
             // Not before its content is known: a read may still be refused.
             f.disk.unsure.remove(&at.1);
             let left = &mut f.disk.left;
-            own |= left.get(&at.1).is_some_and(|l| l.is(is));
+            let was = left.get(&at.1);
+            own |= was.is_some_and(|l| l.is.is(is));
+            put_back = !own && matches!(is, State::File(_)) && was.is_some_and(|l| l.done);
             let done = is.is(state(target.now.as_ref()));
             if done && !target.settled() {
                 // Until its base has followed, a commit or more away.
-                left.insert(at.1.clone(), is.clone());
-            } else if done || !own {
+                let is = is.clone();
+                left.insert(at.1.clone(), Left { is, done });
+            } else if done || !(own || put_back) {
                 left.remove(&at.1);
             }
         }
@@ -632,7 +656,7 @@ impl Engine {
         if target.settled() && copy_gone {
             return None;
         }
-        if !target.settled() && (copy_gone || target.knows(is)) {
+        if !target.settled() && (copy_gone || (target.knows(is) && !put_back)) {
             self.replace(cx, at, seen, target);
             return None;
         }
@@ -655,7 +679,7 @@ impl Engine {
                 let edit = Edit::File {
                     path: &at.1,
                     content: bytes.unwrap_or_default(),
-                    unless_same: true,
+                    unless_same: !self.was_put_back(&at),
                     stamp: Some(f.stamp),
                 };
                 (edit, Some(f))
@@ -673,6 +697,11 @@ impl Engine {
                 bump(&mut self.counters.writes_refused);
                 return Some(self.local_refused(at, why, false));
             }
+        }
+        if deletion && !self.local.pending(at.0).walks.is_gone(&at.1) {
+            // Not on the word of one look or report (`crate::walks`).
+            self.missing(at, None, cx.now());
+            return None;
         }
         if !looked {
             self.ask(cx, at.0, What::Look(at.1));
@@ -712,9 +741,24 @@ impl Engine {
             f.disk.replaced = None;
         }
         if written.is_ok() {
+            self.follows(&at);
             self.local.pending(at.0).reported.remove(&at.1);
+            if deletion {
+                self.deleted(&at);
+            } else if emptied {
+                self.sure_beneath(&at);
+            }
         }
         self.local_written(at, written, deletion)
+    }
+
+    /// Whether the engine's own last change of `at` was made and its base has not
+    /// followed: a file that a person has there now is a change, even if it holds
+    /// what that base says.
+    fn was_put_back(&self, at: &At) -> bool {
+        let f = self.folders.get(&at.0);
+        let left = f.and_then(|f| f.disk.left.get(&at.1));
+        left.is_some_and(|l| l.done)
     }
 
     /// Whether a base says that a file is where `at`, which is there, needs a
@@ -727,6 +771,14 @@ impl Engine {
             let base = f.and_then(|f| f.index.current(dir));
             base.is_some_and(|b| !b.deleted && b.kind == Kind::File)
         });
+        above.is_some_and(|above| self.comes_first(at, above))
+    }
+
+    /// Whether what was above `at` was found gone: that is settled first, since
+    /// the directory made for `at` would hide it.
+    fn deletion_above_first(&mut self, at: &At) -> bool {
+        let walks = &self.local.pending(at.0).walks;
+        let above = above(&at.1).find(|dir| walks.doubts(dir));
         above.is_some_and(|above| self.comes_first(at, above))
     }
 
@@ -788,6 +840,9 @@ impl Engine {
         if seen == Seen::Absent && self.not_deleted(&at) && self.directories_first(&at) {
             return;
         }
+        if target.now.is_some() && self.deletion_above_first(&at) {
+            return;
+        }
         let old = match seen {
             Seen::Here(f) => Old::Is(f.stamp),
             _ => Old::Absent,
@@ -830,8 +885,12 @@ impl Engine {
         is: State,
         action: Action,
     ) {
+        if !change.removes {
+            self.appears(&(folder, change.path.clone()));
+        }
         if let Some(f) = self.folders.get_mut(&folder) {
-            change.before = f.disk.left.insert(change.path.clone(), is);
+            let done = false;
+            change.before = f.disk.left.insert(change.path.clone(), Left { is, done });
         }
         self.request(cx, folder, What::Change(change), action);
     }
@@ -1101,7 +1160,7 @@ impl Engine {
                 if pending.due.contains(&filling.path) {
                     return;
                 }
-                if has_room && !pending.reports_wait() {
+                if has_room && !pending.reports_wait() && pending.lists(cx.now()).is_none() {
                     self.fill_next(cx, folder, filling);
                 } else {
                     // It goes on after a person's change, or, if it was
@@ -1138,6 +1197,9 @@ impl Engine {
                     pending.temp = None;
                 }
                 if let Some(f) = self.folders.get_mut(&folder) {
+                    if let Some(left) = f.disk.left.get_mut(&change.path) {
+                        left.done = true;
+                    }
                     if let (Some(_), Some(record)) = (stamp, change.record) {
                         f.disk.holds(&change.path, Sight { record, stamp });
                     }

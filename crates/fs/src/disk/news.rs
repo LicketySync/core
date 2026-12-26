@@ -288,12 +288,11 @@ impl News {
         self.known.insert(path.to_owned(), None);
     }
 
-    /// Whatever is at a path from `from` on is news, refused or not.
-    pub(super) fn forget_from(&mut self, from: &str) {
-        self.refused.split_off(from);
-        let from = (Bound::Included(from), Bound::Unbounded);
-        for told in self.known.range_mut::<str, _>(from) {
-            *told.1 = None;
+    /// Whatever there is is news, refused or not.
+    pub(super) fn forget_all(&mut self) {
+        self.refused.clear();
+        for told in self.known.values_mut() {
+            *told = None;
         }
     }
 
@@ -576,6 +575,10 @@ mod tests {
             assert_eq!(news.next(), expected, "{all} {now:?} {same}");
             assert_eq!(news.refused.is_empty(), ended);
         }
+        let mut news = News::default();
+        news.refuse("a", true, 1, AT);
+        news.forget_all();
+        assert!(news.refused.is_empty());
     }
 
     #[test]
@@ -642,9 +645,7 @@ mod tests {
         assert!(news.tell("a", Candidate::Gone, None));
         assert!(!news.tell("a", Candidate::Gone, None));
         assert!(news.tell("a", Candidate::Gone, told));
-        news.forget_from("b");
-        assert!(!news.tell("a", Candidate::Changed, told));
-        news.forget_from("a");
+        news.forget_all();
         assert!(news.tell("a", Candidate::Changed, told));
         // A change of what is beneath a directory may have changed it.
         news.changed("a/b/c");

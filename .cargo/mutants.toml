@@ -45,4 +45,6 @@ exclude_re = [
   # Prefix::bounds fills an odd prefix's last byte with `| 0x0f`: its low nibble is 0, so `^` agrees. The
   # `|` is kept over `+` so that a broken invariant cannot wrap the byte.
   'crates/protocol/src/exchange\.rs:209:20: replace \| with \^ in Prefix::bounds$',
+  # A file that holds what its base says is a change only if a person put it back: any other settles before.
+  'crates/engine/src/place\.rs:\d+:\d+: replace Engine::was_put_back -> bool with true$',
 ]

@@ -2357,7 +2357,12 @@ until a version the device reads covers theirs, a head that does not cover it le
 (`protocol.md` §4.4, "A path with no heads"), and so, to come, does the file whose replacement was
 given up as lost, on a device that cannot write it again (§4.4, "Giving up a version"); a scan that
 finds the folder's marker (below) gone or
-another's, the path unmounted or, to come, the folder empty pauses it; nothing from a peer is placed
+another's, the path unmounted or, to come, the folder empty pauses it; a file is taken for
+deleted only once two listings, 2 s apart, and a look found nothing at its path, or a file is found in
+the place of a directory that held it (`protocol.md` §4.7 item 6). What that cannot tell from a
+deletion, and so is deleted on the other devices, is a file moved to where no record can name it:
+into a directory whose name no record can hold, or to such a name itself, where the file system does
+not say when a file was made. Nothing from a peer is placed
 at a path of more than 128 levels, which scans could not bear (TM-22); a scan that finds more than
 the threshold of the folder's files deleted, or files unchanged for an hour rewritten, within an
 hour puts those changes on the folder's brake list: it announces none of them, and places nothing at

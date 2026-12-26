@@ -97,6 +97,7 @@ mod store;
 mod sync;
 mod timers;
 mod transfer;
+mod walks;
 mod watermark;
 mod work;
 mod write;

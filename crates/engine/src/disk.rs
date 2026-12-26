@@ -15,12 +15,13 @@
 //!
 //! # What the engine uses today
 //!
-//! All of it but [`Action::List`], the marker's [`Tag`] and what a report says of
-//! its cause ([`DiskEvent::Report`]): a change a person makes on the disk becomes a record
-//! (`crate::local`), and the versions that arrive from peers are put in place
-//! (`crate::place`). It keeps the stamps it saw over a restart
-//! (`crate::entries`), compares no [`FileId`] and always says [`Displaced::Archive`]. Nothing may run it on a person's
-//! folder yet: a peer's deletions pass no brake (TM-35).
+//! All of it but [`Page::misfits`] and the marker's [`Tag`]: a change a person
+//! makes on the disk becomes a record (`crate::local`), and the versions that
+//! arrive from peers are put in place (`crate::place`). It lists the folder after
+//! a start, and to prove that a file is gone (`crate::walks`). It keeps the
+//! stamps it saw over a restart (`crate::entries`), compares no [`FileId`] and
+//! always says [`Displaced::Archive`]. Nothing may run it on a person's folder
+//! yet: a peer's deletions pass no brake (TM-35).
 //!
 //! # States of a path
 //!
@@ -73,7 +74,9 @@
 //!    it cannot tell it says [`Seen::Unseen`]: a directory a person replaced
 //!    by a link to another drive has not lost its files. A report says it
 //!    only when a watcher saw the path go or two scans in a row agree, since
-//!    one scan misses a file moved while it ran; the engine compares none.
+//!    one scan misses a file moved while it ran. To the engine it is a hint all
+//!    the same: it deletes nothing before two listings and a look agree
+//!    (item 13).
 //! 5. **Read.** The bytes are those of the version the stamp names, checked
 //!    after they were read: a file changed meanwhile gives
 //!    [`Outcome::Changed`]. Fewer bytes than asked, up to [`MAX_READ`], come
@@ -98,6 +101,10 @@
 //!    anything else gets the system's default for a new one. An alias of
 //!    another file (another case or Unicode form of its name) and a directory
 //!    that is not empty are [`Refusal::Occupied`], never written over.
+//!    On Windows, which has no permission bits, bits that give nothing to the
+//!    group and to everyone else make what is new this user's alone, other bits
+//!    do nothing, and a directory already there keeps its list;
+//!    [`Found::mode`] is `None` there.
 //! 7. **Archive and Remove** take a file away under the same check, durably
 //!    before `Done`. `Remove` keeps no copy: it is for a file whose folder
 //!    keeps no archive, and for a directory, which goes only when empty
@@ -123,8 +130,7 @@
 //!     looked; the file may differ since. After each start the disk reports
 //!     every path there is: what the last instance had heard and not yet
 //!     written down ended with it. It keeps no list of the paths there were:
-//!     after each start, and after a rescan, the engine looks at every path it
-//!     holds something for. A
+//!     after each start the engine lists the folder (item 13). A
 //!     change made later is reported at least once by a look made after it,
 //!     best a second after the path's last change and at most ten after its
 //!     first, so that a file saved without pause costs one read in ten
@@ -159,7 +165,7 @@
 //!     another's ([`Trouble::Gone`]) nothing in it is `Absent`: a look is
 //!     answered `Later` ([`Delay::Gone`]), as is every other request, and
 //!     nothing is reported. Once it is back, every path is, as after a start, and the
-//!     engine looks at those it holds something for.
+//!     engine lists the folder.
 //!
 //!     With it the disk says which [`Tag`] the folder's marker holds. A store
 //!     that knows another belongs to another state of the folder: one of them
@@ -182,11 +188,12 @@
 //!     while the walk ran can be missed at both its names, so it takes a second
 //!     walk, and then a look. Hidden are, with all beneath them, what is
 //!     [`Seen::Foreign`] or [`Seen::Unseen`] and what cannot be told apart from
-//!     them: what went while it was walked, and a path whose file is moved aside
-//!     (item 8). A directory asked for that is not there hides itself, so its
-//!     absence shows in a walk of the one above it. One thing that is unseen is
-//!     not hidden, and only the look tells it: a path that names in another way
-//!     what the page found at its own name, `D/x` for `d/x`.
+//!     them: a path whose file is moved aside (item 8). What went while it was
+//!     walked is not hidden: the walk did not see it. A directory asked for that is
+//!     not there hides itself, so its absence shows in a walk of the one above
+//!     it. One thing that is unseen is not hidden, and only the look tells it: a
+//!     path that names in another way what the page found at its own name, `D/x`
+//!     for `d/x`.
 //!
 //!     The disk keeps one walk for a folder, until its last page or the next
 //!     walk, and none over a start or a time gone ([`Trouble::Gone`]); going on
@@ -401,13 +408,6 @@ pub enum Action {
         /// it, and only an empty one goes.
         old: Stamp,
     },
-    /// Reports again every path there is from `from` on, in ascending order of
-    /// their bytes, as after a start (item 11): the engine heard of more than it
-    /// keeps. [`Outcome::Done`] with no stamp, and then the reports.
-    Rescan {
-        /// The first path to report.
-        from: String,
-    },
     /// What there is, a page at a time (item 13): [`Outcome::Listed`].
     List {
         /// The directory walked, itself not listed; `None`: the whole folder.
@@ -443,7 +443,6 @@ impl Action {
             Self::Place { .. } => "place",
             Self::Archive { .. } => "archive",
             Self::Remove { .. } => "remove",
-            Self::Rescan { .. } => "rescan",
             Self::List { .. } => "list",
             Self::Mark { .. } => "mark",
         }
@@ -664,7 +663,6 @@ mod tests {
                 "fill",
             ),
             (Action::Drop { temp }, "drop"),
-            (Action::Rescan { from: path() }, "rescan"),
             (
                 Action::List {
                     dir: Some(path()),

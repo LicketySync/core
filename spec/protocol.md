@@ -3475,6 +3475,18 @@ not the only way to build it.
      tell; nor after the folder's drive went away while in use: a file being saved as the power
      failed can have new content under its old stamp, so each is read once more. The entries are the
      device's own and never sent.
+   - *What is gone.* One scan misses a file that is moved while it runs, and a program that saves a
+     file can leave its path empty for a moment. So the engine writes a deletion found on the disk
+     only once two listings in a row missed the path, both begun after its base was committed and
+     the second at least 2 s after the first ended, and a look then finds nothing there. A path
+     that a listing could not see is not missed by it, and anything found at the path or beneath it
+     in between starts the count again; so does a version the engine is about to put there. A later
+     version that arrives with the content of the missing file, once the engine knows that the file is
+     missing, is not on the disk for that: the deletion does not cover it. It does cover a concurrent
+     one that is a twin (4.4, "Bases"), a stated residual: the other device's file then goes to its
+     archive. What proves a directory gone, or a file in its place, proves it of everything beneath. A
+     watcher's or scanner's word that a file is gone is only a hint to look for it. After a start, and
+     once a folder that was gone is back, the engine lists the whole folder.
    - *The current version.* The engine does not build vectors: it hands the index a change found on
      the disk and the index builds the vector from `S`, the path's bases, their twins (the heads
      of a base's content, concurrent with it and, at the path, after it in display order, never the
@@ -3506,8 +3518,8 @@ not the only way to build it.
      person deletes when they no longer want it (4.4, "What becomes of a conflict copy"). The state
      digest the simulator compares becomes the root set digest (4.5), equal on every tier for equal
      records, followed, for a key holder, by each path's heads by hash in display order.
-   - *Tree deletes.* A scan that finds a directory gone, with everything beneath it, writes one tree
-     delete of that directory (after the change brake, item 9), unless that would cover a live
+   - *Tree deletes.* A directory found gone (as "What is gone" says), with everything beneath it,
+     gets one tree delete (after the change brake, item 9), unless that would cover a live
      version whose content is not on the disk, or, to come, a base or live record there has an entry
      in `given_up`: then a tombstone at the directory, and what is gone beneath it path by path
      (4.4, "A tree delete"). The tree delete has as its vector the join of

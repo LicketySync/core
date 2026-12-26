@@ -26,11 +26,13 @@
 //!   (`Gap`).
 //!
 //! One thing more it still does wrong, which no script here does: a conflict
-//! copy that a person deletes stays on the other devices. And a file that moves
-//! can be at neither name for a moment on another device, which no script looks
-//! for. For each of these and each `Gap` a test below (`..._still_...`) holds
-//! that it is wrong: it fails once that is mended, and then the excuse goes, or
-//! the scripts do it.
+//! copy that a person deletes stays on the other devices. For that and each `Gap`
+//! a test below (`..._still_...`) holds that it is wrong: it fails once that is
+//! mended, and then the excuse goes, or the scripts do it.
+//!
+//! A file that moves can still be at neither name for a moment on another device,
+//! if the new one takes longer to be read than the old one to be proven gone. No
+//! script looks for that.
 //!
 //! No script takes a link away again: before the disk told of the link, that is
 //! a deletion of the file it hid (TM-35), and a script does not know when it
@@ -187,14 +189,18 @@ struct Put {
     since: usize,
     /// It has to be there only if a record written since says that it was.
     if_written: bool,
+    /// The device may not have known then that a later version had replaced
+    /// these bytes ([`unaware`]).
+    late: bool,
 }
 
 impl Put {
     /// Whether this is another device's file, by the engine's word: the same
     /// bytes were written down there at the same path, and still stood when
-    /// they were put here, never as this device's own; and another person then
-    /// took them away, which was written down too. Two people who put the same
-    /// file in the same place have one file there. `away` says who took these
+    /// they were put here, as far as this device can have known ([`Put::late`]),
+    /// never as this device's own; and another person then took them away, which
+    /// was written down too. Two people who put the same file in the same place
+    /// have one file there. `away` says who took these
     /// bytes from where, and how many records there were.
     fn belongs_to_another(
         &self,
@@ -219,11 +225,20 @@ impl Put {
             let mut away = away.iter();
             w.0 != self.by
                 && is(w)
-                && !before.any(|(_, w)| change(w))
+                && (self.late || !before.any(|(_, w)| change(w)))
                 && later.any(|(_, w)| w.0 != self.by && change(w))
                 && away.any(|(by, at, n)| *by != self.by && at == path && *n > first)
         })
     }
+}
+
+/// Whether a device where a person puts bytes back may not know that a later
+/// version has replaced them: its engine still takes them for the version there
+/// (`current`), or is stopped, or its store or files are `failing`. Never if the
+/// engine has `archived` them from there: that it did for the later version.
+/// Each of the three occurs, in the seeds 4471, 19832 and 4199.
+const fn unaware(failing: bool, current: bool, archived: bool) -> bool {
+    (failing || current) && !archived
 }
 
 /// Where one content has to be.
@@ -253,28 +268,31 @@ fn only_in<'a>(
 }
 
 impl Wrote {
-    /// `bytes` were put at `path` on `by`, with `records` written so far.
-    fn put(&mut self, by: PeerId, path: &str, bytes: &[u8], records: usize) {
+    /// `bytes` were put at `path` on `by`, with `records` written so far, `late`
+    /// or not ([`Put::late`]).
+    fn put(&mut self, by: PeerId, path: &str, bytes: &[u8], records: usize, late: bool) {
         let places = self.0.entry(bytes.to_vec()).or_default();
         places.away.retain(|(id, at, _)| *id != by || at != path);
         let put = Put {
             by,
             since: records,
             if_written: places.taken.contains(path),
+            late,
         };
         places.at.insert(path.to_owned(), put);
     }
 
     /// A person changed `peer`'s files from `before` to `after`, and by a link
     /// if `link`. What is no longer at a path is gone from it by their will; but
-    /// a link deletes nothing that was written down. The paths and contents that
-    /// the act took away.
+    /// a link deletes nothing that was written down. `late` is [`Put::late`]. The
+    /// paths and contents that the act took away.
     fn by_hand(
         &mut self,
         peer: PeerId,
         before: &Contents,
         after: &Contents,
         link: bool,
+        late: impl Fn(&str, &[u8]) -> bool,
         ledger: &Ledger,
     ) -> Vec<(String, Vec<u8>)> {
         let mut took = Vec::new();
@@ -299,7 +317,8 @@ impl Wrote {
             }
         }
         for (path, bytes) in only_in(after, before) {
-            self.put(peer, path, bytes, ledger.written.len());
+            let late = late(path, bytes);
+            self.put(peer, path, bytes, ledger.written.len(), late);
         }
         took
     }
@@ -328,7 +347,7 @@ impl Wrote {
         }
         for (path, bytes) in only_in(after, before) {
             if undone.contains(bytes) || undid(path, bytes) {
-                self.put(peer, path, bytes, ledger.written.len());
+                self.put(peer, path, bytes, ledger.written.len(), false);
             }
         }
         undone.len() as u64
@@ -425,6 +444,8 @@ pub struct Person {
     bases: BTreeMap<PeerId, BTreeMap<String, RecordHash>>,
     /// Whose store failed, from when and until when.
     broke: Vec<(PeerId, Instant, Instant)>,
+    /// Whose files failed, likewise.
+    stuck: Vec<(PeerId, Instant, Instant)>,
     /// How many records there were at each act.
     acted: Vec<(Instant, usize)>,
     /// What each device's person took from a path, and the disk's
@@ -538,6 +559,7 @@ impl Person {
             unwritten: Vec::new(),
             bases: BTreeMap::new(),
             broke: Vec::new(),
+            stuck: Vec::new(),
             acted: Vec::new(),
             took: Vec::new(),
             aim: None,
@@ -630,6 +652,7 @@ impl Person {
                 Fault::Restart { peer, at: until }
             }
             What::Files(fault) => {
+                self.stuck.push((peer, now, until));
                 if matches!(
                     fault,
                     DiskFault::Gone | DiskFault::ReadOnly | DiskFault::Full
@@ -748,11 +771,18 @@ impl Person {
         self.gone.extend(dirs.into_iter().cloned());
         let now = run.sim.now();
         let retried = Duration::from_secs(2);
-        let mut broke = self.broke.iter();
-        let unsure = run.sim.peer(peer).and_then(Member::engine).is_none()
-            || broke.any(|(id, from, until)| {
+        let fails = |spans: &[(PeerId, Instant, Instant)], retried| {
+            spans.iter().any(|(id, from, until)| {
                 *id == peer && *from <= now && now <= until.saturating_add(retried)
-            });
+            })
+        };
+        let stopped = run.sim.peer(peer).and_then(Member::engine).is_none();
+        let unsure = stopped || fails(&self.broke, retried);
+        let failing = unsure || fails(&self.stuck, retried);
+        let engine = run.sim.peer(peer).and_then(Member::engine);
+        let known = engine.map(|e| e.files(&self.folder)).unwrap_or_default();
+        let known = known.into_iter().filter_map(|f| Some((f.path, f.current?)));
+        let known: BTreeMap<String, RecordHash> = known.collect();
         let at_work = run.sim.in_flight() > 0;
         let syncs = run.sim.disk(peer).map_or(0, SimDisk::syncs);
         run.sim.edit(peer, self.folder, edit);
@@ -769,7 +799,15 @@ impl Person {
             self.count("changes files while the engine works", at_work.into());
         }
         let ledger = run.ledger.borrow();
-        let took = self.wrote.by_hand(peer, &before, &after, link, &ledger);
+        let late = |path: &str, bytes: &[u8]| {
+            let current = known.get(path).and_then(|head| ledger.bytes.get(head));
+            let mut archive = disk.into_iter().flat_map(SimDisk::archive);
+            let archived = archive.any(|(at, was)| at.1 == path && was == bytes);
+            unaware(failing, current.is_some_and(|c| c == bytes), archived)
+        };
+        let took = self
+            .wrote
+            .by_hand(peer, &before, &after, link, late, &ledger);
         for (path, bytes) in &took {
             let at = (self.folder, path.clone());
             let placed = run.sim.disk(peer).is_some_and(|d| d.placed(&at, bytes));
@@ -1045,7 +1083,7 @@ impl Person {
     }
 
     /// `peer`'s files, and what its engine has for each path that a link hides
-    /// there.
+    /// there, with the conflict copies that would be beside it.
     fn kept(&self, run: &Run, peer: PeerId) -> Contents {
         let mut files = self.files(&run.sim, peer);
         let engine = run.sim.peer(peer).and_then(Member::engine);
@@ -1054,10 +1092,18 @@ impl Person {
         else {
             return files;
         };
+        let read = |head| engine.read_file(store, &self.folder, &head).ok();
         for file in engine.files(&self.folder) {
             let look = disk.look(&(self.folder, file.path.clone()));
+            if look == Seen::Unseen {
+                let copies = file.conflict_copies.iter().zip(0_u64..);
+                files.extend(copies.filter_map(|(head, n)| {
+                    let name = format!("{} (conflict {n:08x})", file.path);
+                    Some((name, read(*head)?))
+                }));
+            }
             if let (Seen::Foreign | Seen::Unseen, Some(head)) = (look, file.current)
-                && let Ok(bytes) = engine.read_file(store, &self.folder, &head)
+                && let Some(bytes) = read(head)
             {
                 files.insert(file.path, bytes);
             }
@@ -1356,8 +1402,9 @@ mod tests {
             failure(waiting(excused, seed, Tier::Write, &acts))
         };
         let mut lost = 0;
-        for seed in 0..4 {
-            for steps in 0..24 {
+        for seed in 0..3 {
+            // Before, its version goes to its copy name.
+            for steps in 24..56 {
                 let Some(failed) = run(&[], seed, steps) else {
                     continue;
                 };
@@ -1412,7 +1459,7 @@ mod tests {
 
     #[test]
     fn a_file_deleted_just_after_it_came_excuses_nothing_while_the_store_works() {
-        for (seed, steps) in (0..2).flat_map(|seed| (0..44).map(move |n| (seed, n))) {
+        for (seed, steps) in (0..2).flat_map(|seed| (0..56).map(move |n| (seed, n))) {
             let acts = [
                 (Wait::Ms(0), 0, save("f", 1)),
                 (Wait::Ms(0), 1, save("f", 2)),
@@ -1432,7 +1479,8 @@ mod tests {
             (4000, 1, What::Watch(Watch::Lost)),
             (100, 1, save("h/f", 1)),
             (1500, 0, delete("h")),
-            (2500, 1, rename("h/f", "f")),
+            // The deletion has come by then.
+            (4000, 1, rename("h/f", "f")),
         ];
         let why = "h is on the disk and is no base";
         is_gap(Gap::EmptyDirectoryStays, Tier::Write, &acts, why);
@@ -1447,17 +1495,16 @@ mod tests {
 
     #[test]
     fn a_sealed_device_still_keeps_what_was_in_a_directory_deleted_while_it_was_away() {
-        let acts = |dir| {
-            [
-                (0, 0, mkdir("d/e")),
-                (100, 0, save("d/e/f", 1)),
-                (6000, 2, What::Apart),
-                (1000, 0, delete(dir)),
-            ]
-        };
+        let acts = [
+            (0, 0, mkdir("d/e")),
+            (100, 0, save("d/e/f", 1)),
+            (6000, 2, What::Apart),
+            (0, 0, delete("d/e")),
+            (2500, 0, delete("d")),
+        ];
         let why = "hold different records";
-        is_gap_at(2, Gap::SealedKeepsNested, Tier::Sealed, &acts("d"), why);
-        let run = just(Tier::Sealed, &acts("d/e"));
+        is_gap_at(9, Gap::SealedKeepsNested, Tier::Sealed, &acts, why);
+        let run = seeded(9, Tier::Sealed, &acts[..4]);
         assert_eq!(failure(run), None, "a directory in no other");
     }
 
@@ -1471,7 +1518,7 @@ mod tests {
                 (0, 0, save("f", 1)),
                 (4000, 2, how),
                 (100, 0, delete("f")),
-                (1500, 0, save("f", 2)),
+                (4000, 0, save("f", 2)),
             ]
         };
         for how in [What::StoreFull, What::Commits] {
@@ -1500,9 +1547,9 @@ mod tests {
         let acts = [
             (0, 0, save("f", 1)),
             (6000, 0, delete("f")),
-            (100, 1, save("f", 2)),
-            (700, 0, save("f", 3)),
-            (1600, 1, delete("f")),
+            (2500, 1, save("f", 2)),
+            (1500, 0, save("f", 3)),
+            (3000, 1, delete("f")),
         ];
         let why = "hold different records";
         is_gap_at(1, Gap::SealedKeepsContested, Tier::Sealed, &acts, why);
@@ -1556,25 +1603,20 @@ mod tests {
     }
 
     #[test]
-    fn a_file_moved_elsewhere_still_has_neither_name_here_for_a_moment() {
-        // Which name is seen first is chance.
-        let neither = |seed| {
+    fn a_file_moved_elsewhere_has_a_name_here_all_along() {
+        // The new name is written down while the old one is still looked for.
+        for seed in 0..12 {
             let mut run = seeded(seed, Tier::Write, &[(0, 0, save("f", 1))]);
             assert_eq!(run.check().outcome.failure, None);
             let folder = run.world.folder_id(MAIN).unwrap();
             let (from, to) = ("f".to_owned(), "g".to_owned());
             run.sim.edit(p(0), folder, Edit::Rename { from, to });
-            let mut neither = false;
-            while !on(&run, 1).contains_key("g") {
+            while on(&run, 1).contains_key("f") {
                 assert!(run.sim.step());
-                neither |= on(&run, 1).is_empty();
+                assert!(!on(&run, 1).is_empty(), "seed {seed}");
             }
-            neither
-        };
-        assert!(
-            (0..12).any(neither),
-            "if this is mended, hold it in every script"
-        );
+            assert!(on(&run, 1).contains_key("g"));
+        }
     }
 
     /// The scripts cannot do this: [`crate::oracle`] takes a device's files to be
@@ -1882,6 +1924,16 @@ mod tests {
         ];
         let run = just(Tier::Write, &acts);
         assert_eq!(failure(run), None);
+
+        // Two versions, and only a sealed device sees neither link.
+        let link = || What::Do(Edit::Link { path: "d".into() });
+        let acts = [
+            (0, 0, save("d/f", 1)),
+            (0, 1, save("d/f", 2)),
+            (6000, 0, link()),
+            (0, 1, link()),
+        ];
+        assert_eq!(failure(just(Tier::Sealed, &acts)), None);
     }
 
     #[test]
@@ -1925,14 +1977,16 @@ mod tests {
             ledger.deletions = [hash(4)].into();
             ledger
         };
-        let taken = |away: &[(PeerId, String, usize)], since, all: &[(u64, &str, u8)]| {
+        let put = |late, away: &[(PeerId, String, usize)], since, all: &[(u64, &str, u8)]| {
             let put = Put {
                 by: p(1),
                 since,
                 if_written: false,
+                late,
             };
             put.belongs_to_another(&ledger(all), "h/f", &one, away)
         };
+        let taken = |away: &[_], since, all: &[_]| put(false, away, since, all);
         let away = |by, n| [(p(by), "h/f".to_owned(), n)];
         let of_another = |since, all: &[_]| taken(&away(0, 1), since, all);
         assert!(of_another(1, &[(0, "h/f", 1), (0, "h/f", 3)]));
@@ -1970,6 +2024,20 @@ mod tests {
         );
         let own = [(0, "h/f", 1), (1, "h/f", 2), (0, "h/f", 3)];
         assert!(!of_another(1, &own), "it is written down");
+        // A device that is unaware of it.
+        assert!(unaware(true, false, false) && unaware(false, true, false));
+        assert!(!unaware(false, false, false), "it knows what is there");
+        assert!(
+            !unaware(true, true, true),
+            "it took these bytes away itself"
+        );
+        let late = |since, all: &[_]| put(true, &away(0, 1), since, all);
+        assert!(late(2, &gone[..2]));
+        assert!(late(2, &[(0, "h/f", 1), (0, "h/f", 3)]));
+        assert!(!late(2, &[(0, "h/f", 1)]), "nobody changed it");
+        assert!(!late(2, &[(0, "h/f", 1), (1, "h/f", 3)]), "but itself");
+        assert!(!put(true, &[], 2, &gone), "nobody took it");
+        assert!(!late(1, &own), "it is written down");
     }
 
     #[test]
@@ -1980,10 +2048,10 @@ mod tests {
             (0, 0, save("g", 1)),
             (100, 0, save("d/f", 2)),
             (6000, 0, rename("g", "f")),
-            (1200, 0, rename("d/f", "f")),
+            (1000, 0, rename("d/f", "f")),
             (0, 1, rename("g", "f")),
         ];
-        let mut run = excusing(&[], 10, Tier::Write, &acts);
+        let mut run = excusing(&[], 6, Tier::Write, &acts);
         assert_eq!(run.check().outcome.failure, None);
         // Had nobody taken it from there, it would be missed.
         let person = run.person.as_mut().unwrap();
@@ -1994,13 +2062,37 @@ mod tests {
     }
 
     #[test]
+    fn a_file_put_back_that_the_engine_had_taken_away_is_no_other_persons() {
+        // Device 1's store fails about when its engine deletes `f`, or replaces
+        // it, and then a person there puts the same bytes back.
+        for next in [delete("f"), save("f", 2)] {
+            for (fault, steps) in [What::StoreFull, What::Commits]
+                .into_iter()
+                .flat_map(|fault| (0..60).map(move |n| (fault.clone(), n)))
+            {
+                let acts = [
+                    (Wait::Ms(0), 0, save("f", 1)),
+                    (Wait::Ms(6000), 0, next.clone()),
+                    (Wait::Change(steps), 1, fault),
+                    (Wait::Ms(1000), 1, save("f", 1)),
+                ];
+                assert_eq!(
+                    failure(waiting(&[], 1, Tier::Write, &acts)),
+                    None,
+                    "{steps}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_state_may_change_once_it_was_checked_only_if_it_needed_an_excuse() {
         let first = [
             (0, 0, save("f", 1)),
             (6000, 0, delete("f")),
-            (100, 1, save("f", 2)),
-            (700, 0, save("f", 3)),
-            (1600, 1, delete("f")),
+            (2500, 1, save("f", 2)),
+            (1500, 0, save("f", 3)),
+            (3000, 1, delete("f")),
         ];
         // A sealed device keeps an old version, or one save reached every device.
         for (acts, third, changed) in [
@@ -2190,24 +2282,24 @@ mod tests {
     #[test]
     fn a_failing_script_is_cut_down_to_the_acts_that_fail() {
         let mut run = seeded(
-            2,
+            0,
             Tier::Sealed,
             &[
                 (0, 1, save("d/f", 7)),
-                (900, 0, mkdir("i/e")),
-                (100, 0, save("i/e/f", 1)),
+                (900, 0, save("f", 1)),
                 (100, 1, mkdir("j")),
-                (6000, 2, What::Apart),
-                (1000, 0, delete("i")),
+                (4000, 2, What::StoreFull),
+                (100, 0, delete("f")),
+                (3900, 0, save("f", 2)),
                 (100, 1, save("g", 8)),
             ],
         );
         run.shrinks = true;
         let failed = failure(run).unwrap();
-        let least = failed.split_once("another way (3): ").unwrap().1;
+        let least = failed.split_once("another way (4): ").unwrap().1;
         let acts: Vec<&str> = least.lines().skip(1).collect();
         assert!(
-            least.contains("different records") && acts.len() == 3,
+            least.contains("different records") && acts.len() == 4,
             "{failed}"
         );
     }
@@ -2264,6 +2356,7 @@ mod tests {
             &files_of(before),
             &files_of(after),
             false,
+            |_, _| false,
             &Ledger::default(),
         );
     }

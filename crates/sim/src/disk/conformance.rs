@@ -87,7 +87,7 @@ type Check<T> = fn(&mut Bench<'_, T>) -> Verdict;
 /// # Errors
 /// The first check that fails, as `name: what differed`.
 pub fn run<T: Subject>(subject: &mut T) -> Verdict {
-    let checks: [(&str, Check<T>); 32] = [
+    let checks: [(&str, Check<T>); 31] = [
         ("look", look),
         ("read", read),
         ("read of an old version", read_old_version),
@@ -110,7 +110,6 @@ pub fn run<T: Subject>(subject: &mut T) -> Verdict {
         ("reports of what comes back", reports_of_what_comes_back),
         ("reports of what a link hid", reports_of_what_a_link_hid),
         ("a report after a refusal", report_after_refusal),
-        ("rescan", rescan),
         ("list", list),
         ("list of one directory", list_of_one),
         ("list of what a link hides", list_of_hidden),
@@ -834,23 +833,6 @@ fn refused_and_reported<T: Subject>(b: &mut Bench<'_, T>, size: u64) -> Verdict 
     let now = b.seen("a")?;
     same("the report", &told.get("a").copied(), &Some(now))?;
     same("the file", &b.found("a")?.size, &size)
-}
-
-fn rescan<T: Subject>(b: &mut Bench<'_, T>) -> Verdict {
-    for path in ["a", "b", "c", "d"] {
-        b.edit(write(path, b"one"))?;
-    }
-    b.edit(Edit::Delete { path: "c".into() })?;
-    b.reported()?;
-    let from = "b".to_owned();
-    let done = b.get(Action::Rescan { from })?;
-    same("rescan", &done, &Outcome::Done(None))?;
-    let told = b.reported()?;
-    for (path, want) in [("b", true), ("c", false), ("d", true)] {
-        let here = told.get(path).is_some_and(|s| matches!(s, Seen::Here(_)));
-        same(path, &here, &want)?;
-    }
-    same("a path before it", &told.get("a"), &None)
 }
 
 /// What `news` says of the folder as a whole.
