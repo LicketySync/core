@@ -122,7 +122,8 @@ pub enum IssueKind {
     /// no change made in the folder is synced until it does.
     DiskStalled,
     /// Something is wrong with the folder as a whole: it is gone, say, or its
-    /// file system can place no file safely (TM-35).
+    /// file system can place no file safely (TM-35). Cleared once it is well, or
+    /// something else is wrong with it.
     DiskTrouble(crate::disk::Trouble),
     /// The folder on the disk is not in the state this device last left it in:
     /// it, or this device's store, was put back from a backup, or it is a copy.

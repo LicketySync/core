@@ -49,7 +49,7 @@ fn a_folder_in_use_is_left_alone_until_it_is_free() {
     hold(&files, "b");
     for _ in 0..2 {
         let said = heard(&mut second);
-        assert!(said.iter().all(|e| stands_as(e, Some(Trouble::Gone))));
+        assert!(said.iter().all(|e| stands_as(e, Some(Trouble::InUse))));
         assert_eq!(second.barred(), Some(&Barred::InUse));
         assert!(second.open.is_none());
         second.scan(&Area::WHOLE);
@@ -123,7 +123,7 @@ fn a_folder_with_an_ignore_file_stays_closed_until_that_is_gone() {
         };
         files.disk.ask(Ticket(1), look);
         let said = heard(&mut files.disk);
-        assert!(stands_as(&said[0], Some(Trouble::Gone)), "{said:?}");
+        assert!(stands_as(&said[0], Some(Trouble::IgnoreFile)), "{said:?}");
         let ticket = Ticket(1);
         let outcome = LATER_GONE;
         assert_eq!(said[1..], [DiskEvent::Answer { ticket, outcome }]);
@@ -178,7 +178,7 @@ fn an_ignore_file_closes_an_open_folder_however_it_is_found() {
         let [event] = &files.heard[..] else {
             panic!("{n}: {:?}", files.heard);
         };
-        assert!(stands_as(event, Some(Trouble::Gone)), "{n}");
+        assert!(stands_as(event, Some(Trouble::IgnoreFile)), "{n}");
         assert_eq!(files.look("b"), LATER_GONE);
         files.heard.clear();
         // Then everything is told anew.
@@ -242,7 +242,7 @@ fn an_ignore_file_above_what_is_scanned_closes_the_folder() {
                 files
                     .heard
                     .iter()
-                    .all(|e| stands_as(e, Some(Trouble::Gone)))
+                    .all(|e| stands_as(e, Some(Trouble::IgnoreFile)))
             );
         }
     }
@@ -328,7 +328,7 @@ fn a_folder_is_closed_while_a_look_for_an_ignore_file_fails() {
         looks_fail(0, || files.disk.scan(&Area::WHOLE));
         assert_eq!(files.disk.barred(), Some(&unchecked(path)));
         assert!(files.disk.open.is_none());
-        assert_eq!(files.trouble(), [Some(Trouble::Gone), None]);
+        assert_eq!(files.trouble(), [Some(Trouble::Unchecked), None]);
     }
     // One that is gone meanwhile is that, and no more.
     for listed in [false, true] {
@@ -534,7 +534,7 @@ fn a_folder_closed_for_its_ignore_file_is_free_for_another() {
 fn a_link_in_the_place_of_an_ignore_file_closes_the_folder() {
     let mut files = holding(&["d/a"]);
     files.scratch.link("d/.syncignore", Path::new("/nowhere"));
-    assert_eq!(files.trouble(), [Some(Trouble::Gone)]);
+    assert_eq!(files.trouble(), [Some(Trouble::IgnoreFile)]);
     assert_eq!(files.disk.barred(), Some(&file("d/.syncignore")));
     // A directory in its place is one like any other.
     files.scratch.remove("d/.syncignore");
@@ -550,19 +550,19 @@ fn a_peers_ignore_file_is_not_placed_and_stops_nothing() {
     for path in [".SyncIgnore", "d/.syncignore.", "d/.sync\u{200b}ignore. ."] {
         files.fill(0, b"*");
         let placed = files.place(path, Expected::Absent, 1);
-        assert_eq!(placed, cannot(Refusal::Name), "{path}");
+        assert_eq!(placed, cannot(Refusal::Ignored), "{path}");
     }
     for path in [".syncignore", "d/.syncignore"] {
         files.fill(0, b"*");
         assert_eq!(
             files.place(path, Expected::Absent, 1),
-            cannot(Refusal::Name)
+            cannot(Refusal::Ignored)
         );
         assert!(!Scratch::present(&files.scratch.at(path)));
         // Nor over a directory of the name.
         files.scratch.dir(path);
         let old = Expected::Is(files.stamp(path));
-        assert_eq!(files.place(path, old, 1), cannot(Refusal::Name));
+        assert_eq!(files.place(path, old, 1), cannot(Refusal::Ignored));
         assert!(files.scratch.is_dir(path));
     }
     // A directory of the name is one like any other.

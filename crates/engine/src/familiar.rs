@@ -165,8 +165,11 @@ impl Engine {
         let pending = self.local.pending(folder);
         let was_gone = pending.gone();
         let same = pending.marker.found == tag;
-        pending.trouble = trouble;
+        let before = core::mem::replace(&mut pending.trouble, trouble);
         pending.marker.found = tag;
+        if let Some(before) = before.filter(|_| before != trouble) {
+            self.issues.clear(folder, IssueKind::DiskTrouble(before));
+        }
         if !waits {
             // One that waits for its key is judged when it opens.
             self.judge(folder);
@@ -214,7 +217,7 @@ impl Engine {
         };
         let nothing_kept = f.index.live_bases_beneath("").next().is_none();
         let pending = self.local.pending(folder);
-        let there = pending.trouble != Some(Trouble::Gone);
+        let there = !pending.trouble.is_some_and(Trouble::closes);
         let Some(found) = pending.marker.found.filter(|_| there) else {
             pending.marker.familiar = false;
             return;

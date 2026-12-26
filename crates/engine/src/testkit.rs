@@ -484,7 +484,7 @@ impl Node {
         let stands = DiskEvent::Folder {
             folder,
             trouble,
-            tag: (trouble != Some(Trouble::Gone)).then_some(tag),
+            tag: (!trouble.is_some_and(Trouble::closes)).then_some(tag),
         };
         self.engine.on_disk(&mut self.cx, stands);
         while let Some((ticket, outcome)) = self.cx.files.mark() {

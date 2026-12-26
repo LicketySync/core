@@ -433,6 +433,11 @@ fn what_was_known_of_the_files_before_the_wait_is_not_believed() {
         for trouble in says {
             stands(&mut net, *trouble);
         }
+        let all = net.nodes[1].engine.issues().list();
+        let told = all
+            .iter()
+            .any(|i| i.kind == IssueKind::DiskTrouble(Trouble::Gone));
+        assert_eq!(told, says.last() == Some(&gone), "{says:?}");
         connect(&mut net, 0, 1);
         let (after, uses) = disk(&net);
         assert_ne!(after, before, "{says:?}");

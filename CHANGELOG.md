@@ -104,6 +104,10 @@ changed and why.
 - Daemon: the start at sign-in works for an account that only a company's directory knows, also in the
   static program, whose C library knows only `/etc/passwd` and nscd. It then asks `/usr/bin/getent`,
   for five seconds at most.
+- Engine, fs: a folder that another program has open, or that an ignore file closes, is told as that and
+  not as gone, so that the person is not sent to look for a drive that is there. A peer's ignore file
+  is refused as one and not as a name that this device cannot store. What is wrong with a folder is
+  told only while it lasts: the notice stayed for ever.
 - Engine, fs, sim: a folder or a database put back from a backup, a copy of the folder, and another
   directory in its place no longer read as deletions (`threat-model.md` TM-35). What such a folder
   lacked was deleted on every other device, and its older files went out as a person's edits. The
@@ -327,9 +331,9 @@ changed and why.
     leave out would be sent to the others. So a folder is now scanned as it opens, before anything in
     it is told or a peer's change is made in it. A `.syncignore` that a peer sends is not
     placed. A look for one that fails closes the folder too.
-  - `FolderDisk::barred` says why such a folder is closed, for the person; the engine hears that the
-    folder is gone. `FolderDisk::is_bare` says that nothing at all is left in a folder, before a path
-    is said to be gone. The engine does not pause such a folder yet.
+  - `FolderDisk::barred` says why such a folder is closed, for the person, and at which path.
+    `FolderDisk::is_bare` says that nothing at all is left in a folder, before a path is said to be
+    gone. The engine does not hear of it, and deletes such a folder's files on the other devices.
 - Protocol, engine: a device that joined a folder with a read or sealed key string now syncs. The
   string holds the folder's ID but not the 1 952-byte key that verifies its records, and the engine
   refused a folder without it.

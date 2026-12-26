@@ -23,7 +23,8 @@
 //! reach [`MAX_LOCAL_ISSUES`], the product of the two: a store failure is
 //! always stored, never only counted. The bound keeps the list bounded on its
 //! own; a newcomer past it would only be counted. Local entries stay until
-//! this instance ends.
+//! what they tell of is over, where the engine learns of that, or this instance
+//! ends.
 //!
 //! A device ID proves only that the peer holds some device key, which anyone
 //! can mint, so a peer counts as proven only once it has proven a key of a
@@ -44,9 +45,9 @@ use crate::issues::bump;
 /// its two causes, Misconfigured, Unreadable, the open report, a local chunk
 /// corrupt, its own counter ahead, the open limit, its counter exhausted, a
 /// file the disk refuses, a file too large, a disk that does not answer, the
-/// four troubles of the folder on it, a folder that is another and a marker
+/// seven troubles of the folder on it, a folder that is another and a marker
 /// that could not be changed.
-const LOCAL_KINDS: usize = 19;
+const LOCAL_KINDS: usize = 22;
 
 /// The most local and folder-health entries the list holds: one per local
 /// kind for each of the most folders a config holds.
@@ -530,6 +531,9 @@ mod tests {
             IssueKind::DiskStalled,
             IssueKind::DiskFull,
             IssueKind::DiskTrouble(Trouble::Gone),
+            IssueKind::DiskTrouble(Trouble::InUse),
+            IssueKind::DiskTrouble(Trouble::IgnoreFile),
+            IssueKind::DiskTrouble(Trouble::Unchecked),
             IssueKind::DiskTrouble(Trouble::NotPrivate),
             IssueKind::DiskTrouble(Trouble::ReadOnly),
             IssueKind::DiskTrouble(Trouble::NoSafeMove),

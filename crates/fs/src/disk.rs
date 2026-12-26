@@ -32,7 +32,7 @@
 //! **Whose.** A folder in use by another process stays closed, and so does one
 //! with an ignore file (`.syncignore`) anywhere in it, since nothing applies its
 //! rules yet and what they leave out would be sent to the others. The engine
-//! hears that such a folder is gone, and [`FolderDisk::barred`] says why; each
+//! hears which it is, and [`FolderDisk::barred`] says at which path; each
 //! [`FolderDisk::scan`] tries it again.
 //!
 //! **An empty folder.** [`FolderDisk::is_bare`] says whether the folder held
@@ -87,9 +87,8 @@
 //!   size within the second of its own time reads as the one placed; so does one
 //!   saved so in the same tick as it is placed, by a program that puts its time back;
 //! - a folder whose marker is there but whose files are all gone reads as every
-//!   file deleted, where TM-35 has it pause until the person confirms: the engine
-//!   does not hear of [`FolderDisk::is_bare`] yet. The
-//!   change brake is no substitute, since it lets fewer than 10 files go;
+//!   file deleted, on the other devices too: the engine does not hear of
+//!   [`FolderDisk::is_bare`];
 //! - an ignore file is found by the scans and listings of the directories it is
 //!   for and by what names it, not by each look and read: a file it leaves out may
 //!   be told first if an event names that alone, or if an editor that saves the
@@ -98,7 +97,6 @@
 //!   is told either;
 //! - one directory in which the look for an ignore file fails, as on a failing
 //!   disk, closes the whole folder ([`Barred::Unchecked`]);
-//! - a peer's ignore file is refused as a name that this device cannot store;
 //! - on FAT, a file placed at a name with a dot at the end gets the name without
 //!   it, which then reads as a file of its own;
 //! - some looks list the directory, the square of its size for all that is in a
@@ -229,6 +227,17 @@ pub enum Barred {
     /// Whether there is an ignore file at this path cannot be told: the disk may be
     /// failing.
     Unchecked(IndexPath),
+}
+
+impl Barred {
+    /// What the engine hears of it.
+    const fn trouble(&self) -> Trouble {
+        match self {
+            Self::InUse => Trouble::InUse,
+            Self::IgnoreFile(_) => Trouble::IgnoreFile,
+            Self::Unchecked(_) => Trouble::Unchecked,
+        }
+    }
 }
 
 /// Prints no path (TM-6).
@@ -451,7 +460,7 @@ impl FolderDisk {
     }
 
     /// Why the folder stays closed, if it is there and the person can put that
-    /// right; the engine hears that it is gone.
+    /// right; the engine hears why (`Trouble`).
     #[must_use]
     pub const fn barred(&self) -> Option<&Barred> {
         self.barred.as_ref()
@@ -479,9 +488,9 @@ impl FolderDisk {
                 && now != self.said
             {
                 self.said = now;
-                let is_gone = trouble == Some(Trouble::Gone);
-                self.lapsed &= !is_gone && self.open.is_none() && offered.is_none();
-                let open = self.open.as_ref().filter(|_| !is_gone);
+                let closed = trouble.is_some_and(Trouble::closes);
+                self.lapsed &= !closed && self.open.is_none() && offered.is_none();
+                let open = self.open.as_ref().filter(|_| !closed);
                 return Some(DiskEvent::Folder {
                     folder: self.folder,
                     trouble,
@@ -509,7 +518,10 @@ impl FolderDisk {
     /// at every path anew, and what went meanwhile is found.
     fn stands(&self) -> Said {
         let gone = Said::Stands(Some(Trouble::Gone), None);
-        let heard = matches!(self.said, Said::Nothing) || self.said == gone;
+        let heard = match self.said {
+            Said::Nothing => true,
+            Said::Stands(trouble, _) => trouble.is_some_and(Trouble::closes),
+        };
         let is_there = self.open.is_some() || self.offered.is_some();
         if self.lapsed && is_there && !heard {
             gone
@@ -615,14 +627,15 @@ impl FolderDisk {
         if let Some(Barred::IgnoreFile(path) | Barred::Unchecked(path)) = bar
             && let Some(bar) = rules::at(&root, &path)
         {
+            let trouble = bar.trouble();
             self.barred = Some(bar);
-            return Err(Trouble::Gone);
+            return Err(trouble);
         }
         let lock = root.lock();
         let lock = lock.map_err(|e| trouble_in(&e.into()).unwrap_or(Trouble::Gone))?;
         let Some(lock) = lock else {
             self.barred = Some(Barred::InUse);
-            return Err(Trouble::Gone);
+            return Err(Trouble::InUse);
         };
         let tag = match root.tag() {
             Ok(tag) => tag.ok_or(Trouble::Gone)?,
@@ -669,7 +682,7 @@ impl FolderDisk {
 
     /// Closes the folder, and says why.
     fn bar(&mut self, barred: Barred) {
-        self.close(Trouble::Gone);
+        self.close(barred.trouble());
         self.barred = Some(barred);
     }
 
@@ -748,7 +761,7 @@ impl FolderDisk {
     /// The answer to a request when the folder does not stand well, or is closed.
     const fn not_now(&self) -> Outcome {
         Outcome::Later(match self.trouble {
-            Some(Trouble::Gone) => Delay::Gone,
+            Some(trouble) if trouble.closes() => Delay::Gone,
             // The engine has yet to name its tag.
             None if self.open.is_none() => Delay::Gone,
             _ => Delay::Io,
@@ -817,7 +830,7 @@ impl FolderDisk {
     }
 
     fn troubled(&mut self, trouble: Trouble) {
-        if trouble == Trouble::Gone {
+        if trouble.closes() {
             self.close(trouble);
         } else {
             self.trouble = Some(trouble);
@@ -1359,7 +1372,10 @@ impl Open {
         };
         // A peer's ignore file would close the folder.
         let rules = may_be_rules(path) && matches!(new, New::File { .. });
-        if rules || index_path.names().count() > MAX_LEVELS {
+        if rules {
+            return Ok(Outcome::Cannot(Refusal::Ignored));
+        }
+        if index_path.names().count() > MAX_LEVELS {
             return Ok(Outcome::Cannot(Refusal::Name));
         }
         let placed = match new {

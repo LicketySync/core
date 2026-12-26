@@ -624,6 +624,50 @@ fn a_commit_of_a_tag_that_failed_leaves_nothing_staged() {
     assert!(net.nodes[1].cx.storage.staged.is_empty());
 }
 
+/// The bug: what was wrong with a folder was told for ever.
+#[test]
+fn only_what_is_wrong_with_a_folder_now_is_told() {
+    let mut net = pair(1);
+    send(&mut net, "a", b"one");
+    let troubles = |net: &Net| {
+        let all = issues(net);
+        let folders = all.into_iter().filter_map(|kind| match kind {
+            IssueKind::DiskTrouble(trouble) => Some(trouble),
+            _ => None,
+        });
+        folders.collect::<Vec<_>>()
+    };
+    for trouble in [Trouble::InUse, Trouble::Gone, Trouble::ReadOnly] {
+        for _ in 0..2 {
+            net.stands(1, folder(), Some(trouble));
+            assert_eq!(troubles(&net), [trouble]);
+        }
+    }
+    net.stands(1, folder(), None);
+    assert_eq!(troubles(&net), []);
+}
+
+#[test]
+fn a_folder_closed_for_any_reason_is_left_alone() {
+    for trouble in [Trouble::InUse, Trouble::IgnoreFile, Trouble::Unchecked] {
+        let mut net = pair(1);
+        send(&mut net, "a", b"one");
+        edit(&mut net, "a", None);
+        net.stands(1, folder(), Some(trouble));
+        assert!(issues(&net).contains(&IssueKind::DiskTrouble(trouble)));
+        files(&mut net).log.clear();
+        report(&mut net, "a");
+        wait(&mut net);
+        assert_eq!(files(&mut net).log, Vec::<&str>::new(), "{trouble:?}");
+        assert_eq!(versions(&net, 0).len(), 1, "{trouble:?}");
+        // It goes on by itself, and then the deletion counts.
+        net.stands(1, folder(), None);
+        wait(&mut net);
+        assert!(!issues(&net).contains(&IssueKind::DiskTrouble(trouble)));
+        assert_eq!(versions(&net, 0), [], "{trouble:?}");
+    }
+}
+
 /// Else a crash during the next change would leave the right folder unfamiliar.
 #[test]
 fn a_tag_not_noted_does_not_replace_the_two_of_the_next_change() {

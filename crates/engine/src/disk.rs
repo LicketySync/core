@@ -164,7 +164,8 @@
 //! 12. **The folder itself.** Before anything else of a folder after a start,
 //!     and whenever it changes, the disk says how the folder stands
 //!     ([`DiskEvent::Folder`]). With its root or its marker gone, unmounted or
-//!     another's ([`Trouble::Gone`]) nothing in it is `Absent`: a look is
+//!     another's ([`Trouble::Gone`]), or while something else keeps it closed
+//!     ([`Trouble::closes`]), nothing in it is `Absent`: a look is
 //!     answered `Later` ([`Delay::Gone`]), as is every other request, and
 //!     nothing is reported. Once it is back, every path is, as after a start, and the
 //!     engine lists the folder.
@@ -485,6 +486,9 @@ pub struct Request {
 pub enum Refusal {
     /// This device cannot store the name.
     Name,
+    /// It would be an ignore file, whose rules nothing applies yet: with it the
+    /// folder would close ([`Trouble::IgnoreFile`]).
+    Ignored,
     /// Something is in the way: a file where a directory above the path must
     /// be, a [`Seen::Foreign`] or an alias at the path, or something in a
     /// directory that is to go.
@@ -514,7 +518,7 @@ pub enum Delay {
     Full,
     /// Another program holds the file.
     Busy,
-    /// The folder is gone for now ([`Trouble::Gone`]).
+    /// The folder is closed for now ([`Trouble::closes`]), or another.
     Gone,
     /// Any other failure.
     Io,
@@ -562,6 +566,12 @@ pub enum Trouble {
     /// Its root or its marker is gone, unmounted, or another folder's: nothing
     /// in it can be seen.
     Gone,
+    /// Another process has it open.
+    InUse,
+    /// There is an ignore file in it, whose rules nothing applies yet.
+    IgnoreFile,
+    /// Whether there is an ignore file in it cannot be told.
+    Unchecked,
     /// Its hidden directory is not the person's alone: nothing is written.
     NotPrivate,
     /// It cannot be written to.
@@ -569,6 +579,18 @@ pub enum Trouble {
     /// Its file system can put no file in place without the risk of replacing
     /// another, so none is placed (TM-35).
     NoSafeMove,
+}
+
+impl Trouble {
+    /// Whether the folder is closed for it: nothing in it is seen or changed, as
+    /// if it were [`Trouble::Gone`].
+    #[must_use]
+    pub const fn closes(self) -> bool {
+        matches!(
+            self,
+            Self::Gone | Self::InUse | Self::IgnoreFile | Self::Unchecked
+        )
+    }
 }
 
 /// What the disk tells the engine.
@@ -600,7 +622,7 @@ pub enum DiskEvent {
         /// What is wrong with it, if anything is.
         trouble: Option<Trouble>,
         /// The tag in its marker; `None` while that cannot be read, as whenever
-        /// the folder is [`Trouble::Gone`].
+        /// the folder is closed ([`Trouble::closes`]).
         tag: Option<Tag>,
     },
 }
