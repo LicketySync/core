@@ -11,6 +11,8 @@ writeable = "writeable"
 [default.extend-identifiers]
 # netlink's name for a route's outgoing interface.
 Oif = "Oif"
+# The option that names an object file to Microsoft's compiler.
+Fo = "Fo"
 
 [files]
 # fuzz/seeds holds raw bytes, in which any two letters can stand together.
