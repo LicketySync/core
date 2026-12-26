@@ -5,6 +5,15 @@ changed and why.
 
 ## Unreleased
 
+- Index, protocol, engine: what a device sends after a peer's `RECORDS` reply no longer takes memory
+  for the whole folder (`protocol.md` 4.5, "Pushes"; TM-22). It pushes every record that the reply
+  did not carry, and it copied them all into pages before it sent the first. A peer with any key to
+  the folder could cause that with one short reply, and an empty new device did at its first sync.
+  Each page is now built when the send queue takes it (`Connection::push_pages`,
+  `Index::subtree_pushes`). The first page without room ends them: the empty push owed for it makes
+  the peer fetch the rest in a round of its own. Before, the pages after it were built and dropped
+  too, with an empty push each. Keeping the rest until there is room was the other choice; it needs
+  a list of what waits for each connection, and the round brings the same records.
 - Protocol, engine: a device that joined a folder with a read or sealed key string now syncs. The
   string holds the folder's ID but not the 1 952-byte key that verifies its records, and the engine
   refused a folder without it.

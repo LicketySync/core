@@ -370,7 +370,8 @@ fn serving() -> Value {
     assert_eq!(pushes.len(), 1);
     assert_eq!(pushes[0].through, 6);
     let sub =
-        a.ix.subtree_pushes(&Prefix::ROOT, Some(&written[..60]), DEFAULT_MESSAGE_SIZE);
+        a.ix.subtree_pushes(&Prefix::ROOT, Some(&written[..60]), DEFAULT_MESSAGE_SIZE)
+            .collect::<Vec<_>>();
     assert_eq!(sub[0].records.len(), 10);
     assert_eq!(sub[0].through, 0);
     out.push(
@@ -1013,18 +1014,64 @@ fn subtree_pushes_stay_in_their_subtree() {
         want.sort();
         let mut got: Vec<RecordHash> =
             d.ix.subtree_pushes(&prefix, None, DEFAULT_MESSAGE_SIZE)
-                .iter()
-                .flat_map(|p| {
-                    p.records.iter().map(|r| {
-                        licketysync_keys::records::SignedRecord::from_bytes(r)
-                            .unwrap()
-                            .hash()
-                    })
+                .flat_map(|p| p.records)
+                .map(|r| {
+                    licketysync_keys::records::SignedRecord::from_bytes(&r)
+                        .unwrap()
+                        .hash()
                 })
                 .collect();
         got.sort();
         assert_eq!(got, want, "depth {depth}");
     }
+}
+
+/// A reconciliation's pushes are built one page at a time: each page taken
+/// reads the keys it sends and the one that did not fit, and none is read
+/// before the first is taken. Building all of them first read and copied the
+/// whole folder for one `RECORDS` reply (TM-22).
+#[test]
+fn subtree_pushes_read_no_further_than_the_page_taken() {
+    let mut d = Dev::sealed(0xa2);
+    let all = held_unsigned(&mut d, 100);
+    let size = {
+        let r = d.ix.s.held[&all[0]].record.signed();
+        let len = licketysync_protocol::exchange::encoded_record_len(r);
+        u32::try_from(licketysync_protocol::exchange::PAGE_FIXED_OVERHEAD + 10 * len).unwrap()
+    };
+    let _ = d.ix.s.trie.read.take();
+    let mut pushes = d.ix.subtree_pushes(&Prefix::ROOT, None, size);
+    assert_eq!(d.ix.s.trie.read.take(), 0, "nothing before the first page");
+    for (page, sent, read) in [(1, 10, 11), (2, 10, 10)] {
+        assert_eq!(pushes.next().unwrap().records.len(), sent, "page {page}");
+        assert_eq!(d.ix.s.trie.read.take(), read, "page {page}");
+    }
+    assert_eq!(pushes.count(), 8);
+}
+
+/// A record that fits no page is passed over, and those after it still go:
+/// no peer's limit is that small, so this only guards against pushes that end
+/// early or never.
+#[test]
+fn subtree_pushes_pass_over_a_record_that_fits_no_page() {
+    let mut d = Dev::writer(0xa0);
+    for (i, name) in ["a", &"wide".repeat(500), "b", "c"].iter().enumerate() {
+        d.put(name, u8::try_from(i).unwrap());
+    }
+    let len = |r: &crate::state::Held| {
+        licketysync_protocol::exchange::encoded_record_len(r.record.signed())
+    };
+    let keyed = d.ix.subtree(&Prefix::ROOT);
+    let mut sizes: Vec<usize> = keyed.iter().map(|h| len(&d.ix.s.held[h])).collect();
+    let last = sizes[3];
+    sizes.sort_unstable();
+    assert!(sizes[2] < sizes[3], "one record is longer than the others");
+    assert!(last < sizes[3], "and it is not the last in key order");
+    let fits = licketysync_protocol::exchange::PAGE_FIXED_OVERHEAD + sizes[2];
+    let pushes =
+        d.ix.subtree_pushes(&Prefix::ROOT, None, u32::try_from(fits).unwrap());
+    let sent: Vec<usize> = pushes.map(|p| p.records.len()).collect();
+    assert_eq!(sent, [1, 1, 1]);
 }
 
 /// `n` records held at a sealed holder at the one file ID `tag`, without

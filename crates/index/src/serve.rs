@@ -255,52 +255,51 @@ impl Index {
             .collect();
         held.sort_by_key(|(s, _)| *s);
         held.dedup_by_key(|(s, _)| *s);
-        self.pages(held.into_iter(), max_message_size, true)
+        self.pages(held.into_iter(), max_message_size).collect()
     }
 
     /// The pushes a requester sends after a `RECORDS` reply (4.5,
     /// "Reconciling"): every record it holds in the subtree at `prefix` that
     /// the reply did not carry (`carried`; `None`: every one), `through` not
-    /// set.
-    #[must_use]
-    pub fn subtree_pushes(
-        &self,
+    /// set. Each page is built only when it is asked for, from the keys that
+    /// follow the last page's, so whoever stops early has read and copied no
+    /// more than it took: the subtree may be the whole folder, and any peer
+    /// can answer a `ReconcileRequest` with `RECORDS` (TM-22).
+    pub fn subtree_pushes<'a>(
+        &'a self,
         prefix: &Prefix,
-        carried: Option<&[RecordHash]>,
+        carried: Option<&'a [RecordHash]>,
         max_message_size: u32,
-    ) -> Vec<IndexRecords> {
+    ) -> impl Iterator<Item = IndexRecords> + use<'a> {
         let records = self
             .s
             .trie
             .keys_after(prefix, None)
             .map(hash_of)
-            .filter(|h| carried.is_none_or(|c| !c.contains(h)))
-            .filter_map(|h| self.s.held.get(&h).map(|r| (0, r.record.signed())))
-            .collect::<Vec<_>>();
-        self.pages(records.into_iter(), max_message_size, false)
+            .filter(move |h| carried.is_none_or(|c| !c.contains(h)))
+            .filter_map(|h| self.s.held.get(&h).map(|r| (0, r.record.signed())));
+        self.pages(records, max_message_size)
     }
 
-    fn pages<'a>(
+    /// Pushes of `records`, each with the `through` its page has when it is
+    /// the last there, a page at a time as they are asked for.
+    fn pages<'a, I: Iterator<Item = (u64, &'a SignedRecord)>>(
         &self,
-        records: impl Iterator<Item = (u64, &'a SignedRecord)>,
+        records: I,
         max_message_size: u32,
-        through: bool,
-    ) -> Vec<IndexRecords> {
-        let mut out = Vec::new();
-        let mut pager = Pager::new(MAX_PAGE_RECORDS, max_message_size);
-        let mut last = 0;
-        for (seq, record) in records {
-            if !pager.push(record).unwrap_or(true) {
-                out.push(pager.page(&self.folder_id(), 0, false, self.epoch(), last));
-                let _ = pager.push(record);
+    ) -> impl Iterator<Item = IndexRecords> + use<'a, I> {
+        let (folder, epoch) = (self.folder_id(), self.epoch());
+        let mut records = records.peekable();
+        core::iter::from_fn(move || {
+            let mut pager = Pager::new(MAX_PAGE_RECORDS, max_message_size);
+            let mut last = 0;
+            // A record that fits no page is passed over.
+            while let Some((through, _)) =
+                records.next_if(|(_, record)| pager.push(record).unwrap_or(true))
+            {
+                last = through;
             }
-            if through {
-                last = seq;
-            }
-        }
-        if !pager.is_empty() {
-            out.push(pager.page(&self.folder_id(), 0, false, self.epoch(), last));
-        }
-        out
+            (!pager.is_empty()).then(|| pager.page(&folder, 0, false, epoch, last))
+        })
     }
 }

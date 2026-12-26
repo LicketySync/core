@@ -624,7 +624,7 @@ fn records_replies_and_pushes_take_several_pages() {
         pushed.extend(hashes);
     }
     assert_eq!(pushed, all, "in local-sequence order");
-    let subtree = a.ix.subtree_pushes(&Prefix::ROOT, None, small);
+    let subtree: Vec<_> = a.ix.subtree_pushes(&Prefix::ROOT, None, small).collect();
     assert!(subtree.len() > 2);
     assert!(subtree.iter().all(|p| p.through == 0), "no through");
     let mut sub: Vec<RecordHash> = subtree

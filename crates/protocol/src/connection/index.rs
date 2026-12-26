@@ -1179,8 +1179,61 @@ impl Connection {
     /// [`SendError::TooLarge`], [`SendError::FolderNotOpen`], or the
     /// connection's state.
     pub fn push(&mut self, tick: Tick, page: &IndexRecords) -> Result<Output, SendError> {
+        self.push_pages(tick, core::iter::once(page.clone()))
+    }
+
+    /// Pushes `pages`, all of one folder, in order, each as
+    /// [`Connection::push`] does, up to the first that the send queue cannot
+    /// take. That one is dropped, and the rest are never asked for: the round
+    /// that the empty push makes the peer owe brings their records (4.5,
+    /// "Pushes"). So an iterator that builds each page when asked costs one
+    /// page beyond what the queue takes, however many are left (TM-22).
+    ///
+    /// # Errors
+    /// Those of [`Connection::push`] for the first page. A later page that
+    /// has one, which [`crate::exchange::Pager`] never builds, ends the pushes
+    /// as a page without room does, since the frames before it must still go.
+    pub fn push_pages(
+        &mut self,
+        tick: Tick,
+        pages: impl IntoIterator<Item = IndexRecords>,
+    ) -> Result<Output, SendError> {
         self.established()?;
-        let folder = self.page_folder(page)?;
+        let mut pages = pages.into_iter();
+        let first = match pages.next() {
+            Some(page) => Some(self.push_frames(page)?),
+            None => None,
+        };
+        let mut out = Output::default();
+        self.observe(tick, &mut out);
+        if let Some((folder, frame, empty)) = first {
+            let mut next = Some(frame);
+            while let Some(frame) = next {
+                let queued =
+                    open_mut(&mut self.folders, &folder).is_some_and(|x| x.empty_push_queued);
+                if queued || !self.room_for(frame.len()) {
+                    self.owe_empty_push(folder, empty, &mut out);
+                    break;
+                }
+                self.enqueue(frame, Tag::None, &mut out);
+                next = match pages.next().map(|page| self.push_frames(page)) {
+                    Some(Ok((_, frame, _))) => Some(frame),
+                    Some(Err(_)) => {
+                        self.owe_empty_push(folder, empty, &mut out);
+                        break;
+                    }
+                    None => None,
+                };
+            }
+        }
+        self.finish(&mut out);
+        Ok(out)
+    }
+
+    /// The folder and frame of the push `page`, and the frame of the empty
+    /// push owed if it is dropped; the errors of [`Connection::push`].
+    fn push_frames(&self, page: IndexRecords) -> Result<(FolderId, Vec<u8>, Vec<u8>), SendError> {
+        let folder = self.page_folder(&page)?;
         if page.request_id != 0
             || page.more
             || page.reset
@@ -1193,7 +1246,6 @@ impl Connection {
         if page.records.len() > MAX_PAGE_RECORDS {
             return Err(SendError::PageTooLong);
         }
-        let frame = self.frame_for(&Message::IndexRecords(page.clone()))?;
         let empty = self.frame_for(&Message::IndexRecords(IndexRecords {
             folder_id: folder.0.to_vec(),
             records: Vec::new(),
@@ -1203,23 +1255,19 @@ impl Connection {
             through: 0,
             reset: false,
         }))?;
-        let mut out = Output::default();
-        self.observe(tick, &mut out);
-        let queued = self
-            .folders
-            .get(&folder)
-            .and_then(|f| f.open.as_ref())
-            .is_some_and(|x| x.empty_push_queued);
-        if !queued && self.room_for(frame.len()) {
-            self.enqueue(frame, Tag::None, &mut out);
-        } else if let Some(x) = open_mut(&mut self.folders, &folder)
+        let frame = self.frame_for(&Message::IndexRecords(page))?;
+        Ok((folder, frame, empty))
+    }
+
+    /// A push of `folder` was dropped: `empty`, its empty push, waits in
+    /// order, unless one waits already.
+    fn owe_empty_push(&mut self, folder: FolderId, empty: Vec<u8>, out: &mut Output) {
+        if let Some(x) = open_mut(&mut self.folders, &folder)
             && !x.empty_push_queued
         {
             x.empty_push_queued = true;
-            self.enqueue(empty, Tag::EmptyPush(folder), &mut out);
+            self.enqueue(empty, Tag::EmptyPush(folder), out);
         }
-        self.finish(&mut out);
-        Ok(out)
     }
 
     /// Registers the peer's request as served by this side: at most one per

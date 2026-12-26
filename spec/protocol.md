@@ -3003,7 +3003,11 @@ message FolderStatus {
   record. A push that the send queue cannot take is dropped, and the sender then owes the receiver
   one empty push for the folder (one flag per folder per connection), which waits in order like a
   reply and is never dropped (3.1); it queues no other push for the folder on that connection before
-  it. Records sent in a reconciliation (above) are pushes with `through` not set.
+  it. Records sent in a reconciliation (above) are pushes with `through` not set, built page by page
+  as the queue takes them; the first that is dropped ends them, since the round that the empty push
+  makes the receiver owe brings the rest. So one `RECORDS` reply, which a peer can give to any
+  `ReconcileRequest`, costs its receiver memory for what the queue takes and one page more, not for
+  a copy of the whole folder.
 - **Cursors.** A side **counts** a peer's pushes from the end of a round of its own on the
   connection, unless an empty push from the peer arrived after that round began, and until the next
   empty push arrives; while it counts, a push with `through` set raises its cursor for the peer to

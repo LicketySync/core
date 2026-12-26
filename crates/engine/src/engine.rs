@@ -93,6 +93,10 @@ pub struct Engine {
     /// that a folder held paused claims none.
     #[cfg(test)]
     pub(crate) resets_log: Vec<(FolderId, bool)>,
+    /// The pages built for the pushes that `RECORDS` replies ended with, for
+    /// the test that none is built past the first dropped.
+    #[cfg(test)]
+    pub(crate) push_pages_built: usize,
     /// Every page's judgements as handed to its connection, for the tests
     /// of what a failed commit reports.
     #[cfg(test)]
@@ -232,6 +236,8 @@ impl Engine {
             resets_log: Vec::new(),
             #[cfg(test)]
             judged_log: Vec::new(),
+            #[cfg(test)]
+            push_pages_built: 0,
             #[cfg(test)]
             spin: Spin::default(),
         })

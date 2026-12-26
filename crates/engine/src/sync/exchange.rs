@@ -255,7 +255,9 @@ impl Engine {
     }
 
     /// The pushes a `RECORDS` reply ends with (4.5, "Reconciling"): every
-    /// record this side holds in the subtree that the reply did not carry.
+    /// record this side holds in the subtree that the reply did not carry,
+    /// each page built as the connection takes it, up to the first that the
+    /// send queue cannot take.
     fn push_subtree(
         &mut self,
         cx: &mut dyn Context,
@@ -265,13 +267,22 @@ impl Engine {
         prefix: &Prefix,
         carried: Option<&[RecordHash]>,
     ) {
-        let (Some(f), Some(c)) = (self.folders.get(&folder), self.conns.get(&peer)) else {
+        let t = tick(cx, peer);
+        let (Some(f), Some(c)) = (self.folders.get(&folder), self.conns.get_mut(&peer)) else {
             return;
         };
-        let pages = f
-            .index
-            .subtree_pushes(prefix, carried, c.protocol.peer_max_message_size());
-        self.send_pushes(cx, work, peer, &pages);
+        if !c.reacts() {
+            return;
+        }
+        let size = c.protocol.peer_max_message_size();
+        let pages = f.index.subtree_pushes(prefix, carried, size);
+        #[cfg(test)]
+        let pages = pages.inspect(|_| self.push_pages_built += 1);
+        match c.protocol.push_pages(t, pages) {
+            Ok(out) => self.apply(cx, work, peer, out),
+            Err(SendError::Closed | SendError::FolderNotOpen) => {}
+            Err(_) => self.counters.bug(),
+        }
     }
 
     /// This side's request that is due, built by the connection from the

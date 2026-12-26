@@ -25,7 +25,9 @@ use licketysync_protocol::{Cause, CloseReason};
 use crate::issues::{IssueKind, StoreFailureCause, Subject};
 use crate::runtime::{MAX_SEND_QUEUE, Peer, PeerId, Storage, TimerId};
 use crate::store::{record_key, stage_changes};
-use crate::testkit::{FakeStorage, Net, config, folder_key, records_of, with_signature};
+use crate::testkit::{
+    FakeStorage, Net, config, folder_key, records_of, records_with, with_signature,
+};
 use crate::{FolderState, HARNESS_TIMERS, WriteFailure};
 
 pub(crate) fn folder() -> FolderId {
@@ -396,6 +398,76 @@ fn a_file_of_max_chunks_is_written_and_one_chunk_more_is_too_large() {
     let v = net.nodes[0].engine.folder(&folder()).unwrap();
     let record = v.records.iter().find(|r| r.hash == hash).unwrap();
     assert_eq!(record.chunks.len(), max);
+}
+
+#[test]
+fn the_pushes_after_a_records_reply_end_with_the_first_the_queue_cannot_take() {
+    // protocol.md 4.5, "Reconciling" and "Pushes"; TM-22: a peer that holds
+    // nothing answers the root with RECORDS, and this side pushes the folder.
+    // Here the queue has room for one page of three or more: that page goes,
+    // the next is dropped for one empty push, the rest are not built, and the
+    // round that the empty push makes the peer owe brings what is missing.
+    use licketysync_index::Put;
+    use licketysync_keys::CipherHash;
+    use licketysync_keys::chunk::PlainHash;
+    use licketysync_protocol::Parse as _;
+    use licketysync_protocol::frame::{FrameDecoder, FrameKind, MessageType};
+    use licketysync_protocol::limits::{MAX_CHUNKS, MIN_MESSAGE_SIZE};
+    use licketysync_protocol::messages::IndexRecords;
+    use licketysync_protocol::record::{Chunk, Kind};
+    let configured = |n| {
+        let mut c = config(n, vec![folder_key(1, 1)]);
+        c.max_message_size = MIN_MESSAGE_SIZE;
+        c
+    };
+    let mut net = Net::new(vec![configured(0), configured(1)]);
+    // Files whose records are more than a megabyte each; nobody has their
+    // one chunk.
+    let files = (0..12).map(|i| Put {
+        kind: Kind::File,
+        size: MAX_CHUNKS as u64,
+        chunks: vec![
+            Chunk {
+                cipher_hash: CipherHash([7; 32]),
+                stored_len: 46,
+            };
+            MAX_CHUNKS
+        ],
+        plain_hashes: vec![PlainHash([7; 32]); MAX_CHUNKS],
+        ..Put::directory(format!("{i}.bin"), 0)
+    });
+    store_records(&mut net.nodes[0].cx.storage, records_with(1, 9, files));
+    net.restart(0, configured(0));
+    let peer = PeerId::new(1);
+    let page = MIN_MESSAGE_SIZE as usize;
+    net.nodes[0]
+        .cx
+        .extra_unsent
+        .insert(peer, MAX_SEND_QUEUE - page - page / 8);
+    net.connect(0, 1);
+    let bytes = net.streams[&(0, 1)].clone();
+    let (mut decoder, mut input) = (FrameDecoder::new(MIN_MESSAGE_SIZE), bytes.as_slice());
+    let mut pushes = Vec::new();
+    while let Some(frame) = decoder.next_frame(&mut input).unwrap() {
+        if frame.kind() == FrameKind::Known(MessageType::IndexRecords) {
+            let page = IndexRecords::parse(frame.body()).unwrap();
+            if page.request_id == 0 {
+                pushes.push(page.records.len());
+            }
+        }
+    }
+    assert_eq!(pushes.len(), 2, "one page and one empty push: {pushes:?}");
+    assert!(
+        pushes[0] > 0 && pushes[0] <= 4,
+        "{pushes:?}: 12 records are 3 pages or more"
+    );
+    assert_eq!(pushes[1], 0, "the empty push owed");
+    let built = net.nodes[0].engine.push_pages_built;
+    assert_eq!(built, 2, "the page sent and the one dropped, no other");
+    net.nodes[0].cx.extra_unsent.clear();
+    net.advance(Duration::from_secs(30));
+    let held = |i: usize| net.nodes[i].engine.folder(&folder()).unwrap().records.len();
+    assert_eq!((held(0), held(1)), (12, 12), "nothing is lost");
 }
 
 #[test]

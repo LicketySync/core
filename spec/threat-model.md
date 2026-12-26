@@ -1590,9 +1590,10 @@ it, is not counted in line for it, so a hash that peer stored before its latest 
 waits for its next trigger of another kind (a Status with more chunks stored, a completed round) or
 for another holder, and in a quiet folder, held by one key holder that takes the request and never
 answers, may never come from it. A key holder of any tier, under any number of device identities,
-can still make a device queue up to `MAX_SEND_QUEUE` (128 MiB) of chunk replies per connection by
-reading them slowly, for as long as it keeps the connection alive (a reader that trickles is never
-closed by `IDLE_TIMEOUT`), so what bounds the total is the phase 1 connection limit; and a write
+can still make a device queue up to `MAX_SEND_QUEUE` (128 MiB) of chunk replies, or of the pushes
+that follow a `RECORDS` reply (`protocol.md` §4.5, "Pushes"), per connection by reading them slowly,
+for as long as it keeps the connection alive (a reader that trickles is never closed by
+`IDLE_TIMEOUT`), so what bounds the total is the phase 1 connection limit; and a write
 holder can make every peer store as many concurrent versions, tombstones and tree deletes as it
 signs (section 3.6), and keep every deletion held past its year, without bound, by holding
 forgetting back (section 3.6; a peer that is a write holder's only link, or a network attacker that

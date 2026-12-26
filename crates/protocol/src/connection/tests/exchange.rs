@@ -2056,6 +2056,88 @@ fn push_dropped_owes_an_empty_push_and_a_round() {
     assert!(!p.b.conn.round_owed(&f));
 }
 
+/// Pages pushed together end with the first that the send queue cannot take
+/// (`protocol.md` 4.5, "Pushes"; TM-22): that one is dropped for one empty
+/// push, and the pages after it are never asked for.
+#[test]
+fn pages_pushed_together_end_with_the_first_dropped() {
+    let mut p = pair_with(&[], &[]);
+    let (f, epoch) = (p.a.folder_id(), p.a.store.epoch);
+    let page = |r: &SignedRecord| {
+        let mut pager = Pager::new(MAX_PAGE_RECORDS, 64 << 20);
+        assert!(pager.push(r).unwrap());
+        pager.page(&f, 0, false, epoch, 0)
+    };
+    let pages: Vec<IndexRecords> = records(1, 5, 1).iter().map(page).collect();
+    let frames: Vec<Vec<u8>> = pages
+        .iter()
+        .map(|pg| frame(&Message::IndexRecords(pg.clone())))
+        .collect();
+    let two = frames[0].len() + frames[1].len();
+    let asked = core::cell::Cell::new(0);
+    let counted = |n: usize| {
+        asked.set(0);
+        pages
+            .iter()
+            .take(n)
+            .cloned()
+            .inspect(|_| asked.set(asked.get() + 1))
+    };
+    let now = p.now;
+    let at = |unsent| Tick { now, unsent };
+
+    // Room for two and the empty push, not for three.
+    let room = MAX_SEND_QUEUE - two - frames[2].len();
+    let out = p.a.conn.push_pages(at(room), counted(5)).unwrap();
+    assert_eq!(asked.get(), 3, "none asked for after the one dropped");
+    let empty = empty_push(&f, epoch);
+    assert_eq!(
+        out.frames,
+        [&frames[0], &frames[1], &empty].map(Clone::clone)
+    );
+
+    // While an empty push waits, no page goes and no second one is owed.
+    let full = at(MAX_SEND_QUEUE);
+    assert!(
+        p.a.conn
+            .push_pages(full, counted(5))
+            .unwrap()
+            .frames
+            .is_empty()
+    );
+    assert_eq!((asked.get(), p.a.conn.backlog()), (1, empty.len()));
+    assert!(
+        p.a.conn
+            .push_pages(full, counted(5))
+            .unwrap()
+            .frames
+            .is_empty()
+    );
+    assert_eq!((asked.get(), p.a.conn.backlog()), (1, empty.len()));
+
+    // With room all go, the empty push that waited first; none is no push.
+    let out = p.a.conn.push_pages(at(0), counted(5)).unwrap();
+    assert_eq!(out.frames[0], empty);
+    assert_eq!(out.frames[1..], frames[..]);
+    let out = p.a.conn.push_pages(at(0), counted(0)).unwrap();
+    assert!(out.frames.is_empty() && out.wake_at.is_some());
+
+    // A page that a peer would refuse is an error when it comes first, and
+    // ends the pushes as a dropped one does when it comes later.
+    let bad = IndexRecords {
+        more: true,
+        ..pages[1].clone()
+    };
+    let first = [bad.clone(), pages[0].clone()];
+    assert_eq!(
+        p.a.conn.push_pages(at(0), first).err(),
+        Some(SendError::Malformed)
+    );
+    let later = [pages[0].clone(), bad, pages[2].clone()];
+    let out = p.a.conn.push_pages(at(0), later).unwrap();
+    assert_eq!(out.frames, [&frames[0], &empty].map(Clone::clone));
+}
+
 #[test]
 fn the_reply_deadline() {
     // The responder never ends its reply: Status and duplicate pushes do not

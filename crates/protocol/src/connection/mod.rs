@@ -18,7 +18,7 @@
 //! | [`Event::ServeIndex`], then [`Event::Room`] | [`Connection::send_page`], page by page, or [`Connection::send_reset`] |
 //! | [`Event::ServeReconcile`] | [`Connection::send_reconcile_reply`], then, after `RECORDS`, [`Connection::send_page`] |
 //! | [`Event::Records`], once the index has judged each record (with [`Connection::notes_mut`]) | [`Connection::judged`] |
-//! | [`Event::PushSubtree`] | [`Connection::push`] of the subtree's records the reply did not carry, `through` 0 |
+//! | [`Event::PushSubtree`] | [`Connection::push_pages`] of the subtree's records the reply did not carry, `through` 0 |
 //! | [`Event::RoundCompleted`], [`Event::CursorAdvanced`] | persist the peer's epoch and cursor; [`Connection::owe_round`] after a cleanup at a round's end |
 //! | the index came to hold records | [`Connection::push`] to every connection but the one they came on |
 //! | the folder's store refuses changes, or takes them again | [`Connection::set_paused`] on every connection |

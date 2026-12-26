@@ -120,13 +120,21 @@ pub(crate) fn config(n: u8, folders: Vec<FolderKey>) -> EngineConfig {
 /// own path, written by device `[writer; 32]` through a real index: what a
 /// store of that folder holds.
 pub(crate) fn records_of(seed: u8, writer: u8, n: usize) -> Vec<SignedRecord> {
+    let directories = (0..n).map(|i| Put::directory(format!("w{writer}/{i}"), 0));
+    records_with(seed, writer, directories)
+}
+
+/// The records of `puts` as [`records_of`] writes them.
+pub(crate) fn records_with(
+    seed: u8,
+    writer: u8,
+    puts: impl Iterator<Item = Put>,
+) -> Vec<SignedRecord> {
     let mut rng = |b: &mut [u8]| b.fill(7);
     let (mut index, _) =
         Index::create(folder_key(seed, 1), DeviceId([writer; 32]), &mut rng).unwrap();
     let mut txn = index.begin();
-    let changes: Vec<Change> = (0..n)
-        .map(|i| Change::Put(Put::directory(format!("w{writer}/{i}"), 0)))
-        .collect();
+    let changes: Vec<Change> = puts.map(Change::Put).collect();
     let written = txn
         .write(&changes, 1_767_225_600_000_000, &mut rng)
         .unwrap();
