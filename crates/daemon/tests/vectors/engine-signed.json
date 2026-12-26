@@ -2,12 +2,30 @@
   "sample": {
     "device_seed": "4040404040404040404040404040404040404040404040404040404040404040",
     "finds": {
-      "chunks": [],
+      "chunks": [
+        "a10d5c3da388c7e9dca454d1319d8d8dbd38264f1895aecc0ed46ed4ba957375",
+        "bb5424d86faa8f384de4acb042ad6386016d3b2633e55afcc397170b30152f2f"
+      ],
       "extra_versions": 0,
       "files": [],
       "high_water": 1798761680000000,
       "lacking": 0,
+      "large_changes": [
+        "LargeChange { number: 1, began_us: 1767225640000000, ended_us: None, versions: 2 }"
+      ],
       "last_signed_us": 1798761660000000,
+      "losses": [
+        {
+          "content": "8cc84b0dd4522fd20b75d4e65e1e4820b361fcc0b9fb7bc79551e2e5f2422cc1",
+          "record": "07a186beeef02bd80c56224becfc6b260630ead0cf419960bd71330ba163ca65",
+          "view": "LossView { record: RecordHash(07a186beeef02bd80c56224becfc6b260630ead0cf419960bd71330ba163ca65), by: Some(RecordHash(6d589fbaa589067493c890c4202ca76f1d802e7c4d3e8f2d65078a5f44820ed5)), deleted: true, lost_us: 1767225608000000, counts: false, change: Some(1) }"
+        },
+        {
+          "content": "8f8afa73257fdb074740ad08e1eec8cd90768ef45bdca5957a4dbe5bc5840f09",
+          "record": "e049bdb6f7ab8cc50742640e6b868c75fe43415d6d502e5901408016e3045a0e",
+          "view": "LossView { record: RecordHash(e049bdb6f7ab8cc50742640e6b868c75fe43415d6d502e5901408016e3045a0e), by: Some(RecordHash(6cdf319631126cfda1c8a58720a0fcafed373d3f58e36b52ce8800669d383ca9)), deleted: true, lost_us: 1767225640000000, counts: false, change: Some(1) }"
+        }
+      ],
       "records": [
         "1964618c439ae5393a5a1facbaa80f4392f8db1a4ac923508d9b7c38c3c9a29a",
         "648e26b7a68eca917667cf519755f9c56f3b3dae3602afde1444660c24f1bdd2"

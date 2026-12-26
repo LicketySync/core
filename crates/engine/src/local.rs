@@ -65,7 +65,7 @@
 //! hidden before, by a link in its place say, was not deleted: it is put back.
 //! **No deletion is written** before the file is proven gone (`crate::walks`).
 //!
-//! Not here yet: the change brake, renames and ignored files, which come with
+//! Not here yet: renames and ignored files, which come with
 //! the scanner.
 
 use core::fmt;

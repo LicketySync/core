@@ -48,6 +48,9 @@ pub(crate) enum Purpose {
     /// Once a minute: the chunk frees of folders open on no connection
     /// (`protocol.md` 4.7 item 1).
     FreeTick,
+    /// The time that what a folder lost is kept for is counted
+    /// (`crate::losses`).
+    LossTick,
     /// A change on the disk could not be read or written down: look at its
     /// path again (`crate::local`).
     LocalRetry,
@@ -72,6 +75,7 @@ impl Purpose {
             | Self::Carried
             | Self::WatermarkCheck
             | Self::FreeTick
+            | Self::LossTick
             | Self::LocalRetry
             | Self::Walks
             | Self::ChunksDue

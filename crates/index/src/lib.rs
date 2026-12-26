@@ -50,6 +50,8 @@
 //!   components, which finds those above a path in `O(L)` work (`dirs`); and the
 //!   versions of each path with very many, found by what they cover
 //!   (`crowds`).
+//! - What a transaction dropped and brought of files' versions, for what the
+//!   engine keeps of them ([`Txn::file_changes`]).
 //!
 //! Every record from a peer is untrusted: nothing is charged to anyone before
 //! its signature verifies (TM-9, section 5 "No blame before a signature"),
@@ -68,6 +70,7 @@ mod covers;
 mod crowds;
 mod dirs;
 mod index;
+mod lost;
 mod open;
 pub mod serve;
 mod state;
@@ -81,7 +84,9 @@ mod write;
 mod tests;
 
 pub use index::{Accepted, Arrival, Index, NoVerifyingKey, NotNoted, OpenReport, Pending, Txn};
+pub use lost::{Came, Content, FileChanges, Gone};
 pub use serve::{RecordsReply, SincePlan, SinceReply};
+pub use state::is_file;
 pub use store::{
     BaseSlot, ChangeSet, Commit, MemoryStore, PeerState, Place, Store, StoreError, Stored,
     StoredMeta,

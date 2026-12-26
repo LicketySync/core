@@ -37,8 +37,10 @@
 //! done, the folder owes a check for a watermark (4.4, "When a write holder
 //! signs one"), which on-start's commit makes.
 
-use licketysync_index::Index;
-use licketysync_keys::{CipherHash, FolderKey};
+use std::collections::BTreeSet;
+
+use licketysync_index::{Index, OpenReport};
+use licketysync_keys::{CipherHash, FolderId, FolderKey};
 use licketysync_protocol::proof::FolderCredential;
 
 use crate::chunks::ChunkBook;
@@ -47,10 +49,35 @@ use crate::entries::{self, Kept};
 use crate::familiar::{self, Tags};
 use crate::folder::{Folder, FolderState, Health, OpenChanges, OpenCounts, Transitions};
 use crate::issues::{Issue, IssueKind, Subject, open_subject};
+use crate::losses::Losses;
 use crate::runtime::Context;
 use crate::store::{Loaded, load, load_stored_chunks};
 use crate::sync::disk::OnDisk;
 use crate::work::Work;
+
+/// What the open of the index found, for [`crate::inspect`].
+fn counts(report: &OpenReport) -> OpenCounts {
+    OpenCounts {
+        dropped: report.dropped.len() as u64,
+        undecodable: report.undecodable as u64,
+        hw_corrupt: report.hw_corrupt,
+        renumbered: report.renumbered,
+        misplaced_bases: report.misplaced_bases.len() as u64,
+    }
+}
+
+/// The stored chunks that no record and no loss names: what a loss that cannot be
+/// read leaves, since nothing says any more which chunks were its own. Not to be
+/// asked where a record is damaged as well: its chunks may be all there is of a
+/// file that a peer still has the record of.
+fn orphans<'a>(
+    stored: &'a BTreeSet<CipherHash>,
+    index: &'a Index,
+    losses: &'a Losses,
+) -> impl Iterator<Item = CipherHash> + 'a {
+    let named = |c: &CipherHash| index.names_chunk(c) || losses.names(c);
+    stored.iter().filter(move |c| !named(c)).copied()
+}
 
 impl Engine {
     /// `on_start`'s work: every folder of the config opened, then the
@@ -102,39 +129,21 @@ impl Engine {
         let mut health = Health::Usable;
         let (loaded, stored_chunks, kept, tags) = read.unwrap_or_else(|_| {
             health = Health::Unreadable;
-            (
-                Loaded::default(),
-                std::collections::BTreeSet::default(),
-                Kept::default(),
-                Tags::default(),
-            )
+            <(Loaded, BTreeSet<_>, Kept, Tags)>::default()
         });
         let returned =
             loaded.stored.records.len() + loaded.stored.base_only.len() + loaded.stored.undecodable;
-        let mut open = OpenCounts::default();
-        let pending_free = loaded.pending_free;
+        let mut pending_free = loaded.pending_free;
         let fill = &mut |b: &mut [u8]| cx.fill_random(b);
+        let mut report = OpenReport::default();
         let (index, changes) = if loaded.existed {
             let opened = Index::open(key, self.own, loaded.stored, clock_us, fill);
-            let Ok((mut index, mut report)) = opened else {
+            let Ok((mut index, found)) = opened else {
                 // Its verification key is known.
                 self.counters.bug();
                 return;
             };
-            open = OpenCounts {
-                dropped: report.dropped.len() as u64,
-                undecodable: report.undecodable as u64,
-                hw_corrupt: report.hw_corrupt,
-                renumbered: report.renumbered,
-                misplaced_bases: report.misplaced_bases.len() as u64,
-            };
-            if let Some(subject) = open_subject(&report) {
-                self.issues.raise(Issue {
-                    folder: Some(id),
-                    kind: IssueKind::OpenReport,
-                    subject,
-                });
-            }
+            report = found;
             if learned {
                 let mut txn = index.begin();
                 txn.redraw_epoch(&mut |b: &mut [u8]| cx.fill_random(b));
@@ -142,7 +151,7 @@ impl Engine {
                 pending.commit();
                 report.changes.meta = drawn.meta;
             }
-            (index, report.changes)
+            (index, core::mem::take(&mut report.changes))
         } else {
             let Ok(created) = Index::create(key, self.own, fill) else {
                 self.counters.bug();
@@ -150,17 +159,31 @@ impl Engine {
             };
             created
         };
+        let mut open = counts(&report);
+        let mut losses = Losses::default();
+        if health == Health::Usable && record_keys.is_some() {
+            let clock = (clock_us, cx.now());
+            let read = Losses::load(cx.storage(), &index, &stored_chunks, clock);
+            losses = read.unwrap_or_else(|_| {
+                health = Health::Unreadable;
+                Losses::default()
+            });
+        }
         if health == Health::Usable && returned > 0 && index.is_empty() {
             health = Health::Misconfigured {
                 dropped: open.dropped,
                 undecodable: open.undecodable,
             };
         }
-        match health {
-            Health::Misconfigured { .. } => self.raise_error(id, IssueKind::Misconfigured),
-            Health::Unreadable => self.raise_error(id, IssueKind::Unreadable),
-            Health::Usable => {}
+        if losses.unread > 0 {
+            if health == Health::Usable && open.dropped == 0 && open.undecodable == 0 {
+                pending_free.extend(orphans(&stored_chunks, &index, &losses));
+            }
+            report.undecodable = report.undecodable.saturating_add(losses.unread);
+            open = counts(&report);
         }
+        self.told_open(id, &report);
+        self.told_health(id, health);
         let open_changes = (health == Health::Usable
             && (!changes.is_empty() || !changes.freed.is_empty()))
         .then(|| OpenChanges {
@@ -168,8 +191,7 @@ impl Engine {
             changes,
         });
         // What a base names was verified before it was put on the disk.
-        let bases = index.bases_beneath("");
-        let in_place = bases.map(|(_, _, hash)| *hash).collect();
+        let in_place = index.bases_beneath("").map(|(.., hash)| *hash).collect();
         let generation = entries::draw(cx);
         let mut check_from = [0; 32];
         check_from[..8].copy_from_slice(&generation.to_be_bytes());
@@ -194,6 +216,7 @@ impl Engine {
                 disk: OnDisk::default(),
                 free_due: !pending_free.is_empty(),
                 pending_free,
+                losses,
                 open_changes,
                 check_due: tier == licketysync_keys::Tier::Write && health == Health::Usable,
                 signed_at: None,
@@ -212,7 +235,27 @@ impl Engine {
         }
     }
 
-    pub(crate) fn raise_error(&mut self, folder: licketysync_keys::FolderId, kind: IssueKind) {
+    /// Raises the issue of what an open dropped, if it did.
+    fn told_open(&mut self, id: FolderId, report: &OpenReport) {
+        if let Some(subject) = open_subject(report) {
+            self.issues.raise(Issue {
+                folder: Some(id),
+                kind: IssueKind::OpenReport,
+                subject,
+            });
+        }
+    }
+
+    /// Raises the issue of a folder that did not open well.
+    fn told_health(&mut self, id: FolderId, health: Health) {
+        match health {
+            Health::Misconfigured { .. } => self.raise_error(id, IssueKind::Misconfigured),
+            Health::Unreadable => self.raise_error(id, IssueKind::Unreadable),
+            Health::Usable => {}
+        }
+    }
+
+    pub(crate) fn raise_error(&mut self, folder: FolderId, kind: IssueKind) {
         self.issues.raise(Issue {
             folder: Some(folder),
             kind,

@@ -37,10 +37,11 @@ use licketysync_protocol::{Cause, CloseReason, Report};
 
 use crate::config::{self, ConfigError, EngineConfig, Settings};
 use crate::conn::Conn;
-use crate::folder::FolderState;
+use crate::folder::{Folder, FolderState};
 use crate::inflight::{InFlight, patience};
 use crate::issues::{Counters, Issue, IssueKind, Issues, Subject, bump};
 use crate::local::Local;
+use crate::losses;
 use crate::runtime::{Context, DiskEvent, Instant, Peer, PeerChannel, PeerId, TimerId};
 use crate::timers::{Purpose, TimerTable};
 use crate::work::{Carried, Work, pop};
@@ -600,7 +601,8 @@ impl Engine {
     /// is paused, the deferred commit while phase C left index work or a
     /// folder that accepts records owes a watermark check that waited for a
     /// commit of its own (`crate::watermark`), the free tick while chunks
-    /// wait to be freed or re-read, the checks of stored chunks while some wait
+    /// wait to be freed or re-read, the losses' tick while there are any
+    /// (`crate::losses`), the checks of stored chunks while some wait
     /// for one, and the chunk
     /// patience, once the chunk requests that all ended in this handler are
     /// gone, each hash still lacking keeping only its place
@@ -632,8 +634,8 @@ impl Engine {
                 now.saturating_add(self.settings.resume_probe),
             );
         }
-        if !self.deferred.is_empty() || self.folders.values().any(|f| f.check_due && f.accepting())
-        {
+        let waits = |f: &Folder| (f.check_due || f.losses.due) && f.accepting();
+        if !self.deferred.is_empty() || self.folders.values().any(waits) {
             arm(cx, Purpose::Deferred, now);
         }
         if self
@@ -642,6 +644,9 @@ impl Engine {
             .any(|f| !f.pending_free.is_empty() || f.book.has_unread())
         {
             arm(cx, Purpose::FreeTick, now.saturating_add(FREE_TICK));
+        }
+        if self.folders.values().any(|f| f.losses.has_any()) {
+            arm(cx, Purpose::LossTick, now.saturating_add(losses::TICK));
         }
         if self
             .folders
@@ -810,6 +815,7 @@ impl Engine {
             Purpose::Walks => self.next_local(cx),
             Purpose::ChunksDue => self.check_blobs(cx, work, false),
             Purpose::ChunksUnchecked => self.check_blobs(cx, work, true),
+            Purpose::LossTick => self.count_losses_time(),
             Purpose::FreeTick => {
                 self.reread_blobs(cx, work);
                 let alone: Vec<FolderId> = self
@@ -842,8 +848,19 @@ impl Engine {
         work.passes.extend(self.folders.keys().copied());
     }
 
+    /// The next commit counts and saves the time that ran for what each folder
+    /// lost.
+    fn count_losses_time(&mut self) {
+        for f in self.folders.values_mut() {
+            if f.losses.has_any() {
+                f.losses.due = true;
+            }
+        }
+    }
+
     fn stop(&mut self, cx: &mut dyn Context, work: &mut Work) {
         self.stop_entries();
+        self.count_losses_time();
         let peers: Vec<PeerId> = self.conns.keys().copied().collect();
         for peer in peers {
             let t = tick(cx, peer);
@@ -976,8 +993,9 @@ mod tests {
         );
         let reader = walked(Net::new(vec![config(0, vec![folder_key(1, 2)])]));
         assert!(reader.nodes[0].cx.timers.is_empty(), "a read holder's none");
-        // A second version leaves the first one's chunks unnamed: listed to
-        // be freed, on no connection.
+        // A second version replaces the first, which is kept for an hour
+        // (`crate::losses`). Then its chunks are listed to be freed, on no
+        // connection.
         write(&mut net, 0, "a.bin", &[1u8; 3000]).unwrap();
         write(&mut net, 0, "a.bin", &[2u8; 3000]).unwrap();
         let listed = |net: &Net| {
@@ -988,6 +1006,20 @@ mod tests {
                 .pending_free
                 .len()
         };
+        let counted = |net: &Net| {
+            let at = Instant::from_nanos(net.now).saturating_add(crate::losses::TICK);
+            net.nodes[0].cx.timers.values().any(|t| *t == at)
+        };
+        assert!(counted(&net), "the time of what is kept");
+        let kept = |net: &Net| {
+            let folders = &net.nodes[0].engine.folders;
+            folders.values().any(|f| f.losses.has_any())
+        };
+        let ticks = (0..12).take_while(|_| {
+            net.advance(crate::losses::TICK);
+            kept(&net)
+        });
+        assert!((5..12).contains(&ticks.count()), "for an hour");
         assert!(listed(&net) > 0);
         let in_a_minute = Instant::from_nanos(net.now).saturating_add(Duration::from_secs(60));
         assert!(

@@ -11,7 +11,7 @@
 //! deterministic simulator (`licketysync-sim`), where every gate scenario
 //! converges, files cut by the keyed chunker (`keys.md` §3.2); it touches no
 //! real network yet, and real files (`licketysync-fs`) in tests alone. Phase 1
-//! brings the rest of the disk (watching, ignore files, the change brake) and a
+//! brings the rest of the disk (watching, ignore files, putting back what a change removed) and a
 //! per-path sync status, with LAN discovery and QUIC in `licketysync-net` and
 //! the daemon that runs the engine on its SQLite store. The plan
 //! ("LicketySync: Project Plan") is the specification; `spec/` carries the
@@ -44,9 +44,9 @@
 //!   change of the greatest watermark owes.
 //! - `write`: keyed chunking and the four writes; [`inspect`]: read-only
 //!   views and [`Engine::read_file`].
-//! - [`brake`]: the change brake's count, settle time and brake list, not
-//!   yet wired to a disk; [`ignore`]: the ignore files' matcher, which
-//!   nothing asks yet.
+//! - `losses`: the versions of files that went, which of them are one large
+//!   change, and how long their chunks are kept; [`ignore`]: the ignore files'
+//!   matcher, which nothing asks yet.
 //! - `issues`: the bounded Issues list and the log counters; `folder`: the
 //!   folder state machine; `pacing`: the send budget; `timers`: timer ids.
 //!
@@ -73,7 +73,6 @@
 //! daemon's logging redacts folder IDs by default, as TM-6 requires, before
 //! any of it reaches a log.
 
-pub mod brake;
 mod chunks;
 pub mod config;
 mod conn;
@@ -88,6 +87,7 @@ pub mod inspect;
 mod issues;
 mod learn;
 mod local;
+mod losses;
 mod open;
 mod pacing;
 mod pause;

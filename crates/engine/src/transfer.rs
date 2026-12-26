@@ -96,12 +96,12 @@ impl Engine {
         if grew {
             work.passes.insert(folder);
         }
-        self.take_up_ready(folder);
+        self.take_up_ready(folder, cx.wall_time_us());
         self.raise_findings(work, folder, &findings);
     }
 
     /// The files of the versions of `folder` that became ready are seen to.
-    fn take_up_ready(&mut self, folder: FolderId) {
+    fn take_up_ready(&mut self, folder: FolderId, wall: u64) {
         let Some(f) = self.folders.get_mut(&folder) else {
             return;
         };
@@ -109,6 +109,7 @@ impl Engine {
             let Some(path) = f.index.path_of(&record) else {
                 continue;
             };
+            f.losses.filled(&record, wall);
             let (slots, _) = slots(&f.index, &f.book, &f.disk.aside, path);
             for slot in slots.iter().filter(|s| !s.settled()) {
                 f.disk.take_up(slot);
@@ -141,7 +142,7 @@ impl Engine {
             self.checked = Some(folder);
             self.raise_findings(work, folder, &findings);
             self.fresh(cx, work, folder);
-            self.take_up_ready(folder);
+            self.take_up_ready(folder, cx.wall_time_us());
             if slow || !work.budget.left() {
                 return;
             }

@@ -305,12 +305,11 @@ impl Index {
         self.s.live_bases_at_or_beneath(dir)
     }
 
-    /// How many files the bases say are on this device's disk, conflict copies
-    /// included and directories not: the folder's size, for the change brake,
-    /// taken before what a walk found is written down.
+    /// How many paths have a version of a file, however many each has: the size
+    /// of the folder (4.7 item 9). 0 at a sealed holder.
     #[must_use]
-    pub const fn live_files(&self) -> usize {
-        self.s.live_files
+    pub fn live_files(&self) -> usize {
+        self.s.live_files.len()
     }
 
     /// Whether one of `hashes` is an applied record held that is not a tree

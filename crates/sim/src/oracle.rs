@@ -589,14 +589,25 @@ fn check_chunks(
             continue;
         };
         let named = named(v);
-        if let Some(c) = v
-            .stored_chunks
-            .iter()
-            .find(|c| !named.contains(c) && !v.pending_free.contains(c))
-        {
+        if let Some(c) = v.stored_chunks.iter().find(|c| {
+            let kept = v.kept_chunks.binary_search(c).is_ok();
+            !named.contains(c) && !kept && !v.pending_free.contains(c)
+        }) {
             return Err(format!(
-                "{peer}: blob {c} is kept with no record naming it and no free pending"
+                "{peer}: blob {c} is kept with no record and no loss naming it and no free pending"
             ));
+        }
+        for loss in &v.losses {
+            let hash = loss.record;
+            let bytes = e
+                .read_kept(storage, folder, &hash)
+                .map_err(|e| format!("{peer}: the loss {hash} does not read back: {e:?}"))?;
+            let ledger = ledger.borrow();
+            let written = ledger.bytes.get(&hash);
+            let known = written.map_or(expect.promoted, |b| *b == bytes);
+            if !known {
+                return Err(format!("{peer}: the loss {hash} reads other bytes"));
+            }
         }
         if v.tier == Tier::Sealed {
             check_sealed_blobs(*peer, v, storage)?;

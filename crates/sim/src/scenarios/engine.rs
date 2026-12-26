@@ -219,7 +219,13 @@ impl Run {
             probed = probed.or(person.act(self).err());
             self.person = Some(person);
         }
-        let mut outcome = self.sim.run_until_quiescent(LIMIT);
+        let now = self.sim.now();
+        let limit = if now < LIMIT {
+            LIMIT
+        } else {
+            now.saturating_add(LIMIT_AGAIN)
+        };
+        let mut outcome = self.sim.run_until_quiescent(limit);
         let failure = if let Some(why) = probed {
             Some(why)
         } else if !(outcome.converged && outcome.quiescent) || outcome.exhausted {

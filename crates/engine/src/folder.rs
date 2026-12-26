@@ -53,6 +53,7 @@ use licketysync_keys::{CipherHash, FolderId, Tier};
 
 use crate::chunks::ChunkBook;
 use crate::issues::StoreFailureCause;
+use crate::losses::Losses;
 use crate::runtime::Instant;
 use crate::sync::disk::OnDisk;
 
@@ -198,6 +199,9 @@ pub(crate) struct Folder {
     /// freed at the end of the next round (4.7 item 1). Bounded by the
     /// chunks the folder stores.
     pub(crate) pending_free: BTreeSet<CipherHash>,
+    /// The versions of files that went, and what they keep. Bounded by the
+    /// chunks stored and the writes of thirty days.
+    pub(crate) losses: Losses,
     /// A round ended, or a minute passed with no connection open: the next
     /// commit frees what is pending.
     pub(crate) free_due: bool,

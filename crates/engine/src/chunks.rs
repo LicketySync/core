@@ -356,6 +356,22 @@ impl ChunkBook {
         }) && !self.size_faults.contains(record)
     }
 
+    /// Whether all the content of `record` may be here: every blob is stored, or
+    /// waits to be read again, and none is known to be wrong for it. Unlike
+    /// [`Self::ready`] it counts what no start has judged yet, so what is dropped
+    /// then is kept as well (`crate::losses`); reading it judges it.
+    pub(crate) fn may_be_here(&self, record: &RecordHash) -> bool {
+        let here = |hash: &CipherHash| {
+            (self.stored.contains(hash) || self.unread.contains(hash))
+                && !self.corrupt.contains(&(*hash, *record))
+        };
+        !self.size_faults.contains(record)
+            && self
+                .wanted
+                .get(record)
+                .is_some_and(|w| w.positions.iter().all(|p| here(&p.hash)))
+    }
+
     /// Forgets `hash` as stored because its blob could not be read, to read
     /// it again on the free tick ([`Self::reread`]).
     pub(crate) fn mark_unread(&mut self, hash: CipherHash) {
@@ -1334,6 +1350,42 @@ mod tests {
         book.forget(&hashes[0]);
         assert!(!book.is_stored(&hashes[0]));
         assert_eq!(book.stored().len(), 0);
+    }
+
+    #[test]
+    fn content_that_no_start_judged_or_that_does_not_read_now_may_be_here_and_wrong_content_is_not()
+    {
+        let [record, other] = [21, 22].map(|r| RecordHash([r; 32]));
+        let [a, b] = [1, 2].map(|c| CipherHash([c; 32]));
+        let position = |hash| Position {
+            hash,
+            stored_len: 46,
+            plain: None,
+            verified: Verified::No,
+        };
+        let mut book = ChunkBook::new([a, b].into_iter().collect());
+        let positions = vec![position(a), position(b)];
+        book.wanted.insert(
+            record,
+            Wanted {
+                positions,
+                size: None,
+            },
+        );
+        assert!(book.may_be_here(&record) && !book.ready(&record));
+        assert!(!book.may_be_here(&other), "it is not known");
+        book.mark_unread(b);
+        assert!(book.may_be_here(&record));
+        book.corrupt.insert((b, other));
+        assert!(book.may_be_here(&record), "it is wrong for another");
+        book.size_faults.insert(record);
+        assert!(!book.may_be_here(&record));
+        book.size_faults.clear();
+        book.corrupt.insert((b, record));
+        assert!(!book.may_be_here(&record));
+        book.corrupt.clear();
+        book.unread.clear();
+        assert!(!book.may_be_here(&record), "it is gone");
     }
 
     #[test]

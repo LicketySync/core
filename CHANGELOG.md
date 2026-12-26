@@ -56,6 +56,35 @@ changed and why.
   - Besides, the container gets a copy of the commit and no longer the checkout, and the packages are
     made from one: nothing that is not committed can end up in a release, and what is built cannot
     change the checkout.
+- Engine, index: what a mass deletion or overwrite removes is kept (`protocol.md` §4.7 item 9,
+  `threat-model.md` TM-35). Until now a file that was deleted or overwritten on one device was gone
+  from the others' stores within minutes. Each device with a read or write key now lists every
+  version of a file that a change removed while it had all of it, and keeps its content: for 30 days
+  if it was there for an hour or more, or if it went with a large change, and for an hour otherwise.
+  Nothing is held back or asked, and the old `brake` module, which nothing used, is gone.
+  - Nobody can put files back yet, and nothing tells of a large change: that comes next, with the
+    part of sealed peers and the setting of the days. Then a person gets back what is kept from now
+    on.
+  - A file that moves is no loss, also when it moves twice or back, so sorting many files into other
+    folders is no large change. Only the same content counts as a move, checked in full: a record
+    that names the same chunks with other plaintext hashes would else have hidden a loss.
+  - A keep is counted by days on which the device ran, not by the clock alone. One wrong date, or a
+    month switched off, would else have ended every keep at once.
+  - The old content stays as encrypted chunks in the store. Moving the files to an archive folder at
+    once was the other choice, and other programs do that; but a file that was changed here is no
+    longer on the disk to be moved. The store needs room for it: up to the folder's size for each
+    large change.
+  - A few files deleted one by one are kept too, so a store grows by what is deleted in 30 days.
+  - Content that is lost again and again at one path is listed once, so a program that switches a
+    file back and forth does not fill the store.
+  - Whoever has the write key cannot shorten a keep: not by adding copies of files and deleting them
+    first, nor by sending again what was deleted. Nor can records of files that do not exist make a
+    folder look so big that nobody is told of a mass deletion.
+  - Putting files back by hand after more than an hour counts as a large change of its own. A rule
+    to leave that out could be used to hide a mass overwrite, so it waits for the part that puts
+    back.
+  - `Index::live_files` counts the paths that have a file, not the files on this disk.
+  - The engine's store has five new kinds of rows. An older build does not know them.
 - Specs: version 1.0 has no public relays, hole-punch coordinators, selective sync or browser
   client, and links that send a single file are gone (`threat-model.md`, its start, TM-25, TM-28 and
   TM-37; `protocol.md` 3.1 and 9; `keys.md` 6.3; `suites.md` 2.6). None is needed to sync a person's
@@ -102,8 +131,8 @@ changed and why.
   applied at once, on this device and on all others. When more than 20% of a folder's files, or
   1 000, or its last one, go within an hour, each device whose archive is on keeps the old content
   for 30 days; every device says so once and offers to put it back
-  (`protocol.md` §4.7 item 9, `threat-model.md` TM-35). Not built yet; the engine's
-  `brake` module goes with the code that does it.
+  (`protocol.md` §4.7 item 9, `threat-model.md` TM-35). What is built of it is
+  named above.
   - The question came mostly after things done on purpose, such as deleting old photos or converting
     many files, and a server has nobody to answer it. One rule now covers changes made here and
     changes from other devices, which were never held.

@@ -39,6 +39,7 @@ use crate::engine::{Engine, tick};
 use crate::entries::{Moves, Saved, copied, save};
 use crate::folder::{Folder, OpenChanges};
 use crate::issues::{Counters, Issue, IssueKind, Issues, Subject, bump};
+use crate::losses::Losses;
 use crate::runtime::{Context, PeerId, StorageError};
 use crate::store::{free_key, stage_changes, stage_chunk, stage_chunk_delete, verifying_key};
 use crate::work::Work;
@@ -111,6 +112,7 @@ impl Engine {
                 work.committed = true;
                 for f in self.folders.values_mut() {
                     f.book.keep_staged();
+                    f.losses.keep();
                 }
                 for (folder, n) in core::mem::take(&mut work.sync.new_chunks) {
                     for _ in 0..n {
@@ -183,7 +185,11 @@ impl Engine {
         let mut staged = work.staged;
         for (id, f) in folders.iter_mut() {
             let ops = shared.sync.ops.remove(id).unwrap_or_default();
-            let owes = f.free_due || f.open_changes.is_some() || f.check_due || f.disk.save_now;
+            let owes = f.free_due
+                || f.open_changes.is_some()
+                || f.check_due
+                || f.disk.save_now
+                || f.losses.due;
             if ops.is_empty() && !owes {
                 continue;
             }
@@ -323,13 +329,11 @@ fn run_folder<'f>(
         pending_free,
         free_due,
         open_changes,
+        losses,
         ..
     } = f;
     let folder = *id;
-    let took_open = open_changes.is_some();
-    if let Some(open) = open_changes {
-        stage_open(cx, &folder, open)?;
-    }
+    let took_open = stage_open(cx, &folder, open_changes.as_ref())?;
     let mut staged = took_open;
     let mut txn = index.begin();
     let mut paths: BTreeSet<String> = BTreeSet::new();
@@ -400,14 +404,21 @@ fn run_folder<'f>(
             Op::Redraw => txn.redraw_epoch(&mut |b: &mut [u8]| cx.fill_random(b)),
         }
     }
-    let mut deleted = Vec::new();
-    if do_free {
-        deleted = stage_frees(&txn, folder, pending_free, cx)?;
-        staged |= !pending_free.is_empty();
-    }
     let check = check_at.map_or(Check::NotMade, |at| {
         check_watermark(&mut txn, folder, at, shared, cx, &mut paths)
     });
+    // After everything that drops a version, before what of it is freed and
+    // before the disk follows.
+    let mut listed = Listed::default();
+    if record_keys.is_some() {
+        listed = stage_losses(&txn, losses, book, folder, shared, cx)?;
+        staged |= listed.staged;
+    }
+    let mut deleted = Vec::new();
+    if do_free {
+        deleted = stage_frees(&txn, losses, folder, pending_free, cx)?;
+        staged |= !pending_free.is_empty();
+    }
     let moved = txn.watermark_moved();
     let mut saved = Saved::default();
     if record_keys.is_some() {
@@ -425,7 +436,7 @@ fn run_folder<'f>(
         done: Done {
             folder,
             pending,
-            freed: changes.freed,
+            freed: changes.freed.into_iter().chain(listed.unkept).collect(),
             deleted,
             took_frees: do_free,
             took_open,
@@ -437,24 +448,66 @@ fn run_folder<'f>(
     })
 }
 
+/// What [`stage_losses`] did.
+#[derive(Default)]
+struct Listed {
+    staged: bool,
+    /// The chunks that only a loss named whose time is up.
+    unkept: Vec<CipherHash>,
+}
+
+/// Lists what the transaction dropped, and takes what was kept for its time off
+/// the list (`crate::losses`).
+fn stage_losses(
+    txn: &Txn<'_>,
+    losses: &mut Losses,
+    book: &ChunkBook,
+    folder: FolderId,
+    shared: &Shared<'_>,
+    cx: &mut dyn Context,
+) -> Result<Listed, StorageError> {
+    let clock = (shared.clock_us, shared.now);
+    let live = txn.index().live_files();
+    let ready = |h: &RecordHash| book.ready(h);
+    let mut unkept = Vec::new();
+    if losses.due {
+        unkept = losses.tick(clock, live, ready);
+    }
+    let here = |h: &RecordHash| book.may_be_here(h);
+    let stored = |c: &CipherHash| book.is_stored(c);
+    losses.changed(clock, live, txn.file_changes(), here, stored);
+    let staged = losses.stage(cx.storage(), &folder, clock)?;
+    // What something names again by then stays, as each on the list does.
+    for h in &unkept {
+        cx.storage().put(&free_key(&folder, h), &[])?;
+    }
+    Ok(Listed { staged, unkept })
+}
+
 /// Stages what the folder's open left to store, the verification key before
-/// anything of the folder.
+/// anything of the folder. Whether there was anything.
 fn stage_open(
     cx: &mut dyn Context,
     folder: &FolderId,
-    open: &OpenChanges,
-) -> Result<(), StorageError> {
+    open: Option<&OpenChanges>,
+) -> Result<bool, StorageError> {
+    let Some(open) = open else {
+        return Ok(false);
+    };
     if let Some(v) = &open.key {
         cx.storage()
             .put(&verifying_key(folder), v.verifying_key())?;
     }
-    stage_changes(cx.storage(), folder, &open.changes)
+    stage_changes(cx.storage(), folder, &open.changes)?;
+    Ok(true)
 }
 
 /// Stages the freeing of `pending`, and the deletion of each chunk among them
-/// that no record names: those.
+/// that no record and no loss names: those. What a loss names goes back on the
+/// list with it (`crate::losses`).
 fn stage_frees(
     txn: &Txn<'_>,
+    losses: &Losses,
     folder: FolderId,
     pending: &BTreeSet<CipherHash>,
     cx: &mut dyn Context,
@@ -462,7 +515,7 @@ fn stage_frees(
     let mut deleted = Vec::new();
     for h in pending {
         cx.storage().delete(&free_key(&folder, h))?;
-        if !txn.index().names_chunk(h) {
+        if !txn.index().names_chunk(h) && !losses.names(h) {
             stage_chunk_delete(cx.storage(), &folder, h)?;
             deleted.push(*h);
         }
@@ -897,6 +950,7 @@ impl Engine {
     fn undo_folder(&mut self, folder: &FolderId) {
         if let Some(f) = self.folders.get_mut(folder) {
             f.book.undo_staged();
+            f.losses.undo();
         }
     }
 

@@ -11,7 +11,9 @@
       "files": [],
       "high_water": 0,
       "lacking": 0,
+      "large_changes": [],
       "last_signed_us": null,
+      "losses": [],
       "records": [
         "32682c84386a55766c085569d7830d52621aa610c65df2fdda78276161424d33",
         "49d47a258675ce75974088db7d2c58401fe39abcd101d0d1aa7eebb83e13c199",

@@ -3120,10 +3120,10 @@ not the only way to build it.
    stopped between those writes. The file on disk that a change replaces or removes stays in place,
    and its record stays a base, until the commit that applies the new content has succeeded; a key
    holder moves the old file to the archive from its disk as it does so, since the archive holds
-   files, not chunks (TM-35). **Chunks.** A device keeps a chunk while a record it
-   holds, or a listed loss whose content it keeps (item 9), names its
-   `cipher_hash` (4.6). The index counts, per `cipher_hash`, the held records that name it, and
-   reports with each change the hashes whose count fell to zero. The engine puts those on a durable
+   files, not chunks (TM-35). **Chunks.** A device keeps a chunk while a record it holds, or a
+   listed loss whose content it keeps in its store (item 9), names its `cipher_hash` (4.6). The
+   index counts, per `cipher_hash`, the held records that name it, and reports with each change the
+   hashes whose count fell to zero. The engine puts those on a durable
    pending-free list in the same commit, and frees them at the end of the next round on any
    connection where the folder is open, or, when no connection is open, once a minute: each hash
    whose count is still zero then, and that neither such a loss nor a put-back under way (item 9)
@@ -3321,36 +3321,50 @@ not the only way to build it.
    "Opening a folder"). Records that another stored record covers, and tombstones, tree deletes and
    cleanups that the greatest watermark held has expired, are dropped at open without a report. An
    open that dropped anything draws a new index epoch, once.
-9. **Large changes** (to come, TM-35). Nothing is held back and nobody is asked: a deletion or a
-   rewrite is written, sent and applied like any other change, however many there are, once item 6
-   has shown that it is one. Instead each device whose archive is on keeps what was lost, and
-   every device says so when it was much, and offers to put it back. The rule is the same for
-   changes found on this device's disk and for those from peers, and each device applies it to
-   itself; nothing of it is sent.
+9. **Large changes** (TM-35). Nothing is held back and nobody is asked: a deletion or a rewrite is
+   written, sent and applied like any other change, however many there are, once item 6 has shown
+   that it is one. Instead each device whose archive is on keeps what was lost, and every device
+   says so when it was much, and offers to put it back. The rule is the same for changes found on
+   this device's disk and for those from peers, and each device applies it to itself; nothing of it
+   is sent. To come: all of it at sealed peers, the notice, putting back, an archive of other days
+   than 30 or off, keeping the content as a file of the archive and not in the store, sending what
+   is kept to a peer (4.6), and listing what an open drops (item 8), such as what a deletion covers
+   that only a newer release can read.
    - *Losses.* A device **loses** a version when a commit drops the record of a file whose content
      was all here, for a deletion, a tree delete or another version. The store lists the loss in
      that commit: the dropped record as signed, the record that took its place, when, how long the
-     content had been here, and where the file is in the archive.
+     content had been here, and where the file is in the archive. The record that took its place is
+     the one that covers it at its path, or the tree delete that does; the list names none where
+     neither is held.
+   - *The same content* is the same chunks with the same stored lengths and plaintext hashes, and
+     the same size. A record that only names the same chunks is not enough: whoever writes one with
+     false plaintext hashes would hide a loss, since that content could never be made of it.
    - *What counts.* A loss **counts** if its content had been in the folder here for `LARGE_WINDOW`
      (1 hour) or more, by the device's saved wall-clock times; a time that the clock contradicts is
-     long ago, and content that was put back is as old as it was before. An empty file, a directory
-     and a version whose content the next one at its path has too do not count.
-   - *Moves.* A version with the same chunks that came to another path within the hour, before or
+     long ago, and content that was put back is as old as it was before. Content that a crash kept
+     from being noted as here came with its record. An empty file does not count, and a directory is
+     no loss. Nor is a version whose content the next one at its path has too: the next is as old as
+     it was.
+   - *Moves.* A version with the same content that came to another path within the hour, before or
      after, excuses one loss, which then does not count, and takes over the age of its content. An
-     empty file excuses none. The excuse ends if, within the hour,
-     that version is itself lost, or dropped before its content came, unless another move excuses it
-     in turn. Then the loss at the old path counts, from when it happened, and the one at the new
+     empty file excuses none. The excuse ends if, within the hour, that version is itself lost, or
+     dropped before its content came, unless another move excuses the loss in turn; and where one
+     version takes the place of several that each excused a loss, it excuses one. Then the loss at
+     the old path counts by its own age, from when it happened. If it counts, the one at the new
      path neither counts nor is taken in by a large change: so moving first and spoiling then is
-     counted, once, and is put back at the old path. After the hour the loss at the new path counts,
-     with the age it took over.
+     counted, once, and is put back at the old path. If it does not, the one at the new path is
+     judged by itself, or a young copy that is deleted first would hide the file. After the hour the
+     loss at the new path counts, with the age it took over.
    - *What is large.* A change is **large** once the losses counted within `LARGE_WINDOW` number
-     more than `min(⌈20 % of n⌉, 1 000)`, `n` being the folder's live files and those counted, and
-     `n` is at least 10; for this number, not for what is kept, a path counts once an hour. It is
-     also large, whatever `n` and whether they count or not, once losses leave the folder with no
-     live file. The change takes in
-     every loss of that hour that no move excuses, counted or not, and goes on until the count is at
-     or below the threshold again; the next to pass it is another change. Of later losses it takes
-     in only the first at each path that has none in it yet.
+     more than `min(⌈20 % of n⌉, 1 000)`, `n` being the paths that have a file whose content is here
+     and those counted, and the paths with a file, its content here or not, and those counted are at
+     least 10; for this number, not for what is kept, a path counts once an hour. It is also large,
+     whatever `n` and whether they count or not, once losses leave the folder with no live file. The
+     change takes in every loss of that hour that no move excuses, counted or not, and goes on for
+     `LARGE_WINDOW` or more, until the count is at or below the threshold again; the next to pass it
+     is another change. Of later losses it takes in only the first at each path that has none in it
+     yet. A loss is in one large change at most, and leaves it only if a move excuses it while the
+     change goes on.
    - *What is kept, and how long.* A loss that a large change took in stays listed for `LARGE_KEEP`
      (30 days), or for the archive's days if they are more; another that counts for the archive's
      days (a setting of every device, sealed ones included, 30 by default); and one that does not
@@ -3359,11 +3373,16 @@ not the only way to build it.
      replaces or deletes and keeps each for its days whether it counts or not. A sealed peer keeps
      the chunks. It counts as above, by the chunks each record names, and learns no path; a record
      that reached it after the one it was dropped for was a stale copy, and is no loss. When a
-     listed loss goes, its chunks go on the pending-free list in the same commit (item 1). Where the
-     change was made the old content is usually gone, and the list alone is kept. Where the file
-   stays because what replaces it is not here (4.4, "A version whose content is not here"), the loss
-   stays listed, and a large change shown, until something here replaces the file; the days run from
-   then.
+     listed loss goes, its chunks go on the pending-free list in the same commit (item 1). A loss of
+     content that is listed at its path already, in no large change, takes that one's place and is
+     kept no shorter than it would have been, from now: a file that goes back and forth is listed
+     once for each content. The same holds for a record that is sent again and lost again; it stays
+     in the large change it was in. A device may look at only 64 losses with the same chunks at one
+     path: with more it takes the content for older, and one more entry is listed. Where the change
+     was made the old content is usually gone, and the list alone is kept. To come: where the file
+     stays because what replaces it is not here (4.4, "A version whose content is not here"), the
+     loss stays listed, and a large change shown, until something here replaces the file; the days
+     run from then.
    - *Where the archive is off* (its days are 0) a device keeps no content of what it loses, in a
      large change either: the file is deleted, or a sealed peer's chunks freed, as item 1 says. It
      lists every loss that counts for `LARGE_KEEP` all the same, without content, and tells of a
@@ -3371,17 +3390,26 @@ not the only way to build it.
      they are gone**: an accidental mass deletion cannot be undone there. The notice says that this
      device keeps none, and every place that offers the setting says what 0 means. What nobody else
      may have goes to the archive even so, and stays 30 days: a file whose bytes, read right before,
-     are not those of the record it is lost with (an edit that nobody saw), one that cannot be
-     read or that a program is writing, one that a crash or an error left held, and one that an
-     ignore rule covers. (The copies of 4.4 go when their keep ends.) Turning the archive off
-     applies to what is lost from then on: what is kept already keeps the days it had, unless the
-     person deletes it.
+     are not those of the record it is lost with (an edit that nobody saw), one that cannot be read
+     or that a program is writing, one that a crash or an error left held, and one that an ignore
+     rule covers. (The copies of 4.4 go when their keep ends.) Turning the archive off applies to
+     what is lost from then on: what is kept already keeps the days it had, unless the person
+     deletes it.
    - *How the time runs.* The hour has passed when the clock says so and the device has also run
-     that long since. A day is counted when the clock shows a new date and the device has run for an
-     hour since the last one counted. So one jump of the clock takes a day at most, and a month
-     switched off as well. No limit on the archive's size, no newer change and no full disk ends the
-     keep of a large change: a full disk stops what arrives (an issue says so), and only the person
-     deletes kept files early, on each device for itself.
+     that long since, with the folder open. A day is counted when the clock shows a new date and the
+     device has run for an hour since the last one counted, on one date or over several, and a loss
+     goes once more days than its keep were counted. The time that ran is saved with every loss and
+     every 10 minutes while something is listed, so a crash makes a keep longer, and never shorter;
+     a loss may stay 10 minutes more than its hour. What is left of the day of a loss is no day of
+     its keep. So one jump of the clock takes a day at most, and a month switched off as well. No
+     limit on the archive's size, no newer change and no full disk ends the keep of a large change:
+     a full disk stops what arrives (an issue says so), and only the person deletes kept files
+     early, on each device for itself. What is damaged or gone of the list at rest keeps more: a
+     loss of which the store no longer knows when it went is taken to have gone just now, and to
+     count, and without the time that ran the latest that the list names is taken. Each entry is
+     stored so that a changed one is known. Only a loss whose record is damaged or gone is lost with
+     its content, and an issue says so; its chunks are freed, unless a live record is damaged too,
+     which may name them.
    - *The notice.* Each large change is shown for as long as it is kept, on every device that lost
      files by it. The person is told of it once, at the end of the round or 10 seconds after the
      last change outside one, so that a move's new path is known: how many files were deleted and
@@ -3406,22 +3434,25 @@ not the only way to build it.
      needed moved away. What no connected device has is waited for, over restarts, until the loss
      goes. Files that the change added stay. Two devices that put the same version back write twins
      (4.4), not a conflict.
-   - *After it.* A version that arrives or is written with the content of a listed loss at its path
-     makes no loss that counts; what it replaces is listed and kept for `LARGE_KEEP` from then, so
-     that putting back by mistake loses nothing where the archive is on, and the loss itself stays
-     listed until its day. So files that are put back and spoiled again can be put back again.
+   - *After it.* What a version replaces that arrives or is written with the content of a listed
+     loss at its path is listed and kept for `LARGE_KEEP` from then, so that putting back by mistake
+     loses nothing where the archive is on, and the loss itself stays listed until its day. So files
+     that are put back and spoiled again can be put back again. What is replaced counts like any
+     other loss: a put-back of many files after more than an hour is itself a large change. To come
+     with putting back: not to tell of that one. A rule for it must still tell of junk that was in
+     the folder before and is written over the files.
    - *Who can do what.* A read holder keeps and serves, and says that a device with the write key
      can put the files back; it can copy them out of its archive. A sealed peer keeps and serves,
      and its status says how many files and bytes it keeps.
-   - *Stated residuals.* Not told, and kept only for the archive's days:
-     up to the threshold each hour, for as long as it goes on; a change in a folder of fewer than 10
-     files that leaves some; more when junk files were added first to raise `n`; content that a
-     device has had for less than an hour, on that device. Not kept at all: a file of which no other
-     device with its archive on had the content; and at a sealed peer after an hour, a version that
-     stood for less than one. A device that joined, or whose list went, since the change takes the
-     put-back itself for a large change, and offers to undo it. A file spoiled more than an hour
-     after it was moved comes back under its new name. An edit made in the hour before a large
-     change is not the version put back unless the person chooses it.
+   - *Stated residuals.* Not told, and kept only for the archive's days: up to the threshold each
+     hour, for as long as it goes on; a change in a folder of fewer than 10 files that leaves some;
+     more when junk files were added first to raise `n`; content that a device has had for less than
+     an hour, on that device. Not kept at all: a file of which no other device with its archive on
+     had the content; and at a sealed peer after an hour, a version that stood for less than one.
+     Until the content is a file of the archive, a loss whose chunk was found damaged in the store
+     just before is listed, and does not read. A file spoiled more than an hour after it was moved
+     comes back under its new name. An edit made in the hour before a large change is not the
+     version put back unless the person chooses it.
 
 ## 5. Rules
 

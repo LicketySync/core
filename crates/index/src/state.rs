@@ -218,11 +218,11 @@ pub(crate) struct State {
     /// The file IDs with a base slot, by path: the slots at or beneath a
     /// directory are a range, never a walk of every slot.
     base_paths: BTreeMap<String, PathTag>,
-    /// The places at each path whose base is no deletion, with its kind, so
-    /// that what is on the disk beneath a directory is found past no deletion.
-    live_bases: BTreeMap<String, BTreeMap<crate::Place, Kind>>,
-    /// How many of `live_bases` are files.
-    pub(crate) live_files: usize,
+    /// The places at each path whose base is no deletion, so that what is on
+    /// the disk beneath a directory is found past no deletion.
+    live_bases: BTreeMap<String, BTreeSet<crate::Place>>,
+    /// How many versions of files are held at each path that has any.
+    pub(crate) live_files: BTreeMap<PathTag, u32>,
     /// Each file ID with a base slot: its path and how many slots it has.
     base_tags: BTreeMap<PathTag, (String, usize)>,
     /// Records kept only as bases.
@@ -269,6 +269,12 @@ fn at_or_beneath<'a, V>(
         .into_iter()
         .flatten()
         .chain(runs.into_iter().flatten())
+}
+
+/// Whether `m` is a version of a file.
+#[must_use]
+pub fn is_file(m: &Meta) -> bool {
+    !m.deleted && m.kind == Kind::File
 }
 
 fn log(undo: Option<&mut Vec<Undo>>, entry: Undo) {
@@ -648,6 +654,9 @@ impl State {
         }
         if let Some(tag) = held.record.path_tag() {
             self.at_tag.entry(tag).or_default().insert(hash);
+            if held.meta().is_some_and(is_file) {
+                *self.live_files.entry(tag).or_insert(0) += 1;
+            }
             for name in held.record.replaces() {
                 *self.named_at.entry((tag, *name)).or_insert(0) += 1;
             }
@@ -765,6 +774,9 @@ impl State {
         }
         if let Some(tag) = held.record.path_tag() {
             remove_from_set(&mut self.at_tag, &tag, hash);
+            if held.meta().is_some_and(is_file) {
+                dec_count(&mut self.live_files, &tag);
+            }
             for name in held.record.replaces() {
                 dec_count(&mut self.named_at, &(tag, *name));
             }
@@ -866,27 +878,17 @@ impl State {
 
     /// Notes whether the base slot `slot`, now of `hash`, is no deletion's.
     fn base_lives(&mut self, slot: &BaseSlot, hash: Option<&RecordHash>) {
-        let live = hash
-            .and_then(|h| self.base_meta(h))
-            .filter(|m| !m.deleted)
-            .map(|m| m.kind);
+        let meta = hash.and_then(|h| self.base_meta(h));
+        let live = meta.is_some_and(|m| !m.deleted);
         let Some((path, _)) = self.base_tags.get(&slot.0) else {
             return;
         };
-        let was = if let Some(kind) = live {
+        if live {
             let places = self.live_bases.entry(path.clone()).or_default();
-            places.insert(slot.1.clone(), kind)
-        } else if let Some(places) = self.live_bases.get_mut(path) {
-            let was = places.remove(&slot.1);
-            if places.is_empty() {
-                self.live_bases.remove(path);
-            }
-            was
+            places.insert(slot.1.clone());
         } else {
-            None
-        };
-        self.live_files += usize::from(live == Some(Kind::File));
-        self.live_files -= usize::from(was == Some(Kind::File));
+            remove_from_set(&mut self.live_bases, path, &slot.1);
+        }
     }
 
     /// The base slots at `dir` and beneath it whose base is no deletion.
@@ -895,7 +897,7 @@ impl State {
         dir: &str,
     ) -> impl Iterator<Item = (&'a str, &'a crate::Place)> + use<'a> {
         let paths = at_or_beneath(&self.live_bases, dir);
-        paths.flat_map(|(path, places)| places.keys().map(move |p| (path.as_str(), p)))
+        paths.flat_map(|(path, places)| places.iter().map(move |p| (path.as_str(), p)))
     }
 
     /// The applied records held at `dir` and beneath it that are versions, no

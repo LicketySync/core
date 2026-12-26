@@ -5,7 +5,9 @@
       "chunks": [
         "3086dce2616cc4781c5a70c230abe5db9a9502e8284b0601630a7c1260cc0578",
         "76e63c49e614a121a758d06ca4d1ba61a86cf2cef461204af5d639b665c4702e",
-        "a8be2856bdf3bb020d150d6f4a4e720882395744107a7b7c2473488ad994454d"
+        "9dabc3c709ad5d43f334e782bfa20272bfa96fdc96b79fa428e37508471f5144",
+        "a8be2856bdf3bb020d150d6f4a4e720882395744107a7b7c2473488ad994454d",
+        "c519798778c0d9564219f6ac8470a0605d7f54d4ef2d75adc58fe78abb4b02af"
       ],
       "extra_versions": 1,
       "files": [
@@ -113,7 +115,25 @@
       ],
       "high_water": 1767225655000000,
       "lacking": 0,
+      "large_changes": [],
       "last_signed_us": null,
+      "losses": [
+        {
+          "content": "31f10aa5c1ffb155ba8d402f638f025605ea9d5a63e63da753c1b6d8e4f7bff2",
+          "record": "081281efd9ec77a63beeb683a303d816186fe1012b2a917ea24a3785d6481835",
+          "view": "LossView { record: RecordHash(081281efd9ec77a63beeb683a303d816186fe1012b2a917ea24a3785d6481835), by: Some(RecordHash(32682c84386a55766c085569d7830d52621aa610c65df2fdda78276161424d33)), deleted: true, lost_us: 1767225653000000, counts: false, change: None }"
+        },
+        {
+          "content": "eff2cdcb0d3e5a7a42c5e8231b8365d1bd1596270436e40f9a69f1ce0f7a042d",
+          "record": "084158a833e490b7ba51db189ce5fc2bf761344be85d1121e0d2ff657e117f05",
+          "view": "LossView { record: RecordHash(084158a833e490b7ba51db189ce5fc2bf761344be85d1121e0d2ff657e117f05), by: Some(RecordHash(19d0979323204b24bbd0d78f684e8374b4cad5ccd8b89a38eb519cb6903b4d84)), deleted: false, lost_us: 1767225646000000, counts: false, change: None }"
+        },
+        {
+          "content": "399dc62fbf868aae43da1602c7672f15d0143198ea2857f1040502e381d1a831",
+          "record": "19d0979323204b24bbd0d78f684e8374b4cad5ccd8b89a38eb519cb6903b4d84",
+          "view": "LossView { record: RecordHash(19d0979323204b24bbd0d78f684e8374b4cad5ccd8b89a38eb519cb6903b4d84), by: Some(RecordHash(90fc582a0f6e5a9cb535a0b6b96e431f09cad9fccaaedddea1cb944bb2b78734)), deleted: true, lost_us: 1767225655000000, counts: false, change: None }"
+        }
+      ],
       "records": [
         "32682c84386a55766c085569d7830d52621aa610c65df2fdda78276161424d33",
         "49d47a258675ce75974088db7d2c58401fe39abcd101d0d1aa7eebb83e13c199",

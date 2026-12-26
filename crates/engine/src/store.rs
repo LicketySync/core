@@ -28,8 +28,16 @@
 //! | `e/v/<f>` | which entries' stamps are believed: the generation (8 bytes), then a byte for stopped in order, running, or waited for its key (no entry is believed then) and, if running and where it can be told, the boot of the system it runs in (16 bytes) |
 //! | `e/u/<f>` | the tag of the folder's marker (16 bytes), then, while the marker is being given another, that one (16 bytes) (`crate::familiar`) |
 //! | `e/k/<f>` | at a read or sealed holder, the folder's verification key (1 952 bytes), checked against the folder ID when it is read (`crate::learn`) |
+//! | `e/x/<f>/<record hash>` | a loss, at a read or write holder: the envelope of the version of a file that went (`crate::losses`) |
+//! | `e/o/<f>/<record hash>` | when and how it went (`crate::losses`, `rows`) |
+//! | `e/d/<f>/<record hash>` | a version of a file that came within the last hour, or whose chunks have not all come: when (the same) |
+//! | `e/q/<f>/<number>` | a large change, by its number (8 bytes): 1 (the format), when it began, as `crate::losses` stores a time (20 bytes), and, once it is over, when it ended by the wall clock (8 bytes) |
+//! | `e/y/<f>` | what those times are counted by: 1 (the format), how long the device ran with the folder open, in microseconds (8 bytes), the days counted (4 bytes), the date of the last (8 bytes) and how long it had run then (8 bytes), and the last large change's number (8 bytes) |
 //! | `e/probe` | the resume probe's last write (empty) |
 //! | `w/…` | the harness's, never the engine's |
+//!
+//! Each `e/o`, `e/d`, `e/q` and `e/y` row is stored twice over, one after the other, so
+//! that a damaged one is known.
 //!
 //! No secret is stored (`keys.md` 8.2: phase 0 stores none): the device seed
 //! and the folder keys come from the config at every start. The store is
@@ -79,6 +87,16 @@ const TRUST: &[u8] = b"e/v/";
 const TAGS: &[u8] = b"e/u/";
 /// The prefix of every folder's verification key.
 const VERIFYING: &[u8] = b"e/k/";
+/// The prefix of every loss's envelope.
+pub(crate) const LOST: &[u8] = b"e/x/";
+/// The prefix of when and how each went.
+pub(crate) const LOSSES: &[u8] = b"e/o/";
+/// The prefix of every version that came lately.
+pub(crate) const CAME: &[u8] = b"e/d/";
+/// The prefix of every large change.
+pub(crate) const LARGE: &[u8] = b"e/q/";
+/// The prefix of every folder's time that ran.
+const RAN: &[u8] = b"e/y/";
 /// The resume probe's key.
 pub(crate) const PROBE: &[u8] = b"e/probe";
 
@@ -90,7 +108,7 @@ pub(crate) fn prefix(kind: &[u8], folder: &FolderId) -> Vec<u8> {
     key
 }
 
-fn key_of(kind: &[u8], folder: &FolderId, id: &[u8]) -> Vec<u8> {
+pub(crate) fn key_of(kind: &[u8], folder: &FolderId, id: &[u8]) -> Vec<u8> {
     let mut key = prefix(kind, folder);
     key.extend_from_slice(id);
     key
@@ -157,6 +175,18 @@ pub(crate) fn tags_key(folder: &FolderId) -> Vec<u8> {
 /// `e/k/<f>`.
 pub(crate) fn verifying_key(folder: &FolderId) -> Vec<u8> {
     let mut key = VERIFYING.to_vec();
+    key.extend_from_slice(folder.as_bytes());
+    key
+}
+
+/// `e/x/<f>/<record hash>`.
+pub(crate) fn lost_key(folder: &FolderId, hash: &RecordHash) -> Vec<u8> {
+    key_of(LOST, folder, hash.as_bytes())
+}
+
+/// `e/y/<f>`.
+pub(crate) fn ran_key(folder: &FolderId) -> Vec<u8> {
+    let mut key = RAN.to_vec();
     key.extend_from_slice(folder.as_bytes());
     key
 }
@@ -239,7 +269,7 @@ pub(crate) struct Loaded {
 }
 
 /// The suffix of `key` after `start`, if `key` has it.
-fn suffix<'a>(key: &'a [u8], start: &[u8]) -> Option<&'a [u8]> {
+pub(crate) fn suffix<'a>(key: &'a [u8], start: &[u8]) -> Option<&'a [u8]> {
     key.get(start.len()..)
 }
 

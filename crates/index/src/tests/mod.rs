@@ -38,6 +38,7 @@ mod fuzz_seeds;
 mod heads;
 mod identical;
 pub(crate) mod kit;
+mod lost;
 mod open;
 mod outcomes;
 mod properties;

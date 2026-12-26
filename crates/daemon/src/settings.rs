@@ -19,7 +19,6 @@ use licketysync_api::settings::{
     ChangeSettings, ConnectivitySetting, NumberSetting, SettingChange, SettingId, SettingLevel,
     SettingState, Settings, Setup, SwitchSetting, TextSetting, check_changes,
 };
-use licketysync_engine::brake::{DEFAULT_BRAKE_FILES, DEFAULT_BRAKE_PERCENT};
 use serde::{Deserialize, Serialize};
 
 use crate::service::{Answer, check_revision};
@@ -31,6 +30,10 @@ mod text;
 /// How long replaced and deleted files are kept unless the person says
 /// otherwise.
 const ARCHIVE_DAYS: u32 = 30;
+/// The change brake's threshold unless the person says otherwise: a share of the
+/// folder's files in percent, and a number of them.
+const BRAKE_PERCENT: u32 = 20;
+const BRAKE_FILES: u64 = 1000;
 /// The longest name of a device or a folder, in characters.
 const MAX_NAME: usize = 64;
 
@@ -417,8 +420,8 @@ impl Default for FolderBook {
             switches: BTreeMap::new(),
             brake: Brake {
                 on: true,
-                percent: DEFAULT_BRAKE_PERCENT.into(),
-                files: DEFAULT_BRAKE_FILES,
+                percent: BRAKE_PERCENT,
+                files: BRAKE_FILES,
             },
             archive_days: None,
         }
@@ -710,11 +713,11 @@ mod tests {
     }
 
     #[test]
-    fn a_new_folder_has_the_engines_change_brake() {
+    fn a_new_folder_has_the_change_brake_on() {
         let brake = FolderBook::default().brake;
         assert!(brake.on);
-        assert_eq!(brake.percent, u32::from(DEFAULT_BRAKE_PERCENT));
-        assert_eq!(brake.files, DEFAULT_BRAKE_FILES);
+        assert_eq!(brake.percent, 20);
+        assert_eq!(brake.files, 1000);
     }
 
     #[test]

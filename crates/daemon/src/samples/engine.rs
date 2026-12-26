@@ -116,11 +116,23 @@ fn seen(engine: &Engine, storage: &dyn Storage, folder: &FolderId) -> Value {
     });
     // A start frees those that wait for it.
     let chunks = view.stored_chunks.iter();
-    let chunks = chunks.filter(|chunk| !view.pending_free.contains(chunk));
+    let chunks = chunks
+        .filter(|chunk| !view.pending_free.contains(chunk) || view.kept_chunks.contains(chunk));
     let chunks = chunks.map(ToString::to_string);
+    let losses = view.losses.iter().map(|loss| {
+        let content = engine.read_kept(storage, folder, &loss.record).unwrap();
+        json!({
+            "record": loss.record.to_string(),
+            "view": format!("{loss:?}"),
+            "content": cipher_hash(&content).to_string(),
+        })
+    });
+    let large = view.large_changes.iter();
     json!({
         "tier": format!("{:?}", view.tier),
         "records": records,
+        "losses": losses.collect::<Vec<_>>(),
+        "large_changes": large.map(|change| format!("{change:?}")).collect::<Vec<_>>(),
         "extra_versions": view.extra_versions,
         "high_water": view.hw,
         "watermark": view.watermark,
@@ -222,9 +234,10 @@ fn opens(name: &str, (scenario, seed, device): (&str, u64, u64), tier: Tier, hel
     assert_eq!(seen(&engine, &alone.store, &folder), sample["finds"]);
     engine.on_stop(&mut alone);
 
-    // Nothing in it was given up or written anew, but for two things: the
-    // chunks that waited to be freed are, and the trust in the file entries
-    // changes with every start.
+    // Nothing in it was given up or written anew, but for three things: the
+    // chunks that waited to be freed are, the trust in the file entries changes
+    // with every start, and the time that ran is counted at the stop, which ends
+    // the hour of a version that came and a large change.
     let freed = before.iter().filter(|(key, _)| key.starts_with(b"e/f/"));
     let freed: Vec<_> = freed
         .map(|(key, _)| key[key.len() - 32..].to_vec())
@@ -232,7 +245,9 @@ fn opens(name: &str, (scenario, seed, device): (&str, u64, u64), tier: Tier, hel
     let kept = |rows: Vec<(Vec<u8>, Vec<u8>)>| {
         let rows = rows.into_iter();
         rows.filter(|(key, _)| {
-            !key.starts_with(b"e/v/") && !freed.iter().any(|hash| key.ends_with(hash))
+            let changes = [b"e/v/", b"e/d/", b"e/q/", b"e/y/"];
+            !changes.iter().any(|kind| key.starts_with(*kind))
+                && !freed.iter().any(|hash| key.ends_with(hash))
         })
         .collect::<Vec<_>>()
     };
@@ -259,7 +274,7 @@ fn a_kept_store_with_a_write_key_opens_as_it_was() {
         "write",
         ("engine-person", 23, 0),
         Tier::Write,
-        "abcfhlmprsuv",
+        "abcdfhlmoprsuvxy",
     );
 }
 
@@ -269,7 +284,7 @@ fn a_kept_store_with_a_read_key_opens_as_it_was() {
         "read",
         ("engine-sealed-cleanup", 0, 1),
         Tier::Read,
-        "chklmprsuv",
+        "cdhklmoprsuvxy",
     );
 }
 
@@ -285,6 +300,6 @@ fn a_kept_store_of_a_device_that_signed_a_cleanup_opens_as_it_was() {
         "signed",
         ("engine-watermark-late", 0, 0),
         Tier::Write,
-        "ampruv",
+        "achmopqruvxy",
     );
 }

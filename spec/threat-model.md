@@ -2071,7 +2071,7 @@ anything; and a directory, whose rename replaces nothing but an empty directory.
 to replace: the folder's new marker, over the old one. An exchange has no atomic fallback, so
 placement must not depend on one.
 
-Large changes (to come, `protocol.md` §4.7 item 9). Nothing holds back a deletion or a rewrite and
+Large changes (`protocol.md` §4.7 item 9). Nothing holds back a deletion or a rewrite and
 nobody is asked, however many there are and whether they were found on this disk or came from a
 peer; what stands against a mistake or an attack is that the content stays. Every device whose
 archive is on keeps what it lost for the archive's days, 30 by default: read and write holders as
@@ -2079,7 +2079,11 @@ files, sealed peers as chunks. When more than 20% of a folder's files, or 1 000,
 are deleted or rewritten within an hour, it keeps them for at least 30 days, and every device says
 so once and lets a write holder put the files back from whichever device has them. This limits a
 write holder's power to destroy (section 3.2): nothing a peer sends shortens the 30 days, and
-neither do a full disk or a limit on the archive's size.
+neither do a full disk or a limit on the archive's size. Built are the list of what a read or write
+holder lost and the keeping of its chunks, for 30 days; to come are the notice, putting back, sealed
+peers' part, the archive's days as a setting, and sending what is kept to a device that lacks it.
+Until then what a large change removed is on the disk of each device that kept it, and no command
+gets it out.
 
 **A device whose archive is off keeps nothing.** Where that is every device but the one the files
 were deleted on, such as two servers that nobody watches, an accidental mass deletion cannot be
@@ -2110,10 +2114,12 @@ files on each device; until then a holder of any key that kept the old record ca
 content again, and a read holder that guesses a chunk's exact content can learn that a deleted file
 held it. The kept files take room: up to the folder's size for each large change, whatever is added
 and deleted while it goes on, and apart from those up to one version an hour of each file for the
-archive's days. So a write holder can fill a disk, as it can by adding files (TM-22), though these
-can be removed only on each device: then nothing more arrives, and the person decides. A write
-holder can cause notices, one for each folder at a time. Whoever can move a device's clock on by a
-day again and again, not once, can end the keep there within hours.
+archive's days, and one version of each content that a file went back from. So a write holder can
+fill a disk, as it can by adding files (TM-22), though these can be removed only on each device:
+then nothing more arrives, and the person decides. A write holder can cause notices, one an hour for
+each folder. Whoever can set a device's clock again and again, not once, can end the keep there
+within hours by moving it on by a day each time, and by moving it back by less than an hour can have
+content that arrives meanwhile taken for new, and kept for an hour.
 
 The marker is the file `.licketysync/folder`. It holds the folder's ID and two random values that
 are otherwise only in this device's store: one for all its folders, and one for this folder. It also

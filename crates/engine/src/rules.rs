@@ -65,8 +65,12 @@ pub(crate) fn heads(f: &FileView) -> Vec<RecordHash> {
     h
 }
 
-/// A pair over which node 0 wrote `a.bin` twice: the first version's chunk
-/// is left unnamed on both.
+/// Longer than what was here for less than an hour is kept, once lost, with the
+/// tick that ends it.
+const PAST_A_LOSS: Duration = Duration::from_secs(4_201);
+
+/// A pair over which node 0 wrote `a.bin` twice, and kept what that replaced for
+/// its hour (item 9): the first version's chunk is left unnamed on both.
 fn dropped_version() -> (Net, CipherHash) {
     let mut net = pair();
     let v1 = write(&mut net, 0, "a.bin", &[1u8; 3000]).unwrap();
@@ -74,11 +78,17 @@ fn dropped_version() -> (Net, CipherHash) {
     let c1 = chunks_of(&net, 1, &v1)[0];
     assert!(stored(&net, 1, &c1));
     write(&mut net, 0, "a.bin", &[2u8; 3000]).unwrap();
-    net.advance(Duration::from_secs(3));
+    net.disconnect(0, 1);
+    net.connect(0, 1);
+    net.advance(Duration::from_secs(3_000));
+    for i in 0..2 {
+        assert!(stored(&net, i, &c1), "node {i}: kept, though a round ended");
+    }
+    net.advance(PAST_A_LOSS);
     for i in 0..2 {
         assert!(
             pending(&net, i, &c1),
-            "node {i}: listed in the dropping commit"
+            "node {i}: listed in the commit that ends its keep"
         );
         assert!(stored(&net, i, &c1), "node {i}: and still stored");
     }
@@ -997,10 +1007,13 @@ fn a_blob_this_device_freed_after_a_read_error_raises_no_corruption() {
     net.nodes[1].cx.storage.get_fail_prefix = Some(key.clone());
     net.restart(1, config(1, vec![folder_key(1, 1)]));
     net.advance(crate::engine::CHECK_SLOW);
-    net.nodes[1].cx.storage.get_fail_prefix = None;
     assert!(!stored(&net, 1, &c1));
     net.connect(0, 1);
+    net.advance(PAST_A_LOSS);
+    net.disconnect(0, 1);
+    net.connect(0, 1);
     net.advance(Duration::from_secs(5));
+    net.nodes[1].cx.storage.get_fail_prefix = None;
     assert!(
         !net.nodes[1].cx.storage.committed.contains_key(&key),
         "node 1 freed it"

@@ -84,6 +84,11 @@ const CONSTANTS: &[(&str, &str, &str)] = &[
     ("engine held chunks", "engine/src/store.rs", "HELD"),
     ("engine chunks to free", "engine/src/store.rs", "FREES"),
     ("engine file entries", "engine/src/store.rs", "ENTRIES"),
+    ("engine lost versions", "engine/src/store.rs", "LOST"),
+    ("engine losses", "engine/src/store.rs", "LOSSES"),
+    ("engine new versions", "engine/src/store.rs", "CAME"),
+    ("engine large changes", "engine/src/store.rs", "LARGE"),
+    ("engine time that ran", "engine/src/store.rs", "RAN"),
     ("engine trust", "engine/src/store.rs", "TRUST"),
     ("engine marker tags", "engine/src/store.rs", "TAGS"),
     (
@@ -174,6 +179,51 @@ const LAYOUTS: &[(&str, &str, &str)] = &[
     ("engine slot", "engine/src/store.rs", "fn slot_key("),
     ("engine changes", "engine/src/store.rs", "fn stage_changes("),
     ("engine marker tags", "engine/src/familiar.rs", "fn encode("),
+    (
+        "engine loss, start",
+        "engine/src/losses/rows.rs",
+        "fn head(",
+    ),
+    (
+        "engine loss, twice",
+        "engine/src/losses/rows.rs",
+        "fn twice(",
+    ),
+    (
+        "engine loss, time",
+        "engine/src/losses/rows.rs",
+        "fn put_moment(",
+    ),
+    (
+        "engine loss",
+        "engine/src/losses/rows.rs",
+        "fn encode_loss(",
+    ),
+    (
+        "engine loss, flags",
+        "engine/src/losses/rows.rs",
+        "mod flag ",
+    ),
+    (
+        "engine new version",
+        "engine/src/losses/rows.rs",
+        "fn encode_arrival(",
+    ),
+    (
+        "engine new version, flags",
+        "engine/src/losses/rows.rs",
+        "mod came ",
+    ),
+    (
+        "engine large change",
+        "engine/src/losses/rows.rs",
+        "fn encode_change(",
+    ),
+    (
+        "engine time that ran",
+        "engine/src/losses/rows.rs",
+        "fn encode_kept(",
+    ),
     (
         "engine file entry, trust",
         "engine/src/entries.rs",

@@ -18,6 +18,11 @@
 //! who then takes it away takes it from both, if the engine had not written it
 //! down for each.
 //!
+//! A person can also delete or overwrite by mistake, and then every device with a
+//! key that had the file keeps it (`protocol.md` 4.7 item 9): what an engine took
+//! from its disk for another device's change, and what a person took where the
+//! engine had written it down, has to read back whole from that device's store.
+//!
 //! What excuses the engine:
 //! - a power cut that takes back what no sync had written out, unless a record
 //!   says the engine had written it down (it promises to do so only with what is
@@ -44,8 +49,8 @@
 //!
 //! What cannot be said here yet, since the engine or the simulated disk has no
 //! such thing: ignored files, a folder that comes back empty or is another one,
-//! an older disk or database, joining again, and the brake with its undo. Nor do
-//! the scripts make empty files, which no content tells apart, files of several
+//! an older disk or database, joining again, and putting back what a change
+//! removed. Nor do the scripts make empty files, which no content tells apart, files of several
 //! chunks, other modes, a directory where a file was or a file where a directory
 //! was, or names that differ only in case.
 //!
@@ -978,7 +983,61 @@ impl Person {
                 return Err(format!("{id} keeps what was at {path} out of sight"));
             }
         }
+        for id in &ids {
+            self.can_be_put_back(run, *id, &ledger)?;
+        }
         self.wrote.check(&files, &ledger, archived, excused)
+    }
+
+    /// Whether `id` still has all that its engine took from its disk for another
+    /// device's change, and all that its own person took once the engine had
+    /// written it down there: as a version, or as one that went and is kept, whole
+    /// (`protocol.md` 4.7 item 9). No script lasts for the hour that the least of
+    /// them is.
+    fn can_be_put_back(&self, run: &Run, id: PeerId, ledger: &Ledger) -> Result<(), String> {
+        let sim = &run.sim;
+        let Some((engine, store)) = sim.peer(id).and_then(Member::engine).zip(sim.storage(id))
+        else {
+            return Ok(());
+        };
+        let view = engine.folder(&self.folder);
+        let lost = view.iter().flat_map(|v| &v.losses);
+        let lost = lost.filter_map(|l| engine.read_kept(store, &self.folder, &l.record).ok());
+        let files = engine.files(&self.folder);
+        let heads = files.iter().flat_map(|f| &f.heads).filter(|h| h.is_file());
+        let heads = heads.filter_map(|h| engine.read_file(store, &self.folder, &h.hash).ok());
+        let has: BTreeSet<Vec<u8>> = lost.chain(heads).collect();
+        let versions: BTreeSet<&[u8]> = ledger.bytes.values().map(Vec::as_slice).collect();
+        let archive = sim.disk(id).into_iter().flat_map(SimDisk::archive);
+        // What was in no record yet is a file only an archive has.
+        let archive = archive.filter(|(_, bytes)| versions.contains(bytes));
+        for (at, bytes) in archive {
+            if !has.contains(bytes) {
+                let n = number(bytes);
+                return Err(format!(
+                    "{id} took #{n} from {} and cannot put it back",
+                    at.1
+                ));
+            }
+        }
+        for (bytes, places) in &self.wrote.0 {
+            let own = |(by, path, _): &&(PeerId, String, usize)| {
+                let mut all = ledger.written.iter();
+                *by == id
+                    && all.any(|(p, at, hash)| {
+                        p == by && at == path && ledger.bytes.get(hash) == Some(bytes)
+                    })
+            };
+            if let Some((_, path, _)) = places.away.iter().find(own)
+                && !has.contains(bytes)
+            {
+                let n = number(bytes);
+                return Err(format!(
+                    "a person took #{n} from {path} on {id}, which cannot put it back"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The records written while a store failed, or by the first act 10 s after.
@@ -1397,6 +1456,98 @@ mod tests {
             let failed = failure(excusing(one, seed, third, acts));
             assert_eq!(failed.is_none(), one == [gap], "{one:?}: {failed:?}");
         }
+    }
+
+    const HOUR_MS: u64 = 3_700_000;
+
+    fn views(run: &Run) -> Vec<licketysync_engine::inspect::FolderView> {
+        let folder = run.world.folder_id(MAIN).unwrap();
+        let engine = |n| run.sim.peer(p(n)).and_then(Member::engine).unwrap();
+        (0..3).map(|n| engine(n).folder(&folder).unwrap()).collect()
+    }
+
+    /// Ten files here for more than an hour, and then `acts`.
+    fn after_an_hour(acts: impl IntoIterator<Item = (u64, u64, What)>) -> Run {
+        let files = (0..10).map(|n| (50, 0, save(&format!("f{n}"), n)));
+        let mut acts: Vec<_> = acts.into_iter().collect();
+        acts[0].0 += HOUR_MS;
+        let mut run = just(Tier::Read, &files.chain(acts).collect::<Vec<_>>());
+        assert_eq!(run.check().outcome.failure, None);
+        run
+    }
+
+    #[test]
+    fn what_a_mass_deletion_or_overwrite_took_is_kept_by_every_device_as_one_change() {
+        for overwrites in [false, true] {
+            let run = after_an_hour((0..6).map(|n| {
+                let path = format!("f{n}");
+                let act = if overwrites {
+                    save(&path, 100 + n)
+                } else {
+                    delete(&path)
+                };
+                (100, n % 2, act)
+            }));
+            for (n, view) in views(&run).iter().enumerate() {
+                let changes = &view.large_changes;
+                assert_eq!(changes.len(), 1, "device {n}");
+                assert_eq!(changes[0].versions, 6, "device {n}");
+                let all = view.losses.iter();
+                assert!(all.clone().all(|l| l.counts && l.deleted != overwrites));
+                assert_eq!(all.count(), 6, "device {n}");
+            }
+        }
+    }
+
+    #[test]
+    fn files_moved_and_moved_again_are_a_large_change_nowhere() {
+        let first = (0..8).map(|n| (100, 0, rename(&format!("f{n}"), &format!("g{n}"))));
+        let then = (0..8).map(|n| (100, 1, rename(&format!("g{n}"), &format!("h{n}"))));
+        let mut acts: Vec<_> = first.chain(then).collect();
+        acts[8].0 = 20_000;
+        let run = after_an_hour(acts);
+        for (n, view) in views(&run).iter().enumerate() {
+            assert!(view.large_changes.is_empty(), "device {n}");
+            assert!(view.losses.iter().all(|l| !l.counts), "device {n}");
+        }
+    }
+
+    #[test]
+    fn a_device_that_cannot_put_back_what_it_took_fails_the_run() {
+        let acts = [(0, 0, save("f", 1)), (4000, 0, delete("f"))];
+        let mut run = just(Tier::Write, &acts);
+        assert_eq!(run.check().outcome.failure, None);
+        let person = run.person.clone().unwrap();
+        let ledger = run.ledger.borrow().clone();
+        let bytes = ledger.bytes.values().find(|b| !b.is_empty()).unwrap();
+        for id in 0..3 {
+            assert_eq!(person.can_be_put_back(&run, p(id), &ledger), Ok(()));
+        }
+        // On another run no device has it, and here a person says one did.
+        let mut empty = just(Tier::Write, &[(0, 0, save("g", 2))]);
+        assert_eq!(empty.check().outcome.failure, None);
+        let failed = person.can_be_put_back(&empty, p(0), &ledger).unwrap_err();
+        assert!(failed.contains("a person took #1 from f"), "{failed}");
+        assert_eq!(person.can_be_put_back(&empty, p(1), &ledger), Ok(()));
+        // What the engine took is in the archive of device 1 alone.
+        let mut archive = run.sim.disk(p(1)).unwrap().archive();
+        assert!(archive.any(|(_, b)| b == bytes), "as the check above saw");
+        // Hours later the engine lists a young file that went no more, and here it
+        // would have had to.
+        let acts = [
+            (0, 0, save("f", 1)),
+            (0, 0, save("g", 2)),
+            (4000, 0, delete("f")),
+        ];
+        let mut run = just(Tier::Write, &acts);
+        assert_eq!(run.check().outcome.failure, None);
+        let ledger = run.ledger.borrow().clone();
+        let person = run.person.clone().unwrap();
+        assert_eq!(person.can_be_put_back(&run, p(1), &ledger), Ok(()));
+        let later = run.sim.now().saturating_add(Duration::from_secs(3 * 3600));
+        run.sim.run_until(later);
+        let failed = person.can_be_put_back(&run, p(1), &ledger).unwrap_err();
+        assert!(failed.contains("took #1 from f"), "{failed}");
     }
 
     // What is still wrong.

@@ -21,14 +21,15 @@ use core::fmt;
 use std::collections::BTreeSet;
 
 pub use licketysync_index::{Place, RecordState};
-use licketysync_keys::chunk::{ChunkError, open_chunk};
+use licketysync_keys::chunk::{ChunkError, ChunkKeys, PlainHash, open_chunk};
 use licketysync_keys::{CipherHash, FolderId, RecordHash, Tier};
 use licketysync_protocol::record::{Chunk, Dot, Kind, Record};
 
 use crate::engine::Engine;
 use crate::folder::{FolderState, OpenCounts};
+use crate::losses::lost_file;
 use crate::runtime::{Instant, Storage};
-use crate::store::chunk_key;
+use crate::store::{chunk_key, lost_key};
 
 /// One held record (live, a tree delete or a cleanup).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,10 +85,50 @@ pub struct FolderView {
     /// The chunks no held record names any more, freed at the end of the
     /// next round (`protocol.md` 4.7 item 1), ascending.
     pub pending_free: Vec<CipherHash>,
+    /// The versions of files that went and are kept, by record hash
+    /// (`protocol.md` 4.7 item 9).
+    pub losses: Vec<LossView>,
+    /// The chunks they name, ascending: kept whatever [`Self::pending_free`]
+    /// says.
+    pub kept_chunks: Vec<CipherHash>,
+    /// The large changes that took some of them in, the oldest first.
+    pub large_changes: Vec<LargeChange>,
     /// The chunks lacking, ascending.
     pub lacking: Vec<CipherHash>,
     /// Their stored bytes.
     pub bytes_needed: u64,
+}
+
+/// A version of a file that a deletion or another version took the place of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LossView {
+    /// Its record: [`Engine::read_kept`] gives its bytes, unless they were found
+    /// damaged in the store before it went.
+    pub record: RecordHash,
+    /// The record that took its place, `None` when only a name replaced it.
+    pub by: Option<RecordHash>,
+    /// The file was deleted, not changed.
+    pub deleted: bool,
+    /// When, by this device's clock, in microseconds since the Unix epoch.
+    pub lost_us: u64,
+    /// It counts: its content had been here for an hour and is not that of a
+    /// file that moved.
+    pub counts: bool,
+    /// The large change that took it in, by number.
+    pub change: Option<u64>,
+}
+
+/// Many files deleted or changed within an hour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LargeChange {
+    /// Its number, one more than that of the one before it.
+    pub number: u64,
+    /// When it became large, in microseconds since the Unix epoch.
+    pub began_us: u64,
+    /// When it was seen to be over; `None` while it goes on.
+    pub ended_us: Option<u64>,
+    /// The versions it took in.
+    pub versions: u32,
 }
 
 /// One head of a path.
@@ -263,6 +304,9 @@ impl Engine {
             last_signed_us: f.index.last_signed_us(),
             stored_chunks: f.book.stored().iter().copied().collect(),
             pending_free: f.pending_free.iter().copied().collect(),
+            losses: f.losses.list().collect(),
+            kept_chunks: f.losses.chunks().copied().collect(),
+            large_changes: f.losses.large().collect(),
             lacking: f.book.lacking().iter().copied().collect(),
             bytes_needed: f.book.bytes_needed(),
         })
@@ -357,20 +401,36 @@ impl Engine {
         let f = self.folders.get(folder).ok_or(ReadError::UnknownFolder)?;
         let keys = f.chunk_keys.as_ref().ok_or(ReadError::Sealed)?;
         let file = f.index.file(record).ok_or(ReadError::NotAFile)?;
-        let mut out = Vec::new();
-        for (i, c) in file.chunks.iter().enumerate() {
-            let blob = storage
-                .get(&chunk_key(folder, &c.cipher_hash))
-                .map_err(|_| ReadError::Storage)?
-                .ok_or(ReadError::Missing(c.cipher_hash))?;
-            let plain = file.plain_hashes.get(i).ok_or(ReadError::NotAFile)?;
-            let raw = open_chunk(keys, &blob, plain).map_err(ReadError::Corrupt)?;
-            out.extend_from_slice(&raw);
-        }
-        if out.len() as u64 != file.size {
-            return Err(ReadError::SizeMismatch);
-        }
-        Ok(out)
+        let chunks = file.chunks.iter().map(|c| c.cipher_hash);
+        let chunks = chunks.zip(&file.plain_hashes);
+        reassemble(storage, folder, keys, chunks, file.size)
+    }
+
+    /// The bytes of a version of a file that went ([`FolderView::losses`]), from
+    /// what `storage` keeps of it. Its signature is checked first, since the
+    /// store is not trusted for it (TM-9), then its chunks as
+    /// [`Self::read_file`] does.
+    ///
+    /// # Errors
+    /// [`ReadError`].
+    pub fn read_kept(
+        &self,
+        storage: &dyn Storage,
+        folder: &FolderId,
+        record: &RecordHash,
+    ) -> Result<Vec<u8>, ReadError> {
+        let f = self.folders.get(folder).ok_or(ReadError::UnknownFolder)?;
+        let keys = f.chunk_keys.as_ref().ok_or(ReadError::Sealed)?;
+        let record_keys = f.record_keys.as_ref().ok_or(ReadError::Sealed)?;
+        let envelope = storage.get(&lost_key(folder, record));
+        let envelope = envelope.map_err(|_| ReadError::Storage)?;
+        let verifier = f.index.verifier();
+        let kept = envelope.and_then(|e| lost_file(&e, record.as_bytes(), verifier, record_keys));
+        let kept = kept.filter(|(r, _)| r.verify(verifier).is_ok());
+        let (kept, meta) = kept.ok_or(ReadError::NotAFile)?;
+        let chunks = kept.chunks().iter().map(|c| c.cipher_hash);
+        let chunks = chunks.zip(&meta.plain_hashes);
+        reassemble(storage, folder, keys, chunks, meta.size)
     }
 
     /// Feeds `out` what peers that have converged on `folder` agree on (4.7
@@ -383,6 +443,30 @@ impl Engine {
             f.index.fingerprint(out);
         }
     }
+}
+
+/// The content of a version of `size` bytes, each of `chunks` opened against the
+/// plaintext hash at its position.
+fn reassemble<'a>(
+    storage: &dyn Storage,
+    folder: &FolderId,
+    keys: &ChunkKeys,
+    chunks: impl Iterator<Item = (CipherHash, &'a PlainHash)>,
+    size: u64,
+) -> Result<Vec<u8>, ReadError> {
+    let mut out = Vec::new();
+    for (hash, plain) in chunks {
+        let blob = storage
+            .get(&chunk_key(folder, &hash))
+            .map_err(|_| ReadError::Storage)?
+            .ok_or(ReadError::Missing(hash))?;
+        let raw = open_chunk(keys, &blob, plain).map_err(ReadError::Corrupt)?;
+        out.extend_from_slice(&raw);
+    }
+    if out.len() as u64 != size {
+        return Err(ReadError::SizeMismatch);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

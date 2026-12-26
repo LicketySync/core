@@ -11,9 +11,9 @@
 //! removes.
 
 use licketysync_keys::{CipherHash, RecordHash, Tier};
-use licketysync_protocol::record::WriterFault;
+use licketysync_protocol::record::{Kind, WriterFault};
 
-use super::kit::{Dev, T0, chunk, dev, forge, sealed_file};
+use super::kit::{Dev, T0, chunk, dev, forge, sealed_file, tombstone};
 use crate::{BaseError, Change, Place, Store};
 
 const TIERS: [Tier; 3] = [Tier::Write, Tier::Read, Tier::Sealed];
@@ -253,43 +253,33 @@ fn bases_beneath_lists_the_slots_there_with_heads_or_without() {
 }
 
 #[test]
-fn the_files_on_the_disk_are_counted_with_copies_and_without_directories() {
+fn paths_with_a_file_are_counted_once_and_directories_not() {
     let mut d = Dev::writer(0xd0);
     let count = |d: &Dev| d.ix.live_files();
     assert_eq!(count(&d), 0);
     d.mkdir("dir");
-    let a = d.put("dir/a", 1);
+    d.put("dir/a", 1);
     d.put("b", 2);
     d.put("b", 3);
     assert_eq!(count(&d), 2, "a new version is no new file");
+    let mut other = Dev::writer(0xd1);
+    let theirs = other.put("b", 4);
+    d.take(&other, &[theirs]);
+    assert_eq!(count(&d), 2, "a conflict is one path");
     let mut txn = d.ix.begin();
-    let copy = Place::Copy("a (1)".into());
-    txn.set_base("dir/a", copy.clone(), Some(a)).unwrap();
+    let gone = Change::Put(tombstone("dir/a", Kind::File, 9_000));
+    txn.write(&[gone], T0, &mut |b: &mut [u8]| b.fill(1))
+        .unwrap();
+    assert_eq!(txn.index().live_files(), 1);
     drop(txn);
     assert_eq!(count(&d), 2, "a dropped transaction counts for nothing");
-    let mut txn = d.ix.begin();
-    txn.set_base("dir/a", copy.clone(), Some(a)).unwrap();
-    let (changes, pending) = txn.finish();
-    d.store.commit(&changes).unwrap();
-    pending.commit();
-    assert_eq!(count(&d), 3);
-    d.delete("b");
-    assert_eq!(count(&d), 2);
-    d.mkdir("b");
-    assert_eq!(count(&d), 2, "a directory where a file was deleted");
-    d.put("x", 1);
-    assert_eq!(count(&d), 3);
-    d.mkdir("x");
-    assert_eq!(count(&d), 2, "a directory in place of a file");
-    d.put("x", 1);
-    assert_eq!(count(&d), 3, "and a file in place of a directory");
-    d.delete("x");
-    let mut txn = d.ix.begin();
-    txn.set_base("dir/a", copy, None).unwrap();
-    let (changes, pending) = txn.finish();
-    d.store.commit(&changes).unwrap();
-    pending.commit();
+    d.delete("dir/a");
     assert_eq!(count(&d), 1);
+    d.mkdir("dir/a");
+    assert_eq!(count(&d), 1, "a directory where a file was deleted");
+    let mut sealed = Dev::sealed(0xd2);
+    sealed.take_all(&d);
+    assert_eq!(count(&sealed), 0, "it reads no kind");
 }
 
 #[test]

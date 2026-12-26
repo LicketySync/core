@@ -124,6 +124,9 @@ impl Waiting {
             last_signed_us: None,
             stored_chunks: Vec::new(),
             pending_free: Vec::new(),
+            losses: Vec::new(),
+            kept_chunks: Vec::new(),
+            large_changes: Vec::new(),
             lacking: Vec::new(),
             bytes_needed: 0,
         }

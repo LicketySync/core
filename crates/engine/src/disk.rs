@@ -22,7 +22,7 @@
 //! asks nothing of another (`crate::familiar`). It keeps the stamps it saw over a
 //! restart (`crate::entries`), compares no [`FileId`] and always says
 //! [`Displaced::Archive`]. Nothing may run it on a person's folder
-//! yet: a peer's deletions pass no brake (TM-35).
+//! yet: a deletion has no file moved to the archive (TM-35).
 //!
 //! # States of a path
 //!
