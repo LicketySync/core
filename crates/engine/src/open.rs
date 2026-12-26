@@ -38,7 +38,7 @@
 //! signs one"), which on-start's commit makes.
 
 use licketysync_index::Index;
-use licketysync_keys::FolderKey;
+use licketysync_keys::{CipherHash, FolderKey};
 use licketysync_protocol::proof::FolderCredential;
 
 use crate::chunks::ChunkBook;
@@ -164,6 +164,13 @@ impl Engine {
             key: learned.then(|| index.verifier().clone()),
             changes,
         });
+        // What a base names was verified before it was put on the disk.
+        let bases = index.bases_beneath("");
+        let in_place = bases.map(|(_, _, hash)| *hash).collect();
+        let generation = entries::draw(cx);
+        let mut check_from = [0; 32];
+        check_from[..8].copy_from_slice(&generation.to_be_bytes());
+        let book = ChunkBook::new(stored_chunks).with_in_place(in_place, CipherHash(check_from));
         self.folders.insert(
             id,
             Folder {
@@ -175,7 +182,7 @@ impl Engine {
                     .map(licketysync_keys::chunk::ChunkKeys::chunker),
                 chunk_keys,
                 record_keys,
-                book: ChunkBook::new(stored_chunks),
+                book,
                 health,
                 paused: None,
                 open,
@@ -191,7 +198,6 @@ impl Engine {
         );
         self.walk_all(id);
         self.made_before(id);
-        let generation = entries::draw(cx);
         let gone = self.local.pending(id).gone();
         if let Some(f) = self.folders.get_mut(&id) {
             if learned {

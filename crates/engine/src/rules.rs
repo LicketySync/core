@@ -636,10 +636,11 @@ fn a_blob_found_changed_when_read_again_raises_the_local_issue_and_is_deleted() 
     let r = write(&mut net, 0, "a.bin", &[5u8; 900]).unwrap();
     let chunk = chunks_of(&net, 0, &r)[0];
     let key = crate::store::chunk_key(&folder(), &chunk);
-    // The restart judges every stored chunk again; this one's blob cannot
-    // be read then.
+    // Every stored chunk is read again after a start; this one's blob
+    // cannot be read then.
     net.nodes[0].cx.storage.get_fail_prefix = Some(key.clone());
     net.restart(0, config(0, vec![folder_key(1, 1)]));
+    net.advance(crate::engine::CHECK_SLOW);
     assert!(!stored(&net, 0, &chunk), "forgotten after the read error");
     net.nodes[0].cx.storage.get_fail_prefix = None;
     net.nodes[0].cx.storage.flip(&key);
@@ -976,7 +977,7 @@ fn a_file_and_two_nested_tree_deletes_in_either_order_leave_the_same_disk() {
 
 #[test]
 fn a_blob_this_device_freed_after_a_read_error_raises_no_corruption() {
-    // The bug: node 1 could not read a blob at a restart and kept it to read
+    // The bug: node 1 could not read a blob after a restart and kept it to read
     // again; it then freed that chunk itself (the version naming it was
     // replaced), and the free tick, finding it gone, took it for a blob
     // changed at rest. A blob this device freed is no longer one to read
@@ -991,6 +992,7 @@ fn a_blob_this_device_freed_after_a_read_error_raises_no_corruption() {
     net.advance(Duration::from_secs(61));
     net.nodes[1].cx.storage.get_fail_prefix = Some(key.clone());
     net.restart(1, config(1, vec![folder_key(1, 1)]));
+    net.advance(crate::engine::CHECK_SLOW);
     net.nodes[1].cx.storage.get_fail_prefix = None;
     assert!(!stored(&net, 1, &c1));
     net.connect(0, 1);
@@ -1014,7 +1016,7 @@ fn a_blob_this_device_freed_after_a_read_error_raises_no_corruption() {
 #[test]
 fn a_conflict_copy_keeps_its_place_on_the_disk_while_its_chunk_is_forgotten() {
     // The bug: a copy slot was cleared whenever its record was not on the disk
-    // at that moment, so a copy whose chunk could not be read at a restart
+    // at that moment, so a copy whose chunk could not be read after a restart
     // lost its slot, and the next write over the conflict did not turn it into
     // a file. A copy slot goes only once its record is no conflict copy any
     // more.
@@ -1026,6 +1028,7 @@ fn a_conflict_copy_keeps_its_place_on_the_disk_while_its_chunk_is_forgotten() {
     let key = crate::store::chunk_key(&folder(), &chunk);
     net.nodes[0].cx.storage.get_fail_prefix = Some(key);
     net.restart(0, config(0, vec![folder_key(1, 1)]));
+    net.advance(crate::engine::CHECK_SLOW);
     net.nodes[0].cx.storage.get_fail_prefix = None;
     assert!(!stored(&net, 0, &chunk), "the copy's chunk is forgotten");
     let f0 = file(&net, 0, "f.txt").unwrap();

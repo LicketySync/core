@@ -77,6 +77,8 @@ pub(crate) struct Work {
     /// Folders some of whose records this handler did not judge or rolled
     /// back: each is paused or owed a round (`crate::sync`).
     pub(crate) skipped: BTreeSet<FolderId>,
+    /// What the handler may still read of the stored blobs to judge them.
+    pub(crate) budget: crate::chunks::Budget,
 }
 
 impl Work {

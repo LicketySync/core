@@ -54,6 +54,12 @@ pub(crate) enum Purpose {
     /// A path found gone is to be looked for again, or a folder walked
     /// (`crate::walks`).
     Walks,
+    /// Stored chunks wait to be judged for a version that names them
+    /// (`crate::chunks`).
+    ChunksDue,
+    /// Stored chunks were not read since the start (`crate::chunks`, "After a
+    /// start").
+    ChunksUnchecked,
 }
 
 impl Purpose {
@@ -67,7 +73,9 @@ impl Purpose {
             | Self::WatermarkCheck
             | Self::FreeTick
             | Self::LocalRetry
-            | Self::Walks => None,
+            | Self::Walks
+            | Self::ChunksDue
+            | Self::ChunksUnchecked => None,
         }
     }
 }

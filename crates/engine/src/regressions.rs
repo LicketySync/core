@@ -94,8 +94,8 @@ fn misbehave(net: &mut Net, from: usize, to: usize) {
 
 #[test]
 fn a_blob_changed_at_rest_is_fetched_again_after_a_restart_and_blames_no_record() {
-    // E1, the restart path: a restart judges every wanted stored chunk again,
-    // and a blob that changed in this device's storage is no record's fault.
+    // E1, the restart path: a stored chunk is read again after a restart, and a
+    // blob that changed in this device's storage is no record's fault.
     let mut net = pair();
     let content = vec![5u8; 2500];
     let hash = write(&mut net, 0, "a.bin", &content).unwrap();
@@ -241,6 +241,7 @@ fn a_failed_refetch_commit_never_counts_a_blob_changed_at_rest_as_stored_and_goo
     let chunk = first_chunk(&net, 0, hash);
     net.nodes[0].cx.storage.flip(&chunk_key(&folder(), &chunk));
     net.restart(0, key_config(0));
+    net.advance(crate::engine::CHECK_SLOW);
     assert!(named_changed_at_rest(&net, 0, chunk));
     net.hold = Some(Hold::new(1, 0, MessageType::ChunkReply));
     net.connect(0, 1);

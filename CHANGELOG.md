@@ -35,6 +35,17 @@ changed and why.
   program, which is the person's to decide. For ufw the package brings the ports by name. For firewalld
   it does not: once the package is removed, a zone that still names its service makes firewalld start
   without any of the person's settings, so the command names the ports themselves.
+- Engine: opening a folder no longer reads every stored chunk (`threat-model.md` TM-10). The first
+  thing a start did was to read, hash and decrypt all of them, about 5 s a gigabyte on a laptop,
+  while nothing else ran. That reading protected no use of a chunk: each is checked again when it is
+  served, put on the disk or found stored already when a file is written. It did find a chunk that
+  had gone bad while nothing used it, so all are still read once after a start, but slowly and in
+  the background. What the disk has already counts as verified, since it was put there only after it
+  was; chunks of a version that still waits for the disk are read first, some 4 MB at a time, with
+  everything else having its turn in between. The same limit, for all folders together, now holds
+  when a record that arrives names many stored chunks, whatever lengths it names for them. Checking
+  them only when they are used was the other choice; a chunk that went bad would then be found when
+  the last good copy may be gone.
 - Specs: Tor is no longer planned (`threat-model.md` TM-25, `protocol.md` 9, `suites.md` 2.6). It
   needed a second program with cryptography of its own that is not post-quantum, and it is slow for
   files; direct connections, hole punching and public relays connect most devices without it. It

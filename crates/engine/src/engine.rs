@@ -65,6 +65,8 @@ pub struct Engine {
     /// Chunk requests outstanding, on which connections, since when
     /// (`crate::inflight`).
     pub(crate) in_flight: InFlight,
+    /// The folder whose stored blobs a timer checked last (`crate::chunks`).
+    pub(crate) checked: Option<FolderId>,
     /// When the chunk patience timer is armed for; once that instant is not
     /// after `now`, the timer is due and is left to fire.
     patience_at: Option<Instant>,
@@ -189,6 +191,14 @@ pub(crate) fn tick(cx: &dyn Context, peer: PeerId) -> Tick {
 /// (`protocol.md` 4.7 item 1: once a minute).
 const FREE_TICK: Duration = Duration::from_secs(60);
 
+/// The pause between two checks of stored chunks that a version waits for
+/// (`crate::chunks`, "After a start"): everything else has its turn in it.
+pub(crate) const CHECK_DUE: Duration = Duration::from_millis(10);
+
+/// The pause between two checks of stored chunks that nothing waits for: at
+/// most some 4 MB a second, a fiftieth of one core and no strain on a disk.
+pub(crate) const CHECK_SLOW: Duration = Duration::from_secs(1);
+
 /// A connection's deadline as an instant of the runtime's clock.
 fn instant(d: Duration) -> Instant {
     Instant::from_nanos(u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
@@ -224,6 +234,7 @@ impl Engine {
             conns: BTreeMap::new(),
             timers: TimerTable::new(),
             in_flight: InFlight::default(),
+            checked: None,
             patience_at: None,
             deferred: BTreeMap::new(),
             forget: BTreeSet::new(),
@@ -589,7 +600,8 @@ impl Engine {
     /// is paused, the deferred commit while phase C left index work or a
     /// folder that accepts records owes a watermark check that waited for a
     /// commit of its own (`crate::watermark`), the free tick while chunks
-    /// wait to be freed or re-read, and the chunk
+    /// wait to be freed or re-read, the checks of stored chunks while some wait
+    /// for one, and the chunk
     /// patience, once the chunk requests that all ended in this handler are
     /// gone, each hash still lacking keeping only its place
     /// (`InFlight::sweep`). A patience timer that is due is
@@ -630,6 +642,20 @@ impl Engine {
             .any(|f| !f.pending_free.is_empty() || f.book.has_unread())
         {
             arm(cx, Purpose::FreeTick, now.saturating_add(FREE_TICK));
+        }
+        if self
+            .folders
+            .values()
+            .any(|f| f.accepting() && f.book.has_due())
+        {
+            arm(cx, Purpose::ChunksDue, now.saturating_add(CHECK_DUE));
+        }
+        if self
+            .folders
+            .values()
+            .any(|f| f.accepting() && f.book.has_unchecked())
+        {
+            arm(cx, Purpose::ChunksUnchecked, now.saturating_add(CHECK_SLOW));
         }
         let folders = &self.folders;
         self.in_flight.sweep(now, |folder, hash| {
@@ -782,6 +808,8 @@ impl Engine {
             Purpose::WatermarkCheck => self.watermark_checks_due(cx),
             Purpose::LocalRetry => self.retry_local(cx),
             Purpose::Walks => self.next_local(cx),
+            Purpose::ChunksDue => self.check_blobs(cx, work, false),
+            Purpose::ChunksUnchecked => self.check_blobs(cx, work, true),
             Purpose::FreeTick => {
                 self.reread_blobs(cx, work);
                 let alone: Vec<FolderId> = self

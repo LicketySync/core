@@ -982,9 +982,9 @@ read or sealed holder keeps in the same store is checked against the folder ID f
 is replaced from the key store's copy, or asked for again when both fail, with no record dropped for
 it. The check costs one ML-DSA-65 verification per stored record, 30 to 50 µs on one core of a
 laptop or desktop processor. A folder of 100 000 small files written by one device, its store in the
-system's cache, opens in about 7 s on a four-core laptop processor, where the checks by themselves
-take 1.3 s on all eight threads (10 s and 4.4 s on one core), and in about 8 s on an eight-core
-desktop processor, where they take 0.4 s (measured with `daemon`'s `folder_open` example). A phone
+system's cache, opens in about 5.9 s on a four-core laptop processor, where the checks by themselves
+take 1.3 s on all eight threads (9.4 s and 4.9 s on one core); on an eight-core desktop processor
+they take 0.4 s (measured with `daemon`'s `folder_open` example). A phone
 and a Raspberry Pi 4 are still to be measured. A labelled keyed checksum per stored record, which
 would need a per-device secret, be forgeable by anything that reads it and be lost on reinstall, is
 adopted instead only if measurements on a phone or NAS show start-up too slow. The key store remains
@@ -1009,21 +1009,28 @@ signed (a seal that will not open, a chunk that fails its plaintext hash), becau
 a write holder signed and the sender, perhaps an honest sealed peer, merely forwarded it. A record
 in the device's own index store that fails step 1 or its signature when its folder opens involves no
 connection: it is dropped and reported, never applied or served (TM-9; `protocol.md` §5, "Stored
-record fails its check"). One refusal is deliberately uninformative: a folder proof that fails for
-any reason gets the same uniform REJECTED and the connection is kept, so that a probe learns nothing
-about which folders a device holds. Nothing is skipped, defaulted or retried with weaker checks, and
-no key has a default value; `protocol.md`'s rules table is the complete record of which cause has
-which outcome (this refines the plan's "drops the connection": a failure inside a
-validly signed body keeps the connection, because the sender may be an honest forwarder). Stops the
-"ghost key", where a missing key became an all-zero default and failures were skipped silently
-(Nextcloud 2024). Enforced by `keys`, `protocol`, `index` and `engine`: every verifying function
-returns a typed error and every caller propagates it to the connection; `clippy::unwrap_used` and
-`expect_used` are denied. Residual: `aws-lc-rs` reports a verification that failed for want of memory
-exactly as it reports a bad signature. On a device out of memory a genuine record or DeviceProof can
-therefore be refused as forged, the connection closed and an honest peer named in an issue, and a
-genuine stored record dropped when its folder opens: it is fetched again from the peers that hold it,
-and lost if none does. Nothing forged is ever accepted, and a peer can bring this about only by
-exhausting memory, which TM-22 bounds once its residuals are closed.
+record fails its check"). Nor does a stored chunk that changed at rest: its ciphertext hash is
+checked every time it is served, put on the disk or found stored already when a file is written, and
+one that fails is never sent or put on the disk; it is deleted, reported by its hash and fetched
+again. Opening a folder does not read the chunks of files already in place; the engine reads each
+stored chunk once after a start, slowly (about 4 MB a second), so that a changed one that nothing
+uses is found while another peer may still hold it. In a large folder that takes hours, and a device
+that is stopped before it has read all begins elsewhere the next time. One refusal is deliberately
+uninformative: a folder proof that fails for any reason gets the same uniform REJECTED and the
+connection is kept, so that a probe learns nothing about which folders a device holds. Nothing is
+skipped, defaulted or retried with weaker checks, and no key has a default value; `protocol.md`'s
+rules table is the complete record of which cause has which outcome (this refines the plan's "drops
+the connection": a failure inside a validly signed body keeps the connection, because the sender may
+be an honest forwarder). Stops the "ghost key", where a missing key became an all-zero default and
+failures were skipped silently (Nextcloud 2024). Enforced by `keys`, `protocol`, `index` and
+`engine`: every verifying function returns a typed error and every caller propagates it to the
+connection; `clippy::unwrap_used` and `expect_used` are denied. Residual: `aws-lc-rs` reports a
+verification that failed for want of memory exactly as it reports a bad signature. On a device out
+of memory a genuine record or DeviceProof can therefore be refused as forged, the connection closed
+and an honest peer named in an issue, and a genuine stored record dropped when its folder opens: it
+is fetched again from the peers that hold it, and lost if none does. Nothing forged is ever
+accepted, and a peer can bring this about only by exhausting memory, which TM-22 bounds once its
+residuals are closed.
 
 **TM-11. Every purpose key has its own label, and associated data binds every ciphertext to its
 place.** Every symmetric key, nonce key, chunk-hash key, handshake hint and payload key and signing

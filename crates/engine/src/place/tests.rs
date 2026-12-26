@@ -1723,3 +1723,35 @@ fn a_file_that_was_in_use_when_it_was_to_go_is_not_taken_for_one_put_back() {
     assert_eq!(versions(&net, 0), []);
     settled(&net);
 }
+
+/// The bug: a large file just saved was not yet known for a whole version, so
+/// another device's took its place before its conflict copy was there.
+#[test]
+fn a_large_file_just_saved_has_its_copy_before_another_version_takes_its_place() {
+    let mut net = pair(1);
+    send(&mut net, "a", b"one");
+    net.disconnect(0, 1);
+    let mine = noise(5, 4 << 20);
+    edit(&mut net, "a", file(&mine));
+    // Theirs comes first: it is the newer one.
+    net.with(0, |e, cx| {
+        e.write_file(cx, folder(), "a", b"theirs", i64::MAX / 2)
+    })
+    .unwrap();
+    // Its chunks are not read back before the devices connect.
+    let event = DiskEvent::Report {
+        folder: folder(),
+        path: "a".to_owned(),
+        seen: files(&mut net).seen(&(folder(), "a".to_owned())),
+        named: false,
+    };
+    net.with(1, |e, cx| e.disk_event(cx, event));
+    let record = net.nodes[1].engine.bases(&folder(), "a")[0].1;
+    let copy = crate::sync::disk::copy_name("a", &record).unwrap();
+    net.connect(0, 1);
+    let kept = on_disk(&net, &copy) == file(&mine) || on_disk(&net, "a") == file(&mine);
+    assert!(kept, "one of the two holds it");
+    net.advance(Duration::from_secs(60));
+    assert_eq!(on_disk(&net, "a"), file(b"theirs"));
+    assert_eq!(on_disk(&net, &copy), file(&mine));
+}

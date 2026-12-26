@@ -35,8 +35,27 @@
 //! of a file record has verified, the plaintext lengths must sum to the
 //! record's size, or that too is a writer fault naming the record. A record
 //! that comes to name a hash already stored is judged against the stored blob
-//! then; after a restart every wanted position is judged again the same way,
-//! once, since what was verified is not stored.
+//! then.
+//!
+//! # After a start
+//!
+//! What was verified is not stored, and reading every blob again takes as long
+//! as the folder is large, so a start reads none for what is on the disk
+//! already:
+//!
+//! - A version that a base names was put on the disk only once all of it had
+//!   verified, or was written here, so it counts as verified
+//!   ([`Verified::InPlace`]).
+//! - The stored chunks of a version that waits to be put on the disk are read
+//!   and judged first, once all of them are stored.
+//! - Every other stored blob is read once after each start, slowly
+//!   ([`ChunkBook::check_next`]), so that one changed at rest is found and
+//!   fetched again while a peer still has it, though nothing uses it.
+//!
+//! None of this lets a changed blob through: a blob is checked against its
+//! hash whenever it is served, put on the disk or found stored already when a
+//! file is written here. One handler, whatever its folders, judges no more than
+//! its [`Budget`] allows; the rest waits for a timer.
 //!
 //! # A stored blob changed at rest (TM-10)
 //!
@@ -71,6 +90,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use licketysync_keys::chunk::{ChunkKeys, PlainHash, chunk_contents, cipher_hash};
 use licketysync_keys::{CipherHash, FolderId, RecordHash};
 
+use licketysync_protocol::limits::MAX_STORED_LEN;
+
 use crate::runtime::Storage;
 use crate::store::chunk_key;
 use licketysync_index::Wanted as WantedRecord;
@@ -82,9 +103,62 @@ struct Position {
     stored_len: u32,
     /// The plaintext hash at this position, for a key holder.
     plain: Option<PlainHash>,
-    /// Once judged good: the plaintext length (key holder) or the stored
-    /// length (sealed holder).
-    verified: Option<u64>,
+    verified: Verified,
+}
+
+/// Whether a chunk is good for a position that names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verified {
+    /// Not judged yet, or not good.
+    No,
+    /// The disk had the version when the folder opened (module documentation,
+    /// "After a start"), or it was written here; not read since.
+    InPlace,
+    /// Judged good: the plaintext length (key holder) or the stored length
+    /// (sealed holder).
+    Len(u64),
+}
+
+/// The stored bytes after which one handler judges no further stored blob: some
+/// 20 ms of one core.
+const CHECK_BYTES: usize = MAX_STORED_LEN;
+/// The most stored blobs that one handler judges.
+const CHECK_CHUNKS: usize = 256;
+
+/// What one handler may still read of the stored blobs to judge them, all its
+/// folders together. The bytes read count, not the lengths that records name,
+/// which may be false.
+#[derive(Debug)]
+pub(crate) struct Budget {
+    bytes: usize,
+    chunks: usize,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self {
+            bytes: CHECK_BYTES,
+            chunks: CHECK_CHUNKS,
+        }
+    }
+}
+
+impl Budget {
+    /// Nothing may be read.
+    pub(crate) const SPENT: Self = Self {
+        bytes: 0,
+        chunks: 0,
+    };
+
+    /// Whether another blob may be read.
+    pub(crate) const fn left(&self) -> bool {
+        self.bytes > 0 && self.chunks > 0
+    }
+
+    const fn take(&mut self, bytes: usize) {
+        self.bytes = self.bytes.saturating_sub(bytes);
+        self.chunks = self.chunks.saturating_sub(1);
+    }
 }
 
 /// One wanted record's positions, and its size for the reassembly check.
@@ -112,7 +186,7 @@ pub(crate) enum Finding {
 }
 
 /// One folder's chunk state.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct ChunkBook {
     /// Hashes whose blob is stored (committed, or staged by this handler).
     stored: BTreeSet<CipherHash>,
@@ -133,10 +207,20 @@ pub(crate) struct ChunkBook {
     /// read again on the free tick. Bounded by the chunks stored.
     unread: BTreeSet<CipherHash>,
     /// Records some chunk of which was stored or judged since the last
-    /// [`ChunkBook::take_ready`].
+    /// [`ChunkBook::take_ready`], and those counted as in place.
     advanced: BTreeSet<RecordHash>,
     lacking: BTreeSet<CipherHash>,
     bytes_needed: u64,
+    /// The records that a base named when the folder opened, or that were
+    /// written here since the last refresh, for the next one.
+    in_place: BTreeSet<RecordHash>,
+    /// Stored hashes to be judged now: what names them waits for it.
+    due: BTreeSet<CipherHash>,
+    /// Hashes found stored at the start whose blobs were not read since.
+    unchecked: BTreeSet<CipherHash>,
+    /// Where the check of those begins: elsewhere at each start, so that starts
+    /// too short to read all of them do not read the same ones each time.
+    check_from: CipherHash,
     /// The index changed since the last refresh.
     pub(crate) dirty: bool,
     /// The refreshes made, for the test that a page of duplicates makes
@@ -153,10 +237,47 @@ impl ChunkBook {
     /// computed by the first refresh.
     pub(crate) fn new(stored: BTreeSet<CipherHash>) -> Self {
         Self {
+            unchecked: stored.clone(),
             stored,
+            staged: BTreeMap::new(),
+            named_by_held: BTreeSet::new(),
+            wanted: BTreeMap::new(),
+            naming: BTreeMap::new(),
+            corrupt: BTreeSet::new(),
+            size_faults: BTreeSet::new(),
+            unread: BTreeSet::new(),
+            advanced: BTreeSet::new(),
+            lacking: BTreeSet::new(),
+            bytes_needed: 0,
+            in_place: BTreeSet::new(),
+            due: BTreeSet::new(),
+            check_from: CipherHash([0; 32]),
             dirty: true,
-            ..Self::default()
+            #[cfg(test)]
+            refreshes: 0,
+            #[cfg(test)]
+            opened: 0,
         }
+    }
+
+    /// The same, where bases name the records `in_place`, and the check of the
+    /// blobs that nothing waits for begins at `check_from`.
+    pub(crate) fn with_in_place(
+        mut self,
+        in_place: BTreeSet<RecordHash>,
+        check_from: CipherHash,
+    ) -> Self {
+        self.in_place = in_place;
+        self.check_from = check_from;
+        self
+    }
+
+    /// `records` are being written here: their chunks were just sealed or
+    /// compared, or are those of a version in place, so the refresh that finds
+    /// them held counts them as verified. Were they judged first, the disk would
+    /// not know for a while that a large file there is one of its versions.
+    pub(crate) fn written(&mut self, records: impl IntoIterator<Item = RecordHash>) {
+        self.in_place.extend(records);
     }
 
     /// Whether the blob of `hash` is stored.
@@ -231,7 +352,7 @@ impl ChunkBook {
         self.wanted.get(record).is_some_and(|w| {
             w.positions
                 .iter()
-                .all(|p| p.verified.is_some() && self.stored.contains(&p.hash))
+                .all(|p| p.verified != Verified::No && self.stored.contains(&p.hash))
         }) && !self.size_faults.contains(record)
     }
 
@@ -270,6 +391,8 @@ impl ChunkBook {
         }
         // Committed already, so no failed commit undoes them.
         self.stored.extend(&again);
+        // Not judged when they could not be read.
+        self.unchecked.extend(&again);
         for hash in &again {
             self.advance(hash);
         }
@@ -284,6 +407,8 @@ impl ChunkBook {
     pub(crate) fn forget(&mut self, hash: &CipherHash) {
         self.stored.remove(hash);
         self.unread.remove(hash);
+        self.unchecked.remove(hash);
+        self.due.remove(hash);
         self.dirty = true;
     }
 
@@ -325,10 +450,10 @@ impl ChunkBook {
     }
 
     /// Recomputes what the folder wants and lacks from the records the index
-    /// says it wants and the hashes its held records name, judging every
-    /// wanted position whose hash is stored and not yet judged against the
-    /// stored blob. Returns what the Issues list must name, and whether a
-    /// hash newly lacks (a pass trigger).
+    /// says it wants and the hashes its held records name, and judges stored
+    /// blobs that a wanted position waits for, as many as `budget` allows
+    /// ([`Self::has_due`] says whether more wait). Returns what the Issues list
+    /// must name, and whether a hash newly lacks (a pass trigger).
     pub(crate) fn refresh(
         &mut self,
         folder: &FolderId,
@@ -336,6 +461,7 @@ impl ChunkBook {
         named: BTreeSet<CipherHash>,
         keys: Option<&ChunkKeys>,
         storage: &dyn Storage,
+        budget: &mut Budget,
     ) -> (Vec<Finding>, bool) {
         self.dirty = false;
         #[cfg(test)]
@@ -352,7 +478,7 @@ impl ChunkBook {
                         hash: c.hash,
                         stored_len: c.stored_len,
                         plain: c.plain,
-                        verified: None,
+                        verified: Verified::No,
                     })
                     .collect();
                 (
@@ -364,7 +490,16 @@ impl ChunkBook {
                 )
             })
             .collect();
+        let in_place = core::mem::take(&mut self.in_place);
         for (hash, w) in &mut wanted {
+            if in_place.contains(hash) {
+                // A copy of it may still be to be put on the disk.
+                self.advanced.insert(*hash);
+                let there = |p: &&mut Position| self.stored.contains(&p.hash);
+                for p in w.positions.iter_mut().filter(there) {
+                    p.verified = Verified::InPlace;
+                }
+            }
             if let Some(old) = self.wanted.get(hash) {
                 for (new, before) in w.positions.iter_mut().zip(&old.positions) {
                     new.verified = before.verified;
@@ -383,40 +518,124 @@ impl ChunkBook {
                 self.naming.entry(p.hash).or_default().push((*record, i));
             }
         }
-        let mut findings = Vec::new();
-        let stored_unjudged: Vec<CipherHash> = self
-            .naming
+        self.unchecked
+            .retain(|h| self.stored.contains(h) && self.naming.contains_key(h));
+        self.due = self.awaited();
+        let next = self.due.iter().take(budget.chunks).copied().collect();
+        let findings = self.check(next, folder, keys, storage, budget);
+        let grew = self.recompute_lacking();
+        self.dirty = false;
+        (findings, grew)
+    }
+
+    /// The stored hashes that some position waits for to be judged: each not
+    /// judged yet for it, but for those that only the slow check is to read
+    /// (module documentation, "After a start").
+    fn awaited(&self) -> BTreeSet<CipherHash> {
+        let waits = |p: &Position| p.verified == Verified::No;
+        // Those that can be put on the disk once they verified: neither a
+        // sealed holder's records nor an opaque one, which have no size.
+        let whole = |w: &Wanted| {
+            w.size.is_some()
+                && w.positions.iter().any(waits)
+                && w.positions.iter().all(|p| self.stored.contains(&p.hash))
+        };
+        let whole: BTreeSet<&RecordHash> = self
+            .wanted
+            .iter()
+            .filter(|(_, w)| whole(w))
+            .map(|(record, _)| record)
+            .collect();
+        self.naming
             .iter()
             .filter(|(h, _)| self.stored.contains(h))
             .filter(|(h, pairs)| {
                 pairs.iter().any(|(r, i)| {
-                    !self.corrupt.contains(&(**h, *r))
-                        && self.position(r, *i).is_some_and(|p| p.verified.is_none())
+                    (whole.contains(r) || !self.unchecked.contains(h))
+                        && !self.corrupt.contains(&(**h, *r))
+                        && self.position(r, *i).is_some_and(waits)
                 })
             })
             .map(|(h, _)| *h)
-            .collect();
-        for hash in stored_unjudged {
-            match storage.get(&chunk_key(folder, &hash)) {
+            .collect()
+    }
+
+    /// Where the check of the blobs that nothing waits for begins.
+    pub(crate) const fn check_from(&self) -> CipherHash {
+        self.check_from
+    }
+
+    /// Whether stored blobs wait to be judged.
+    pub(crate) fn has_due(&self) -> bool {
+        !self.due.is_empty()
+    }
+
+    /// Whether blobs found stored at the start were not read since.
+    pub(crate) fn has_unchecked(&self) -> bool {
+        !self.unchecked.is_empty()
+    }
+
+    /// Reads and judges the next stored blobs: those that something waits for,
+    /// or else those not read since the start. Returns what the Issues list
+    /// must name. A book that is dirty is refreshed first.
+    pub(crate) fn check_next(
+        &mut self,
+        folder: &FolderId,
+        keys: Option<&ChunkKeys>,
+        storage: &dyn Storage,
+        budget: &mut Budget,
+    ) -> Vec<Finding> {
+        let next = if self.has_due() {
+            self.due.iter().take(budget.chunks).copied().collect()
+        } else {
+            let (before, after) = (..self.check_from, self.check_from..);
+            let round = self.unchecked.range(after);
+            let round = round.chain(self.unchecked.range(before));
+            round.take(budget.chunks).copied().collect()
+        };
+        self.check(next, folder, keys, storage, budget)
+    }
+
+    /// Reads the stored blobs of `hashes`, while `budget` lasts, and judges each for
+    /// every record that names it.
+    fn check(
+        &mut self,
+        hashes: Vec<CipherHash>,
+        folder: &FolderId,
+        keys: Option<&ChunkKeys>,
+        storage: &dyn Storage,
+        budget: &mut Budget,
+    ) -> Vec<Finding> {
+        let mut findings = Vec::new();
+        for hash in hashes {
+            if !budget.left() {
+                break;
+            }
+            self.due.remove(&hash);
+            self.unchecked.remove(&hash);
+            let blob = storage.get(&chunk_key(folder, &hash));
+            budget.take(match &blob {
+                Ok(Some(blob)) => blob.len(),
+                _ => 0,
+            });
+            match blob {
                 Ok(Some(blob)) if cipher_hash(&blob) == hash => {
                     findings.extend(self.judge(hash, &blob, keys).1);
                 }
                 // Changed or gone at rest (module documentation): fetched
                 // again, no record blamed.
                 Ok(_) => {
-                    self.stored.remove(&hash);
+                    self.forget(&hash);
                     findings.push(Finding::Changed(hash));
                 }
                 // The storage could not be read (`Finding::Unread`).
                 Err(_) => {
-                    self.stored.remove(&hash);
-                    self.unread.insert(hash);
+                    self.mark_unread(hash);
                     findings.push(Finding::Unread(hash));
                 }
             }
         }
-        let grew = self.recompute_lacking();
-        (findings, grew)
+        findings
     }
 
     fn position(&self, record: &RecordHash, i: usize) -> Option<&Position> {
@@ -454,7 +673,7 @@ impl ChunkBook {
     /// 5), so its chunks, as a sealed holder's, count with their stored length.
     /// Returns whether at least one record is satisfied, and the findings for
     /// the Issues list. The book's lacking set is brought up to date by the next
-    /// refresh.
+    /// refresh, which a corrupt pair asks for.
     ///
     /// One chunk can be named at every position of a file (zeros) and by every
     /// version of it, so it is opened once, its plaintext hash compared with
@@ -469,6 +688,7 @@ impl ChunkBook {
         // Opened for the first position that needs it.
         let mut contents: Option<Option<(PlainHash, u64)>> = None;
         let mut satisfied = BTreeSet::new();
+        let mut newly = BTreeSet::new();
         let mut findings = Vec::new();
         for (record, i) in pairs {
             if self.corrupt.contains(&(hash, record)) {
@@ -501,27 +721,34 @@ impl ChunkBook {
                 _ => Some(stored_len),
             };
             if let Some(len) = len {
-                p.verified = Some(len);
+                if p.verified == Verified::No {
+                    newly.insert(record);
+                }
+                p.verified = Verified::Len(len);
                 satisfied.insert(record);
             } else {
+                p.verified = Verified::No;
                 self.corrupt.insert((hash, record));
+                self.dirty = true;
                 findings.push(Finding::Corrupt(record));
             }
         }
         for record in &satisfied {
             findings.extend(self.check_size(record));
         }
-        self.dirty = true;
-        let any = !satisfied.is_empty();
-        self.advanced.append(&mut satisfied);
-        (any, findings)
+        self.advanced.append(&mut newly);
+        (!satisfied.is_empty(), findings)
     }
 
     /// The reassembly check of a file record whose every position verified.
     fn check_size(&mut self, record: &RecordHash) -> Option<Finding> {
         let w = self.wanted.get(record)?;
         let size = w.size?;
-        let total: Option<u64> = w.positions.iter().map(|p| p.verified).sum();
+        let len = |p: &Position| match p.verified {
+            Verified::Len(len) => Some(len),
+            Verified::No | Verified::InPlace => None,
+        };
+        let total: Option<u64> = w.positions.iter().map(len).sum();
         let total = total?;
         if total != size && self.size_faults.insert(*record) {
             return Some(Finding::SizeMismatch(*record));
@@ -536,6 +763,10 @@ impl ChunkBook {
         &self.corrupt
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing, reason = "test code")]
+mod after_start;
 
 #[cfg(test)]
 #[allow(
@@ -583,6 +814,7 @@ mod tests {
             named.clone(),
             Some(&keys),
             &FakeStorage::default(),
+            &mut Budget::default(),
         );
         assert!(findings.is_empty() && grew);
         assert_eq!(
@@ -637,7 +869,14 @@ mod tests {
         let mut book = ChunkBook::new(BTreeSet::new());
         let folder = FolderId([1; 32]);
         let storage = FakeStorage::default();
-        book.refresh(&folder, wanted, BTreeSet::new(), Some(&keys), &storage);
+        book.refresh(
+            &folder,
+            wanted,
+            BTreeSet::new(),
+            Some(&keys),
+            &storage,
+            &mut Budget::default(),
+        );
         let (satisfied, findings) = book.judge(s.cipher_hash, &s.stored, Some(&keys));
         assert!(satisfied);
         let corrupt = [21, 22].map(|r| Finding::Corrupt(RecordHash([r; 32])));
@@ -661,7 +900,14 @@ mod tests {
             let mut book = ChunkBook::new(BTreeSet::new());
             let folder = FolderId([1; 32]);
             let storage = FakeStorage::default();
-            book.refresh(&folder, wanted, BTreeSet::new(), Some(&keys), &storage);
+            book.refresh(
+                &folder,
+                wanted,
+                BTreeSet::new(),
+                Some(&keys),
+                &storage,
+                &mut Budget::default(),
+            );
             let (satisfied, findings) = book.judge(s.cipher_hash, &s.stored, Some(&keys));
             assert!(satisfied);
             assert_eq!(findings, [Finding::Corrupt(RecordHash([wrong; 32]))]);
@@ -696,6 +942,7 @@ mod tests {
             named,
             Some(&keys),
             &FakeStorage::default(),
+            &mut Budget::default(),
         );
         assert!(book.lacking().contains(&s.cipher_hash));
         let (satisfied, findings) = book.judge(s.cipher_hash, &s.stored, Some(&keys));
@@ -724,6 +971,7 @@ mod tests {
             named.clone(),
             Some(&keys),
             &FakeStorage::default(),
+            &mut Budget::default(),
         );
         assert!(!book.ready(&record), "nothing stored yet");
         assert!(book.judge(s.cipher_hash, &s.stored, Some(&keys)).0);
@@ -747,6 +995,7 @@ mod tests {
             named,
             Some(&keys),
             &FakeStorage::default(),
+            &mut Budget::default(),
         );
         let (satisfied, findings) = wrong.judge(s.cipher_hash, &s.stored, Some(&keys));
         assert!(satisfied);
@@ -812,6 +1061,7 @@ mod tests {
             named.clone(),
             Some(&keys),
             &FakeStorage::default(),
+            &mut Budget::default(),
         );
         let (satisfied, findings) = book.judge(s.cipher_hash, &s.stored, Some(&keys));
         assert!(
@@ -825,6 +1075,7 @@ mod tests {
             named,
             Some(&keys),
             &FakeStorage::default(),
+            &mut Budget::default(),
         );
         assert!(
             book.lacking().is_empty(),
@@ -839,6 +1090,7 @@ mod tests {
             BTreeSet::new(),
             Some(&keys),
             &FakeStorage::default(),
+            &mut Budget::default(),
         );
         assert!(book.corrupt().is_empty());
     }
@@ -864,6 +1116,7 @@ mod tests {
             BTreeSet::new(),
             Some(&keys),
             &FakeStorage::default(),
+            &mut Budget::default(),
         );
         assert_eq!(book.judge(a.cipher_hash, &a.stored, Some(&keys)).1, vec![]);
         assert_eq!(
@@ -883,6 +1136,7 @@ mod tests {
             BTreeSet::new(),
             Some(&keys),
             &FakeStorage::default(),
+            &mut Budget::default(),
         );
         assert!(book.size_faults.is_empty());
     }
@@ -904,7 +1158,14 @@ mod tests {
             400,
         );
         let named: BTreeSet<CipherHash> = [s.cipher_hash].into_iter().collect();
-        let (findings, grew) = book.refresh(&folder, vec![w], named, Some(&keys), &storage);
+        let (findings, grew) = book.refresh(
+            &folder,
+            vec![w],
+            named,
+            Some(&keys),
+            &storage,
+            &mut Budget::default(),
+        );
         assert_eq!(findings, vec![Finding::Changed(s.cipher_hash)]);
         assert!(grew && book.lacking().contains(&s.cipher_hash));
         assert!(book.corrupt().is_empty(), "no pair marked corrupt");
@@ -935,6 +1196,7 @@ mod tests {
             BTreeSet::new(),
             Some(&keys),
             &storage,
+            &mut Budget::default(),
         );
         assert_eq!(findings, vec![Finding::Corrupt(RecordHash([6; 32]))]);
         assert!(book.lacking().is_empty());
@@ -951,6 +1213,7 @@ mod tests {
             BTreeSet::new(),
             Some(&keys),
             &FakeStorage::default(),
+            &mut Budget::default(),
         );
         assert!(!book.is_stored(&s.cipher_hash));
         assert_eq!(book.lacking().len(), 1);
@@ -980,11 +1243,19 @@ mod tests {
             named.clone(),
             Some(&keys),
             &storage,
+            &mut Budget::default(),
         );
         assert_eq!(findings, vec![]);
         assert!(book.ready(&RecordHash([9; 32])), "judged good at the open");
         storage.get_fails = true;
-        let (findings, grew) = book.refresh(&folder, vec![w], named, Some(&keys), &storage);
+        let (findings, grew) = book.refresh(
+            &folder,
+            vec![w],
+            named,
+            Some(&keys),
+            &storage,
+            &mut Budget::default(),
+        );
         assert_eq!(findings, vec![], "the blob was not read again");
         assert!(!grew && book.lacking().is_empty());
         assert!(book.is_stored(&s.cipher_hash) && book.ready(&RecordHash([9; 32])));
@@ -1003,6 +1274,7 @@ mod tests {
                 BTreeSet::new(),
                 None,
                 &FakeStorage::default(),
+                &mut Budget::default(),
             );
             assert_eq!(book.refreshes, n);
         }
@@ -1030,6 +1302,7 @@ mod tests {
             BTreeSet::new(),
             None,
             &FakeStorage::default(),
+            &mut Budget::default(),
         );
         assert_eq!(book.next_lacking(None, |_| true), Some(hashes[0]));
         assert_eq!(

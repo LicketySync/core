@@ -37,7 +37,7 @@ use licketysync_protocol::Cause;
 use licketysync_protocol::connection::{ChunkAnswer, SendError};
 use licketysync_protocol::limits::{MAX_REQUESTS_IN_FLIGHT, MAX_STORED_LEN};
 
-use crate::chunks::Finding;
+use crate::chunks::{Budget, Finding};
 use crate::engine::{Engine, tick};
 use crate::inflight::{Ask, Asker, Waiting, hold, patience};
 use crate::issues::{Issue, IssueKind, Subject, bump};
@@ -76,14 +76,35 @@ impl Engine {
             .iter()
             .flat_map(|w| w.chunks.iter().map(|c| c.hash))
             .collect();
-        let (findings, grew) =
-            f.book
-                .refresh(&f.id, wanted, named, f.chunk_keys.as_ref(), cx.storage());
+        // A store that fails is not read through for nothing.
+        let mut spent = Budget::SPENT;
+        let budget = if f.accepting() {
+            &mut work.budget
+        } else {
+            &mut spent
+        };
+        let (findings, grew) = f.book.refresh(
+            &f.id,
+            wanted,
+            named,
+            f.chunk_keys.as_ref(),
+            cx.storage(),
+            budget,
+        );
         let lacking = f.book.lacking();
         self.in_flight.keep_lacking(folder, |h| lacking.contains(h));
         if grew {
             work.passes.insert(folder);
         }
+        self.take_up_ready(folder);
+        self.raise_findings(work, folder, &findings);
+    }
+
+    /// The files of the versions of `folder` that became ready are seen to.
+    fn take_up_ready(&mut self, folder: FolderId) {
+        let Some(f) = self.folders.get_mut(&folder) else {
+            return;
+        };
         for record in f.book.take_ready() {
             let Some(path) = f.index.path_of(&record) else {
                 continue;
@@ -93,7 +114,54 @@ impl Engine {
                 f.disk.take_up(slot);
             }
         }
-        self.raise_findings(work, folder, &findings);
+    }
+
+    /// A timer of the check of stored blobs fired ([`crate::chunks`], "After a
+    /// start"): the next ones that something waits for are judged, as many as one
+    /// handler may, or, if the slow check's timer did, those of one folder with
+    /// blobs not read since the start.
+    pub(crate) fn check_blobs(&mut self, cx: &mut dyn Context, work: &mut Work, slow: bool) {
+        for folder in self.check_order() {
+            self.fresh(cx, work, folder);
+            let Some(f) = self.folders.get_mut(&folder).filter(|f| f.accepting()) else {
+                continue;
+            };
+            let waits = if slow {
+                f.book.has_unchecked()
+            } else {
+                f.book.has_due()
+            };
+            if !waits {
+                continue;
+            }
+            let keys = f.chunk_keys.as_ref();
+            let findings = f
+                .book
+                .check_next(&f.id, keys, cx.storage(), &mut work.budget);
+            self.checked = Some(folder);
+            self.raise_findings(work, folder, &findings);
+            self.fresh(cx, work, folder);
+            self.take_up_ready(folder);
+            if slow || !work.budget.left() {
+                return;
+            }
+        }
+    }
+
+    /// The folders in the order in which their stored blobs are checked: in
+    /// turn after the one checked last, and at first from another one at each
+    /// start.
+    fn check_order(&self) -> Vec<FolderId> {
+        let mut ids: Vec<FolderId> = self.folders.keys().copied().collect();
+        let first = if let Some(last) = self.checked {
+            ids.iter().position(|id| *id > last)
+        } else {
+            let from = |id: &FolderId| self.folders.get(id).map(|f| f.book.check_from());
+            let least = ids.iter().min_by_key(|id| from(id));
+            least.and_then(|least| ids.iter().position(|id| id == least))
+        };
+        ids.rotate_left(first.unwrap_or(0));
+        ids
     }
 
     /// After phase B: every folder's chunk state up to date.

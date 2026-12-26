@@ -676,6 +676,7 @@ fn write(
     };
     shared.sync.written = Some(at.ok_or(WriteFailure::Internal));
     // A write holds what it signed, so the chunk book is computed again.
+    book.written(held);
     book.dirty = true;
     Ok(written.paths)
 }
