@@ -28,6 +28,16 @@
 # held through that copy. A process per test never shows it: on the store
 # before f427bca's fix, 7 of 8 loops of 50 runs here failed so, while nextest's
 # --stress-count 50 passed every iteration.
+#
+# On Linux the runs keep the stores in memory: a tmpfs over the directory in
+# which the store's tests make theirs (`scratch` in
+# crates/daemon/src/store/tests.rs), in a mount namespace of this script's own,
+# gone with it. The store syncs every commit, which on busy hard disks takes up
+# to 29 s a run; in memory, about 1 s. What races here is open files and locks,
+# which are the kernel's on either; nextest runs the same tests on the disk.
+# Where no such namespace can be made (another system, or Ubuntu's AppArmor
+# limit on them), the runs use the disk, and the script says so.
+#
 # Usage: ci/repeat-races.sh <runs> [repo-root] (defaults to this repository).
 # Run by gate.sh (50 runs); it runs on Windows and macOS too; tested by
 # ci/test-repeat-races.sh, on a stand-in cargo. Exit 1 when a build or a run
@@ -57,7 +67,15 @@ for entry in "${races[@]}"; do
   read -r package where filter <<< "$entry"
   read -ra args <<< "$filter"
   cmd=(cargo test -p "$package" --lib --all-features)
-  "${cmd[@]}" --no-run
+  "${cmd[@]}" --no-run 2>&1 | tee "$tmp/build" >&2
+  if [ "$package" = licketysync-daemon ]; then
+    # cargo names the test binary: "Executable unittests src/lib.rs (<path>)".
+    stores=$(sed -n 's|^.*Executable.* unittests src/lib\.rs (\(.*\)/[^/]*)$|\1/sqlite-store-tests|p' "$tmp/build")
+    if [ "$os" = linux ] && [ -z "$stores" ]; then
+      echo "cargo's output names no test binary of $package, beside which its stores are" >&2
+      exit 1
+    fi
+  fi
   # libtest lists each selected test as `<name>: test`; a CR is dropped, for
   # Windows.
   "${cmd[@]}" -- --list "${args[@]}" > "$tmp/list" 2> "$tmp/list.err" || {
@@ -86,16 +104,37 @@ for entry in "${races[@]}"; do
     echo "== $package: \`$filter\` selects no test here ($where only)"
   fi
 done
-start=$SECONDS
-for ((run = 1; run <= runs; run++)); do
-  for entry in "${selected[@]}"; do
-    read -r package filter <<< "$entry"
-    read -ra args <<< "$filter"
-    if ! cargo test -p "$package" --lib --all-features -q -- "${args[@]}" > "$tmp/run" 2>&1; then
-      cat "$tmp/run"
-      echo "run $run of $runs failed: $package, $filter" >&2
-      exit 1
-    fi
+# The runs, in a function so that the namespace's bash can be given it.
+runs_() {
+  local run entry package filter args
+  for ((run = 1; run <= runs; run++)); do
+    for entry in "${selected[@]}"; do
+      read -r package filter <<< "$entry"
+      read -ra args <<< "$filter"
+      if ! cargo test -p "$package" --lib --all-features -q -- "${args[@]}" > "$tmp/run" 2>&1; then
+        cat "$tmp/run"
+        echo "run $run of $runs failed: $package, $filter" >&2
+        return 1
+      fi
+    done
   done
-done
+}
+# in_memory <command...>: runs it as this user with a tmpfs over $stores. Only
+# a namespace's root may mount, and the store checks whom its files belong to,
+# so a second namespace turns root back into this user.
+in_memory() {
+  # shellcheck disable=SC2016 # expanded by the inner bash
+  unshare --user --map-root-user --mount "$BASH" -c '
+    mount -t tmpfs -o mode=700 licketysync-races "$1" &&
+      exec unshare --user --map-user="$2" --map-group="$3" "${@:4}"
+  ' _ "$stores" "$(id -u)" "$(id -g)" "$@"
+}
+start=$SECONDS
+if [ "$os" = linux ] && mkdir -p "$stores" && in_memory true 2> /dev/null; then
+  echo "== the stores are in memory"
+  in_memory "$BASH" -c "set -euo pipefail; $(declare -p runs tmp selected); $(declare -f runs_); runs_"
+else
+  echo "== the stores are on the disk: no mount namespace here"
+  runs_
+fi
 echo "== $runs runs of the $total passed ($((SECONDS - start)) s)"

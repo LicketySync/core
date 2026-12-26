@@ -69,6 +69,20 @@ changed and why.
   written from the commands themselves as the package is built, so they cannot fall behind them, and
   compared there with the program's own help. A command that prints them was the other
   choice; the program would then carry two more libraries for what only a package needs.
+- Gate: three of its slow steps are shorter, with every check kept.
+  - The race tests' stores are in memory on Linux. The daemon store syncs every commit, so on a
+    machine with hard disks that other jobs use, the 50 runs took 1 469 s of a gate of 3 312 s; there
+    8 runs now take 7 s. `ci/repeat-races.sh` mounts a tmpfs over the directory the tests make their
+    stores in, in a mount namespace of its own, and says so. The tests race on open files and locks,
+    which the kernel keeps the same way for any file system: on the store before f427bca's fix, 6 of
+    6 loops still fail. nextest still runs them on the disk. Where no such mount can be made, the runs
+    use the disk as before. A directory on another disk was the other choice; it needs a path set on
+    each machine.
+  - The coverage step runs the engine's scenarios on seed 0, not 0 to 4: `ci/engine-seeds.sh` has just
+    run them on seeds 0 to 39. The engine's coverage takes 132 s instead of 261, for the same 97.81%.
+    CI's coverage job keeps seeds 0 to 4.
+  - Test builds compile the daemon, cli and net crates at opt-level 0, and the others at 1 as before:
+    128 s instead of 248 on a Raspberry Pi 500, and their tests take as long as they did.
 - Gate: the tests that race are again the only ones it repeats 50 times, and every step says how long
   it took. The filter for the daemon store's tests, `store::tests::`, matches anywhere in a name, so
   since the key store came it had also repeated the 31 tests of `keystore::tests::`, whose Argon2id is

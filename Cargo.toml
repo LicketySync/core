@@ -53,6 +53,16 @@ debug = "line-tables-only"
 [profile.test]
 opt-level = 1
 
+# But for these, whose tests take as long at 0 (41 s) and build in half the
+# time (128 s instead of 248 on a Raspberry Pi 500): they wait for disks, locks
+# and connections, and their cryptography is in packages optimized above.
+[profile.test.package.licketysync-daemon]
+opt-level = 0
+[profile.test.package.licketysync-cli]
+opt-level = 0
+[profile.test.package.licketysync-net]
+opt-level = 0
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

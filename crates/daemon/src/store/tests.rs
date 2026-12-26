@@ -60,7 +60,7 @@ fn lost<T>() -> Result<T, StorageError> {
 }
 
 /// A new, empty directory for one test, mode 0700, in the target directory
-/// beside this test binary.
+/// beside this test binary, which `ci/repeat-races.sh` mounts a tmpfs over.
 fn scratch(name: &str) -> PathBuf {
     // Semgrep's community rule flags every std::env::current_exe(): whoever
     // runs a binary can change the path it gives. Here it only places this

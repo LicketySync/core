@@ -17,7 +17,7 @@
 # What the gate leaves to CI, besides the other operating systems:
 # - nextest here skips the tests of the crates in `covered` below (keys,
 #   protocol, index, engine and fs). The coverage loop at the end runs them,
-#   once (and engine's scenarios again, over more seeds: ci/engine-seeds.sh):
+#   once (engine's scenarios on seed 0 only: ci/engine-seeds.sh runs 0 to 39):
 #   each crate with -p, so with only the features it and its dependencies ask
 #   for (with --workspace, cargo unifies features across every crate), and
 #   under cfg(coverage), which cargo-llvm-cov sets. CI runs them both ways.
@@ -256,7 +256,7 @@ grep -qs '^fe80' /proc/net/if_inet6 ||
   echo "gate.sh: no IPv6 link-local address here: net's test of one checks nothing" >&2
 step cargo nextest run --workspace --all-features "${excluded[@]}"
 # The engine scenarios over seeds 0 to 39 (ci/engine-seeds.sh says why), where
-# the coverage loop runs 0 to 4; CI's Linux test job runs them too. Measured on
+# the coverage loop runs seed 0; CI's Linux test job runs them too. Measured on
 # an 8-core machine: 140 s warm, and 56 s more to build cold. Under the
 # coverage loop the 40 seeds took 382 s instead of 76, and in release 112 s
 # with debug assertions off. Tested first on a stand-in cargo.
@@ -266,8 +266,8 @@ step ci/engine-seeds.sh
 # of one process as cargo test runs them (ci/repeat-races.sh names them and says
 # why): one passing run proves little, and three races reached main past one
 # (f427bca). The Windows and macOS CI step follows after a trial run there.
-# Measured on a Raspberry Pi 500: 1.9 s a run for the store's tests. Tested
-# first on a stand-in cargo.
+# About 1 s a run with the store's files in memory. Tested first on a stand-in
+# cargo.
 step ci/test-repeat-races.sh
 step ci/repeat-races.sh 50
 step cargo test --workspace --doc
@@ -384,11 +384,13 @@ step ci/test-check-dep-info.sh
 # removes the whole directory, and the loop then builds the dependencies again
 # (156 s); narrower, deleting the test binaries by hand would copy
 # cargo-llvm-cov's own rules for which files are a crate's. Once is enough:
-# what the loop builds itself is of this tree.
+# what the loop builds itself is of this tree. The engine's scenarios run on
+# seed 0 alone, since ci/engine-seeds.sh has just run 0 to 39: the engine's
+# coverage took 132 s instead of 261 with seeds 0 to 4, for the same 97.81%.
 step cargo llvm-cov clean --workspace
 for c in "${covered[@]}"; do
   others=$(ls crates | grep -vx "$c" | paste -sd'|' -)
-  step cargo llvm-cov nextest --all-features --fail-under-lines 90 \
+  step env LICKETYSYNC_ENGINE_SEEDS=1 cargo llvm-cov nextest --all-features --fail-under-lines 90 \
     -p "licketysync-$c" --ignore-filename-regex "crates/($others)/"
 done
 # The release build with default features, whose cfg the builds above do not

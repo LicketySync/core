@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Tests for ci/repeat-races.sh with a stand-in `cargo` and `uname` first on
-# PATH. The stand-in cargo builds nothing, lists the case's tests for each
-# package (`-- --list`), and passes each run but the one the case makes fail,
-# recording every run it is asked for; the exit code, the runs asked for and
-# the output are the assertions. Run by gate.sh and CI. Exit 1 if any case
-# fails.
+# Tests for ci/repeat-races.sh with a stand-in `cargo`, `uname`, `unshare` and
+# `mount` first on PATH. The stand-in cargo builds nothing, lists the case's
+# tests for each package (`-- --list`), and passes each run but the one the
+# case makes fail, recording every run it is asked for; the exit code, the
+# runs asked for and the output are the assertions. Run by gate.sh and CI.
+# Exit 1 if any case fails.
 set -euo pipefail
 script="$(cd "$(dirname "$0")" && pwd)/repeat-races.sh"
 tmp=$(mktemp -d)
@@ -17,7 +17,9 @@ cat > "$tmp/bin/cargo" << 'STUB'
 # of them that are ignored; FAKE_CRLF: list them with CRLF line ends;
 # FAKE_BUILD_FAILS, FAKE_LIST_FAILS: the package whose build or list fails;
 # FAKE_FAIL_AT: the run (counted over every package) that fails; FAKE_RUNS:
-# the file each run is recorded in, as "<package> <filter>".
+# the file each run is recorded in, as "<package> <filter>", and in
+# $FAKE_RUNS.ns the flags of the namespaces it ran in; FAKE_BIN_DIR: the
+# directory of the test binaries, or "" to name none.
 args="$*"
 # libtest takes a filter and its --skip in one word for a name that no test has,
 # runs nothing and passes.
@@ -33,6 +35,7 @@ esac
 case $args in
   "test -p $pkg --lib --all-features --no-run")
     [ "${FAKE_BUILD_FAILS:-}" != "$pkg" ] || { echo "error: could not compile \`$pkg\`" >&2; exit 101; }
+    [ -z "${FAKE_BIN_DIR:-}" ] || printf '\e[1m\e[92m  Executable\e[0m unittests src/lib.rs (%s)\n' "$FAKE_BIN_DIR/$pkg-0123" >&2
     ;;
   "test -p $pkg --lib --all-features -- --list "*)
     [ "${FAKE_LIST_FAILS:-}" != "$pkg" ] || { echo "error: test failed to list" >&2; exit 101; }
@@ -67,6 +70,7 @@ case $args in
     ;;
   "test -p $pkg --lib --all-features -q -- "*)
     echo "$pkg ${args##* -- }" >> "$FAKE_RUNS"
+    echo "${FAKE_NS:-none}" >> "$FAKE_RUNS.ns"
     if [ "$(wc -l < "$FAKE_RUNS")" -eq "${FAKE_FAIL_AT:-0}" ]; then
       echo "test ${tests%% *} ... FAILED (stand-in)"
       exit 101
@@ -76,6 +80,25 @@ case $args in
   *) echo "stand-in cargo: unexpected arguments: $args" >&2; exit 99 ;;
 esac
 STUB
+# A stand-in `unshare` that runs the command in no namespace and adds its
+# flags to FAKE_NS, and a `mount` that records what it is asked for and mounts
+# nothing. FAKE_NO_NS, FAKE_NO_MOUNT: they refuse.
+cat > "$tmp/bin/unshare" << 'STUB'
+#!/usr/bin/env bash
+[ -z "${FAKE_NO_NS:-}" ] || { echo "unshare: Operation not permitted" >&2; exit 1; }
+while [[ ${1:-} == --* ]]; do
+  export FAKE_NS="${FAKE_NS:+$FAKE_NS }$1"
+  shift
+done
+exec "$@"
+STUB
+cat > "$tmp/bin/mount" << 'STUB'
+#!/usr/bin/env bash
+[ -z "${FAKE_NO_MOUNT:-}" ] || { echo "mount: must be superuser" >&2; exit 32; }
+[ -d "${!#}" ] || { echo "mount: ${!#}: mount point does not exist" >&2; exit 32; }
+echo "$*" >> "$FAKE_RUNS.mounts"
+STUB
+chmod +x "$tmp/bin/unshare" "$tmp/bin/mount"
 cat > "$tmp/bin/uname" << 'STUB'
 #!/usr/bin/env bash
 [ "$*" = -s ] || { echo "stand-in uname: unexpected arguments: $*" >&2; exit 99; }
@@ -88,6 +111,7 @@ fs='resolver::tests::tm_4_symlink_then_directory_race'
 # The key store's test holds the store's filter in its name, and is left out.
 store_tests='store::tests::a store::tests::b store::tests::crash::c keystore::tests::d'
 race_test=$fs
+bin_dir="$tmp/target dir"
 n=0
 fails=0
 # case_ <name> <expected exit> <expected runs, "<package> <filter>" each, one
@@ -104,7 +128,8 @@ case_() {
   shift
   mkdir "$dir"
   : > "$dir/runs"
-  env FAKE_RUNS="$dir/runs" FAKE_TESTS_DAEMON="$store_tests" FAKE_TESTS_FS="$race_test" "$@" \
+  env FAKE_RUNS="$dir/runs" FAKE_TESTS_DAEMON="$store_tests" FAKE_TESTS_FS="$race_test" \
+    FAKE_BIN_DIR="$bin_dir" "$@" \
     "$script" ${args[@]+"${args[@]}"} > "$dir/log" 2>&1 || rc=$?
   [ "$rc" = "$want" ] || ok=0
   [ "$(cat "$dir/runs")" = "$runs" ] || ok=0
@@ -149,12 +174,56 @@ case_ "on macOS, the Linux-only race is left out and the store's run" 0 "lickety
 licketysync-daemon $daemon" "== licketysync-fs: \`$fs\` selects no test here (linux only)" 2 -- \
   FAKE_TESTS_FS= FAKE_UNAME=Darwin
 case_ "on Windows (Git Bash), likewise" 0 "licketysync-daemon $daemon" \
-  "== 1 runs of the 3 passed (" 1 -- FAKE_TESTS_FS= FAKE_UNAME=MINGW64_NT-10.0-20348
+  "== 1 runs of the 3 passed (" 1 -- FAKE_TESTS_FS= FAKE_BIN_DIR= FAKE_UNAME=MINGW64_NT-10.0-20348
 case_ "a list with CRLF line ends, as on Windows, counts its tests" 0 "$both" \
   "== licketysync-daemon: \`$daemon\` selects 3" 1 -- FAKE_CRLF=1
 case_ "the store's filter selecting none on macOS still fails" 1 "" \
   "licketysync-daemon: \`$daemon\` selects no test; ci/repeat-races.sh must name tests that exist" 1 -- \
   FAKE_TESTS_DAEMON= FAKE_UNAME=Darwin
+# The stores in memory: over the directory beside the test binary cargo names.
+memory="== the stores are in memory"
+disk="== the stores are on the disk"
+case_ "the runs keep the stores in memory" 0 "$both
+$both" "$memory" 2 --
+n=$((n + 1))
+want="-t tmpfs -o mode=700 licketysync-races $bin_dir/sqlite-store-tests"
+if [ "$(sort -u "$tmp/$((n - 1))/runs.mounts")" = "$want" ]; then
+  echo "ok   the mount covers the stores' directory"
+else
+  echo "FAIL the mount covers the stores' directory; mounted:"
+  sed 's/^/  > /' "$tmp/$((n - 1))/runs.mounts"
+  fails=$((fails + 1))
+fi
+# Every run is inside the mount's namespace, and as this user: as root, the
+# store's tests of others' files would check nothing.
+n=$((n + 1))
+want="--user --map-root-user --mount --user --map-user=$(id -u) --map-group=$(id -g)"
+if [ "$(sort "$tmp/$((n - 2))/runs.ns" | uniq -c | xargs)" = "4 $want" ]; then
+  echo "ok   every run is in the namespace, as this user"
+else
+  echo "FAIL every run is in the namespace, as this user; ran in:"
+  sed 's/^/  > /' "$tmp/$((n - 2))/runs.ns"
+  fails=$((fails + 1))
+fi
+# The directory must be the one the tests make their stores in.
+n=$((n + 1))
+if grep -qF '.join("sqlite-store-tests")' "$(dirname "$script")/../crates/daemon/src/store/tests.rs"; then
+  echo "ok   the store's tests use sqlite-store-tests"
+else
+  echo "FAIL the store's tests no longer use sqlite-store-tests, which ci/repeat-races.sh mounts over"
+  fails=$((fails + 1))
+fi
+case_ "a run that fails in memory fails the script" 1 "$both
+licketysync-daemon $daemon" "run 2 of 5 failed: licketysync-daemon, $daemon" 5 -- \
+  FAKE_FAIL_AT=3
+case_ "the last run that fails in memory fails the script" 1 "$both" \
+  "test ${race_test} ... FAILED (stand-in)" 1 -- FAKE_FAIL_AT=2
+case_ "without a namespace the runs use the disk" 0 "$both" "$disk" 1 -- FAKE_NO_NS=1
+case_ "without a mount the runs use the disk" 0 "$both" "$disk" 1 -- FAKE_NO_MOUNT=1
+case_ "a cargo that names no test binary fails, rather than use the disk" 1 "" \
+  "cargo's output names no test binary of licketysync-daemon" 1 -- FAKE_BIN_DIR=
+case_ "on macOS the runs use the disk" 0 "licketysync-daemon $daemon" "$disk" 1 -- \
+  FAKE_BIN_DIR="$bin_dir" FAKE_TESTS_FS= FAKE_UNAME=Darwin
 case_ "no runs argument" 2 "" "" --
 case_ "zero runs" 2 "" "" 0 --
 case_ "a runs argument that is not a number" 2 "" "" 5x --

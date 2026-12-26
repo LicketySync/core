@@ -188,7 +188,7 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
       - run: cargo llvm-cov nextest --workspace --all-features --lcov --output-path lcov.info
-      - name: Enforce 90% on each crate the plan names, the index and fs (same loop as gate.sh)
+      - name: Enforce 90% on each crate the plan names, the index and fs (as gate.sh, but the engine's scenarios on seeds 0 to 4)
         run: |
           for c in keys protocol index engine fs; do
             others=$(ls crates | grep -vx "$c" | paste -sd'|' -)
