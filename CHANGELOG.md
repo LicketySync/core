@@ -31,6 +31,20 @@ changed and why.
     on.
   - The limits still missing in the WebTransport listener, which no published build has, are
     required before one does, no longer before 1.0.
+- Packaging: the `.deb` recommends `dbus-user-session`. A Debian without a desktop lacks it, and there the
+  start at sign-in could not be turned on, since the program tells systemd over that bus. `apt` installs
+  it along; it counts from the next sign-in. Speaking to systemd's private socket was the other choice,
+  but systemd reserves that one for its own tools.
+- Packaging: the packages can be tried on the systems that they are for, each a virtual machine that is
+  thrown away (`packaging/linux/vm`): installing, the start at sign-in over a real sign-in and after a
+  restart, an update while LicketySync runs, removing, and installing again. The systems are Ubuntu
+  22.04, 24.04 and 26.04, Debian 12 and 13, Fedora, and AlmaLinux 9 and 10 in place of RHEL; on 64-bit ARM
+  Debian 13, Fedora and AlmaLinux 9.
+  - Each has a software TPM that can be cleared or left out, which the start with the computer will need.
+    Containers were the other choice, but they show neither a restart nor a TPM.
+  - A machine reaches no network while LicketySync runs in it, needs no root on the computer that runs it,
+    and ends with the script, however that ends. It is run by hand; the gate holds the scripts to these
+    promises on stand-ins.
 - Packaging: LicketySync is also built as one static file that runs on any Linux distribution, for
   x86-64, 64-bit ARM and 32-bit ARM (ARMv7), and the `.deb` and the `.rpm` are made for both kinds
   of ARM too. Nothing is signed or published yet.

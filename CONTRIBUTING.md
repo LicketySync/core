@@ -139,6 +139,8 @@ and to CI, and here only when it starts a group. The groups:
    makes the `.deb` and the `.rpm` of it (`packaging/linux/packages.sh`), and
    those for ARM from stand-ins for its programs, holds them against the list of
    what they are to have, and tries the scripts that they run.
+   `ci/test-package-vms.py` holds the scripts that try the packages in virtual
+   machines ("Trying the packages") to what they promise, on stand-ins.
 5. **Unused dependencies and the fuzz targets**: `cargo udeps` on the pinned
    nightly; `fuzz/Cargo.lock` current (`cargo fetch --locked`), and every fuzz
    target compiles (`cargo check` on `fuzz/`).
@@ -255,6 +257,27 @@ refreshes `supply-chain/imports.lock` from the Mozilla and Google audits), then
 `cargo vet suggest`, and either `cargo vet certify` after actually reading the
 crate or `cargo vet add-exemption` with a reason; commit `supply-chain/` with the
 change.
+
+## Trying the packages
+
+A change to the packages, the unit or how the service starts and updates itself
+is tried on the systems of `packaging/linux/vm/images.txt`, by hand, since it
+takes minutes and downloads about 5 GB the first time:
+
+    packaging/linux/packages.sh BUILT OLD
+    SOURCE_DATE_EPOCH=$(date +%s) packaging/linux/packages.sh BUILT NEW
+    python3 -I packaging/linux/vm/try_packages.py OLD NEW
+
+BUILT is from `packaging/linux/in-container.sh` (for ARM with
+`--target aarch64-unknown-linux-gnu`), so that the program runs on the oldest of
+them. Each system is a virtual machine that is made for the trial and thrown
+away; it is online while the package is installed and reaches no network while
+LicketySync runs. It has a software TPM, and `packaging/linux/vm/machine.py` can
+clear it, leave it out and restart the machine, for whatever a container cannot
+show. It needs an x86-64 or 64-bit ARM Linux computer with Python 3.11 or later,
+QEMU, `qemu-img`, swtpm, the UEFI firmware (`ovmf`, for ARM `qemu-efi-aarch64`),
+OpenSSH, curl and the right to use `/dev/kvm`, no root, and tries the packages for
+that computer's own processor.
 
 ## Changing a format
 
@@ -430,6 +453,9 @@ change:
   and CI's `deps` job) fails unless each one's `Cargo.toml` requires
   exactly the CLI's version of `wasm-bindgen` and its `Cargo.lock` holds it;
 - cargo-geiger, which moves only with the baseline's counts;
+- the systems that the packages are tried on, `packaging/linux/vm/images.txt`:
+  the newest dated image of each, a system that is new, and none that its makers
+  no longer support;
 - musl, the C library inside the static Linux programs: it is part of the Rust
   toolchain, and no advisory check here knows it. Look for advisories on its
   mailing list; a fix comes with a Rust release that has it, and needs a release

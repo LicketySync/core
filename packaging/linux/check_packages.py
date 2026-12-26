@@ -313,6 +313,7 @@ def main():
         "Priority": "optional",
         "Architecture": debian,
         "Maintainer": f"LicketySync <{SITE}>",
+        "Recommends": "dbus-user-session",
         "Suggests": "polkitd | policykit-1, xdg-utils, libnotify-bin",
         "Homepage": SITE,
         "Description": "\n ".join([SUMMARY, *ABOUT.split("\n")]),

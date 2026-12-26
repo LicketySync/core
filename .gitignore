@@ -13,4 +13,5 @@
 /ui/target
 /ui/dist
 *.cdx.json
+__pycache__/
 /formal/out

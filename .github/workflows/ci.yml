@@ -435,6 +435,9 @@ jobs:
       # The program and that page, put together as release.yml does, and run;
       # and the .deb and the .rpm made of them.
       - run: PATH="$RUNNER_TEMP/bin:$PATH" ci/test-package.sh
+      # The scripts that try the packages in virtual machines, which is done by
+      # hand (packaging/linux/vm), on stand-ins.
+      - run: python3 -I ci/test-package-vms.py
 
   udeps:
     name: cargo-udeps (nightly)

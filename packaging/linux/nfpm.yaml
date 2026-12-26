@@ -31,6 +31,9 @@ overrides:
   deb:
     # For a static program these are empty, and nfpm leaves them out.
     depends: ["${LS_DEB_LIBC}", "${LS_DEB_LIBGCC}"]
+    # The bus over which the program tells systemd to start it at sign-in. A
+    # Debian without a desktop lacks it; the systems with an .rpm all have one.
+    recommends: [dbus-user-session]
     suggests: [polkitd | policykit-1, xdg-utils, libnotify-bin]
   rpm:
     depends: ["${LS_RPM_LIBC}", "${LS_RPM_LIBGCC}", /bin/sh]

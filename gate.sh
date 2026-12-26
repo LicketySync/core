@@ -304,6 +304,9 @@ step ci/ui.sh
 # The program and that page, put together as a release does, and run; and the
 # .deb and the .rpm made of them.
 step ci/test-package.sh
+# The trials of those packages in virtual machines are run by hand
+# (packaging/linux/vm); this holds their scripts to what they promise.
+step python3 -I ci/test-package-vms.py
 # As CI, with -D warnings: the cargo inside cargo-udeps leaves unused
 # dependencies to rustc, which judges each target alone. The cargo of the steps
 # above has a lint of its own instead, which skips dev-dependencies and only
