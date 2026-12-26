@@ -5,6 +5,15 @@ changed and why.
 
 ## Unreleased
 
+- Engine: a file saved in a directory that was a file for a while is sent. When a person replaced a
+  directory that the engine had made for the files in it with a file, and later made it a directory
+  again, the engine still took the new one for its own, as no report of the file corrected that. It
+  tried to put the file back, and what was saved in the directory stayed on that disk alone, with no
+  issue. A file reported where the engine made a directory is now looked at first. Trusting the
+  report was the other choice, but it may be older than the directory, which would then be recorded
+  as a person's and stay behind when its last file goes. Nor does a directory where a recorded file
+  was pass for the engine's any more because another device's file was put in it before the disk
+  told of it, or because the engine had put that file over a directory of its own.
 - Specs: Tor is no longer planned (`threat-model.md` TM-25, `protocol.md` 9, `suites.md` 2.6). It
   needed a second program with cryptography of its own that is not post-quantum, and it is slow for
   files; direct connections, hole punching and public relays connect most devices without it. It

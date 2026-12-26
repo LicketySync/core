@@ -394,7 +394,8 @@ impl Engine {
     }
 
     /// `seen` is at `at`. Without `looked`, a report says so: before a change
-    /// with nothing to read is written, the path is looked at.
+    /// with nothing to read is written, the path is looked at, and so is a file
+    /// where the engine made a directory.
     pub(crate) fn seen_at(
         &mut self,
         cx: &mut dyn Context,
@@ -430,6 +431,15 @@ impl Engine {
         }
         if beneath && self.hides_beneath(&at) {
             self.look_beneath(&at);
+        }
+        if !looked
+            && matches!(seen, Seen::Here(f) if f.kind == Kind::File)
+            && self.local.pending(at.0).made.contains(&at.1)
+        {
+            // Only a look tells whether a file took the place of a directory of
+            // the engine's: the report may be from before that was made.
+            self.ask(cx, at.0, What::Look(at.1));
+            return None;
         }
         if looked && !matches!(seen, Seen::Here(f) if f.kind == Kind::Directory) {
             // No directory of the engine's is there any more.
@@ -637,7 +647,11 @@ impl Engine {
                 self.stick(at);
                 return None;
             }
-            if pending.is_ours(&at.1) {
+            // Where a file was last, a person made it, though the engine put
+            // something in it since. Not while another version waits for the
+            // path: the engine may have made it on the way there.
+            let was_file = target.settled() && matches!(target.own(), State::File(_));
+            if pending.is_ours(&at.1) && !was_file {
                 let kept = self.keeps_beneath(at.0, &at.1, &at.1);
                 match state(target.now.as_ref()) {
                     _ if !kept => self.replace(cx, at, seen, target),

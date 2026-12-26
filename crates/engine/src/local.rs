@@ -13,7 +13,8 @@
 //! the base's, which its hashes tell before anything is sealed or refused. A
 //! deletion, a directory or an empty file, for which nothing is read, is
 //! looked at ([`Action::Look`]) before it is written, since a report may be
-//! older than what is there by now. What the disk calls foreign (a symlink, a
+//! older than what is there by now; so is any file reported where the engine
+//! made a directory. What the disk calls foreign (a symlink, a
 //! device) or cannot see (what is beneath one) is left alone, neither read nor
 //! taken for a deletion.
 //!

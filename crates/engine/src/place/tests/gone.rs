@@ -965,3 +965,132 @@ fn content(net: &Net, i: usize, path: &str) -> Vec<u8> {
     let read = n.engine.read_file(&n.cx.storage, &folder(), &hash.unwrap());
     read.unwrap()
 }
+
+/// The bug: the directory that the engine had made before a file took its place
+/// still passed for its own, so what was in the new one was never written down,
+/// and no issue said so.
+#[test]
+fn a_file_saved_in_a_directory_that_was_a_file_for_a_while_is_sent() {
+    for n in 0..64u32 {
+        let on = |bit: u32| n & (1 << bit) != 0;
+        let mut net = pair(1);
+        send(&mut net, "d/a", b"");
+        // More than one directory is replaced.
+        if on(0) {
+            send(&mut net, "d/s/g", b"");
+        }
+        // Node 0 is away meanwhile.
+        if on(1) {
+            net.disconnect(0, 1);
+        }
+        let mut told = net.nodes[1].cx.files.paths(&folder());
+        // What is beneath is reported first.
+        if on(2) {
+            told.reverse();
+        }
+        edit(&mut net, "d", None);
+        edit(&mut net, "d", file(b"file"));
+        for path in told {
+            report(&mut net, &path);
+        }
+        // The file is written down before it goes.
+        if on(3) {
+            net.advance(LOCAL_RETRY * 4);
+        }
+        edit(&mut net, "d", None);
+        // The new file is in a directory of its own.
+        let new = if on(4) { "d/s/b" } else { "d/b" };
+        edit(&mut net, new, file(b"new"));
+        let mut told = net.nodes[1].cx.files.paths(&folder());
+        // Again what is beneath first.
+        if on(5) {
+            told.reverse();
+        }
+        for path in told {
+            report(&mut net, &path);
+        }
+        if on(1) {
+            net.connect(0, 1);
+        }
+        net.advance(LOCAL_RETRY * 30);
+        assert!(paths(&net, 0).iter().any(|p| p == new), "{n:06b}");
+        assert_eq!(content(&net, 0, new), b"new", "{n:06b}");
+        assert_eq!(versions(&net, 0), versions(&net, 1), "{n:06b}");
+        settled(&net);
+        let asked = files(&mut net).log.len();
+        net.advance(LOCAL_RETRY * 30);
+        assert_eq!(files(&mut net).log.len(), asked, "{n:06b}: at rest");
+    }
+}
+
+/// A report from before the engine made a directory does not make it a person's:
+/// it goes with the last file in it.
+#[test]
+fn an_old_report_of_a_file_leaves_the_directory_that_replaced_it_the_engines() {
+    let mut net = pair(1);
+    send(&mut net, "d", b"file");
+    let seen = files(&mut net).seen(&(folder(), "d".to_owned()));
+    net.with(0, |e, cx| e.delete(cx, folder(), "d", 1)).unwrap();
+    send(&mut net, "d/a", b"one");
+    let event = DiskEvent::Report {
+        folder: folder(),
+        path: "d".to_owned(),
+        seen,
+        named: true,
+    };
+    net.with(1, |e, cx| e.disk_event(cx, event));
+    net.advance(LOCAL_RETRY * 4);
+    assert_eq!(paths(&net, 0), ["d/a"], "no record of the directory");
+    net.with(0, |e, cx| e.delete(cx, folder(), "d/a", 2))
+        .unwrap();
+    net.advance(LOCAL_RETRY * 4);
+    assert_eq!(on_disk(&net, "d"), None);
+    settled(&net);
+}
+
+/// The bug: a file of another device that came to be in the directory before the
+/// disk told of that made it pass for the engine's.
+#[test]
+fn a_directory_in_a_files_place_is_a_persons_though_a_peers_file_is_in_it() {
+    let mut net = pair(1);
+    send(&mut net, "d", b"file");
+    edit(&mut net, "d", None);
+    edit(&mut net, "d/b", file(b"new"));
+    write(&mut net, 0, "d/s/b", b"peer").unwrap();
+    net.advance(LOCAL_RETRY * 4);
+    report(&mut net, "d");
+    report(&mut net, "d/b");
+    net.advance(LOCAL_RETRY * 30);
+    assert_eq!(content(&net, 0, "d/b"), b"new");
+    assert_eq!(on_disk(&net, "d/s/b"), file(b"peer"));
+    assert_eq!(versions(&net, 0), versions(&net, 1));
+    let asked = files(&mut net).log.len();
+    net.advance(LOCAL_RETRY * 30);
+    assert_eq!(files(&mut net).log.len(), asked, "at rest");
+}
+
+/// The bug: a file that the engine put over the directory it had made left that
+/// passing for its own once a person made it a directory again.
+#[test]
+fn a_file_saved_in_a_directory_that_the_engine_put_a_file_over_is_sent() {
+    let mut net = pair(1);
+    send(&mut net, "d/a", b"one");
+    // The person's own file keeps the directory there a while.
+    edit(&mut net, "d/k", file(b"mine"));
+    net.with(0, |e, cx| e.delete(cx, folder(), "d/a", 1))
+        .unwrap();
+    net.advance(LOCAL_RETRY * 4);
+    send(&mut net, "d", b"two");
+    assert_eq!(on_disk(&net, "d"), DIRECTORY);
+    edit(&mut net, "d/k", None);
+    report(&mut net, "d/k");
+    net.advance(LOCAL_RETRY * 4);
+    assert_eq!(on_disk(&net, "d"), file(b"two"));
+    edit(&mut net, "d", None);
+    edit(&mut net, "d/b", file(b"new"));
+    report(&mut net, "d");
+    report(&mut net, "d/b");
+    net.advance(LOCAL_RETRY * 30);
+    assert_eq!(content(&net, 0, "d/b"), b"new");
+    settled(&net);
+}
