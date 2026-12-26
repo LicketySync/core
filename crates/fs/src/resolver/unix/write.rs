@@ -749,6 +749,17 @@ impl Dir {
         }
     }
 
+    /// [`Dir::move_over`]'s move.
+    pub(in super::super) fn try_move_over(
+        &self,
+        name: &Name,
+        to_name: &Name,
+    ) -> Result<(), ResolveError> {
+        #[cfg(test)]
+        fault::before(Op::Rename).map_err(io_error)?;
+        rename(self, name, self, to_name).map_err(classify)
+    }
+
     /// Whether `name` is a directory.
     fn is_dir(&self, name: &Name) -> Result<bool, ResolveError> {
         let meta = meta_at(self.fd.as_fd(), name.as_str()).map_err(classify)?;

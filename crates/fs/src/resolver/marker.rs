@@ -10,6 +10,7 @@ use std::fmt;
 use std::io::{self, ErrorKind, Read as _};
 use std::ops::{Range, RangeInclusive};
 
+use licketysync_engine::disk::Tag;
 use licketysync_keys::FolderId;
 
 use super::{Create, Dir, Kind, NewFile, Onto, OpenError, ResolveError, Root, sync_file, write_at};
@@ -22,10 +23,10 @@ const FILE: &str = "folder";
 /// also after a crash.
 const UNFINISHED: &str = "folder.new";
 
-/// A marker's length: its format, the folder's ID, the device's value and the
-/// folder's own, the last three in hexadecimal, spaces between them and a line
-/// end.
-const LENGTH: u64 = 1 + 1 + 64 + 1 + 32 + 1 + 32 + 1;
+/// A marker's length: its format, the folder's ID, the device's value, the
+/// folder's own and the tag, the last four in hexadecimal, spaces between them
+/// and a line end.
+const LENGTH: u64 = 1 + 1 + 64 + 1 + 32 + 1 + 32 + 1 + 32 + 1;
 
 /// Where in it the format is.
 const FORMAT: Range<usize> = 0..2;
@@ -33,11 +34,12 @@ const FORMAT: Range<usize> = 0..2;
 /// Where the device's value is, with the spaces around it.
 const DEVICE_AT: Range<usize> = 66..100;
 
-/// What the file `folder` in the hidden directory holds: the folder's ID, which
-/// others can know, and two values that only this device does.
+/// What the file `folder` in the hidden directory holds but for its [`Tag`]: the
+/// folder's ID, which others can know, and two values that only this device does.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Marker {
     folder: FolderId,
+    /// All that comes before the tag.
     text: String,
 }
 
@@ -66,8 +68,22 @@ impl Marker {
     #[must_use]
     pub fn new(folder: FolderId, device: [u8; 16], own: [u8; 16]) -> Self {
         let [device, own] = [device, own].map(u128::from_be_bytes);
-        let text = format!("1 {folder} {device:032x} {own:032x}\n");
+        let text = format!("1 {folder} {device:032x} {own:032x} ");
         Self { folder, text }
+    }
+
+    /// The whole marker with `tag`.
+    fn with(&self, tag: Tag) -> String {
+        format!("{}{:032x}\n", self.text, u128::from_be_bytes(tag.0))
+    }
+
+    /// The tag of the whole marker `found`, if it is this one's.
+    fn tag_of(&self, found: &[u8]) -> Option<Tag> {
+        let tag = found.strip_prefix(self.text.as_bytes())?;
+        let tag = std::str::from_utf8(tag.strip_suffix(b"\n")?).ok()?;
+        let tag = Tag(u128::from_str_radix(tag, 16).ok()?.to_be_bytes());
+        // Only as it is written here: no capitals, no sign.
+        (self.with(tag).as_bytes() == found).then_some(tag)
     }
 
     /// Whose marker this is.
@@ -139,8 +155,8 @@ impl Marker {
         Ok(())
     }
 
-    /// Whether `dir` holds nothing, or only this marker as a crash left it:
-    /// cut short, or with zeros that were never written over.
+    /// Whether `dir` holds nothing, or only this marker as a crash left it
+    /// while it was made: cut short, or with zeros that were never written over.
     fn may_go_in(&self, dir: &Dir) -> Result<bool, ResolveError> {
         let mut names = dir.entries()?;
         let Some(first) = names.next().transpose()? else {
@@ -151,20 +167,22 @@ impl Marker {
         }
         let found = Self::read(dir, &Self::unfinished(dir)?, &(0..=LENGTH))?;
         Ok(found.is_some_and(|found| {
-            let mut both = found.iter().zip(self.text.as_bytes());
+            let made = self.with(Tag::default());
+            let mut both = found.iter().zip(made.as_bytes());
             both.all(|(found, own)| found == own || *found == 0)
         }))
     }
 
-    /// Whether the hidden directory `dir` holds this marker, in a file of this
+    /// The tag, if the hidden directory `dir` holds this marker, in a file of this
     /// user's. It proves nothing to someone who read this one while the hidden
     /// directory was open to others and may write a file of this user's: only the
     /// values keep others from making one. That the file has one name alone is
     /// not asked: a backup made of hard links would stop the folder.
-    pub(super) fn marks(&self, dir: &Dir) -> Result<bool, ResolveError> {
-        let found = Self::whole(dir)?;
-        Ok(found.is_some_and(|found| found == self.text.as_bytes())
-            && dir.owns(&Self::name(dir)?)?)
+    pub(super) fn tag(&self, dir: &Dir) -> Result<Option<Tag>, ResolveError> {
+        match Self::whole(dir)?.and_then(|found| self.tag_of(&found)) {
+            Some(tag) if dir.owns(&Self::name(dir)?)? => Ok(Some(tag)),
+            _ => Ok(None),
+        }
     }
 
     /// Closes the marker in the hidden directory `dir` for good: a narrowing
@@ -176,18 +194,18 @@ impl Marker {
     pub(super) fn close(&self, dir: &Dir) {
         if let Ok(name) = Self::name(dir)
             && matches!(dir.is_open_to_others(&name), Ok(true))
-            && matches!(self.marks(dir), Ok(true))
+            && matches!(self.tag(dir), Ok(Some(_)))
         {
             let _ = dir.close(&name);
         }
     }
 
     /// Refuses the hidden directory `dir` unless this marker
-    /// [marks](Marker::marks) it; with [`Create::Directories`], one that the
+    /// is [there](Marker::tag); with [`Create::Directories`], one that the
     /// marker may go in passes too: `true` when the marker is still to be written.
     /// Nothing is changed.
     pub(super) fn admits(&self, dir: &Dir, create: Create) -> Result<bool, OpenError> {
-        if self.marks(dir).map_err(unread)? {
+        if self.tag(dir).map_err(unread)?.is_some() {
             return Ok(false);
         }
         if create == Create::Directories && self.may_go_in(dir).map_err(unread)? {
@@ -201,15 +219,7 @@ impl Marker {
     /// disk once this returns.
     pub(super) fn write(&self, dir: &Dir) -> Result<(), OpenError> {
         let write = || {
-            let unfinished = Self::unfinished(dir)?;
-            if dir.stat(&unfinished)?.is_some() {
-                dir.remove_file(&unfinished)?;
-            }
-            let NewFile { file, .. } = dir.create_file(&unfinished)?;
-            write_at(&file, self.text.as_bytes(), 0)?;
-            sync_file(&file)?;
-            // Some file systems on Windows move no file that is open.
-            drop(file);
+            let unfinished = self.prepare(dir, Tag::default())?;
             dir.move_new(&unfinished, dir, &Self::name(dir)?, Onto::Hidden)?;
             dir.sync()
         };
@@ -217,6 +227,49 @@ impl Marker {
             ResolveError::Io(e) => OpenError::Io(e),
             e => OpenError::Io(io::Error::other(e)),
         })
+    }
+
+    /// Puts the whole marker with `tag` in `dir`, on the disk under the name
+    /// returned.
+    fn prepare(&self, dir: &Dir, tag: Tag) -> Result<Name, ResolveError> {
+        let unfinished = Self::unfinished(dir)?;
+        // It is a file, if no one else could ever write here.
+        match dir.stat(&unfinished) {
+            Ok(None) => {}
+            Ok(Some(entry)) if entry.kind == Kind::Directory => dir.remove_dir(&unfinished)?,
+            Ok(Some(_)) | Err(ResolveError::Symlink | ResolveError::Special) => {
+                dir.remove_file(&unfinished)?;
+            }
+            Err(e) => return Err(e),
+        }
+        let NewFile { file, .. } = dir.create_file(&unfinished)?;
+        write_at(&file, self.with(tag).as_bytes(), 0)?;
+        sync_file(&file)?;
+        // Some file systems on Windows move no file that is open.
+        drop(file);
+        Ok(unfinished)
+    }
+
+    /// Gives this marker in the hidden directory `dir` the tag `to`, if it has
+    /// `from` or that already; whether it had. It is on the disk once this
+    /// returns. After an error or a crash the marker has the old tag or the new,
+    /// and this can be called again.
+    fn change(&self, dir: &Dir, from: Tag, to: Tag) -> Result<bool, ResolveError> {
+        match self.tag(dir)? {
+            Some(tag) if tag == to => {}
+            Some(tag) if tag == from => {
+                let unfinished = self.prepare(dir, to)?;
+                // A flush can take seconds. One put there between this look and
+                // the move is lost.
+                if self.tag(dir)? != Some(from) {
+                    return Ok(false);
+                }
+                dir.move_over(&unfinished, &Self::name(dir)?)?;
+            }
+            _ => return Ok(false),
+        }
+        dir.sync()?;
+        Ok(true)
     }
 }
 
@@ -226,10 +279,24 @@ impl Root {
         &self.marker
     }
 
-    /// Whether the hidden directory still holds this device's marker.
-    #[cfg(unix)]
-    pub(crate) fn is_marked(&self) -> Result<bool, ResolveError> {
-        self.marker.marks(&self.hidden_dir()?)
+    /// The tag of this device's marker, if the hidden directory still holds it.
+    ///
+    /// # Errors
+    /// As [`Root::hidden_dir`]'s, and the system's refusal.
+    pub fn tag(&self) -> Result<Option<Tag>, ResolveError> {
+        self.marker.tag(&self.hidden_dir()?)
+    }
+
+    /// Gives the marker the tag `to`, if it has `from`, or `to` already;
+    /// with another, or gone, it is left as it is, and the answer is `false`. The
+    /// change is on the disk once this returns. After an error or a crash the
+    /// marker has the old tag or the new one, and the same call can be made
+    /// again: so whoever keeps the tag writes `to` down beside the old one first.
+    ///
+    /// # Errors
+    /// As [`Root::hidden_dir`]'s, and the system's refusal.
+    pub fn change_tag(&self, from: Tag, to: Tag) -> Result<bool, ResolveError> {
+        self.marker.change(&self.hidden_dir()?, from, to)
     }
 }
 

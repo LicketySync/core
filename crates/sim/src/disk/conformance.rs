@@ -16,8 +16,8 @@
 use std::collections::BTreeMap;
 
 use licketysync_engine::disk::{
-    Action, Disk, DiskEvent, Displaced, Found, MAX_LISTED, MAX_READ, New, Old, Outcome, Page,
-    Refusal, Request, Seen, Stamp, Ticket,
+    Action, Delay, Disk, DiskEvent, Displaced, Found, MAX_LISTED, MAX_READ, New, Old, Outcome,
+    Page, Refusal, Request, Seen, Stamp, TAG_LEN, Tag, Ticket, Trouble,
 };
 use licketysync_keys::{FolderId, RecordHash};
 use licketysync_protocol::record::Kind;
@@ -62,6 +62,10 @@ pub trait Subject {
     /// `meanwhile`, and it starts again.
     fn restart(&mut self, files: Self::Files, meanwhile: Vec<Edit>) -> Self::Files;
 
+    /// The folder's marker gets the tag `tag` past the disk under test, as when a
+    /// backup is put back.
+    fn replace_tag(&mut self, files: &mut Self::Files, tag: Tag);
+
     /// A person edits the files, past the disk under test. Two saves of one
     /// file are apart by more than the grain of its times.
     fn edit(&mut self, files: &mut Self::Files, edit: Edit);
@@ -83,7 +87,7 @@ type Check<T> = fn(&mut Bench<'_, T>) -> Verdict;
 /// # Errors
 /// The first check that fails, as `name: what differed`.
 pub fn run<T: Subject>(subject: &mut T) -> Verdict {
-    let checks: [(&str, Check<T>); 29] = [
+    let checks: [(&str, Check<T>); 32] = [
         ("look", look),
         ("read", read),
         ("read of an old version", read_old_version),
@@ -113,6 +117,9 @@ pub fn run<T: Subject>(subject: &mut T) -> Verdict {
         ("list without a walk", list_without_a_walk),
         ("reports of what was listed", reports_of_what_was_listed),
         ("a report of an event", report_of_an_event),
+        ("mark", mark),
+        ("a tag from elsewhere", tag_from_elsewhere),
+        ("a tag that ends a walk", tag_that_ends_a_walk),
     ];
     for (name, check) in checks {
         let files = subject.fresh();
@@ -844,6 +851,135 @@ fn rescan<T: Subject>(b: &mut Bench<'_, T>) -> Verdict {
         same(path, &here, &want)?;
     }
     same("a path before it", &told.get("a"), &None)
+}
+
+/// What `news` says of the folder as a whole.
+fn stands(news: &[DiskEvent]) -> Vec<(Option<Trouble>, Option<Tag>)> {
+    let folder = news.iter().filter_map(|event| match event {
+        DiskEvent::Folder { trouble, tag, .. } => Some((*trouble, *tag)),
+        _ => None,
+    });
+    folder.collect()
+}
+
+/// The tag the disk says after a start.
+fn tag_after_a_start<T: Subject>(b: &mut Bench<'_, T>, want: Tag) -> Verdict {
+    let files = b.files.take().ok_or("no disk")?;
+    b.files = Some(b.subject.restart(files, Vec::new()));
+    let said = stands(&b.news()?);
+    // Without the tags, which print no value.
+    if said == [(None, Some(want))] {
+        Ok(())
+    } else {
+        Err(format!("after a start: {said:?}, or another tag"))
+    }
+}
+
+fn mark<T: Subject>(b: &mut Bench<'_, T>) -> Verdict {
+    b.edit(write("a", b"one"))?;
+    b.reported()?;
+    tag_after_a_start(b, Tag::default())?;
+    // The second time the change is made already.
+    for (old, new) in [(0, 1), (0, 1), (1, 2)] {
+        let [old, tag] = [old, new].map(|n| Tag([n; TAG_LEN]));
+        let done = b.get(Action::Mark { old, new: tag })?;
+        same("mark", &done, &Outcome::Done(None))?;
+        // The engine knows it from the answer.
+        same("news", &b.news()?, &Vec::new())?;
+        b.found("a")?;
+        tag_after_a_start(b, tag)?;
+    }
+    Ok(())
+}
+
+/// The folder is then another than the one the engine knows: it hears of that
+/// before all else, and of every path anew.
+fn tag_from_elsewhere<T: Subject>(b: &mut Bench<'_, T>) -> Verdict {
+    b.edit(write("a", b"one"))?;
+    b.reported()?;
+    let [own, other, third] = [1, 2, 3].map(|n| Tag([n; TAG_LEN]));
+    let mark = |old, new| Action::Mark { old, new };
+    let done = b.get(mark(Tag::default(), own))?;
+    same("mark", &done, &Outcome::Done(None))?;
+    let files = b.files.as_mut().ok_or("no disk")?;
+    b.subject.replace_tag(files, other);
+    let news = b.news()?;
+    if stands(news.get(..2).unwrap_or_default())
+        != [(Some(Trouble::Gone), None), (None, Some(other))]
+        || stands(&news).len() != 2
+    {
+        return Err(format!("the news is {news:?}, or has another tag"));
+    }
+    let a = b.seen("a")?;
+    same("a", &paths(news).get("a").copied(), &Some(a))?;
+    // Once told, it can be changed as any.
+    let done = b.get(mark(other, third))?;
+    same("mark", &done, &Outcome::Done(None))?;
+    tag_after_a_start(b, third)?;
+    // Before another is found, nothing is said of the files with it, not even of
+    // one that is there.
+    let late = [
+        Action::Look { path: "a".into() },
+        Action::Read {
+            path: "a".into(),
+            stamp: b.found("a")?.stamp,
+            offset: 0,
+            len: MAX_READ,
+        },
+    ];
+    for action in late {
+        let name = action.name();
+        let ticket = b.ask(action)?;
+        let files = b.files.as_mut().ok_or("no disk")?;
+        b.subject.replace_tag(files, own);
+        let gone = Some((ticket, Outcome::Later(Delay::Gone)));
+        same(name, &b.answer()?, &gone)?;
+        b.news()?;
+        same("mark", &b.get(mark(own, third))?, &Outcome::Done(None))?;
+    }
+    // A change asked for before that was found was meant for the other folder,
+    // whether the news of it comes first or the answer.
+    let mut known = third;
+    for (news_first, found) in [(true, 4), (false, 5)] {
+        let found = Tag([found; TAG_LEN]);
+        let ticket = b.ask(mark(known, own))?;
+        let files = b.files.as_mut().ok_or("no disk")?;
+        b.subject.replace_tag(files, found);
+        let news = if news_first { b.news()? } else { Vec::new() };
+        // A disk may answer among its news.
+        let mut answers = news.into_iter().filter_map(|event| match event {
+            DiskEvent::Answer { ticket, outcome } => Some((ticket, outcome)),
+            _ => None,
+        });
+        let answer = match answers.next() {
+            None => b.answer()?,
+            answer => answer,
+        };
+        let gone = Some((ticket, Outcome::Later(Delay::Gone)));
+        same("a late mark", &answer, &gone)?;
+        tag_after_a_start(b, found)?;
+        known = found;
+    }
+    Ok(())
+}
+
+fn tag_that_ends_a_walk<T: Subject>(b: &mut Bench<'_, T>) -> Verdict {
+    b.edit(write("a", b"one"))?;
+    b.edit(write("b", b"one"))?;
+    b.reported()?;
+    let first = b.list((None, true), None, 1)?;
+    let Outcome::Listed(Page {
+        through: Some(through),
+        ..
+    }) = first
+    else {
+        return Err(format!("the first page: {first:?}"));
+    };
+    let files = b.files.as_mut().ok_or("no disk")?;
+    b.subject.replace_tag(files, Tag([1; TAG_LEN]));
+    b.news()?;
+    let next = b.list((None, true), Some(through), 1)?;
+    same("next page", &next, &Outcome::Cannot(Refusal::NoWalk))
 }
 
 /// The paths that `pages` found, in their order.

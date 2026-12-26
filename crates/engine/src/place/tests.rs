@@ -369,6 +369,7 @@ fn nothing_is_placed_in_a_folder_in_trouble_until_that_has_passed() {
         let event = DiskEvent::Folder {
             folder: folder(),
             trouble,
+            tag: None,
         };
         net.with(1, |e, cx| e.disk_event(cx, event));
     };
@@ -1156,7 +1157,11 @@ fn a_file_half_written_when_its_drive_went_is_written_from_its_start() {
     let long = noise(9, 30_000);
     let folder_says = |net: &mut Net, trouble| {
         let folder = folder();
-        let event = DiskEvent::Folder { folder, trouble };
+        let event = DiskEvent::Folder {
+            folder,
+            trouble,
+            tag: None,
+        };
         net.with(1, |e, cx| e.disk_event(cx, event));
     };
     // The answer to the request under way comes while the drive is away, or
@@ -1484,7 +1489,11 @@ fn what_went_while_a_drive_was_away_is_found_without_a_report() {
     for trouble in [Some(Trouble::Gone), None] {
         let folder = folder();
         edit(&mut net, "a", None);
-        let event = DiskEvent::Folder { folder, trouble };
+        let event = DiskEvent::Folder {
+            folder,
+            trouble,
+            tag: None,
+        };
         net.with(1, |e, cx| e.disk_event(cx, event));
         net.advance(LOCAL_RETRY);
     }

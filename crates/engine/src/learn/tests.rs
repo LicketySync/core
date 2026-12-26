@@ -243,7 +243,14 @@ fn reports(net: &mut Net, path: &str) {
 
 fn stands(net: &mut Net, trouble: Option<Trouble>) {
     let folder = folder();
-    disk_says(net, DiskEvent::Folder { folder, trouble });
+    disk_says(
+        net,
+        DiskEvent::Folder {
+            folder,
+            trouble,
+            tag: None,
+        },
+    );
 }
 
 /// The bug: what the disk reports of a folder while it waits for its key was

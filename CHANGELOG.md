@@ -71,6 +71,21 @@ changed and why.
   - The proof found an older gap, now stated (8d): a device restored from a backup that saves a file
     before it meets its own later version of it can lead another device to replace that version,
     which goes to the archive.
+- Fs, engine, sim: a folder's marker holds a tag, to be changed while the folder is in use (TM-35).
+  After a backup of the folder is put back, the files deleted since are there again and the newer
+  ones are missing, which looks like a person's changes; the same goes for a copy of the directory.
+  - A disk says which tag it found (`DiskEvent::Folder`) and changes it when asked (`Action::Mark`).
+    When it finds a tag it did not give, it says nothing more of the files it saw, but that the
+    folder was gone and is back with that tag.
+  - A request to change the tag names the one it replaces, and any other stays: a request that was
+    waiting when a backup was put back would else remove the one thing that shows it.
+  - The file changes in one step: a crash leaves the old marker or the new, on a file system with a
+    journal. FAT and exFAT have none; a power cut there can leave no marker, and the folder is paused.
+    On Windows it is a rename that replaces, also while a program that lets others delete the file
+    has it open; while another has, the old marker stays and the change can be asked for again.
+  - The engine asks for no change yet: every tag is still zeros, and a folder put back is still taken
+    for the one it knew.
+  - Folders marked by an earlier build are not recognised, since their markers have no tag.
 - Specs: only a connection bound to its TLS session (`tls-exporter`) names the device at its other
   end (`protocol.md` §3.3; TM-33). A formal model of the handshake found that on a Noise path, where
   someone who forges both devices' libp2p identities can sit between them, the forger can answer

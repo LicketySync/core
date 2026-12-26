@@ -15,8 +15,8 @@
 //!
 //! # What the engine uses today
 //!
-//! All of it but [`Action::List`] and what a report says of its cause
-//! ([`DiskEvent::Report`]): a change a person makes on the disk becomes a record
+//! All of it but [`Action::List`], the marker's [`Tag`] and what a report says of
+//! its cause ([`DiskEvent::Report`]): a change a person makes on the disk becomes a record
 //! (`crate::local`), and the versions that arrive from peers are put in place
 //! (`crate::place`). It keeps the stamps it saw over a restart
 //! (`crate::entries`), compares no [`FileId`] and always says [`Displaced::Archive`]. Nothing may run it on a person's
@@ -161,6 +161,18 @@
 //!     nothing is reported. Once it is back, every path is, as after a start, and the
 //!     engine looks at those it holds something for.
 //!
+//!     With it the disk says which [`Tag`] the folder's marker holds. A store
+//!     that knows another belongs to another state of the folder: one of them
+//!     came from a backup, or the directory is a copy. [`Action::Mark`] changes
+//!     the tag, durably before `Done`; after any other answer, or a crash, the
+//!     marker has the old tag or the new, so the engine asks for the same change
+//!     again before it asks for another. The disk checks the tag wherever it
+//!     checks the marker, before each report, and before it answers a look or a
+//!     read; once it finds one it did not
+//!     give and has not told of, the folder was gone and is back with that. A
+//!     tag that the request does not name stays, for it is what shows that
+//!     something is wrong: the folder that was meant is gone ([`Delay::Gone`]).
+//!
 //! 13. **List.** With no `after`, the disk walks what the request names, each
 //!     directory at its own moment, and answers with the first [`Page`]; with
 //!     the last page's `through` it goes on with that walk, whatever changed
@@ -231,6 +243,22 @@ pub const FILE_ID_LEN: usize = 16;
 /// The bytes are the implementation's own and hold no device number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FileId(pub [u8; FILE_ID_LEN]);
+
+/// The bytes of a [`Tag`].
+pub const TAG_LEN: usize = 16;
+
+/// What a folder's marker holds that changes while the folder is in use, so that
+/// a directory or a store of another time is told from the one last used (item
+/// 12; TM-35). Random; the default, zeros, is that of a marker just made.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tag(pub [u8; TAG_LEN]);
+
+/// Prints no value: who knows it could make a copy pass for the folder.
+impl fmt::Debug for Tag {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Tag").finish_non_exhaustive()
+    }
+}
 
 /// Names one request until its answer; the engine never uses one twice in an
 /// instance.
@@ -393,6 +421,14 @@ pub enum Action {
         /// The most paths to go on by, at most [`MAX_LISTED`].
         max: u32,
     },
+    /// Gives the folder's marker the tag `new` (item 12): [`Outcome::Done`] with
+    /// no stamp. The same request can be made again.
+    Mark {
+        /// The tag it must have, if not `new` already.
+        old: Tag,
+        /// The new one.
+        new: Tag,
+    },
 }
 
 impl Action {
@@ -409,6 +445,7 @@ impl Action {
             Self::Remove { .. } => "remove",
             Self::Rescan { .. } => "rescan",
             Self::List { .. } => "list",
+            Self::Mark { .. } => "mark",
         }
     }
 }
@@ -548,6 +585,9 @@ pub enum DiskEvent {
         folder: FolderId,
         /// What is wrong with it, if anything is.
         trouble: Option<Trouble>,
+        /// The tag in its marker; `None` while that cannot be read, as whenever
+        /// the folder is [`Trouble::Gone`].
+        tag: Option<Tag>,
     },
 }
 
@@ -571,10 +611,15 @@ impl fmt::Debug for DiskEvent {
                 .field("seen", seen)
                 .field("named", named)
                 .finish(),
-            Self::Folder { folder, trouble } => f
+            Self::Folder {
+                folder,
+                trouble,
+                tag,
+            } => f
                 .debug_struct("Folder")
                 .field("folder", folder)
                 .field("trouble", trouble)
+                .field("tag", tag)
                 .finish(),
         }
     }
@@ -592,6 +637,7 @@ mod tests {
 
     const FOLDER: FolderId = FolderId([1; 32]);
     const STAMP: Stamp = Stamp([7; STAMP_LEN]);
+    const TAG: Tag = Tag([0xa7; TAG_LEN]);
 
     #[test]
     fn no_debug_output_prints_a_path_or_a_files_bytes() {
@@ -627,6 +673,13 @@ mod tests {
                     max: 1,
                 },
                 "list",
+            ),
+            (
+                Action::Mark {
+                    old: Tag::default(),
+                    new: TAG,
+                },
+                "mark",
             ),
             (
                 Action::Place {
@@ -673,11 +726,16 @@ mod tests {
             text.contains("Foreign") && !text.contains("secret"),
             "{text}"
         );
-        let gone = DiskEvent::Folder {
+        let read_only = DiskEvent::Folder {
             folder: FOLDER,
-            trouble: Some(Trouble::Gone),
+            trouble: Some(Trouble::ReadOnly),
+            tag: Some(TAG),
         };
-        assert!(format!("{gone:?}").contains("Gone"));
+        let text = format!("{read_only:?}");
+        assert!(
+            text.contains("ReadOnly") && text.contains("Tag { .. }"),
+            "{text}"
+        );
         for (outcome, want) in [
             (Outcome::Bytes(bytes), "Bytes([6 bytes])"),
             (Outcome::Seen(Seen::Absent), "Seen(Absent)"),

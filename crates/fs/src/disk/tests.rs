@@ -204,6 +204,17 @@ impl Disk for Files {
     }
 }
 
+/// The marker with `tag`.
+fn mark_with(tag: Tag) -> String {
+    let tag = format!("{:032x}\n", u128::from_be_bytes(tag.0));
+    mark().replace(&format!("{}\n", "0".repeat(32)), &tag)
+}
+
+/// Writes the marker with `tag`, as a backup program puts a file back.
+fn put_tag(scratch: &Scratch, tag: Tag) {
+    scratch.file(MARK, mark_with(tag).as_bytes());
+}
+
 /// This crate's disk under the suite.
 struct Real;
 
@@ -247,6 +258,10 @@ impl Subject for Real {
             make(&files.scratch, edit);
         }
         files.again()
+    }
+
+    fn replace_tag(&mut self, files: &mut Files, tag: Tag) {
+        put_tag(&files.scratch, tag);
     }
 
     fn edit(&mut self, files: &mut Files, edit: Edit) {
@@ -318,6 +333,7 @@ fn a_folder_without_its_marker_is_gone_never_empty() {
         let gone = DiskEvent::Folder {
             folder: FOLDER,
             trouble: Some(Trouble::Gone),
+            tag: None,
         };
         assert_eq!(news, [gone]);
         assert_eq!(files.look("a"), LATER_GONE);
@@ -747,6 +763,7 @@ fn a_folder_that_can_be_written_to_again_says_so() {
         let trouble = DiskEvent::Folder {
             folder: FOLDER,
             trouble: Some(Trouble::ReadOnly),
+            tag: Some(Tag::default()),
         };
         assert_eq!(news, [trouble]);
         // Reading goes on.
@@ -908,6 +925,7 @@ fn files_gone_with_the_marker_are_not_deleted() {
     let gone = DiskEvent::Folder {
         folder: FOLDER,
         trouble: Some(Trouble::Gone),
+        tag: None,
     };
     assert_eq!(files.disk.poll(), Some(gone));
     assert_eq!(files.disk.poll(), None);
@@ -923,11 +941,8 @@ fn away_and_back(files: &mut Files, gone: &str, notice: impl FnOnce(&mut Files))
     Scratch::rename_paths(&away, &root);
 }
 
-const fn stands(trouble: Option<Trouble>) -> DiskEvent {
-    DiskEvent::Folder {
-        folder: FOLDER,
-        trouble,
-    }
+fn stands(trouble: Option<Trouble>) -> DiskEvent {
+    said(trouble, trouble.is_none().then(Tag::default))
 }
 
 /// The engine looks at every path only after it heard that the folder was
@@ -1681,6 +1696,222 @@ fn a_listing_of_a_folder_without_its_marker_is_none() {
     // The walk begun before ended with the folder.
     assert_eq!(files.get(whole(Some("a"))), cannot(Refusal::NoWalk));
     assert_eq!(paths_of(&walked(&mut files)), ["a", "b"]);
+}
+
+const MINE: Tag = Tag([0xa7; 16]);
+const OTHER: Tag = Tag([9; 16]);
+
+/// A folder in use, with [`MINE`] as its tag.
+fn tagged() -> Files {
+    let mut files = holding(&["a"]);
+    assert_eq!(
+        files.get(Action::Mark {
+            old: Tag::default(),
+            new: MINE
+        }),
+        Outcome::Done(None)
+    );
+    files
+}
+
+fn said(trouble: Option<Trouble>, tag: Option<Tag>) -> DiskEvent {
+    DiskEvent::Folder {
+        folder: FOLDER,
+        trouble,
+        tag,
+    }
+}
+
+/// A backup was put back over the folder while it was in use. Whatever is asked
+/// then finds it out, nothing is changed, and the tag that shows it stays.
+#[test]
+fn tm_35_a_folder_with_another_tag_is_neither_changed_nor_read_as_deleted() {
+    let old = tagged().stamp("a");
+    let asked = [
+        Action::Look {
+            path: "gone".into(),
+        },
+        Action::Look { path: "a".into() },
+        Action::Read {
+            path: "a".into(),
+            stamp: old,
+            offset: 0,
+            len: 3,
+        },
+        Action::Remove {
+            path: "a".into(),
+            old,
+        },
+        whole(None),
+        Action::Mark {
+            old: MINE,
+            new: Tag([5; 16]),
+        },
+    ];
+    for action in asked {
+        let mut files = tagged();
+        put_tag(&files.scratch, OTHER);
+        assert_eq!(files.get(action.clone()), LATER_GONE, "{action:?}");
+        assert_eq!(files.disk.poll(), Some(said(Some(Trouble::Gone), None)));
+        assert!(Scratch::holds(&files.scratch.at("a"), b"one"));
+        files.disk.scan(&Area::WHOLE);
+        assert_eq!(files.disk.poll(), Some(said(None, Some(OTHER))));
+        assert!(is_here(files.reports().get("a")));
+    }
+}
+
+/// Else what the backup holds would be reported as a person's changes to the
+/// folder that the engine knows.
+#[test]
+fn tm_35_a_scan_during_which_the_tag_changes_reports_nothing() {
+    let mut files = tagged();
+    Scratch::save(&files.scratch.at("a"), b"older");
+    let root = files.scratch.root();
+    let mut looks = 0;
+    let hook = move || {
+        looks += 1;
+        // The marker is looked at before the walk, and again after it.
+        if looks == 2 {
+            Scratch::save(&root.join(MARK), mark_with(OTHER).as_bytes());
+        }
+    };
+    fault::while_read(hook, || files.disk.scan(&Area::WHOLE));
+    assert_eq!(files.disk.poll(), Some(said(Some(Trouble::Gone), None)));
+    assert_eq!(files.disk.poll(), None);
+}
+
+/// Asked for before the backup was found, and answered after: it was not meant
+/// for this folder. The scans are those of two directories a watcher named.
+#[test]
+fn tm_35_a_change_of_tag_that_waited_leaves_the_tag_of_a_backup() {
+    for told_between in [false, true] {
+        let mut files = tagged();
+        put_tag(&files.scratch, OTHER);
+        let request = Request {
+            folder: FOLDER,
+            action: Action::Mark {
+                old: MINE,
+                new: Tag([5; 16]),
+            },
+        };
+        files.disk.ask(Ticket(77), request);
+        files.disk.scan(&Area::WHOLE);
+        let mut told = Vec::new();
+        if told_between {
+            told.extend(files.disk.poll());
+        }
+        files.disk.scan(&Area::WHOLE);
+        told.extend(std::iter::from_fn(|| files.disk.poll()));
+        assert_eq!(told[0], said(Some(Trouble::Gone), None));
+        assert_eq!(told[1], said(None, Some(OTHER)));
+        let answered = DiskEvent::Answer {
+            ticket: Ticket(77),
+            outcome: LATER_GONE,
+        };
+        assert!(told.contains(&answered), "{told:?}");
+        // The folder that is here now stands as it was told.
+        files.disk.scan(&Area::WHOLE);
+        told.extend(std::iter::from_fn(|| files.disk.poll()));
+        let folder = told
+            .iter()
+            .filter(|e| matches!(e, DiskEvent::Folder { .. }));
+        assert_eq!(folder.count(), 2, "{told:?}");
+        let mut files = files.again();
+        assert_eq!(files.disk.poll(), Some(said(None, Some(OTHER))));
+    }
+}
+
+/// The reports of a first scan can wait for long.
+#[test]
+fn tm_35_a_report_that_waited_tells_nothing_of_a_backups_files() {
+    let mut files = tagged();
+    for path in ["b", "c"] {
+        files.scratch.file(path, b"mine");
+    }
+    files.disk.scan(&Area::WHOLE);
+    assert!(matches!(files.disk.poll(), Some(DiskEvent::Report { .. })));
+    Scratch::save(&files.scratch.at("c"), b"older");
+    put_tag(&files.scratch, OTHER);
+    assert_eq!(files.disk.poll(), Some(said(Some(Trouble::Gone), None)));
+}
+
+/// Else what a backup put there between the two would be a person's change.
+#[test]
+fn tm_35_the_tag_is_looked_at_after_the_file_it_vouches_for() {
+    let mut files = tagged();
+    Scratch::save(&files.scratch.at("a"), b"changed!");
+    files.disk.scan(&Area::WHOLE);
+    let at = files.scratch.at("a");
+    let mut save = Some(move || Scratch::save(&at, b"a later one"));
+    let hook = move || save.take().into_iter().for_each(|save| save());
+    let event = fault::while_read(hook, || files.disk.poll());
+    assert!(
+        matches!(&event, Some(DiskEvent::Report { seen: Seen::Here(f), .. }) if f.size == 8),
+        "{event:?}"
+    );
+}
+
+/// The change of tag was made, though its answer was an error.
+#[test]
+fn tm_35_the_old_tag_is_another_once_the_new_one_was_seen() {
+    let mut files = tagged();
+    let refuse = |op| match op {
+        fault::Op::SyncDir => Err(Errno::IO),
+        _ => Ok(()),
+    };
+    let mark = Action::Mark {
+        old: MINE,
+        new: OTHER,
+    };
+    assert_eq!(fault::with(refuse, || files.get(mark)), LATER_IO);
+    assert_eq!(files.look("none"), Outcome::Seen(Seen::Absent));
+    put_tag(&files.scratch, MINE);
+    assert_eq!(files.look("none"), LATER_GONE);
+}
+
+/// The answer says nothing of the marker then: it is right with either tag.
+#[test]
+fn a_tag_whose_change_failed_is_right_with_the_old_one_and_the_new() {
+    use fault::Op;
+    for (refused, errno, answer, found) in [
+        (Op::Write, Errno::NOSPC, Outcome::Later(Delay::Full), MINE),
+        (Op::SyncFile, Errno::IO, LATER_IO, MINE),
+        (Op::Rename, Errno::IO, LATER_IO, MINE),
+        (Op::SyncDir, Errno::IO, LATER_IO, OTHER),
+    ] {
+        let mut files = tagged();
+        let refuse = move |op| if op == refused { Err(errno) } else { Ok(()) };
+        let mark = || Action::Mark {
+            old: MINE,
+            new: OTHER,
+        };
+        assert_eq!(fault::with(refuse, || files.get(mark())), answer);
+        assert!(matches!(files.look("a"), Outcome::Seen(Seen::Here(_))));
+        assert_eq!(files.look("none"), Outcome::Seen(Seen::Absent));
+        assert_eq!(files.trouble(), [], "{refused:?}");
+        assert_eq!(files.get(mark()), Outcome::Done(None));
+        assert_eq!(files.look("none"), Outcome::Seen(Seen::Absent));
+        // Or the program starts again first.
+        let mut files = tagged();
+        fault::with(refuse, || files.get(mark()));
+        let mut files = files.again();
+        assert_eq!(files.disk.poll(), Some(said(None, Some(found))));
+    }
+}
+
+#[test]
+fn a_tag_cannot_be_changed_on_a_read_only_disk() {
+    let mut files = tagged();
+    let refuse = |_| Err(Errno::ROFS);
+    let mark = Action::Mark {
+        old: MINE,
+        new: OTHER,
+    };
+    let refused = fault::with(refuse, || files.get(mark));
+    assert_eq!(refused, cannot(Refusal::ReadOnly));
+    let trouble = Some(Trouble::ReadOnly);
+    assert_eq!(files.disk.poll(), Some(said(trouble, Some(MINE))));
+    assert!(matches!(files.look("a"), Outcome::Seen(Seen::Here(_))));
 }
 
 /// What a directory lists once its folder has gone from it is no answer.

@@ -149,10 +149,29 @@ impl Dir {
         to_name: &Name,
         onto: Onto,
     ) -> Result<(), ResolveError> {
+        self.moved(name, to, to_name, || self.try_move(name, to, to_name, onto))
+    }
+
+    /// Moves the file `name` over the file `to_name`, both in this directory,
+    /// which must be the hidden one: `to_name` is the old file or the new one at
+    /// every moment, and after a crash where the file system keeps a journal. As
+    /// in [`Dir::move_new`], a move that was made is no error.
+    pub(super) fn move_over(&self, name: &Name, to_name: &Name) -> Result<(), ResolveError> {
+        self.moved(name, self, to_name, || self.try_move_over(name, to_name))
+    }
+
+    /// Does `make`, which moves `name` to `to_name` in `to`.
+    fn moved(
+        &self,
+        name: &Name,
+        to: &Self,
+        to_name: &Name,
+        make: impl FnOnce() -> Result<(), ResolveError>,
+    ) -> Result<(), ResolveError> {
         self.admit(name)?;
         to.admit(to_name)?;
         let was = self.id_at(name);
-        self.try_move(name, to, to_name, onto).or_else(|e| {
+        make().or_else(|e| {
             #[cfg(test)]
             if fault::blind() {
                 return Err(e);

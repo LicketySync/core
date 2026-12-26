@@ -125,7 +125,11 @@ fn a_folder_whose_drive_went_away_in_use_has_its_files_read_again() {
     send(&mut net, "a", b"one");
     let says = |net: &mut Net, trouble| {
         let folder = folder();
-        let event = DiskEvent::Folder { folder, trouble };
+        let event = DiskEvent::Folder {
+            folder,
+            trouble,
+            tag: None,
+        };
         net.with(1, |e, cx| e.disk_event(cx, event));
     };
     // Away before anything was seen of it says nothing.
@@ -399,6 +403,7 @@ fn what_was_seen_and_not_saved_is_read_again_after_the_drive_went() {
     let event = DiskEvent::Folder {
         folder: folder(),
         trouble: Some(Trouble::Gone),
+        tag: None,
     };
     net.with(1, |e, cx| e.disk_event(cx, event));
     files(&mut net).asked.clear();
@@ -587,7 +592,11 @@ fn a_drive_away_at_the_start_after_a_crash_has_its_files_read_again() {
         send(&mut net, "a", b"one");
         let says = |net: &mut Net, trouble| {
             let folder = folder();
-            let event = DiskEvent::Folder { folder, trouble };
+            let event = DiskEvent::Folder {
+                folder,
+                trouble,
+                tag: None,
+            };
             net.with(1, |e, cx| e.disk_event(cx, event));
         };
         files(&mut net).by_hand = true;

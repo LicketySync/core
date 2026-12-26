@@ -57,7 +57,7 @@ pub(crate) fn marker_of(folder: FolderId) -> Marker {
 /// What the file of [`marker`] holds.
 pub(crate) fn mark() -> String {
     let [folder, device, own] = [("d1", 32), ("c3", 16), ("b2", 16)].map(|(s, n)| s.repeat(n));
-    format!("1 {folder} {device} {own}\n")
+    format!("1 {folder} {device} {own} {}\n", "0".repeat(32))
 }
 
 /// The root at `path` as this device's own: a hidden directory that the test

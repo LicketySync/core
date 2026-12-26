@@ -1930,8 +1930,12 @@ impl<P: Peer> Sim<P> {
         }
         for item in news {
             match item {
-                News::Folder(folder, trouble) => {
-                    let event = DiskEvent::Folder { folder, trouble };
+                News::Folder(folder, trouble, tag) => {
+                    let event = DiskEvent::Folder {
+                        folder,
+                        trouble,
+                        tag,
+                    };
                     self.invoke(id, Call::Disk(event));
                 }
                 News::Path(at) => {

@@ -25,10 +25,12 @@ use std::time::Duration;
 
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
-    FILE_COMPLETE_IF_OPLOCKED, FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE,
-    FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT,
-    FILE_WRITE_THROUGH, FileFsDeviceInformation, FileFullDirectoryInformation,
-    FileRenameInformation, NTCREATEFILE_CREATE_DISPOSITION, NTCREATEFILE_CREATE_OPTIONS,
+    FILE_COMPLETE_IF_OPLOCKED, FILE_CREATE, FILE_DIRECTORY_FILE, FILE_INFORMATION_CLASS,
+    FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT,
+    FILE_RENAME_IGNORE_READONLY_ATTRIBUTE, FILE_RENAME_INFORMATION, FILE_RENAME_POSIX_SEMANTICS,
+    FILE_RENAME_REPLACE_IF_EXISTS, FILE_SYNCHRONOUS_IO_NONALERT, FILE_WRITE_THROUGH,
+    FileFsDeviceInformation, FileFullDirectoryInformation, FileRenameInformation,
+    FileRenameInformationEx, NTCREATEFILE_CREATE_DISPOSITION, NTCREATEFILE_CREATE_OPTIONS,
     NtCreateFile, NtQueryDirectoryFile, NtQueryVolumeInformationFile, NtSetInformationFile,
 };
 use windows_sys::Wdk::System::SystemServices::{FILE_FS_DEVICE_INFORMATION, FILE_REMOTE_DEVICE};
@@ -688,9 +690,49 @@ fn in_time(
 /// anything in the directory, open and shares no removal, or asked to be told
 /// first and does not answer within a second.
 pub fn rename(file: BorrowedHandle<'_>, to: BorrowedHandle<'_>, name: &str) -> io::Result<()> {
+    move_to(file, to, name, FileRenameInformation, 0)
+}
+
+/// Moves the open file `file`, opened to change it, to `name` in the directory
+/// `to`, in one step over a file there. Whoever has that one open, and lets
+/// others delete it, keeps it, and it can be marked read-only; on a file system
+/// or a Windows that cannot do that, the move is refused for either.
+///
+/// # Errors
+/// `InvalidInput` when `name` is not one name, or the system's refusal, as
+/// [`rename`]'s and when `name` is a directory.
+pub fn rename_over(file: BorrowedHandle<'_>, to: BorrowedHandle<'_>, name: &str) -> io::Result<()> {
+    let at_once = FILE_RENAME_REPLACE_IF_EXISTS
+        | FILE_RENAME_POSIX_SEMANTICS
+        | FILE_RENAME_IGNORE_READONLY_ATTRIBUTE;
+    match move_to(file, to, name, FileRenameInformationEx, at_once) {
+        Err(e) if is_unsupported(&e) => rename_over_closed(file, to, name),
+        moved => moved,
+    }
+}
+
+/// [`rename_over`], as every Windows and file system can.
+fn rename_over_closed(
+    file: BorrowedHandle<'_>,
+    to: BorrowedHandle<'_>,
+    name: &str,
+) -> io::Result<()> {
+    // Its first field is a yes or no there, and this a yes.
+    let replace = FILE_RENAME_REPLACE_IF_EXISTS;
+    move_to(file, to, name, FileRenameInformation, replace)
+}
+
+/// Moves `file` to `name` in `to` as `flags` say, which `class` has.
+fn move_to(
+    file: BorrowedHandle<'_>,
+    to: BorrowedHandle<'_>,
+    name: &str,
+    class: FILE_INFORMATION_CLASS,
+    flags: u32,
+) -> io::Result<()> {
     one_name(name)?;
     let (file, to) = (file.try_clone_to_owned()?, to.try_clone_to_owned()?);
-    let whole = rename_to(to.as_raw_handle().expose_provenance(), name)
+    let whole = rename_to(to.as_raw_handle().expose_provenance(), name, flags)
         .ok_or(io::ErrorKind::InvalidFilename)?;
     let length = size(whole.len().max(size_of::<FILE_RENAME_INFORMATION>()))?;
     let mut buffer = aligned(&whole);
@@ -711,7 +753,7 @@ pub fn rename(file: BorrowedHandle<'_>, to: BorrowedHandle<'_>, name: &str) -> i
                 &raw mut io,
                 buffer.as_ptr().cast(),
                 length,
-                FileRenameInformation,
+                class,
             )
         };
         // Open until here.

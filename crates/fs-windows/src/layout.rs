@@ -115,13 +115,14 @@ pub(crate) const RENAME_NAME_LENGTH_AT: usize = 2 * size_of::<usize>();
 #[cfg(any(windows, test))]
 pub(crate) const RENAME_NAME_AT: usize = RENAME_NAME_LENGTH_AT + 4;
 
-/// What moves a file to `name` in the directory whose handle is `root`, over
-/// nothing: a `FILE_RENAME_INFORMATION`. `None` for a name too long for one.
+/// What moves a file to `name` in the directory whose handle is `root`: a
+/// `FILE_RENAME_INFORMATION`. With no `flags` nothing is replaced. `None` for a
+/// name too long for one.
 #[cfg(any(windows, test))]
-pub(crate) fn rename_to(root: usize, name: &str) -> Option<Vec<u8>> {
+pub(crate) fn rename_to(root: usize, name: &str, flags: u32) -> Option<Vec<u8>> {
     let name: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    // Its first field, zeros, says that nothing is replaced.
-    let mut whole = vec![0; RENAME_ROOT_AT];
+    let mut whole = flags.to_le_bytes().to_vec();
+    whole.resize(RENAME_ROOT_AT, 0);
     whole.extend(root.to_le_bytes());
     whole.extend(u32::try_from(name.len()).ok()?.to_le_bytes());
     whole.extend(name);
@@ -488,8 +489,14 @@ mod tests {
     }
 
     #[test]
-    fn a_move_names_its_directory_and_replaces_nothing() {
-        let whole = rename_to(0x1234, "é😀").unwrap();
+    fn a_move_names_its_directory_and_what_it_may_replace() {
+        let replacing = rename_to(0x1234, "é😀", 0x43).unwrap();
+        assert_eq!(
+            replacing[..RENAME_ROOT_AT],
+            [0x43, 0, 0, 0, 0, 0, 0, 0][..RENAME_ROOT_AT]
+        );
+        let whole = rename_to(0x1234, "é😀", 0).unwrap();
+        assert_eq!(whole[RENAME_ROOT_AT..], replacing[RENAME_ROOT_AT..]);
         assert_eq!(whole[..RENAME_ROOT_AT], [0; 8][..RENAME_ROOT_AT]);
         assert_eq!(
             whole[RENAME_ROOT_AT..RENAME_NAME_LENGTH_AT],

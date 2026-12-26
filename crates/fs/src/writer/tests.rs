@@ -3097,7 +3097,7 @@ fn a_held_file_goes_back_beside_a_file_that_keeps_changing() {
     let scratch = Scratch::new();
     let (mut writer, _) = Writer::open(root(&scratch), NOW).unwrap();
     scratch.dir("d");
-    scratch.file("d/folder", &[b'x'; 133]);
+    scratch.file("d/folder", &vec![b'x'; scratch::mark().len()]);
     scratch.chmod("d/folder", 0o644);
     scratch.file(&hidden("held/h0"), b"old");
     scratch.file(&hidden("held/h0.note"), b"d/f");

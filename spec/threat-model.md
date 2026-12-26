@@ -2380,23 +2380,34 @@ guarantee: a hard link, then an unlink of the temporary name, as the daemon's st
 so a crash can leave both names). It runs beneath the folder's root through the TM-4 directory
 handle (`linkat` and `unlinkat`, never `AT_SYMLINK_FOLLOW`), after the temporary file's identity is
 checked again. Where a hard link fails too (FAT and exFAT, some SMB and FUSE mounts), placement
-fails with a plain notice and never falls back to a replace. Two moves use a plain rename instead,
-since a link and an unlink there could remove a file saved between the two, or cannot be made: a
-file moved out of its path to a name within `.licketysync` that was just seen free, where only this
-program names anything; and a directory, whose rename replaces nothing but an empty directory. An
-exchange has no atomic fallback, so placement must not depend on one.
+fails with a plain notice and never falls back to a replace. Three moves use a plain rename instead.
+Two do since a link and an unlink there could remove a file saved between the two, or cannot be
+made: a file moved out of its path to a name within `.licketysync` that was just seen free, where
+only this program names anything; and a directory, whose rename replaces nothing but an empty
+directory. The third is meant to replace: the folder's new marker, over the old one. An exchange has
+no atomic fallback, so placement must not depend on one.
 
 The marker is the file `.licketysync/folder`. It holds the folder's ID and two random values that
-are otherwise only in this device's store: one for all its folders, and one for this folder. Anyone
-who can write in the folder can give another directory the name `.licketysync`, so nothing in one is
-changed, believed or narrowed to this user before its marker is found to be this device's for this
-folder. The one exception is when the person chooses the folder: a `.licketysync` that is empty, or
-holds only a marker cut short, is then narrowed and gets its marker. A directory under any other
-name with a marker of this device's, for whatever folder, is a `.licketysync` that was renamed or
-moved: its archive is never synced, and it is never changed. Whoever read a marker while the hidden
-directory was open to others, by the person's own change of its permissions or as (d) says, can make
-a directory that passes for it. One renamed after a crash in the instant before its marker got its
-name is not recognised.
+are otherwise only in this device's store: one for all its folders, and one for this folder. It also
+holds a tag, zeros in a new marker, which gets a new random value before the first scan after each
+start and before every whole scan; the store holds the same. Where the marker cannot be written, as
+on a full disk, the scan goes on with the old tag. A marker with another tag shows that the
+directory or the store came from a backup, or that the directory is a copy: the folder is then
+paused as one whose marker is gone, since what the store knows of its files says nothing about
+these, and the marker is left as it is. The store notes the new tag beside the old one before the
+marker changes, and either is right until the change is noted as done, so no crash pauses a folder
+on a file system with a journal; on FAT and exFAT a power cut can leave no marker. The tag does not
+show a backup taken since it last changed, nor one put back without `.licketysync`, in part, or in
+the moments before its marker is there: older files then read as the person's edits, and files that
+are missing as deleted. Anyone who can write in the folder can give another directory the name
+`.licketysync`, so nothing in one is changed, believed or narrowed to this user before its marker is
+found to be this device's for this folder. The one exception is when the person chooses the folder:
+a `.licketysync` that is empty, or holds only a marker cut short, is then narrowed and gets its
+marker. A directory under any other name with a marker of this device's, for whatever folder, is a
+`.licketysync` that was renamed or moved: its archive is never synced, and it is never changed.
+Whoever read a marker while the hidden directory was open to others, by the person's own change of
+its permissions or as (d) says, can make a directory that passes for it. One renamed after a crash
+in the instant before its marker got its name is not recognised.
 
 A file or directory gets its permissions before it appears at its path. From a record come the nine
 permission bits only: never set-user-ID, set-group-ID or sticky, and never an owner. A record

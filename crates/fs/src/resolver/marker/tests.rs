@@ -31,6 +31,9 @@ use crate::scan::{Scan, Skip, scan};
 
 const POLICY: NamePolicy = NamePolicy::native();
 
+/// A marker's length.
+const WHOLE: usize = 166;
+
 fn open(s: &Scratch) -> Result<Root, OpenError> {
     Root::open(&s.root(), POLICY, &marker())
 }
@@ -65,6 +68,10 @@ fn tm_35_a_planted_directory_is_left_as_it_is() {
         Some(mark().replace("b2", "09")),
         Some(mark().replace("c3", "09")),
         Some(mark().replace("b2", "00")),
+        // Not as one is written here.
+        Some(mark().replace("00\n", "0G\n")),
+        Some(mark().replace("00\n", "0A\n")),
+        Some(mark().replace(" 0", " +")),
         Some(mark().replace('\n', " ")),
         Some(format!("{}x", mark())),
         Some(id),
@@ -110,7 +117,7 @@ fn tm_35_a_marker_that_another_user_wrote_marks_nothing() {
     let root = make(&s).unwrap();
     s.dir(".licketysync/held");
     fault::make_foreign(Some(Scratch::inode(&s.at(MARK))));
-    assert!(!root.marker.marks(&root.hidden_dir().unwrap()).unwrap());
+    assert_eq!(root.tag().unwrap(), None);
     for refused in [open(&s), make(&s)] {
         assert!(matches!(refused, Err(OpenError::Unmarked)), "{refused:?}");
     }
@@ -145,7 +152,7 @@ fn a_marking_cut_short_is_done_again() {
         Some(vec![]),
         Some(whole[..40].to_vec()),
         Some(half),
-        Some(vec![0; 133]),
+        Some(vec![0; WHOLE]),
     ] {
         let s = Scratch::new();
         s.dir(HIDDEN_DIR);
@@ -190,6 +197,189 @@ fn a_marker_has_its_name_only_once_it_is_on_the_disk() {
             "{changes:?}"
         );
         assert_eq!(s.read(MARK).unwrap(), mark().as_bytes());
+    }
+}
+
+/// The two tags, and what the file of the marker holds with each.
+const TAGS: [Tag; 2] = [Tag([0; 16]), Tag([0xa7; 16])];
+
+/// One that was never given.
+const OTHER: Tag = Tag([9; 16]);
+
+fn marked(tag: Tag) -> Vec<u8> {
+    marker().with(tag).into_bytes()
+}
+
+#[test]
+fn a_tag_is_changed_from_one_that_was_expected() {
+    let s = Scratch::new();
+    let root = make(&s).unwrap();
+    let [old, new] = TAGS;
+    assert_eq!(root.tag().unwrap(), Some(old));
+    // Another's is evidence, and stays.
+    assert!(!root.change_tag(OTHER, new).unwrap());
+    assert!(!Scratch::present(&s.at(".licketysync/folder.new")));
+    assert_eq!(s.read(MARK).unwrap(), marked(old));
+    assert!(root.change_tag(old, new).unwrap());
+    assert_eq!(s.read(MARK).unwrap(), marked(new));
+    assert_eq!(root.tag().unwrap(), Some(new));
+    // Asked again, as after an answer that was lost.
+    assert!(root.change_tag(old, new).unwrap());
+    // Whoever opens it, or marks it again, finds it as it is.
+    for root in [open(&s), make(&s)] {
+        assert_eq!(root.unwrap().tag().unwrap(), Some(new));
+    }
+    s.remove(MARK);
+    assert_eq!(root.tag().unwrap(), None);
+    assert!(!root.change_tag(new, old).unwrap());
+    assert!(!Scratch::present(&s.at(MARK)));
+}
+
+/// Someone who could write there may have left it, or a power cut.
+#[test]
+fn a_tag_not_changed_to_the_end_is_changed_over_what_is_left() {
+    let [old, new] = TAGS;
+    for left in [
+        None,
+        Some(&b""[..]),
+        Some(&[0; WHOLE]),
+        Some(&marked(OTHER)),
+    ] {
+        let s = Scratch::new();
+        make(&s).unwrap();
+        match left {
+            Some(left) => s.file(".licketysync/folder.new", left),
+            None => s.dir(".licketysync/folder.new"),
+        }
+        let root = open(&s).unwrap();
+        assert_eq!(root.tag().unwrap(), Some(old));
+        assert!(root.change_tag(old, new).unwrap());
+        assert_eq!(s.read(MARK).unwrap(), marked(new));
+        assert!(!Scratch::present(&s.at(".licketysync/folder.new")));
+    }
+}
+
+/// Else no tag could be changed for as long as it is there.
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_new_markers_place_is_removed_and_not_followed() {
+    let s = Scratch::new();
+    let root = make(&s).unwrap();
+    let [old, new] = TAGS;
+    s.file("a", b"mine");
+    std::os::unix::fs::symlink(s.at("a"), s.at(".licketysync/folder.new")).unwrap();
+    assert!(root.change_tag(old, new).unwrap());
+    assert_eq!(s.read(MARK).unwrap(), marked(new));
+    assert_eq!(s.read("a").unwrap(), b"mine");
+}
+
+/// Whichever call fails, and wherever the program is killed: the folder would
+/// not be known again without a marker.
+#[test]
+fn a_change_of_tag_leaves_the_old_one_or_the_new_at_every_step() {
+    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+    let [old, new] = TAGS;
+    for killed in [false, true] {
+        let mut step = 0;
+        loop {
+            let s = Scratch::new();
+            let root = make(&s).unwrap();
+            // What an earlier change left is removed on the way.
+            s.file(".licketysync/folder.new", b"");
+            let mut left = step;
+            let hook = move |_| {
+                if left > 0 {
+                    left -= 1;
+                    return Ok(());
+                }
+                if killed {
+                    resume_unwind(Box::new("killed"));
+                }
+                Err(Errno::IO)
+            };
+            let done = catch_unwind(AssertUnwindSafe(|| {
+                fault::with(hook, || root.change_tag(old, new))
+            }));
+            let found = s.read(MARK).unwrap();
+            assert!(found == marked(old) || found == marked(new), "{step}");
+            if matches!(done, Ok(Ok(true))) {
+                assert_eq!(found, marked(new));
+                assert!(step >= 5, "{step}");
+                break;
+            }
+            assert_eq!(done.is_err(), killed, "{step}: {done:?}");
+            assert!(root.change_tag(old, new).unwrap(), "{step}");
+            assert_eq!(open(&s).unwrap().tag().unwrap(), Some(new), "{step}");
+            step += 1;
+        }
+    }
+}
+
+/// Else a power cut could leave an empty file under the marker's name, or bring
+/// the old tag back after the new one was believed to be there.
+#[test]
+fn a_new_tag_is_on_the_disk_before_its_name_and_the_name_before_the_answer() {
+    use fault::Change;
+    let s = Scratch::new();
+    let root = make(&s).unwrap();
+    let [old, new] = TAGS;
+    let changes = fault::recorded(|| assert!(root.change_tag(old, new).unwrap()));
+    let what: Vec<&str> = (changes.iter())
+        .map(|change| match change {
+            Change::Make { name, .. } if name == "folder.new" => "make",
+            Change::Write {
+                offset: 0, bytes, ..
+            } if *bytes == marked(new) => "write",
+            Change::SyncFile { .. } => "flush",
+            Change::Move { name, to_name, .. } if name == "folder.new" && to_name == "folder" => {
+                "move"
+            }
+            Change::SyncDir { .. } => "flush names",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(what, ["make", "write", "flush", "move", "flush names"]);
+    // Asked again, it waits for the name once more: it may not be there yet.
+    let changes = fault::recorded(|| assert!(root.change_tag(old, new).unwrap()));
+    assert!(
+        matches!(changes[..], [Change::SyncDir { .. }]),
+        "{changes:?}"
+    );
+}
+
+#[test]
+fn a_tag_put_there_while_the_new_one_is_flushed_stays() {
+    let s = Scratch::new();
+    let root = make(&s).unwrap();
+    let [old, new] = TAGS;
+    let at = s.at(MARK);
+    let hook = move |op| {
+        if op == fault::Op::SyncFile {
+            std::fs::write(&at, marked(OTHER)).unwrap();
+        }
+        Ok(())
+    };
+    assert!(!fault::with(hook, || root.change_tag(old, new)).unwrap());
+    assert_eq!(s.read(MARK).unwrap(), marked(OTHER));
+}
+
+/// As a network or failing disk can answer.
+#[test]
+fn a_tag_changed_with_an_error_is_changed() {
+    let s = Scratch::new();
+    let root = make(&s).unwrap();
+    let [old, new] = TAGS;
+    for (blind, from, to) in [(false, old, new), (true, new, old)] {
+        let late = fault::Late {
+            nth: 0,
+            errno: Errno::IO,
+            blind,
+        };
+        let (done, was_late) = fault::answered_late(late, || root.change_tag(from, to));
+        assert!(was_late);
+        assert_eq!(done.is_err(), blind);
+        assert_eq!(root.tag().unwrap(), Some(to));
+        assert!(root.change_tag(from, to).unwrap());
     }
 }
 
@@ -264,7 +454,7 @@ fn a_file_of_the_markers_name_hides_no_directory() {
     let files = [
         ("a", "d1".repeat(32)),
         ("b", mark().replace("c3", "00")),
-        ("c", mark()[..132].to_owned()),
+        ("c", mark()[..WHOLE - 1].to_owned()),
         ("d", format!("{}\n", mark())),
         ("e", mark().replacen('1', "2", 1)),
     ];
@@ -315,7 +505,7 @@ fn a_marker_that_cannot_be_read_now_is_an_error() {
         // Unless anyone could have made it, as a peer's file.
         s.dir("shared");
         let_everyone_in(&s.at("shared"));
-        s.file("shared/folder", &[b'x'; 133]);
+        s.file("shared/folder", &[b'x'; WHOLE]);
         let _held = hold(&s.at("shared/folder"), true, 0).unwrap();
         root.dir(&ip("shared")).unwrap();
     }
@@ -332,11 +522,13 @@ fn a_marker_holds_the_folder_and_the_values() {
     let made = Marker::new(FolderId([0xd1; 32]), device, OWN);
     let (folder, own) = ("d1".repeat(32), "b2".repeat(16));
     let device = "000102030405060708090a0b0c0d0e0f";
-    assert_eq!(made.text, format!("1 {folder} {device} {own}\n"));
-    assert_eq!(made.text.len() as u64, LENGTH);
+    let tag = "0f".repeat(16);
+    let whole = made.with(Tag([0x0f; 16]));
+    assert_eq!(whole, format!("1 {folder} {device} {own} {tag}\n"));
+    assert_eq!(whole.len() as u64, LENGTH);
     assert_eq!(made.text[FORMAT], *"1 ");
     assert_eq!(made.text[DEVICE_AT], *format!(" {device} "));
-    assert_eq!(marker().text, mark());
+    assert_eq!(marker().with(Tag::default()), mark());
 }
 
 /// Whoever may write a file of the marker's name and size could change it all the
@@ -355,7 +547,7 @@ fn tm_35_a_file_that_keeps_changing_closes_no_directory() {
             let_only_the_owner_in(&s.at(dir));
         }
         let path = format!("{dir}/folder");
-        s.file(&path, &[b'x'; 133]);
+        s.file(&path, &[b'x'; WHOLE]);
         s.chmod(&path, if dir == "shared" { 0o664 } else { 0o644 });
         #[cfg(unix)]
         if dir == "foreign" {
@@ -388,7 +580,7 @@ fn a_marker_gone_since_is_none() {
     let dir = root.dir(&ip("d")).unwrap();
     let name = Marker::name(&dir).unwrap();
     assert!(dir.is_open_to_others(&name).unwrap());
-    s.file("d/folder", &[b'x'; 133]);
+    s.file("d/folder", &[b'x'; WHOLE]);
     let s = Rc::new(s);
     let there = Rc::clone(&s);
     let hook = move || there.remove("d/folder");
@@ -437,7 +629,7 @@ fn only_a_marker_is_closed_to_others() {
     let s = Scratch::new();
     let root = make(&s).unwrap();
     let hidden = root.hidden_dir().unwrap();
-    s.file("shared", &[b'x'; 133]);
+    s.file("shared", &[b'x'; WHOLE]);
     let_everyone_in(&s.at("shared"));
     assert!(!is_file_mine_alone(&s.at("shared")));
     std::fs::remove_file(s.at(MARK)).unwrap();
@@ -446,7 +638,7 @@ fn only_a_marker_is_closed_to_others() {
     assert!(!is_file_mine_alone(&s.at("shared")));
     // Nor is another file that has this one name.
     std::fs::remove_file(s.at(MARK)).unwrap();
-    s.file(MARK, &[b'x'; 133]);
+    s.file(MARK, &[b'x'; WHOLE]);
     let_everyone_in(&s.at(MARK));
     marker().close(&hidden);
     assert!(!is_file_mine_alone(&s.at(MARK)));
@@ -461,7 +653,7 @@ fn a_file_that_does_not_tell_who_may_write_it_counts_as_open_to_others() {
     let root = make(&s).unwrap();
     for dir in ["denied", "going"] {
         s.dir(dir);
-        s.file(&format!("{dir}/folder"), &[b'x'; 133]);
+        s.file(&format!("{dir}/folder"), &[b'x'; WHOLE]);
     }
     // The owner's right to read the list, which no other entry takes away.
     let denied = s.at("denied").join("folder");

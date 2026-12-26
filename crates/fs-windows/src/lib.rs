@@ -11,8 +11,8 @@
 //!   open, never following it, never as a path of several names; `create_file`
 //!   makes one so;
 //! - `rename` and `remove` move and remove the file a handle holds, whatever
-//!   its name leads to by then, and never over another; `describe` sets its
-//!   time and attributes;
+//!   its name leads to by then, and never over another; `rename_over` moves it
+//!   over another; `describe` sets its time and attributes;
 //! - `stat`, `names` and `lists` say what a handle's file is, and what a
 //!   directory holds;
 //! - `listed_as` says which of a directory's files a name opens, and
@@ -37,5 +37,6 @@ pub use sys::changes::{Changes, Signal, Taken};
 #[cfg(windows)]
 pub use sys::{
     Access, create_dir, create_file, describe, descriptor, is_unsupported, listed_as, lists, names,
-    open, passed_on, remove, rename, reopen, reports_changes, restrict, stat, user, whereabouts,
+    open, passed_on, remove, rename, rename_over, reopen, reports_changes, restrict, stat, user,
+    whereabouts,
 };

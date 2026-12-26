@@ -16,7 +16,7 @@ use licketysync_fs_windows::layout::{self, since_1601};
 use licketysync_fs_windows::security::{Descriptor, Sid, is_closed, private};
 use licketysync_fs_windows::{
     Access, create_dir, create_file, descriptor, is_unsupported, open, passed_on, remove, rename,
-    reopen, restrict, stat, user,
+    rename_over, reopen, restrict, stat, user,
 };
 
 use super::super::common::unusable;
@@ -483,17 +483,43 @@ impl Dir {
             return Err(ResolveError::Symlink);
         }
         #[cfg(test)]
-        {
-            fault::record(|| Change::Move {
-                node: node(file.as_handle()),
-                from: node(self.handle.as_handle()),
-                name: name.as_str().to_owned(),
-                to: node(to.handle.as_handle()),
-                to_name: to_name.as_str().to_owned(),
-            });
-            fault::after().map_err(io::Error::from)?;
-        }
+        self.record_moved(&file, name, to, to_name)?;
         Ok(())
+    }
+
+    /// [`Dir::move_over`]'s move.
+    pub(in super::super) fn try_move_over(
+        &self,
+        name: &Name,
+        to_name: &Name,
+    ) -> Result<(), ResolveError> {
+        #[cfg(test)]
+        fault::before(Op::Rename).map_err(|e| classify(e.into()))?;
+        let at = self.handle.as_handle();
+        let file = open(at, name.as_str(), Access::Change).map_err(classify)?;
+        rename_over(file.as_handle(), at, to_name.as_str()).map_err(classify)?;
+        #[cfg(test)]
+        self.record_moved(&file, name, self, to_name)?;
+        Ok(())
+    }
+
+    /// Records that `file`, which was `name` here, is now `to_name` in `to`.
+    #[cfg(test)]
+    fn record_moved(
+        &self,
+        file: &OwnedHandle,
+        name: &Name,
+        to: &Self,
+        to_name: &Name,
+    ) -> io::Result<()> {
+        fault::record(|| Change::Move {
+            node: node(file.as_handle()),
+            from: node(self.handle.as_handle()),
+            name: name.as_str().to_owned(),
+            to: node(to.handle.as_handle()),
+            to_name: to_name.as_str().to_owned(),
+        });
+        Ok(fault::after()?)
     }
 
     /// Whether the file `name` is this user's (or the machine's), and no one

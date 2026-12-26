@@ -17,8 +17,10 @@
 //! Without it nothing in the directory is changed, and the folder is
 //! gone ([`Trouble::Gone`]), never empty: an empty mount point must not read as
 //! every file deleted. Before each request and each scan, the path must
-//! still lead to the root that is held open; before each scan and change, and
-//! after a look that found nothing, the marker must be there.
+//! still lead to the root that is held open; before and after each scan, before
+//! each change and report, and after each look and read, the marker must be
+//! there, with the [`Tag`] last told or given: with another, the directory is a copy or
+//! was put back from a backup, and the folder is gone, to be opened anew.
 //!
 //! **Reports.** The disk looks for changes when it is told to: whoever runs it
 //! calls [`FolderDisk::scan`] for each area a watcher names, on a timer for the
@@ -86,7 +88,7 @@ use std::sync::Arc;
 
 use licketysync_engine::disk::{
     Action, Delay, Disk, DiskEvent, Displaced, MAX_READ, New, Old as Expected, Outcome, Page,
-    Refusal, Request, Seen, Stamp, Ticket, Trouble, Walk,
+    Refusal, Request, Seen, Stamp, Tag, Ticket, Trouble, Walk,
 };
 use licketysync_keys::{FolderId, RecordHash};
 
@@ -167,6 +169,9 @@ struct Open {
     saw: Option<Told>,
     /// What [`Open::refused`] found just after the refusal.
     evidence: Option<u64>,
+    /// The marker's tag, and the one it is getting: it may have either.
+    tag: Tag,
+    next_tag: Option<Tag>,
 }
 
 /// What the engine was told of the folder as a whole.
@@ -282,9 +287,11 @@ fn about(action: &Action) -> Option<(&str, bool)> {
         Action::Place { path, .. } | Action::Archive { path, .. } | Action::Remove { path, .. } => {
             Some((path, true))
         }
-        Action::Fill { .. } | Action::Drop { .. } | Action::Rescan { .. } | Action::List { .. } => {
-            None
-        }
+        Action::Fill { .. }
+        | Action::Drop { .. }
+        | Action::Rescan { .. }
+        | Action::List { .. }
+        | Action::Mark { .. } => None,
     }
 }
 
@@ -337,9 +344,11 @@ impl FolderDisk {
             {
                 self.said = now;
                 self.lapsed &= trouble != Some(Trouble::Gone) && self.open.is_none();
+                let is_gone = trouble == Some(Trouble::Gone);
                 return Some(DiskEvent::Folder {
                     folder: self.folder,
                     trouble,
+                    tag: self.open.as_ref().filter(|_| !is_gone).map(|o| o.tag),
                 });
             }
             if self.report_first || self.requests.is_empty() {
@@ -387,7 +396,13 @@ impl FolderDisk {
         let now = (self.clock)();
         let Some(open) = &mut self.open else { return };
         open.settle(now);
-        match scan_area(&open.root, area, &|_: &IndexPath, _| false) {
+        let scanned = scan_area(&open.root, area, &|_: &IndexPath, _| false);
+        // The files may be another state's by now.
+        if !self.is_own() {
+            return;
+        }
+        let Some(open) = &mut self.open else { return };
+        match scanned {
             Ok(scan) => {
                 let whole = *area == Area::WHOLE;
                 open.scan_due &= !whole;
@@ -439,6 +454,10 @@ impl FolderDisk {
         // An empty mount point stays empty.
         let root = Root::open(&self.path, self.policy, &self.marker);
         let root = Arc::new(root.map_err(|e| trouble_of(&e))?);
+        let tag = match root.tag() {
+            Ok(tag) => tag.ok_or(Trouble::Gone)?,
+            Err(e) => return Err(trouble_in(&e.into()).unwrap_or(Trouble::Gone)),
+        };
         let (writer, settled) = Writer::open(Arc::clone(&root), (self.clock)())
             .map_err(|e| trouble_in(&e).unwrap_or(Trouble::Gone))?;
         let mut kept = std::mem::take(&mut self.kept);
@@ -454,6 +473,8 @@ impl FolderDisk {
             scan_due: true,
             saw: None,
             evidence: None,
+            tag,
+            next_tag: None,
         };
         open.settled(settled);
         self.open = Some(open);
@@ -480,17 +501,57 @@ impl FolderDisk {
         present == Some(true)
     }
 
-    /// Whether the folder still has its marker.
+    /// Whether the folder still has its marker, with its tag.
     fn is_own(&mut self) -> bool {
-        let Some(open) = &self.open else { return false };
-        let trouble = match open.root.is_marked() {
-            Ok(true) => return true,
-            Ok(false) => None,
+        let Some(open) = &mut self.open else {
+            return false;
+        };
+        let trouble = match open.root.tag() {
+            Ok(Some(tag)) if tag == open.tag => return true,
+            Ok(Some(tag)) if Some(tag) == open.next_tag => {
+                open.tag = tag;
+                open.next_tag = None;
+                return true;
+            }
+            Ok(_) => None,
             Err(e) => trouble_in(&e.into()),
         };
         // One that cannot be read is none, as after a start.
         self.close(trouble.unwrap_or(Trouble::Gone));
         false
+    }
+
+    /// Gives the marker the tag `to`, if it has `from` or that already.
+    fn change_tag(&mut self, from: Tag, to: Tag) -> Outcome {
+        if !self.is_own() {
+            return not_now(self.trouble);
+        }
+        let Some(open) = &mut self.open else {
+            return not_now(self.trouble);
+        };
+        // Asked of the folder that was here before.
+        if open.tag != from && open.tag != to {
+            return Outcome::Later(Delay::Gone);
+        }
+        open.next_tag = Some(to);
+        match open.root.change_tag(from, to) {
+            Ok(true) => {
+                open.tag = to;
+                open.next_tag = None;
+                Outcome::Done(None)
+            }
+            Ok(false) => {
+                self.close(Trouble::Gone);
+                not_now(self.trouble)
+            }
+            Err(e) => {
+                let e = WriteError::from(e);
+                if let Some(trouble) = trouble_in(&e) {
+                    self.troubled(trouble);
+                }
+                refusal(&e)
+            }
+        }
     }
 
     /// Whether the folder can be written to again.
@@ -550,8 +611,8 @@ impl FolderDisk {
             // Until something is seen there, the event's report is still due.
             let named = matches!(seen, Seen::Here(f) if open.news.was_named(&path)
                     && f.kind == licketysync_protocol::record::Kind::File);
-            // The files may have gone with the marker.
-            if seen == Seen::Absent && !self.is_own() {
+            // It may be another state's by now, or gone with the marker.
+            if !self.is_own() {
                 return None;
             }
             if self.open.as_mut()?.news.tell(&path, candidate, told) || named {
@@ -624,6 +685,7 @@ impl FolderDisk {
                 after,
                 max,
             } => return self.list(dir.as_deref(), deep, after.as_deref(), max),
+            Action::Mark { old, new } => return self.change_tag(old, new),
             action => action,
         };
         let about = about(&action).map(|(path, changing)| (path.to_owned(), changing));
@@ -652,8 +714,8 @@ impl FolderDisk {
             _ => false,
         };
         let done = open.carry_out(action, &self.clock);
-        // The files may have gone with the marker.
-        if let Ok(Outcome::Seen(Seen::Absent) | Outcome::Changed(Seen::Absent)) = &done
+        // The files may have gone with the marker, or be another state's.
+        if let Ok(Outcome::Seen(_) | Outcome::Changed(_) | Outcome::Bytes(_)) = &done
             && !self.is_own()
         {
             return not_now(self.trouble);
@@ -851,8 +913,9 @@ impl Open {
                 self.scan_due = true;
                 Ok(Outcome::Done(None))
             }
-            // Answered by `FolderDisk::list`, which needs the whole folder.
-            Action::List { .. } => Ok(Outcome::Cannot(Refusal::NoWalk)),
+            // Answered by `FolderDisk::list` and `FolderDisk::change_tag`, which
+            // need the whole folder.
+            Action::List { .. } | Action::Mark { .. } => Ok(Outcome::Cannot(Refusal::NoWalk)),
         }
     }
 

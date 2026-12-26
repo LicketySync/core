@@ -203,6 +203,56 @@ fn tm_4_nothing_moves_into_a_held_directory_turned_into_a_junction() {
     }
 }
 
+type MoveOver = fn(BorrowedHandle<'_>, BorrowedHandle<'_>, &str) -> io::Result<()>;
+
+/// In the newer way and in the one that every file system knows.
+#[test]
+fn a_move_over_a_file_replaces_it_and_nothing_else() {
+    let s = Scratch::new("rename-over");
+    let top = directory(&s.0, false);
+    let at = |name: &str| s.0.join(name);
+    for (n, over) in [rename_over as MoveOver, rename_over_closed]
+        .into_iter()
+        .enumerate()
+    {
+        fs::write(at("g"), b"old").unwrap();
+        fs::write(at("f"), b"new").unwrap();
+        fs::create_dir_all(at("d")).unwrap();
+        let file = open(top.as_handle(), "f", Access::Change).unwrap();
+        assert!(over(file.as_handle(), top.as_handle(), "d").is_err(), "{n}");
+        assert!(at("f").exists() && at("d").is_dir(), "{n}");
+        assert!(rename(file.as_handle(), top.as_handle(), "g").is_err());
+        assert_eq!(fs::read(at("g")).unwrap(), b"old", "{n}");
+        over(file.as_handle(), top.as_handle(), "g").unwrap();
+        drop(file);
+        assert_eq!(fs::read(at("g")).unwrap(), b"new", "{n}");
+        assert!(!at("f").exists(), "{n}");
+        // Nor need there be one.
+        let file = open(top.as_handle(), "g", Access::Change).unwrap();
+        over(file.as_handle(), top.as_handle(), "h").unwrap();
+        drop(file);
+        assert!(at("h").exists() && !at("g").exists(), "{n}");
+        fs::remove_file(at("h")).unwrap();
+    }
+}
+
+/// A virus scanner reads every new file.
+#[test]
+fn a_file_that_a_program_reads_is_replaced_all_the_same() {
+    let s = Scratch::new("rename-over-read");
+    fs::write(s.0.join("g"), b"old").unwrap();
+    fs::write(s.0.join("f"), b"new").unwrap();
+    let mut reader = File::open(s.0.join("g")).unwrap();
+    let top = directory(&s.0, false);
+    let file = open(top.as_handle(), "f", Access::Change).unwrap();
+    rename_over(file.as_handle(), top.as_handle(), "g").unwrap();
+    drop(file);
+    assert_eq!(fs::read(s.0.join("g")).unwrap(), b"new");
+    let mut old = String::new();
+    std::io::Read::read_to_string(&mut reader, &mut old).unwrap();
+    assert_eq!(old, "old");
+}
+
 /// Where the newer way to remove is not known: a read-only file is removed
 /// too, and its other names stay read-only.
 #[test]
@@ -547,7 +597,7 @@ impl Holder {
 type Ask = fn(&Path) -> io::Result<()>;
 
 /// What asks a [`Holder`] first, on the file `f` in a directory.
-const ASKING: [(&str, Ask); 3] = [
+const ASKING: [(&str, Ask); 4] = [
     ("restrict", |dir| {
         let file = open(directory(dir, false).as_handle(), "f", Access::Restrict)?;
         restrict(file.as_handle(), &private(&user()?, false))
@@ -556,6 +606,11 @@ const ASKING: [(&str, Ask); 3] = [
         let dir = directory(dir, false);
         let file = open(dir.as_handle(), "f", Access::Change)?;
         rename(file.as_handle(), dir.as_handle(), "g")
+    }),
+    ("rename-over", |dir| {
+        let dir = directory(dir, false);
+        let file = open(dir.as_handle(), "f", Access::Change)?;
+        rename_over(file.as_handle(), dir.as_handle(), "g")
     }),
     ("remove", |dir| {
         let file = open(directory(dir, false).as_handle(), "f", Access::Change)?;

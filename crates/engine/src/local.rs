@@ -477,7 +477,9 @@ impl Engine {
                 }
                 change
             }
-            DiskEvent::Folder { folder, trouble } => {
+            DiskEvent::Folder {
+                folder, trouble, ..
+            } => {
                 if self.waiting.contains_key(&folder) {
                     self.local.pending(folder).trouble = trouble;
                     if let Some(trouble) = trouble {
@@ -1646,6 +1648,7 @@ mod tests {
             let event = DiskEvent::Folder {
                 folder: folder(),
                 trouble,
+                tag: None,
             };
             assert_eq!(net.with(0, |e, cx| e.disk_event(cx, event)), None);
         };
