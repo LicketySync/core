@@ -11,11 +11,11 @@ use licketysync_api::route::{
     ApplySettings, ApplyToFolders, GetSettings, PutSettingsBack, ReloadSettings, SawSettings,
 };
 use licketysync_api::settings::{
-    ChangeSettings, ChangedSetting, ConnectivitySetting, PutBack, PutBackSettings, SeenSettings,
-    SettingChange, SettingId, SettingLevel, SettingState, Settings, SettingsFile,
+    ChangeSettings, ChangedSetting, ConnectivitySetting, NumberSetting, PutBack, PutBackSettings,
+    SeenSettings, SettingChange, SettingId, SettingLevel, SettingState, Settings, SettingsFile,
 };
 use licketysync_api::texts::{
-    ADVANCED_NAME, ARCHIVE_NAME, CHANGED_OUTSIDE, DEVICE_NAME, ONLY_READ, OPENS_AGAIN,
+    ADVANCED_NAME, ARCHIVE_NAME, ARCHIVE_OFF, CHANGED_OUTSIDE, DEVICE_NAME, ONLY_READ, OPENS_AGAIN,
     SETUP_PROMISE, SETUP_QUESTION,
 };
 
@@ -307,6 +307,7 @@ impl<D: Dial, C: Console> App<D, C> {
             if settings.advanced.value { "on" } else { "off" }.to_owned(),
         ]);
         self.show_table(&rows)?;
+        self.warn_of_no_archive(settings.archive_days.as_ref())?;
         self.list_sign_in_start().await?;
         if let Some(file) = &settings.file {
             self.say("")?;
@@ -435,6 +436,17 @@ impl<D: Dial, C: Console> App<D, C> {
         self.say("Your settings are confirmed.")
     }
 
+    /// Says what no archive means, where its days are 0 (TM-35).
+    pub(crate) fn warn_of_no_archive(
+        &mut self,
+        days: Option<&NumberSetting>,
+    ) -> Result<(), Failure> {
+        if days.is_some_and(|days| days.value == 0) {
+            self.say(ARCHIVE_OFF)?;
+        }
+        Ok(())
+    }
+
     /// `settings set`.
     pub(crate) async fn settings_set(&mut self, mut change: ChangeSettings) -> Result<(), Failure> {
         let before = self.client.call::<GetSettings>(&[], &()).await?;
@@ -454,6 +466,9 @@ impl<D: Dial, C: Console> App<D, C> {
             self.show_settings(&answer.value, |id| changed.iter().any(|c| c.id == id))?;
         }
         self.say("Your settings are saved.")?;
+        if change.archive_days.is_some() {
+            self.warn_of_no_archive(answer.value.archive_days.as_ref())?;
+        }
         self.show_unanswered(&answer.value)
     }
 

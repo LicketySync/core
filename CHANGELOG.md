@@ -45,6 +45,31 @@ changed and why.
   - A machine reaches no network while LicketySync runs in it, needs no root on the computer that runs it,
     and ends with the script, however that ends. It is run by hand; the gate holds the scripts to these
     promises on stand-ins.
+- Spec: a mass deletion is no longer held back until someone answers. Every deletion and rewrite is
+  applied at once, on this device and on all others. When more than 20% of a folder's files, or
+  1 000, or its last one, go within an hour, each device whose archive is on keeps the old content
+  for 30 days; every device says so once and offers to put it back
+  (`protocol.md` §4.7 item 9, `threat-model.md` TM-35). Not built yet; the engine's
+  `brake` module goes with the code that does it.
+  - The question came mostly after things done on purpose, such as deleting old photos or converting
+    many files, and a server has nobody to answer it. One rule now covers changes made here and
+    changes from other devices, which were never held.
+  - The cost: ransomware's changes reach the other devices, which are out of order until the files
+    are put back, where before they stayed on the device it ran on. TM-35 says what can be lost for
+    good.
+  - Where the archive is off nothing is kept, so if it is off on every device but the one the files
+    were deleted on, an accidental mass deletion cannot be undone. Holding the deletion there would
+    have been a question again, on servers above all, and keeping the files anyway would have made
+    "off" untrue. The page, the command line and the settings file say what 0 days means, once a
+    release has an archive.
+  - Sealed peers keep old chunks for the archive's days too, where they would have dropped them in
+    minutes: a folder whose only other device is one had nothing left after an attack, fast or slow.
+    Versions that stood for less than an hour go sooner there, or a file saved every minute would
+    fill the disk.
+  - Putting back fetches a file's content first and writes its record only then, so it can run on
+    the device where the files were deleted, and never names content that nobody has.
+  - Changing or deleting a `.syncignore` with everything else no longer relies on that hold: what it
+    left out stays unsent for an hour, and in a large change until the person agrees.
 - Packaging: LicketySync is also built as one static file that runs on any Linux distribution, for
   x86-64, 64-bit ARM and 32-bit ARM (ARMv7), and the `.deb` and the `.rpm` are made for both kinds
   of ARM too. Nothing is signed or published yet.

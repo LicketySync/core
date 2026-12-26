@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use licketysync_api::limits::MAX_ARCHIVE_DAYS;
 use licketysync_api::settings::check_changes;
 use licketysync_api::settings::{SettingChange, SettingId, SettingLevel, SettingState};
-use licketysync_api::texts::{ADVANCED_NAME, ARCHIVE_NAME, DEVICE_NAME};
+use licketysync_api::texts::{ADVANCED_NAME, ARCHIVE_NAME, ARCHIVE_OFF, DEVICE_NAME};
 
 use super::{Has, MAX_NAME, checked_name};
 
@@ -65,7 +65,7 @@ impl Which {
                 format!("{}: {} or default", id.text().name, levels.join(", "))
             }
             Self::DeviceName => DEVICE_NAME.to_owned(),
-            Self::ArchiveDays => format!("{ARCHIVE_NAME} this many days"),
+            Self::ArchiveDays => format!("{ARCHIVE_NAME} this many days. {ARCHIVE_OFF}"),
             Self::Advanced => format!("{ADVANCED_NAME}: on or off"),
         }
     }

@@ -1264,7 +1264,8 @@ that a version still arriving whose only change is its mode or time stays a conf
   took the path's heads, and never from what it holds: a version `d` holds whose content is not yet
   on its disk is not in `S`, so the write does
   not cover it, and it stays a head beside the write, a conflict (an edit is
-  never silently replaced; "Why it is safe" 9). A twin's content is a base's, on the disk, and a
+  never silently replaced; "Why it is safe" 9; the one exception, to come, is a file that the person
+  puts back, 4.7 item 9). A twin's content is a base's, on the disk, and a
   time or mode in which a twin differs from its base was never there, the base's being shown in its
   place, so covering it replaces no content the person has not seen. Every live record at `p` that
   is not in `S` stays a head until a later write covers it. So do the twins past 32, the last in
@@ -1592,7 +1593,8 @@ message CleanupMeta {
   fingerprints `because` the
   tree delete, about 3.4 MB in all (34 bytes per name, 16 384 names per record). Every peer receives
   them once, by push or by reconciliation. A sealed peer holds the tree delete, applies the groups,
-  drops the 100 000 records and frees every chunk they alone named; a read or write holder has
+  drops the 100 000 records and frees every chunk they alone named, 30 days
+  later unless its archive is off (4.7 item 9); a read or write holder has
   already dropped them by the tree delete and only relays the cleanups. Read and write holders keep
   the tree delete and its cleanups until a watermark expires them, at least a year after they
   arrived at the write holder that signs it (the 3.4 MB of cleanups for a year or more); a sealed
@@ -1989,15 +1991,15 @@ verification below.
   is a version that the file now at the path was not made from, kept until a save covers it, so
   restore first.
 - The stated residuals of a path with no heads: (i) the archived copy is the only copy, on each
-  device that had the version on its disk: sealed peers drop the version, and free its chunks, once
-  the record that names it arrives, and nothing else keeps it; it stays in the archive until a save
-  covers it (above), and goes only if its person removes it by hand or the device is lost. (ii) A
-  record of a `kind` that no release knows looks here like a newer release's version: it takes the
-  file off the disk of every device that held the version it names, until someone saves the file
-  again, and stays for good, shown as an update this release cannot read, beside any later version;
-  the issue says it may be either. (iii) A read holder cannot clear a fault: its copy stays in its
-  archive until a device with the write key saves over that version, which one that had it on its
-  disk does with its next save there, and for good if none does. And a
+  device that had the version on its disk: sealed peers drop the version, and free its chunks (4.7
+  item 9 says when), once the record that names it arrives, and nothing else keeps it; it stays in
+  the archive until a save covers it (above), and goes only if its person removes it by hand or the
+  device is lost. (ii) A record of a `kind` that no release knows looks here like a newer release's
+  version: it takes the file off the disk of every device that held the version it names, until
+  someone saves the file again, and stays for good, shown as an update this release cannot read,
+  beside any later version; the issue says it may be either. (iii) A read holder cannot clear a
+  fault: its copy stays in its archive until a device with the write key saves over that version,
+  which one that had it on its disk does with its next save there, and for good if none does. And a
   shared writer fault at a file ID that nobody writes again, and a cleanup that is itself a writer
   fault, stay on every tier.
 - One head is the path's current version; a tombstone head means the path is deleted. Two or more
@@ -2065,7 +2067,7 @@ verification below.
   content arrives or another device acts, as above.
 - Sealed peers compute no heads, since they cannot read paths, vectors or deletion marks; they hold
   records by the sealed-peer rule, which is all they need to store, serve and garbage-collect: a
-  chunk that no held record names is freed (4.6).
+  chunk that no held record names is freed (4.6; 4.7 item 9 says when).
 
 **Giving up a version** (to come). A version can lose its content: the device that wrote it was
 restored from a backup, or its disk failed, before any other device had fetched it. Its record stays
@@ -2133,7 +2135,7 @@ back if its content does.
   One write gives up at most `MAX_GIVEN_UP` (32) versions, counting this device's own versions live
   at `p` that it has to list; the others wait for a later write. In the same commit `V`, if it is a
   base here, its file gone, stops being one, so that it is not in `S`. Giving up waits while the
-  disk does not show what is at `p` (it is hidden, unreadable, ignored or held by the change brake),
+  disk does not show what is at `p` (it is hidden, unreadable or ignored),
   and while another version that keeps this device from writing `p` is neither set aside nor given
   up with it.
 - **What every record lists.** An entry of `given_up` is a version's dot, `device_id` and `counter`,
@@ -3264,12 +3266,13 @@ enum ChunkStatus { CHUNK_UNSPECIFIED = 0; CHUNK_OK = 1; CHUNK_NOT_FOUND = 2; CHU
 - **Who may ask.** Any peer with the folder open may request any `cipher_hash`,
   whatever tier it reports: a sealed peer fetches ciphertext to hold and serve. A device **holds a
   chunk for the folder** when it has the stored blob and holds a record of the folder that names its
-  `cipher_hash`. The holder sends the chunk when it holds it for the folder and answers
-  `CHUNK_NOT_FOUND` otherwise; `CHUNK_NOT_FOUND` is an ordinary answer and never closes the
-  connection. Requests are bounded only by the in-flight limit: the requester keeps at most the
-  holder's `max_requests_in_flight` requests outstanding on a connection, a value above
-  `MAX_REQUESTS_IN_FLIGHT` (1 024, section 2) taken as that, and a holder that receives more than it
-  advertised closes with `PROTOCOL_ERROR`.
+  `cipher_hash`, or, to come, when it keeps the content of a version it lost (4.7 item 9), as a blob
+  or in a file of its archive, whose bytes it checks and seals again before it sends them. The
+  holder sends the chunk when it holds it for the folder and answers `CHUNK_NOT_FOUND` otherwise;
+  `CHUNK_NOT_FOUND` is an ordinary answer and never closes the connection. Requests are bounded only
+  by the in-flight limit: the requester keeps at most the holder's `max_requests_in_flight` requests
+  outstanding on a connection, a value above `MAX_REQUESTS_IN_FLIGHT` (1 024, section 2) taken as
+  that, and a holder that receives more than it advertised closes with `PROTOCOL_ERROR`.
 - **Busy.** A holder answers `CHUNK_BUSY` exactly when its unsent bytes on the connection (3.1),
   counting the frames it holds back until the transport has room for them, are at least
   `MAX_SEND_QUEUE / 2` (64 MiB) as it dispatches the request; otherwise it queues the request,
@@ -3396,12 +3399,13 @@ not the only way to build it.
    stays in place, and its record stays a base, until the commit that applies the new content has
    succeeded; a key holder moves the old file to the archive from its disk as it does so, since the
    archive holds files, not chunks (TM-35). **Chunks.** A device keeps a chunk while a record it
-   holds names its `cipher_hash` (4.6). The index counts, per `cipher_hash`, the held records that
-   name it, and
+   holds, or a listed loss whose content it keeps (item 9), names its `cipher_hash` (4.6). The index
+   counts, per `cipher_hash`, the held records that name it, and
    reports with each change the hashes whose count fell to zero. The engine puts those on a durable
    pending-free list in the same commit, and frees them at the end of the next round on any
    connection where the folder is open, or, when no connection is open, once a minute: each hash
-   whose count is still zero then is deleted, blob and marker, and one whose count rose again stays
+   whose count is still zero then, and that neither such a loss nor a put-back under way (item 9)
+   names, is deleted, blob and marker, and one whose count rose again stays
    (a record dropped early in a round can be named again by one later in it, and its chunk
    need not travel twice). The list holds at most the chunks of the records dropped since the last
    free, and an open finishes whatever it lists before the folder syncs. A chunk request that
@@ -3448,14 +3452,14 @@ not the only way to build it.
    sealed-peer rule (4.4): every record that no record it holds at its file ID names and no held
    cleanup names in a group that applies. It cannot tell a tombstone from an empty file, so a record
    with no chunks simply costs no chunks. A stale copy is fetched and kept like a live version until
-   a write holder names it, and then its chunks are freed with it; a cleanup frees the chunks of
-   every record it names that no other held record names. Key holders fetch the same set: the chunks
-   of every live record they hold, every head of a conflict included, and of opaque records too,
-   which they keep so that they can serve them to a release that reads them, and whose chunks they
-   can check only against the ciphertext hash and `stored_len`, since their plaintext hashes are not
-   to be trusted (selective sync, in a later version, chooses among this set). The chunks of a
-   version set aside stay in this set, but not in a key holder's `bytes_needed` (4.4, "Giving up a
-   version").
+   a write holder names it, and then its chunks are freed with it; a cleanup frees, when item 9
+   says, the chunks of every record it names that no other held record names. Key holders fetch the
+   same set: the chunks of every live record they hold, every head of a conflict included, and of
+   opaque records too, which they keep so that they can serve them to a release that reads them, and
+   whose chunks they can check only against the ciphertext hash and `stored_len`, since their
+   plaintext hashes are not to be trusted (selective sync, in a later version, chooses among this
+   set). The chunks of a version set aside stay in this set, but not in a key holder's
+   `bytes_needed` (4.4, "Giving up a version").
 6. **Writing.**
    - *Bases.* The engine names a path's bases to the index (4.4, "Bases"): the record it applies
      when it puts a version's content in place or removes the path, each conflict copy's record when
@@ -3530,7 +3534,7 @@ not the only way to build it.
      digest the simulator compares becomes the root set digest (4.5), equal on every tier for equal
      records, followed, for a key holder, by each path's heads by hash in display order.
    - *Tree deletes.* A directory found gone (as "What is gone" says), with everything beneath it,
-     gets one tree delete (after the change brake, item 9), unless that would cover a live
+     gets one tree delete, unless that would cover a live
      version whose content is not on the disk, or, to come, a base or live record there has an entry
      in `given_up`: then a tombstone at the directory, and what is gone beneath it path by path
      (4.4, "A tree delete"). The tree delete has as its vector the join of
@@ -3598,37 +3602,104 @@ not the only way to build it.
    "Opening a folder"). Records that another stored record covers, and tombstones, tree deletes and
    cleanups that the greatest watermark held has expired, are dropped at open without a report. An
    open that dropped anything draws a new index epoch, once.
-9. **The change brake** (`crates/engine/src/brake.rs`, TM-35). It decides which changes a scan or
-   the watcher finds on this device's own disk are written. A **destructive change** is the deletion
-   of a file (alone, beneath a tree delete, or by a file turned into a directory), except of one
-   this device created less than `BRAKE_WINDOW` (1 hour) ago, or a **rewrite**: new content at a
-   path whose file had not changed for at least `BRAKE_WINDOW`. Nothing else is: a mode or time
-   change, identical content, a new file, a rename found by file ID or chunk hash, a rewrite of a
-   younger file, or anything the engine places itself. A file found by file ID or chunk hash
-   (renamed or copied) keeps the times of the file it came from, so renaming or copying first and
-   then deleting or rewriting is counted. A destructive change waits `BRAKE_SETTLE` (10 seconds), so
-   that a fast mass event is counted whole; other changes are not delayed. It is then decided as of
-   that instant, however late the device gets to it (it may have slept): it is written unless the
-   destructive changes found in the `BRAKE_WINDOW` before that instant, on the monotonic clock that
-   counts time asleep, number more than `min(⌈20 % of n⌉, 1 000)`, `n` being the folder's files in
-   its index when that window started. A folder of fewer than 10 files is exempt, and a folder
-   setting may change the threshold or turn it off. A path counts once per window, from its first
-   finding, and not again while its change settles, though a change always counts itself when it is
-   decided; a change put back still counts; a start-up walk or a full rescan counts everything it
-   finds as found at once. Over the threshold, the change goes on the folder's **brake list**, which
-   the store keeps: a braked path takes nothing in and sends nothing out (no record is written for
-   it and no incoming version placed at it, while its records are held, served and verified as any
-   path's). A path leaves the list quietly when its disk matches its first head again. Otherwise
-   only the person ends it, for a path or the whole folder: **confirm** writes the braked changes
-   from the disk as it stands, against the path's bases, so that a version that arrived meanwhile is
-   concurrent with them; **undo** moves a braked rewrite's content to the archive and places the
-   path's first head, writing no record. No timeout, restart or peer ends it. What gets through, for
-   the other devices' archives to keep: up to the threshold each hour, so a trickle at or below it
-   never trips the brake, and new changes are counted afresh once the window clears even while an
-   older brake list stands; deletions of files this device made within the hour; every change in a
-   folder of fewer than 10 files; more changes when junk files were added first to raise `n`; and
-   after a restart, a fresh count, since the window is kept in memory only (a start-up walk still
-   sees a mass event at once).
+9. **Large changes** (to come, TM-35). Nothing is held back and nobody is asked: a deletion or a
+   rewrite is written, sent and applied like any other change, however many there are, once item 6
+   has shown that it is one. Instead each device whose archive is on keeps what was lost, and
+   every device says so when it was much, and offers to put it back. The rule is the same for
+   changes found on this device's disk and for those from peers, and each device applies it to
+   itself; nothing of it is sent.
+   - *Losses.* A device **loses** a version when a commit drops the record of a file whose content
+     was all here, for a deletion, a tree delete or another version. The store lists the loss in
+     that commit: the dropped record as signed, the record that took its place, when, how long the
+     content had been here, and where the file is in the archive.
+   - *What counts.* A loss **counts** if its content had been in the folder here for `LARGE_WINDOW`
+     (1 hour) or more, by the device's saved wall-clock times; a time that the clock contradicts is
+     long ago, and content that was put back is as old as it was before. An empty file, a directory
+     and a version whose content the next one at its path has too do not count.
+   - *Moves.* A version with the same chunks that came to another path within the hour, before or
+     after, excuses one loss, which then does not count, and takes over the age of its content. An
+     empty file excuses none. The excuse ends if, within the hour,
+     that version is itself lost, or dropped before its content came, unless another move excuses it
+     in turn. Then the loss at the old path counts, from when it happened, and the one at the new
+     path neither counts nor is taken in by a large change: so moving first and spoiling then is
+     counted, once, and is put back at the old path. After the hour the loss at the new path counts,
+     with the age it took over.
+   - *What is large.* A change is **large** once the losses counted within `LARGE_WINDOW` number
+     more than `min(⌈20 % of n⌉, 1 000)`, `n` being the folder's live files and those counted, and
+     `n` is at least 10; for this number, not for what is kept, a path counts once an hour. It is
+     also large, whatever `n` and whether they count or not, once losses leave the folder with no
+     live file. The change takes in
+     every loss of that hour that no move excuses, counted or not, and goes on until the count is at
+     or below the threshold again; the next to pass it is another change. Of later losses it takes
+     in only the first at each path that has none in it yet.
+   - *What is kept, and how long.* A loss that a large change took in stays listed for `LARGE_KEEP`
+     (30 days), or for the archive's days if they are more; another that counts for the archive's
+     days (a setting of every device, sealed ones included, 30 by default); and one that does not
+     count for `LARGE_WINDOW`. Its content is kept as long, unless the archive is off. A read or
+     write holder has it as a file in its archive, which takes every file that a change from a peer
+     replaces or deletes and keeps each for its days whether it counts or not. A sealed peer keeps
+     the chunks. It counts as above, by the chunks each record names, and learns no path; a record
+     that reached it after the one it was dropped for was a stale copy, and is no loss. When a
+     listed loss goes, its chunks go on the pending-free list in the same commit (item 1). Where the
+     change was made the old content is usually gone, and the list alone is kept.
+   - *Where the archive is off* (its days are 0) a device keeps no content of what it loses, in a
+     large change either: the file is deleted, or a sealed peer's chunks freed, as item 1 says. It
+     lists every loss that counts for `LARGE_KEEP` all the same, without content, and tells of a
+     large change, so that the files can be put back from a device that kept them. **If none did,
+     they are gone**: an accidental mass deletion cannot be undone there. The notice says that this
+     device keeps none, and every place that offers the setting says what 0 means. What nobody else
+     may have goes to the archive even so, and stays 30 days: a file whose bytes, read right before,
+     are not those of the record it is lost with (an edit that nobody saw), one that cannot be
+     read or that a program is writing, one that a crash or an error left held, and one that an
+     ignore rule covers. (The copies of 4.4 go when their keep ends.) Turning the archive off
+     applies to what is lost from then on: what is kept already keeps the days it had, unless the
+     person deletes it.
+   - *How the time runs.* The hour has passed when the clock says so and the device has also run
+     that long since. A day is counted when the clock shows a new date and the device has run for an
+     hour since the last one counted. So one jump of the clock takes a day at most, and a month
+     switched off as well. No limit on the archive's size, no newer change and no full disk ends the
+     keep of a large change: a full disk stops what arrives (an issue says so), and only the person
+     deletes kept files early, on each device for itself.
+   - *The notice.* Each large change is shown for as long as it is kept, on every device that lost
+     files by it. The person is told of it once, at the end of the round or 10 seconds after the
+     last change outside one, so that a move's new path is known: how many files were deleted and
+     how many changed, when it began, whether here or on other devices, never on which (`keys.md`
+     §5.3), that it came while this device was away if it did, and until when they are kept.
+     Dismissing it, or switching the notices of a folder off, leaves it shown and kept.
+   - *Putting back* makes files what they were before one large change, all of its paths or chosen
+     ones; any other listed loss can be put back in the same way by itself. Any write holder that
+     lists it can do it. Of a path's losses in the change it takes the oldest that counted, or else
+     the oldest, and the person can choose another. It **gets the content first and writes then**:
+     from its archive, its store or another file of the folder, else from its peers, as chunks it
+     lacks (4.6). The dropped record's signature and the content's hashes are checked. Only with all
+     of it does it look at the path again, and it writes only if the path is as large changes left
+     it: it has no live version, or one head, which is the version that took the place of a loss
+     there while this change or a later one went on, or has the same content; and the disk shows
+     that, or, where its content has not arrived, what was there before. The record is then an
+     ordinary one of this device with the old content, time and mode, whose `S` (4.4) holds also the
+     head it replaces when that has not reached the disk: here alone a write covers content that
+     nobody here has seen, because the person asked for that. A path that **changed otherwise** is
+     left as it is and named in the result, and is put back only if the person then asks for it,
+     alone or with all such paths; a conflict is settled first, and a file where a directory is
+     needed moved away. What no connected device has is waited for, over restarts, until the loss
+     goes. Files that the change added stay. Two devices that put the same version back write twins
+     (4.4), not a conflict.
+   - *After it.* A version that arrives or is written with the content of a listed loss at its path
+     makes no loss that counts; what it replaces is listed and kept for `LARGE_KEEP` from then, so
+     that putting back by mistake loses nothing where the archive is on, and the loss itself stays
+     listed until its day. So files that are put back and spoiled again can be put back again.
+   - *Who can do what.* A read holder keeps and serves, and says that a device with the write key
+     can put the files back; it can copy them out of its archive. A sealed peer keeps and serves,
+     and its status says how many files and bytes it keeps.
+   - *Stated residuals.* Not told, and kept only for the archive's days:
+     up to the threshold each hour, for as long as it goes on; a change in a folder of fewer than 10
+     files that leaves some; more when junk files were added first to raise `n`; content that a
+     device has had for less than an hour, on that device. Not kept at all: a file of which no other
+     device with its archive on had the content; and at a sealed peer after an hour, a version that
+     stood for less than one. A device that joined, or whose list went, since the change takes the
+     put-back itself for a large change, and offers to undo it. A file spoiled more than an hour
+     after it was moved comes back under its new name. An edit made in the hour before a large
+     change is not the version put back unless the person chooses it.
 
 ## 5. Rules
 
@@ -4333,9 +4404,9 @@ interval in section 5's constants is a vector.
    the last), and two at one path, one of them not past the delay (nothing written), then both (one
    write); a pass's position and state, and the order of what it asks, the same with the ask and
    without, but for the hash the ask has outstanding; a pass's request for the hash unanswered as
-   the ask begins, and the reverse (one request, one reply, the connection open); 64 saves that the
-   change brake holds and a 65th free (the 65th goes out, the 64 are asked for only once released);
-   a write that the brake stops as the ask ends (the answers dropped, asked again after
+   the ask begins, and the reverse (one request, one reply, the connection open); 64 saves at
+   paths that are hidden and a 65th free (the 65th goes out, the 64 are asked for only once shown);
+   a path that is hidden as the ask ends (the answers dropped, asked again after
    `GIVE_UP_WAIT`, and V sent by a peer that has it by then). Two devices, each giving up its own
    version at the path, at the same time; a device restored and giving up 32 times over at one path
    (written each time), then a 33rd lost (issue (a) at once, no offer). **By hand**: the offer, none
@@ -4943,7 +5014,8 @@ counter the device has seen.
   gives counters no later than that, so the limit never refuses an honest device.
 
 **What a device that cannot read the folder sees and keeps (a sealed peer, such as a NAS holding
-an encrypted copy, not a backup against mistakes: changes and deletions reach it too).** It sees,
+an encrypted copy, not a backup against mistakes: changes and deletions reach it too, and what they
+took is kept for 30 days only, or not at all if its archive is off).** It sees,
 for each version: an opaque number standing for the file (it cannot tell the name), the fingerprints
 of the versions it replaces, the IDs and rounded sizes of its pieces, and a signature. From those it
 can tell how many files there are and how often each changes, where a file's history forked into a

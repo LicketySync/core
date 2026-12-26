@@ -53,8 +53,8 @@ one too. Sealed devices ignore nothing: they cannot read paths.
    restart, except by a folder delete (7) [ours].
 6. **A folder delete from a peer** moves the ignored files beneath the directory to the archive and completes, with an
    issue saying where they went.
-   - They go to the archive even where versioning is off, and stay for its usual time: no other device may have a copy
-     [ours].
+   - They go to the archive even where versioning is off, and stay for its usual time, or 30 days where it is off: no
+     other device may have a copy [ours].
    - A directory that is itself ignored here, or beneath one that is, is left alone when it is the one deleted.
    - What is ignored is judged by the rules in force before the delete. The ignored files move first and the
      `.syncignore` files last, and a restart in between resumes with the saved rules. Otherwise the list goes first and
@@ -78,10 +78,13 @@ A change that ignores more applies at once. One that ignores less can publish fi
 force, a path is ignored if the old rules or the new ones ignore it.** The rules in force are saved with the scan state,
 the device's own list included, and a start begins with the saved ones.
 
-- **A change made here** is in force once the change to the `.syncignore` is itself in the index: it has settled, two
-  scans agree if the file is gone, and the change brake does not hold it. An editor that empties a file before writing it,
-  or a script that deletes the list with everything else, then opens nothing. A read device, which announces nothing,
-  waits for the same but the index. A change to the device's own list, made through the program, is in force at once.
+- **A change made here** is in force once the change to the `.syncignore` is itself in the index: it has settled, and
+  two scans agree if the file is gone. If it ignores less, by a rewrite, a move or a deletion,
+  the files it opens are held for another hour, or until the person agrees to send them; and if a large change
+  (`protocol.md` 4.7 item 9) began or was still going on within that hour or the one before, only the person's yes opens
+  them. An editor that empties a file before writing it, or a script that deletes the list with everything else, then
+  opens nothing at once, and nothing at all in a large change. A read device, which announces nothing, waits for the
+  same but the index. A change to the device's own list, made through the program, is in force at once.
 - **A change from a peer** is in force once it is placed; files that this device has and that it stops ignoring stay held
   until the person here agrees, or adds them to the device's list. Announced at once, `.env` and the like would go to
   everyone because one write-key holder deleted a line. The hold is stored, and held files count as ignored everywhere

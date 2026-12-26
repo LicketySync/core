@@ -29,6 +29,10 @@ pub const DEVICE_NAME: &str = "This device's name";
 /// follows.
 pub const ARCHIVE_NAME: &str = "Keep replaced and deleted files for";
 
+/// What 0 days mean, wherever [`ARCHIVE_NAME`] is offered (TM-35).
+pub const ARCHIVE_OFF: &str = "With 0 days this device keeps no replaced or deleted files from \
+    then on. If no other device keeps them either, an accidental mass deletion cannot be undone.";
+
 /// The setting `advanced`.
 pub const ADVANCED_NAME: &str = "Show advanced details";
 

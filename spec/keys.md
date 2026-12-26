@@ -877,7 +877,8 @@ folder by hand: every device that stays unlinks the old folder (§7.3); one of t
 as a new folder (§7.2); the new key is given to the others outside the client; and each joins over
 its own copy. Before any of this the app advises pausing the folder, so that nothing more arrives
 from the person being removed, and restoring from the archive whatever they changed or deleted,
-since deletions that arrive from peers are applied without a brake and only the archive keeps them.
+since deletions are applied without asking, and only the archive and what is kept of a large change
+(TM-35) can bring back what they took.
 It states plainly:
 
 - the removed person keeps the old folder, its key and every copy they already had;

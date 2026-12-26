@@ -495,8 +495,10 @@ file says of an unconfirmed one: clients offer it, and it counts once it is conf
 with hole-punch coordinators, the hole-punch level and coordinating have their levels in place of
 `on`. Other settings (device name, archive days, whether advanced views show, …) have `value` and
 `default`. Here and in a folder (§7.3), what does nothing yet in a release is left out, and a change
-to it is refused with `bad-setting`: today the archive days and the change brake, and each
-connectivity setting but LAN discovery and direct connections.
+to it is refused with `bad-setting`: today the archive days and the notice of large
+changes, and each connectivity setting but LAN discovery and direct connections. Where a client
+shows the archive days, it says that with 0 this device keeps nothing, so that an accidental mass
+deletion cannot be undone unless another device keeps the files (TM-35).
 
 - **Apply** is `PATCH /settings` with every staged change at once. **Discard** is the client's
   alone: the service never sees a staged change. `unconfirmed` cannot be set.
@@ -551,8 +553,8 @@ say the same.
 | Route | Does |
 | --- | --- |
 | `GET /folders` | The list: `ref`, name, tier, state, size, files, bytes needed, peers connected, waiting, issues |
-| `GET /folders/{ref}` | The same, with its path, folder ID, connectivity switches, change-brake threshold, archive days and `revision` |
-| `PATCH /folders/{ref}` | Applies staged changes to the name (this device's label only), the switches, the threshold and the archive days |
+| `GET /folders/{ref}` | The same, with its path, folder ID, connectivity switches, whether large changes are told, archive days and `revision` |
+| `PATCH /folders/{ref}` | Applies staged changes to the name (this device's label only), the switches, that notice and the archive days |
 | `POST /folders` † | Makes a folder, or joins one when the body has `key` |
 | `POST /folders/{ref}/pause`, `/resume` | At once, not staged |
 | `POST /folders/{ref}/raise` | Takes a higher key for a folder already here (`keys.md` §1.3) |
@@ -618,9 +620,8 @@ say the same.
   much it has and needs, rates, whether it is paused, its free disk and its protocol version.
 - `GET /folders/{ref}/waiting`: files not in sync, each with its path, one `reason`, the peers
   concerned, and where they apply the place in the queue, the rate and the next retry; `?issue=`
-  keeps those behind one issue. With `top`, files the change brake holds come first, since the person
-  is asked about them (TM-35), then those on their way, those that are stuck, the queue in its order,
-  and those not scanned yet or held on purpose. `POST /folders/{ref}/path-status` with `{path}` gives
+  keeps those behind one issue. With `top`, those on their way come first, then those that are stuck,
+  the queue in its order, and those not scanned yet or held on purpose. `POST /folders/{ref}/path-status` with `{path}` gives
   the same for one path, in sync or not. `path` is missing where this device cannot read it. A sealed
   folder has no paths to give: its list holds files and bytes for each `reason`, and `path-status`
   answers `sealed-folder`.
@@ -631,7 +632,7 @@ say the same.
 | `no-peer-has-it` | No connected peer has the contents |
 | `queued` | Behind other files |
 | `slow` | On its way; from whom and how fast |
-| `held` | By the change brake, an ignore rule, the schedule or a pause (`by` says which) |
+| `held` | By an ignore rule, the schedule or a pause (`by` says which) |
 | `peer-cannot-take` | The peer is paused, full or too old |
 | `cannot-write` | This device cannot write it; names the issue |
 | `cannot-read` | This device cannot read the records at this path |
@@ -652,7 +653,8 @@ ufw. Installing opens nothing.
 With `top`, the issues come in this order, so that what other devices cause cannot hide what the
 person must see (TM-22, TM-35):
 
-1. those that make the folder's state `problem`: `many-changes-held`, `disk-full`,
+1. those that make the folder's state `problem`: `many-changes-held` (until `many-files-changed`,
+   which stops nothing and comes first in 2, takes its place), `disk-full`,
    `records-not-saved`, `records-unreadable`, `records-wrong` and `folder-worn-out`;
 2. what else is wrong on this device;
 3. what other devices or their records cause: `file-damaged`, `change-unreadable`,
@@ -664,12 +666,16 @@ person must see (TM-22, TM-35):
 | Action | For |
 | --- | --- |
 | `retry` | Any issue the service retries by itself: now instead |
-| `confirm` †, `undo` † | The change brake's list (`protocol.md` §4.7 item 9), whole or for the `paths` in the body |
+| `put-back` | A large change (`protocol.md` §4.7 item 9), whole or for the `paths` in the body: puts back what it took. Only with the write key |
+| `delete-kept` † | A large change: deletes what this device keeps of it, for good |
 | `keep` with `versions`, `keep-all` | A conflict, whose issue lists the path's versions: a number, device, time and size for each |
 | `dismiss` | An issue that only informs |
 
-`confirm` and `undo` act only on the paths that were on the list when the `confirm` value was given;
-later ones stay on it.
+`delete-kept` acts only on what was kept when the `confirm` value was given. `put-back` answers at
+once; the issue then counts what is back, what is waited for and what was left alone because it
+changed since, and lists each. A folder has one issue for its large changes, which lists each with the
+time it began until its files are no longer kept; `dismiss` and the folder's switch end only its
+notice. Both actions name the change they are for.
 
 Both conflict actions write the path as `protocol.md` §4.4 ("What becomes of a conflict copy") has
 it, which settles the conflict on every device. `keep-all` leaves the version shown at the path and
@@ -790,7 +796,8 @@ Named after the rule they show, with a fake clock and randomness:
   what goes, what stays and each write key's warning come before the question.
 - An update that nobody would notice restarts the service, and one that somebody would does not.
 - `tm_25_no_answer_makes_no_folder` and the rest of TM-25's, through this API.
-- `confirm` used for another folder, body or route; a brake list that grows before it is confirmed;
+- `confirm` used for another folder, body or route; a large change that grows before its kept files
+  are deleted;
   a stale `revision`; an unknown request field; a list that changes between pages; a second stream
   on one session; the limits of §9, each one past.
 - In a real browser (Linux and Windows): sign-in leaves no code in the address or in `Referer`; a

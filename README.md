@@ -105,7 +105,7 @@ safe writes, through which the engine syncs real directories in tests; the
 daemon does not sync files yet, and there is nothing to install.
 
 Phase 1 builds, by the plan's roadmap: the folder keys in use, QUIC, scanning
-and watching the disk, the change brake, the Trash can archive, conflicts and
+and watching the disk, putting back large changes, the Trash can archive, conflicts and
 ignore files on a real disk, and a per-path sync status. It also builds the
 engine side of the unreadable-copy spec change, the guided setup's starting
 values, the handling of device problems, the transport limits required before

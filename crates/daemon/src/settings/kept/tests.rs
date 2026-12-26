@@ -10,6 +10,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
 use licketysync_api::settings::{ChangeSettings, SettingId, SettingLevel, SettingState};
+use licketysync_api::texts::ARCHIVE_OFF;
 use serde_json::{Value, json};
 
 use super::super::ARCHIVE_DAYS;
@@ -499,6 +500,8 @@ fn the_archive_days_are_in_the_file_only_where_there_is_an_archive() {
     rig.kept = rig.kept.save(book, &ARCHIVE).unwrap().kept;
     rig.kept.write().unwrap();
     assert!(rig.text().contains("\narchive-days = 7\n"));
+    // Whoever edits the line reads what 0 does.
+    assert!(rig.text().contains(ARCHIVE_OFF));
     let good = rig.text();
     // A release without one keeps the number.
     rig.put(&format!("{good}device-name = desk\n"));

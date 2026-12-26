@@ -14,7 +14,7 @@ use licketysync_api::folders::{Folder, FolderState, PausedBy, Tier};
 use licketysync_api::limits::{FIRST_ENTRIES, MAX_ARCHIVE_DAYS, PAGE_ENTRIES};
 use licketysync_api::peers::PeerName;
 use licketysync_api::settings::{ConnectivitySetting, SettingState};
-use licketysync_api::texts::ARCHIVE_NAME;
+use licketysync_api::texts::{ARCHIVE_NAME, ARCHIVE_OFF};
 use licketysync_api::{ApiError, ErrorCode};
 
 use crate::app::{App, Doing};
@@ -857,11 +857,15 @@ pub fn ArchiveField(
     #[prop(into)] on_input: Callback<Option<u32>>,
 ) -> impl IntoView {
     let kept = Memo::new(move |_| days.get().is_some());
+    let hint = format!(
+        "Files that other devices change or delete go to an archive here, so that you can get them \
+         back. What you delete here, only your other devices can keep. {ARCHIVE_OFF}"
+    );
     view! {
         <Show when=move || kept.get()>
             <NumberField
                 label=ARCHIVE_NAME
-                hint="They go to an archive on this device, so that you can get them back. 0 keeps none."
+                hint=hint.clone()
                 unit="days"
                 max=MAX_ARCHIVE_DAYS
                 numbers

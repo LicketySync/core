@@ -146,6 +146,7 @@ impl<D: Dial, C: Console> App<D, C> {
             .map(|(name, value)| vec![format!("{name}:"), value])
             .collect();
         self.show_table(&rows)?;
+        self.warn_of_no_archive(detail.archive_days.as_ref())?;
         if folder.state == FolderState::Problem && folder.issue.is_none() {
             return self.say(KEY_GONE);
         }

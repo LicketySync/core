@@ -400,6 +400,7 @@ test("a number that does not fit holds back Apply and says why", async (t) => {
   await page.until(`document.querySelector(".settings")`, "the settings");
   await page.fill("This device's name", "Attic");
   const days = "Keep replaced and deleted files for";
+  await page.says("an accidental mass deletion cannot be undone");
   await page.fill(days, "12");
   await page.says("2 changes not applied yet.");
   for (const wrong of ["", "ten", "3651", "-1"]) {

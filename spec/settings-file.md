@@ -10,7 +10,7 @@ clients see and change the settings. Sections 6 and 7 are agreed but not built.
 | --- | --- |
 | The device's settings: connectivity, `device-name`, `archive-days`, `advanced` | `settings.ini` |
 | Whether the setup was answered, what `default` stood for then, the last right file | The service's store, in its data directory |
-| A folder's settings here: its place, name, pause, switches, change brake, archive days | The store |
+| A folder's settings here: its place, name, pause, switches, whether large changes are told, archive days | The store |
 
 A folder's settings stay with its key: a copied file could otherwise point a key at the wrong
 directory. The store keeps a folder's name only if the person typed one; otherwise the folder is
@@ -35,7 +35,7 @@ there are no quotes, sections or comments behind a value.
 | --- | --- |
 | A connectivity setting, by its `id` in the API | `on` or `off` (or one of its levels, where it has some), or `default` |
 | `device-name` | 1 to 64 characters, no control characters |
-| `archive-days` | 0 to 3650 |
+| `archive-days` | 0 to 3650; 0 keeps nothing (TM-35) |
 | `advanced` | `on` or `off` |
 
 - A name that LicketySync knows but this release does not have may have any value: the line is kept
@@ -156,7 +156,7 @@ beneath-root resolver (TM-4); no rule of `.syncignore` matches it; sealed copies
 
 - A line that is wrong or unknown is skipped here, with no mistake shown: a newer release may have
   written it.
-- **What can never be here** (TM-25): anything about connections, the change brake, turning the
+- **What can never be here** (TM-25): anything about connections, the notice of large changes, turning the
   archive off or shortening it, a folder's place, a pause, what this device leaves out, and any
   program to run. A name may be added only once `threat-model.md` says what the worst is that a stolen
   write key can do with it, and it does nothing on a device until the person there has seen it.

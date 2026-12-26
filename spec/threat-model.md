@@ -50,12 +50,11 @@ browser's own storage; a **relay** (not in 1.0) forwards the encrypted bytes of 
 peers that cannot reach each other, and is always public: anyone's device whose person turned
 relaying on, used only for the folders whose public-relays switch is on (TM-25); **peer exchange**
 is peers telling each other the addresses of peers they share a folder with; the **archive** keeps
-replaced and deleted files (Trash can, 30 days by default, a setting); the **change brake** holds
-back the deletions and rewrites found on a device's own disk when more than a threshold of them come
-within an hour, announcing none of them until the person confirms or undoes them; it never holds
-back changes that arrive from peers (TM-35); **unlinking** a folder removes it from a device and
-keeps its files and its archive; **sharing again** makes a new folder over existing files (`keys.md`
-§7).
+replaced and deleted files (Trash can, 30 days by default, a setting); a **large change** is
+more than a threshold of files deleted or rewritten within an hour, here or by peers: it is applied
+like any other, but every device whose archive is on keeps for 30 days what it took, and offers to
+put it back (TM-35); **unlinking** a folder removes it from a device and keeps its files and its
+archive; **sharing again** makes a new folder over existing files (`keys.md` §7).
 
 ## 1. What we protect (assets)
 
@@ -218,8 +217,8 @@ by hand, after which it keeps the old folder and everything it held (TM-42); mak
 meet disagree about which records exist (TM-41); make a peer with persisted state go backwards
 (TM-17); destroy a file beyond the reach of the archive on a device whose versioning is on (TM-35).
 Its destructive power over content is real and unlimited in scope: deletions it sends are applied
-without a brake, and the archive (Trash can, 30 days by default)
-limits how much is lost for good, not what it can do.
+without asking, and the archive (Trash can, 30 days by default) and what is kept of a large change
+limit how much is lost for good, not what it can do.
 
 **Read key.** Can: read everything, for as long as the folder exists (no key expires and nothing
 revokes one); give out read and sealed keys; keep the folder's genuine old records and offer them
@@ -390,9 +389,10 @@ is in, can replace the program, which then learns the passphrase, and nothing on
 that. They cannot make up a list of folders, places or settings, because its tag is checked before
 anything opens; but they can put an older copy of the whole store back, with a place or a setting that
 the person has since removed. The index stores have no such tag: with one that was changed, files
-at a computer could look deleted, and up to the change brake's threshold those deletions would go
-out. So after the stick was out of the person's hands its folders can be opened by joining them
-again, which believes nothing of the old index. The page says all of this in plain words.
+at a computer could look deleted, and those deletions would go out, to be put back from the other
+devices whose archive is on (TM-35). So after the stick was out of the person's hands its folders
+can be opened by joining them again, which believes nothing of the old index. The page says all of
+this in plain words.
 
 ### 3.5 A hostile or leaked invite
 
@@ -422,7 +422,7 @@ Write holders are trusted (section 3.2): this subsection says what that trust co
 holds. A write holder acting on purpose is in scope and accepted, not out of scope.
 
 Can: make any change, including destroying everything, which the archive limits only in how much is
-lost for good: deletions that arrive from peers are applied without a brake, and the archive keeps
+lost for good: deletions that arrive from peers are applied without asking, and the archive keeps
 every file they removed, 30 days by default, on each device whose
 versioning is on (TM-35); sign two different records with one dot (device ID and counter), which
 every peer keeps as concurrent versions, never as evidence against anyone (TM-41); give a record any
@@ -1846,11 +1846,12 @@ keeps, allow, and on a connection they do not allow the folder is treated as pau
   And where the way to the file goes through a directory that is a link in a place that others can
   change, a synced folder too once links sync, they can choose which of the person's files is read.
 - **Settings that sync with a folder** (to come, `settings-file.md` §6). Whoever has the write key
-  sets them, so they can never touch connectivity, the change brake, or what turns the archive off or
-  shortens it: one stolen write key could otherwise open connections on other people's devices, or
-  delete everything for good. The worst it can do with the two there are is to suggest a misleading
-  name, which never replaces one that is there, and to fill the archive up to its limit on size, with
-  files kept for up to 365 days; the second is built only once the archive has such a limit.
+  sets them, so they can never touch connectivity, the notice of a large change, or what turns the
+  archive off or shortens it: one stolen write key could otherwise open connections on other
+  people's devices, or delete everything for good. The worst it can do with the two there are is to
+  suggest a misleading name, which never replaces one that is there, and to fill the archive up to
+  its limit on size, with files kept for up to 365 days; the second is built only once the archive
+  has such a limit.
 - **What it never does, and what it shows.** The recommended set never makes the device a relay, a
   DHT server, or a coordinator for anyone but the devices of its own folders, and on a phone it
   turns no coordinating on. What it shows is section 5's ("What the recommended set shows"); in a
@@ -2425,48 +2426,84 @@ until a version the device reads covers theirs, a head that does not cover it le
 (`protocol.md` §4.4, "A path with no heads"), and so, to come, does the file whose replacement was
 given up as lost, on a device that cannot write it again (§4.4, "Giving up a version"); a scan that
 finds the folder's marker (below) gone or
-another's, the path unmounted or, to come, the folder empty pauses it; a file is taken for
+another's or the path unmounted pauses it, while a folder that is empty but for its right marker
+was emptied, and its files are deleted like any others (a large change, below); a file is taken for
 deleted only once two listings, 2 s apart, and a look found nothing at its path, or a file is found in
 the place of a directory that held it (`protocol.md` §4.7 item 6). What that cannot tell from a
 deletion, and so is deleted on the other devices, is a file moved to where no record can name it:
 into a directory whose name no record can hold, or to such a name itself, where the file system does
-not say when a file was made. Nothing from a peer is placed
-at a path of more than 128 levels, which scans could not bear (TM-22); a scan that finds more than
-the threshold of the folder's files deleted, or files unchanged for an hour rewritten, within an
-hour puts those changes on the folder's brake list: it announces none of them, and places nothing at
-those paths, until the person confirms or undoes them, and the rest of the folder keeps syncing (the
-change brake, `protocol.md` §4.7 item 9). A file that a link hid, itself or a directory above it,
-and that is gone once the link is, was not deleted: it is put back, readable by its owner alone, or
-another account that may write to the directory could make a private file readable (`protocol.md`
-§4.7 item 6). A directory that no record names is made again with the system's default permissions,
-and one that someone else puts there first keeps its own: either can show the names in it and what
-peers send there later. That needs the disk to have shown the link while it was there, and a file
-that a person puts where a hidden directory was replaces it with what was in it. No timeout, restart
-or peer ends a brake list. The brake does not stop up to the threshold each hour, deletions of files
-the device made within the hour, changes in a folder of fewer than 10 files, a threshold raised by
-junk files added first, or a fresh count after a restart; the other devices' archives keep those.
-Changes that arrive from peers are applied without a brake, however many: the archive is what keeps
-them. This is what limits a write holder's power to destroy (section 3.2): the archive keeps every
-file a remote change replaced or deleted, on each device whose versioning is on, and the brake keeps
-a device from announcing a mass deletion or rewrite of its own that it did not mean, such as
-ransomware's or a runaway script's; neither stops a write holder who deletes on purpose, and what
-they limit is how much is lost for good. Unlinking a folder keeps its archive as ordinary files
-(`keys.md` §7.3), so what a removed person destroyed can still be restored after the others share
-again (TM-42). Stops partial files appearing as complete and limits what a hostile or mistaken
-writer can destroy. A rename into place may use a `renameat2` flag only with a fallback that keeps
-the same guarantee. ZFS before 2.2 and NFS answer `RENAME_NOREPLACE` and `RENAME_EXCHANGE` with
-`EINVAL`, many FUSE file systems and some SMB ones refuse at least `RENAME_EXCHANGE`, and some
-sandboxes answer `ENOSYS` or `EPERM`. The fallback for a no-replace rename keeps its no-overwrite
-guarantee: a hard link, then an unlink of the temporary name, as the daemon's store does (two steps,
-so a crash can leave both names). It runs beneath the folder's root through the TM-4 directory
-handle (`linkat` and `unlinkat`, never `AT_SYMLINK_FOLLOW`), after the temporary file's identity is
-checked again. Where a hard link fails too (FAT and exFAT, some SMB and FUSE mounts), placement
-fails with a plain notice and never falls back to a replace. Three moves use a plain rename instead.
-Two do since a link and an unlink there could remove a file saved between the two, or cannot be
-made: a file moved out of its path to a name within `.licketysync` that was just seen free, where
-only this program names anything; and a directory, whose rename replaces nothing but an empty
-directory. The third is meant to replace: the folder's new marker, over the old one. An exchange has
-no atomic fallback, so placement must not depend on one.
+not say when a file was made; and one that the file system no longer shows, without an error: from
+one directory made of several disks of which one dropped out (mergerfs, overlayfs), or after a
+repair that lost directory entries. The other devices keep those (below), and files that come back
+are written again. Nothing from a peer is placed
+at a path of more than 128 levels, which scans could not bear (TM-22). A file that a link hid,
+itself or a directory above it, and that is gone once the link is, was not deleted: it is put
+back, readable by its owner alone, or another account that may write to the directory could make a
+private file readable (`protocol.md` §4.7 item 6). A directory that no record names is made again
+with the system's default permissions, and one that someone else puts there first keeps its own:
+either can show the names in it and what peers send there later. That needs the disk to have shown
+the link while it was there, and a file that a person puts where a hidden directory was replaces it
+with what was in it. Unlinking a folder keeps its archive as ordinary files (`keys.md` §7.3), so
+what a removed person destroyed can still be restored after the others share again (TM-42). Stops
+partial files appearing as complete and limits what a hostile or mistaken writer can destroy. A
+rename into place may use a `renameat2` flag only with a fallback that keeps the same guarantee. ZFS
+before 2.2 and NFS answer `RENAME_NOREPLACE` and `RENAME_EXCHANGE` with `EINVAL`, many FUSE file
+systems and some SMB ones refuse at least `RENAME_EXCHANGE`, and some sandboxes answer `ENOSYS` or
+`EPERM`. The fallback for a no-replace rename keeps its no-overwrite guarantee: a hard link, then an
+unlink of the temporary name, as the daemon's store does (two steps, so a crash can leave both
+names). It runs beneath the folder's root through the TM-4 directory handle (`linkat` and
+`unlinkat`, never `AT_SYMLINK_FOLLOW`), after the temporary file's identity is checked again. Where
+a hard link fails too (FAT and exFAT, some SMB and FUSE mounts), placement fails with a plain notice
+and never falls back to a replace. Three moves use a plain rename instead. Two do since a link and
+an unlink there could remove a file saved between the two, or cannot be made: a file moved out of
+its path to a name within `.licketysync` that was just seen free, where only this program names
+anything; and a directory, whose rename replaces nothing but an empty directory. The third is meant
+to replace: the folder's new marker, over the old one. An exchange has no atomic fallback, so
+placement must not depend on one.
+
+Large changes (to come, `protocol.md` §4.7 item 9). Nothing holds back a deletion or a rewrite and
+nobody is asked, however many there are and whether they were found on this disk or came from a
+peer; what stands against a mistake or an attack is that the content stays. Every device whose
+archive is on keeps what it lost for the archive's days, 30 by default: read and write holders as
+files, sealed peers as chunks. When more than 20% of a folder's files, or 1 000, or its last file,
+are deleted or rewritten within an hour, it keeps them for at least 30 days, and every device says
+so once and lets a write holder put the files back from whichever device has them. This limits a
+write holder's power to destroy (section 3.2): nothing a peer sends shortens the 30 days, and
+neither do a full disk or a limit on the archive's size.
+
+**A device whose archive is off keeps nothing.** Where that is every device but the one the files
+were deleted on, such as two servers that nobody watches, an accidental mass deletion cannot be
+undone. Nobody is asked there either; the setting says so, and so does the manual.
+
+**What ransomware or a runaway script can do** on a device that syncs the folder: everything it does
+to the files there reaches every connected device within seconds, and every read and write holder
+then has the spoiled files at their paths, until someone puts the old ones back. It cannot reach
+what the other devices keep: the archive is not synced and no message deletes from it. So the files
+of a large change can be put back if at least one other device had them, with its archive on, and
+someone does it within 30 days, also when they were renamed, spoiled more than once, or put back and
+spoiled again.
+
+What it can destroy for good: what no other device with its archive on had yet; the archive of the
+device it runs on, and of any device whose folder it can write to in another way, a network share
+say; and everything, if it runs on every device that keeps the files. If it stays at or below the
+threshold, up to 1 000 files an hour, so a folder of 5 000 in five hours, no device tells of it: the
+old files are kept for the archive's days and can be put back one by one, but after those they are
+gone. The same holds for a folder of fewer than 10 files that it does not empty, and for more files
+when junk was added first to raise the threshold. Nor does it stop by itself: a device that is still
+infected spoils what is put back, so the notice says to stop the program, or to disconnect the
+device, first. A write key that it stole works from anywhere, and only sharing again ends that
+(TM-42).
+
+What it costs, stated: deleted files stay on every device whose archive is on for its days, sealed
+peers included, and for 30 after a large change, so whoever wants them gone sooner deletes the kept
+files on each device; until then a holder of any key that kept the old record can fetch the old
+content again, and a read holder that guesses a chunk's exact content can learn that a deleted file
+held it. The kept files take room: up to the folder's size for each large change, whatever is added
+and deleted while it goes on, and apart from those up to one version an hour of each file for the
+archive's days. So a write holder can fill a disk, as it can by adding files (TM-22), though these
+can be removed only on each device: then nothing more arrives, and the person decides. A write
+holder can cause notices, one for each folder at a time. Whoever can move a device's clock on by a
+day again and again, not once, can end the keep there within hours.
 
 The marker is the file `.licketysync/folder`. It holds the folder's ID and two random values that
 are otherwise only in this device's store: one for all its folders, and one for this folder. It also
@@ -2705,9 +2742,9 @@ decision that reads the clock is the LAN beacon window: a listener matches a bea
 only for the minutes within 5 of its own; no key expires. Everything else the local clock serves is
 advisory: lease lengths, the daily discovery hash (looked up for the neighbouring days too),
 protocol timeouts, per-peer state's age, the window that bounds the names a write holder issues for
-one peer, the change brake's window and settle time, and the informational `written_at` field, which
-is what a key holder's views show as a version's write time, never its counter. Stops a clock from
-ordering versions, from deciding whether two conflict and from having a
+one peer, the hour and the 30 days of a large change, and the informational `written_at` field,
+which is what a key holder's views show as a version's write time, never its counter. Stops a clock
+from ordering versions, from deciding whether two conflict and from having a
 peer or a record refused, and stops the clock of a device without the write key from moving what
 any device forgets; a write holder's clock wrong by the same amount all year counts the year right.
 Does not stop a write holder's clock, read when it signs, from bringing forgetting forward: a
@@ -2815,15 +2852,15 @@ There is no revocation and no re-key protocol: the
 people who stay unlink the folder on every device, share one copy as a new folder with new keys, and
 pass the new key outside the client (`keys.md` §7.4). Before any of it, the app advises pausing the
 folder, so that nothing more arrives from the person being removed, and restoring from the archive
-whatever that person changed or deleted, since deletions from peers are not braked (TM-35); unlinking
-keeps the archive as ordinary files, so this can still be done afterwards (`keys.md` §7.3). It also
-states that the removed person keeps the old folder, its key and every copy they had; that a device
-still on the old key keeps syncing with them; and that sealed peers store the new folder afresh. A
-removed person learns nothing through hole punches once the old folder is unlinked, unless they
-still share another folder with the device: a device takes a punch only from a peer of a folder it
-still holds whose settings allow the punch, or a requester that proves a key to such a folder
-(TM-25), and the removed person is neither, so it gets no punch and no address, and learns at most
-that the
+whatever that person changed or deleted, since deletions are applied without asking (TM-35);
+unlinking keeps the archive as ordinary files, so this can still be done afterwards (`keys.md`
+§7.3). It also states that the removed person keeps the old folder, its key and every copy they had;
+that a device still on the old key keeps syncing with them; and that sealed peers store the new
+folder afresh. A removed person learns nothing through hole punches once the old folder is unlinked,
+unless they still share another folder with the device: a device takes a punch only from a peer of a
+folder it still holds whose settings allow the punch, or a requester that proves a key to such a
+folder (TM-25), and the removed person is neither, so it gets no punch and no address, and learns at
+most that the
 device is online, with its device ID, which it knew, as a dial to an address it kept would tell it.
 Nothing in the protocol moves a key or a folder's history between folders. Stops the false belief
 that removing someone took something away, the over-promise the plan's hardening review found more
@@ -3036,10 +3073,10 @@ only what is in the clear (`protocol.md` §4.4):
   versions beyond one per file ID, records held, a running count of chunks stored, ciphertext bytes
   still to fetch, whether it is paused, free disk space); which chunks each device holds, since any
   peer with the folder open may ask for any chunk and a device answers `CHUNK_OK` exactly for the
-  chunks it holds for the folder (it has the blob and a record naming it, `protocol.md` §4.6) and
-  `CHUNK_NOT_FOUND` for the rest, so on a device that keeps only a part of the folder (in a later
-  version) this shows which files it keeps locally (by ciphertext hash; a key holder can name them);
-  the approximate total size of the folder.
+  chunks it holds for the folder (it has the blob and a record naming it, or keeps it after a
+  large change, `protocol.md` §4.6) and `CHUNK_NOT_FOUND` for the rest, so on a device that keeps
+  only a part of the folder (in a later version) this shows which files it keeps locally (by
+  ciphertext hash; a key holder can name them); the approximate total size of the folder.
 
 Not the path, a directory's contents, the kind, the true size, any time stamp, the mode, plaintext
 hashes, `written_at`, the device ID, counter or vector inside a record, nor whether a record is a

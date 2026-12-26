@@ -33,8 +33,8 @@ use licketysync_api::settings::{
     SettingLevel, SettingState, Settings, SettingsFile, Setup, SwitchSetting, TextSetting,
 };
 use licketysync_api::texts::{
-    ADVANCED_NAME, ARCHIVE_NAME, BRAKE_NAME, DEVICE_NAME, ONLY_WHEN_OPENED, OPENS_AGAIN,
-    SIGN_IN_NAME, SIGN_IN_QUESTION, keep_note,
+    ADVANCED_NAME, ARCHIVE_NAME, ARCHIVE_OFF, BRAKE_NAME, DEVICE_NAME, ONLY_WHEN_OPENED,
+    OPENS_AGAIN, SIGN_IN_NAME, SIGN_IN_QUESTION, keep_note,
 };
 use licketysync_api::{ApiError, ErrorCode, Secret, limits};
 use serde_json::{Value, json};
@@ -1183,6 +1183,31 @@ async fn what_the_service_does_not_have_yet_is_not_listed() {
         let out = ran.console.out();
         assert_eq!(out.contains(ARCHIVE_NAME), shown, "{out}");
         assert_eq!(out.contains(BRAKE_NAME), shown, "{out}");
+    }
+}
+
+#[tokio::test]
+async fn tm_35_an_archive_of_no_days_says_what_that_means() {
+    for (days, warned) in [(0, true), (1, false)] {
+        let mut now = settings(SettingState::Default);
+        now.archive_days.as_mut().unwrap().value = days;
+        let mut folder = detail(7, "/a/Photos");
+        folder.archive_days.as_mut().unwrap().value = days;
+        let fake = with_folder()
+            .with_settings(json!(now))
+            .on("PATCH /settings", json!(now))
+            .on("GET /folders/7", json!(folder));
+        let set = format!("archive-days={days}");
+        for line in [
+            &["settings", "set", &set][..],
+            &["settings", "list"],
+            &["folder", "show", "7"],
+        ] {
+            let ran = run(&fake, Lines::default(), line).await;
+            assert_eq!(ran.code(), 0, "{line:?}");
+            let out = ran.console.out();
+            assert_eq!(out.contains(ARCHIVE_OFF), warned, "{line:?}: {out}");
+        }
     }
 }
 
