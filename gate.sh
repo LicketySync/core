@@ -183,8 +183,6 @@ need_tool cargo-careful "$CARGO_CAREFUL" "cargo-careful@$CARGO_CAREFUL" $wf/nigh
 need_tool wasm-bindgen-cli "$WASM_BINDGEN_CLI" \
   "cargo install wasm-bindgen-cli --version $WASM_BINDGEN_CLI --locked" \
   $wf/ci.yml $wf/release.yml
-# release.yml's tools, which the gate does not run.
-need_installs cargo-cyclonedx "$CARGO_CYCLONEDX" "cargo-cyclonedx@$CARGO_CYCLONEDX" $wf/release.yml
 # The other copies: cargo-geiger's in the baseline it measured, semgrep's image
 # by version and digest, and the Codecov CLI's.
 need_line ci/geiger-baseline.txt '^cargo-geiger ' "cargo-geiger $CARGO_GEIGER"
@@ -292,6 +290,8 @@ step ci/test-package.sh
 # The trials of those packages in virtual machines are run by hand
 # (packaging/linux/vm); this holds their scripts to what they promise.
 step python3 -I ci/test-package-vms.py
+# What release.yml does with what it built, on stand-ins: nothing is released.
+step python3 -I ci/test-release.py
 # As CI, with -D warnings: the cargo inside cargo-udeps leaves unused
 # dependencies to rustc, which judges each target alone. The cargo of the steps
 # above has a lint of its own instead, which skips dev-dependencies and only

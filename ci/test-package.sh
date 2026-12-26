@@ -256,6 +256,7 @@ rm "$work/stand-ins/curl"
 not_packed "neither a file nor a directory" env LINK=1 "${with[@]}" BUILT="$work/before/licketysync" \
   packaging/linux/in-container.sh --page ui/dist "$work/old"
 not_packed "Usage: " packaging/linux/in-container.sh --page-only --auditable "$work/old"
+not_packed "Usage: " packaging/linux/in-container.sh --parts-only --auditable "$work/old"
 not_packed "File exists" "${with[@]}" packaging/linux/in-container.sh "$work/before"
 [ ! -e "$work/old" ] || { echo "test-package: half a pair of packages is left" >&2; exit 1; }
 echo >> "$work/before/licketysync-page/assets/start.js"

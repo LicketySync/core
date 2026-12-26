@@ -424,6 +424,8 @@ jobs:
       # The scripts that try the packages in virtual machines, which is done by
       # hand (packaging/linux/vm), on stand-ins.
       - run: python3 -I ci/test-package-vms.py
+      # What release.yml does with what it built, on stand-ins.
+      - run: python3 -I ci/test-release.py
 
   udeps:
     name: cargo-udeps (nightly)

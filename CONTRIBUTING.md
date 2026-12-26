@@ -303,14 +303,46 @@ to a pin that they use, build each target on two computers, from checkouts in
 different places, and compare the files' SHA-256:
 
     packaging/linux/in-container.sh --page-only PAGE
+    packaging/linux/in-container.sh --parts-only PARTS
     packaging/linux/in-container.sh --page PAGE --target TARGET --auditable BUILT
     packaging/linux/archive.sh BUILT licketysync-TARGET.tar.gz
     packaging/linux/packages.sh BUILT PACKAGES
 
 `SOURCE_DATE_EPOCH` must not be set, as the last two take it in place of the
 commit's time. Where a program differs, `readelf --sections` and a hash of each
-section show which part. The SBOMs differ each time: they carry a time and a
-random number.
+section show which part.
+
+## Making a release
+
+`.github/workflows/release.yml` builds a version when its tag is pushed and
+leaves a draft on GitHub, unsigned, that only the repository's writers see. It
+publishes nothing. Comparing, signing and publishing (TM-29) are done by hand,
+away from GitHub; their scripts are to come, and until then no draft may be
+published.
+
+1. Raise the version in `Cargo.toml` and `ui/Cargo.toml`, and write
+   `docs/releases/VERSION.md`: what is new, what is missing and, before 1.0,
+   what `spec/threat-model.md` wants before 1.0 and this version lacks. The
+   workflow puts the warning of a test version above it (every 0.x, and a version
+   with a suffix such as `1.0.0-rc.1`) and a table of the files below it.
+2. Run the workflow by hand from `main` (`gh workflow run release.yml`): it does
+   everything but the attestation and the draft. Try its packages ("Trying the
+   packages") on both processors, over those of the last release.
+3. On that commit, `ci/release-ready.sh refs/tags/vVERSION` and
+   `python3 -I packaging/release.py ready refs/tags/vVERSION` must pass: the
+   run by hand does not ask for the notes.
+4. Push the tag `vVERSION` on that commit. A tag with another version or without
+   notes is refused before anything is built.
+
+The draft holds the archives, the packages, a parts list (SBOM, CycloneDX) for
+each program and for the page, and `BUILD-SHA256SUMS`: their checksums as built,
+before a signature changes the `.rpm` files. All of them are attested. A parts
+list names exactly the crates that `cargo auditable` wrote into the program. It
+does not name what comes with the tools: Rust's standard library and, in the
+static programs, musl. In file names a test version of 1.0 has `-` where the
+packages' own version has `~`, which GitHub would change.
+
+A run is not repeated over a draft: delete the draft first.
 
 ## Changing a format
 
@@ -388,9 +420,8 @@ not its `pins.env` version, printing the command that installs it, or when a
 copy in a workflow or in `ci/geiger-baseline.txt` differs, naming the file and
 the line it expects; `bootstrap.sh` installs every version from the file.
 Three tools that `bootstrap.sh` installs are not checked by the gate on this
-machine: cargo-cyclonedx (the gate checks only `release.yml`'s copy of its
-version), cargo-auditable (`packaging/linux/in-container.sh` installs its own)
-and cargo-semver-checks; and
+machine: cargo-auditable and cargo-cyclonedx
+(`packaging/linux/in-container.sh` installs its own) and cargo-semver-checks; and
 gitleaks, which `bootstrap.sh` does not install, only draws a warning from
 `ci/gitleaks.sh` when it is another version than `GITLEAKS`.
 
@@ -464,8 +495,9 @@ of Ubuntu 22.04 (`jammy-<date>`) that is old enough, and `BUILD_IMAGE_SNAPSHOT`,
 which moves with it, a time at least 7 days ago, later when Ubuntu has since
 mended a critical or high vulnerability in a tool that the image installs
 (`in-container.sh` prints the new `BUILD_IMAGE_SNAPSHOT_SHA256` as it stops);
-`CARGO_AUDITABLE_SHA256` and `WASM_BINDGEN_CLI_SHA256` move with their tools,
-from the `cksum` in the crates.io index;
+`CARGO_AUDITABLE_SHA256`, `CARGO_CYCLONEDX_SHA256` and
+`WASM_BINDGEN_CLI_SHA256` move with their tools, from the `cksum` in the
+crates.io index;
 `RUST_NIGHTLY` must be a date whose nightly has miri and rust-src;
 `ANDROID_NDK` and `XCODE`, which only `ci.yml`'s `net-cross` job uses, must be
 versions the runner images carry (ubuntu-latest's `$ANDROID_HOME/ndk/<version>`,

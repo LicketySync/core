@@ -14,6 +14,22 @@ changed and why.
   they do not know too. A service's store that holds one of these settings or levels is not carried
   over: no published version could write one. The API's `relayed` and `tor` connections are gone as
   well, and the demo service (`serve --stand-in`) shows only what 1.0 will have.
+- Releases: a version's tag now ends in a draft on GitHub with everything that a Linux release has.
+  Until now the files stayed with the workflow's run, where GitHub deletes them after a while.
+  Nothing is signed or published there: a draft is seen only by those who can write to the
+  repository, and signing is done by hand on another computer (TM-29).
+  - A tag whose version is not the workspace's, or that has no notes in `docs/releases/`, is refused
+    before the build. Every 0.x is marked as a test version, and its notes begin with a warning to
+    use it only for folders that are backed up, so that nobody has to remember that.
+  - One parts list (SBOM) for each program and one for the page, in place of one for each crate and
+    target. They are made in the build container and are the same each time, so that they can be
+    compared too, and a build stops when its list has another crate than `cargo auditable` wrote into
+    the program, or lacks one.
+  - The files are put together by a script that is tested in the gate, and the two jobs that may
+    attest and write to the repository take exactly what it made. The draft is downloaded once more
+    and compared. In file names a `~` becomes a `-`, since GitHub changes it.
+  - Release tools such as GoReleaser and cargo-dist were the other choice. They bring a build of their
+    own, and ours has to stay in the container that gives everyone the same bytes.
 - Net: the WebTransport listener for browsers is gone, with its browser tests and the nightly job that
   dialed it from Chrome. No published build ever had it, it was behind a feature that is off, and
   1.0 has no browser client. Keeping it meant looking after 25 more crates in the lockfile, among them

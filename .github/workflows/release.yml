@@ -1,18 +1,21 @@
-# Releases: built in CI, auditable, with an SBOM and build provenance, signed.
-# Linux will be published first; other targets will compile unsigned until the
-# signing accounts exist (plan: Packaging).
+# Releases: a version's tag (v0.1.0) has everything built, listed (SBOMs) and
+# attested, and ends in a draft on GitHub that only the repository's writers see.
+# Nothing here signs or publishes: that is done by hand, on computers that this
+# account does not control (CONTRIBUTING.md, "Making a release"). Linux only
+# for now.
 #
-# Least privilege (TM-29). The build job runs third-party actions, the tools
-# they install, compilers from Ubuntu's archive, and every
-# dependency's build script, so its token can read the repository and
-# nothing else, and checkout keeps it out of .git/config. The
-# attest job runs only GitHub's own actions and a shell check, on the archives
-# the build job hands it, and none of the repository's code; only it, in this
-# workflow, can mint the OIDC token that signs a provenance attestation and
-# store the attestation. Nothing here pushes or creates a GitHub release (the
-# archives and SBOMs stay workflow artifacts), so no job can write the
-# repository's contents; the change that publishes releases adds that
-# permission to a job of its own.
+# Least privilege (TM-29). The jobs that build run third-party actions, the
+# tools they install, compilers from Ubuntu's archive, and every dependency's
+# build script, so their token can read the repository and nothing else, and
+# checkout keeps it out of .git/config. No secret is there and no cache of an
+# earlier build. What they hand on goes through three jobs that run only
+# GitHub's own actions and this repository's scripts, and nothing that was built:
+#   gather  checks that all files of a release are there and nothing else. The
+#           two after it take exactly its artifact, by number.
+#   attest  alone can mint the OIDC token that signs a provenance attestation
+#           and store the attestation.
+#   draft   alone can write the repository's contents, which on GitHub is the
+#           same permission for a draft, a published release and a push.
 #
 # Pinning rule (in full in ci.yml's header): every action pins by full commit
 # SHA, GitHub's own included, since a tag can be moved, with the release tag on
@@ -23,10 +26,12 @@
 # for a v* tag on GitHub's own runners.
 #   gh attestation verify <file> --repo LicketySync/core \
 #     --signer-workflow LicketySync/core/.github/workflows/release.yml \
-#     --source-ref refs/tags/vX.Y.Z --deny-self-hosted-runners
+#     --source-ref refs/tags/vX.Y.Z --source-digest <the tag's commit> \
+#     --deny-self-hosted-runners
 # With cosign: the exact --certificate-identity
 #   https://github.com/LicketySync/core/.github/workflows/release.yml@refs/tags/vX.Y.Z
-# and --certificate-oidc-issuer https://token.actions.githubusercontent.com.
+# and --certificate-oidc-issuer https://token.actions.githubusercontent.com; the
+# tag's commit is to be checked too, since a tag can be pushed a second time.
 # Other jobs in this repository mint OIDC tokens too (ci.yml's codecov job,
 # scorecard.yml), so any trust placed in its OIDC identity, now or later, is
 # scoped to a job_workflow_ref of this file at a v* tag.
@@ -35,12 +40,16 @@ name: Release
 on:
   push:
     tags: ["v*"]
-  # A run by hand builds every target from any branch or tag, to try the
-  # workflow before the first tag; it never attests (see the attest job).
+  # A run by hand does all of it for any branch or tag but the last two jobs,
+  # to try the workflow: it never attests and makes no draft.
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# One run at a time for a tag, so that two cannot both make a draft of it.
+concurrency:
+  group: release-${{ github.ref }}
 
 # RUST_STABLE (ci/pins.env; ci.yml's header says why RUSTUP_TOOLCHAIN).
 env:
@@ -48,8 +57,9 @@ env:
 
 jobs:
   # Refuses a tag of version 1.0 or later while CI's triggers are still the
-  # reduced ones (ci/release-ready.sh). Every other job needs this one, so
-  # nothing is built or published before it passes.
+  # reduced ones (ci/release-ready.sh), and one that is not the workspace's
+  # version or whose notes are missing (docs/releases/). Every other job needs
+  # this one, so nothing is built before it passes.
   ready:
     name: ready to release
     runs-on: ubuntu-latest
@@ -59,6 +69,7 @@ jobs:
         with:
           persist-credentials: false
       - run: ci/release-ready.sh "$GITHUB_REF"
+      - run: python3 -I packaging/release.py ready "$GITHUB_REF"
 
   # The web GUI, ui/, a workspace of its own for wasm32: ci/ui.sh, as gate.sh
   # runs it, checks its dependencies against its own supply-chain/, tests it and
@@ -97,6 +108,8 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -106,17 +119,44 @@ jobs:
           toolchain: 1.100.1
           targets: wasm32-unknown-unknown
       - run: packaging/linux/in-container.sh --page-only "$RUNNER_TEMP/page"
-      # The one page that every target's build takes. Its name is not
-      # licketysync-*, so the attest job leaves it alone.
+      # The one page that every target's build takes, by number: any job of a
+      # run can add artifacts, whatever its token may do, or replace one.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
         with:
           name: web-gui
           path: ${{ runner.temp }}/page
           if-no-files-found: error
 
+  # The parts lists (SBOMs): the crates of each target's program and of the
+  # page. Made in the container, where they too always get the same bytes.
+  parts:
+    name: parts lists
+    needs: ui
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.100.1
+      - run: packaging/linux/in-container.sh --parts-only "$RUNNER_TEMP/parts"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: parts
+          path: ${{ runner.temp }}/parts
+          if-no-files-found: error
+
   build:
     name: build (${{ matrix.target }})
-    needs: [ready, page]
+    needs: [page, parts]
     strategy:
       matrix:
         # All in one kind of container (packaging/linux/in-container.sh), which
@@ -125,8 +165,8 @@ jobs:
         # the static programs, which run on any distribution. The packages for
         # 64-bit computers hold those that use the system's C library: the
         # static ones' memory allocator makes opening a large folder up to a
-        # third slower. The attest job names the same files; a target is added
-        # in both places.
+        # third slower. packaging/release.py names the same files and
+        # in-container.sh makes the parts lists; a target is added in all three.
         include:
           - target: x86_64-unknown-linux-gnu
             packages: true
@@ -159,29 +199,24 @@ jobs:
         with:
           toolchain: 1.100.1
           targets: ${{ matrix.target }}
-      # CARGO_CYCLONEDX (ci/pins.env), so that no new release changes what a tag
-      # builds; the weekly refresh moves it (CONTRIBUTING.md).
-      # install-action checks each download's SHA-256 against its manifest, and
-      # `fallback: none` makes a version missing from it fail here instead of
-      # going to cargo-binstall (see the note in ci.yml's deps job).
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
-        with:
-          tool: cargo-cyclonedx@0.5.10
-          fallback: none
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: web-gui
+          artifact-ids: ${{ needs.page.outputs.artifact }}
           path: ui/dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.parts.outputs.artifact }}
+          path: ${{ runner.temp }}/parts
       # The program with the page beside it, whose digest is compiled in
       # (spec/local-api.md section 8). Never with the stand-in feature, which
       # does not compile with a page. It also checks what rustc read for each
       # workspace crate: only files the project rules scan
       # (ci/check-dep-info.sh; threat-model.md TM-7).
       - run: packaging/linux/in-container.sh --page ui/dist --target "$TARGET" --auditable "$RUNNER_TEMP/licketysync"
-      - run: cargo cyclonedx --format json --all --target "$TARGET"
+      # The list for this program has the crates that cargo auditable found.
       - run: >-
-          cargo cyclonedx --format json --all --manifest-path ui/Cargo.toml
-          --target wasm32-unknown-unknown
+          python3 -I packaging/release.py parts "$RUNNER_TEMP/licketysync/licketysync"
+          "$RUNNER_TEMP/parts/licketysync-$TARGET.cdx.json"
       # The archive is what people get, so what is in it is what was tried.
       - run: mkdir dist
       - name: Pack the program and the page
@@ -196,19 +231,6 @@ jobs:
           PATH="$RUNNER_TEMP/bin:$PATH" packaging/linux/packages.sh --glibc 2.34 \
             "$RUNNER_TEMP/licketysync" "$RUNNER_TEMP/packages"
           cp "$RUNNER_TEMP"/packages/* dist/
-      # The artifact holds the archive, the packages, or both, and the SBOMs
-      # (one beside each workspace crate's Cargo.toml, and the web GUI's) under
-      # sbom-<target>/, so that the attest job can merge the artifacts with no
-      # name in common.
-      - name: Gather the SBOMs
-        run: |
-          mkdir "dist/sbom-$TARGET"
-          mapfile -t sboms < <(find crates ui -name '*.cdx.json')
-          if [ "${#sboms[@]}" -eq 0 ]; then
-            echo "cargo cyclonedx wrote no SBOM under crates/ or ui/" >&2
-            exit 1
-          fi
-          cp "${sboms[@]}" "dist/sbom-$TARGET/"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: licketysync-${{ matrix.target }}
@@ -239,61 +261,88 @@ jobs:
           sudo apt-get install --yes ./dist/licketysync_*_arm64.deb
           licketysync --version
 
-  # The attestation says that this workflow built these archives from this tag
-  # on GitHub's runners. It cannot vouch for what the page, build and arm jobs ran:
-  # a compromised step there still gets a genuine attestation for any bytes it
-  # hands on. merge-multiple puts all legs' files in one directory, so a
-  # compromised leg could replace another leg's files; that is inside the
-  # residual above, since all legs build the same code. What the split takes
-  # away is a third-party step's power to attest anything of its choosing at
-  # any time, or to write the repository's contents. Only a pushed v* tag
-  # attests, never a run by hand. Every action here is pinned by commit (the
-  # rule above). contents: read is as actions/attest's own example for files
+  # Exactly the archives, the packages and the parts lists that a release has,
+  # under the names they get there, with their checksums and the notes.
+  gather:
+    name: put the release together
+    needs: [parts, build, arm]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Each artifact in a directory of its own, so that one which a job before
+      # this has added, or its files, are refused. What is left: a step that
+      # somebody took over in the build or arm jobs can replace the artifact of
+      # a build. Only a comparison with files built elsewhere finds that (TM-29).
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: licketysync-*
+          path: ${{ runner.temp }}/built
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.parts.outputs.artifact }}
+          path: ${{ runner.temp }}/built/parts
+      - run: >-
+          python3 -I packaging/release.py gather "$RUNNER_TEMP/built" "$RUNNER_TEMP/release"
+          "$GITHUB_REF" "$GITHUB_SHA"
+      - run: cat "$RUNNER_TEMP/release/notes.md" "$RUNNER_TEMP/release/files/BUILD-SHA256SUMS"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+          if-no-files-found: error
+
+  # The attestation says that this workflow built these files from this tag on
+  # GitHub's runners. It cannot vouch for what the jobs before it ran: a
+  # compromised step there still gets a genuine attestation for any bytes it
+  # hands on. What the split takes away is a third-party step's power to attest
+  # anything of its choosing at any time. Only a pushed v* tag attests, never a
+  # run by hand. contents: read is as actions/attest's own example for files
   # grants it; the job checks out nothing.
   attest:
     name: attest build provenance
-    needs: [build, arm]
+    needs: gather
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       id-token: write
       attestations: write
-    env:
-      # The build job's targets that make an archive, and what the .deb and the
-      # .rpm call the processors.
-      TARGETS: x86_64-unknown-linux-musl aarch64-unknown-linux-musl armv7-unknown-linux-musleabihf
-      DEB: amd64 arm64 armhf
-      RPM: x86_64 aarch64 armv7hl
     steps:
-      # merge-multiple puts every artifact's files straight into dist/, whether
-      # one artifact matches or several: dist/licketysync-<target>.tar.gz, the
-      # .debs and the .rpms, and dist/sbom-<target>/.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: licketysync-*
-          path: dist
-          merge-multiple: true
-      # Exactly one archive and one of each package per processor, of the tag's
-      # version, each a regular file (not a symlink), and no other licketysync*
-      # entry, or nothing is attested. Both packages write 1.0.0-beta.1 as 1.0.0~beta.1.
-      - name: Check that dist holds exactly the expected archives and packages
-        run: |
-          version=${GITHUB_REF_NAME#v}
-          version=${version/-/\~}
-          want=$({
-            for t in $TARGETS; do echo "f licketysync-$t.tar.gz"; done
-            for a in $DEB; do echo "f licketysync_$version-1_$a.deb"; done
-            for a in $RPM; do echo "f licketysync-$version-1.$a.rpm"; done
-          } | sort)
-          have=$(find dist -mindepth 1 -maxdepth 1 -name 'licketysync*' -printf '%y %f\n' | sort)
-          if [ "$have" != "$want" ]; then
-            echo "expected exactly these regular files in dist/:" >&2
-            printf '%s\n' "$want" >&2
-            echo "found:" >&2
-            printf '%s\n' "${have:-(nothing)}" >&2
-            exit 1
-          fi
+          artifact-ids: ${{ needs.gather.outputs.artifact }}
+          path: release
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/licketysync*
+          subject-path: release/files/*
+
+  # Runs only for a pushed v* tag, never by hand. Only GitHub's checkout, which
+  # does not keep it, and the script with the runner image's gh get the token.
+  draft:
+    name: draft on GitHub
+    needs: [gather, attest]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.gather.outputs.artifact }}
+          path: ${{ runner.temp }}/release
+      - run: packaging/draft-release.sh "$RUNNER_TEMP/release"
+        env:
+          GH_TOKEN: ${{ github.token }}

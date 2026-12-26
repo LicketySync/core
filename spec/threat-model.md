@@ -1865,33 +1865,41 @@ unpacking and no downgrade; releases are signed and carry an SBOM and provenance
 performs no update check and downloads no code; a package or store update is verified by that
 channel's signature before any byte is unpacked, and a version lower than the one installed is
 refused; every release is built in CI, signed, and published with a software bill of materials and
-build provenance, so a shipped binary can be audited later. Once an update has put a new file in the
-program's place, the running service may start that file, never another, and only if it and every
-directory above it belong to the person or root, nobody else may write there and no folder holds it
-(`local-api.md` §7.1). The same holds for what is registered to start at sign-in, which is only ever
-the running program, never one that a request names (§7.1.1), and whose files no folder may come to
-hold. Signing keys are never on the host that builds and publishes (to come). What that gives:
-whoever takes over that host cannot give a bad file to someone who already has our key and updates
-with apt or dnf or checks the signature. Updates through other package managers rest on the accounts
-there. Residuals: a first download is not protected, since the page, the files and the keys shown
-there hang on one account; a rebuild that gives the same bytes proves the build, not that the source
-is good; files that could not be compared are listed as such in the signed text; what starts at
-sign-in is checked when it is turned on, not each time, and against the folders of this LicketySync
-only, not of another with a data directory of its own, nor in a directory of units that only a
-variable of systemd's own names, nor through a link that the person has put among the files and
-directories that decide on it, which may lead into a folder, nor while the system names no home
-directory for the account, as when a company's directory does not answer; the static Linux programs
-leave their tables of functions writable once they run, though the file marks them, and lack glibc's
-checks of buffer sizes; whoever controls the package repository's host can hold back a new version,
-for as long as the signed index is valid with apt and without a sign with dnf; and a stolen
-repository key can ship a bad LicketySync, whose install scripts run as root, though no other
-package. Every Linux program is built to load at a random address
-(`packaging/linux/check-hardened.sh`). The same commit gives the same Linux programs, page, archives
-and packages on every x86-64 Linux computer (`packaging/linux/in-container.sh`), so that anyone can
-compare; comparing before a release is signed is to come. Every such build shares what it is built
-with, from Rust, crates.io and Ubuntu: a flaw there is in all of them alike. Stops auto-update
-downgrade and malformed-archive attacks (Syncthing 0.12.23) and tampered or unreproducible releases.
-Enforced by the release workflow and each platform's package or store channel.
+build provenance, so a shipped binary can be audited later. The build ends in a draft on GitHub,
+which is neither signed with a key of ours nor published there; the job that makes it and the one
+that attests the files start nothing that was built, and what builds can write nothing to the
+repository. The bill of materials names exactly the crates that `cargo auditable` wrote into each
+program, so not Rust's standard library or musl; the page's is not checked against the page
+(`CONTRIBUTING.md`, "Making a release"). Once an update has put a new file in the program's place,
+the running service may start that file, never another, and only if it and every directory above it
+belong to the person or root, nobody else may write there and no folder holds it (`local-api.md`
+§7.1). The same holds for what is registered to start at sign-in, which is only ever the running
+program, never one that a request names (§7.1.1), and whose files no folder may come to hold.
+Signing keys are never on the host that builds and publishes (to come). What that gives: whoever
+takes over that host cannot give a bad file to someone who already has our key and updates with apt
+or dnf or checks the signature. Updates through other package managers rest on the accounts there.
+Residuals: a first download is not protected, since the page, the files and the keys shown there
+hang on one account; a rebuild that gives the same bytes proves the build, not that the source is
+good; whoever can write to the repository can change or publish a draft, and a tool taken over in a
+build can swap a file before it is attested, which is why what is signed is to be what was compared,
+not what the draft holds (to come); files that could not be compared are listed as such in the
+signed text; what starts at sign-in is checked when it is turned on, not each time, and against the
+folders of this LicketySync only, not of another with a data directory of its own, nor in a
+directory of units that only a variable of systemd's own names, nor through a link that the person
+has put among the files and directories that decide on it, which may lead into a folder, nor while
+the system names no home directory for the account, as when a company's directory does not answer;
+the static Linux programs leave their tables of functions writable once they run, though the file
+marks them, and lack glibc's checks of buffer sizes; whoever controls the package repository's host
+can hold back a new version, for as long as the signed index is valid with apt and without a sign
+with dnf; and a stolen repository key can ship a bad LicketySync, whose install scripts run as root,
+though no other package. Every Linux program is built to load at a random address
+(`packaging/linux/check-hardened.sh`). The same commit gives the same Linux programs, page, bills of
+materials, archives and packages on every x86-64 Linux computer (`packaging/linux/in-container.sh`),
+so that anyone can compare; comparing before a release is signed is to come. Every such build shares
+what it is built with, from Rust, crates.io and Ubuntu: a flaw there is in all of them alike. Stops
+auto-update downgrade and malformed-archive attacks (Syncthing 0.12.23) and tampered or
+unreproducible releases. Enforced by the release workflow and each platform's package or store
+channel.
 
 **TM-30. Suite lists are bound to the transcript.** The Hello lists the suites each side supports,
 the lists are bound into the transcript that the session keys authenticate, and a mismatch between

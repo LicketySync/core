@@ -19,21 +19,24 @@
 #   lists have the SHA-256 that is named there.
 # - Rust is ci/pins.env's, from this user's rustup, without the standard
 #   library's source, whose place rustc would write into the program. The tools
-#   that write a part of what is built, cargo auditable and wasm-bindgen, are
-#   ci/pins.env's too, by SHA-256, and built here: the first cannot say its
-#   version.
+#   that write a part of what is built, cargo auditable, wasm-bindgen and
+#   cargo-cyclonedx, are ci/pins.env's too, by SHA-256, and built here: the
+#   first cannot say its version.
 # - cargo fetches every crate anew, to the same place.
 # When it is built, ci/check-dep-info.sh reads what rustc read. All of it is in
-# a directory in target/ that goes away. Needs docker, git, readelf and, without
-# --page, Rust's target wasm32-unknown-unknown.
+# a directory in target/ that goes away. Needs docker, git, readelf and, to
+# build the page, Rust's target wasm32-unknown-unknown.
 # Usage: packaging/linux/in-container.sh [OPTION...] OUT
 #        packaging/linux/in-container.sh --page-only OUT
+#        packaging/linux/in-container.sh --parts-only OUT
 #   OPTION       as packaging/package.sh
 #   --page-only  OUT is only the page, for --page
+#   --parts-only OUT is only the parts lists (SBOMs, CycloneDX): the crates of
+#                the program for each target and of the page, with their versions
 set -euo pipefail
 usage() { sed -n '/^# Usage/,/^set/ { /^set/d; s/^# \{0,1\}//; p; }' "$0" >&2; exit 2; }
 [[ $# -gt 0 && ${!#} != -* ]] || usage
-[[ $# -eq 2 || " $* " != *' --page-only '* ]] || usage
+[[ $# -eq 2 || " $* " != *' --page-only '* && " $* " != *' --parts-only '* ]] || usage
 [ "$(id -u)" != 0 ] || { echo "in-container.sh: not as root" >&2; exit 1; }
 umask 022
 mkdir -- "${!#}" # nothing of anyone's is replaced
@@ -105,6 +108,8 @@ tool() { # tool NAME VERSION SHA256: its source, which run.sh builds
   tool cargo-auditable "$CARGO_AUDITABLE" "$CARGO_AUDITABLE_SHA256"
 if [ -n "$page" ]; then
   cp -r -- "$page" "$work/build/page"
+elif [ "${options[*]-}" = --parts-only ]; then
+  tool cargo-cyclonedx "$CARGO_CYCLONEDX" "$CARGO_CYCLONEDX_SHA256"
 else
   tool wasm-bindgen-cli "$WASM_BINDGEN_CLI" "$WASM_BINDGEN_CLI_SHA256"
 fi
@@ -120,6 +125,18 @@ if [ "$1" = --page-only ]; then
   ui/build.sh
   cp -r ui/dist "$2"
   ci/check-dep-info.sh --workspace ui
+elif [ "$1" = --parts-only ]; then
+  mkdir "$2"
+  parts() { # parts CRATE TARGET NAME
+    cargo cyclonedx --format json --target "$2" --manifest-path "$1/Cargo.toml" --override-filename parts
+    mv "$1/parts.json" "$OUT/licketysync-$3.cdx.json"
+  }
+  OUT=$2
+  for target in x86_64-unknown-linux-{gnu,musl} aarch64-unknown-linux-{gnu,musl} armv7-unknown-linux-musleabihf; do
+    parts crates/cli "$target" "$target"
+  done
+  parts ui wasm32-unknown-unknown page
+  git diff --exit-code # the tool has no --locked
 else
   packaging/package.sh "$@"
   ci/check-dep-info.sh
@@ -139,7 +156,7 @@ docker run --rm --init --user "$(id -u):$(id -g)" \
 # A link would lead whoever copies or packs it to a file of this computer.
 odd=$(find "$work/build/out" ! -type f ! -type d)
 [ -z "$odd" ] || { echo "in-container.sh: neither a file nor a directory: $odd" >&2; exit 1; }
-if [ "${options[*]-}" != --page-only ]; then
+if [[ ${options[*]-} != --*-only ]]; then
   kind=()
   [[ " ${options[*]-} " != *' --target '*-musl* ]] || kind=(--static)
   packaging/linux/check-hardened.sh ${kind[@]+"${kind[@]}"} "$work/build/out/licketysync"
