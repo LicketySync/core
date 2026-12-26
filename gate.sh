@@ -237,12 +237,12 @@ ci/toolchains.sh
 
 step cargo fmt --all --check
 step cargo clippy --workspace --all-targets --all-features -- -D warnings
-# The platform-FFI crates' calls, which no Linux build compiles (TM-7). It needs
-# `rustup target add x86_64-pc-windows-msvc`, and no Windows libraries.
-step cargo clippy -p licketysync-fs-windows -p licketysync-net-windows --all-targets --target x86_64-pc-windows-msvc -- -D warnings
-# Every crate and its tests as macOS compiles them (the script says how): 8
-# minutes in a new worktree on a busy laptop, then only what changed.
-step ci/macos-clippy.sh
+# Every crate and its tests as Windows and macOS compile them (the script says
+# how), with the platform-FFI crates' calls, which no Linux build compiles
+# (TM-7): 87 s each in a new worktree on a Raspberry Pi 500, then only what
+# changed.
+step ci/cross-clippy.sh windows
+step ci/cross-clippy.sh macos
 # Every crate's tests but those of the crates the coverage loop at the end
 # tests, so that each test runs once.
 excluded=()

@@ -46,6 +46,10 @@ changed and why.
   when a record that arrives names many stored chunks, whatever lengths it names for them. Checking
   them only when they are used was the other choice; a chunk that went bad would then be found when
   the last good copy may be gone.
+- Gate and CI: every crate is linted as Windows compiles it, not only the two that call Windows
+  themselves. The daemon had stopped compiling there, and only CI's daily Windows job could tell.
+  `ci/cross-clippy.sh` does it from Linux as it did for macOS (it was `ci/macos-clippy.sh`), with a
+  stand-in for the C compiler: 87 s on a Raspberry Pi 500 with nothing built before.
 - Daemon: it compiles on Windows again. The store reads the suite of this version from the keys crate,
   which was a dependency on Unix alone.
 - Gate: `cargo udeps` and the build of the fuzz targets fail on a warning, as CI's do. CI's daily run

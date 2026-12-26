@@ -113,7 +113,7 @@ and to CI, and here only when it starts a group. The groups:
    copy of a version in a workflow or in `ci/geiger-baseline.txt` (below, "Pins
    and the weekly refresh"); `ci/toolchains.sh`.
 2. **Rust**: `cargo fmt`, clippy pedantic with `-D warnings` (all targets, all
-   features; again as macOS compiles them, `ci/macos-clippy.sh`), nextest on
+   features; again as Windows and macOS compile them, `ci/cross-clippy.sh`), nextest on
    every crate but the five of group 8, the engine scenarios over seeds 0 to 39
    (`ci/engine-seeds.sh`, tested first by `ci/test-engine-seeds.sh`), the tests
    that race 50 times in a row (`ci/repeat-races.sh`, tested first by
