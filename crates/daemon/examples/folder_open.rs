@@ -210,7 +210,7 @@ impl Context for Alone {
 fn folder() -> Result<WriteKey> {
     let secret = core::array::from_fn(|i| 0x10 + u8::try_from(i).unwrap_or(0));
     Ok(WriteKey::from_secret(
-        Suite::ONE,
+        Suite::FOLDER,
         WriteSecret::from_bytes(secret),
     )?)
 }

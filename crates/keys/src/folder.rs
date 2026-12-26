@@ -62,6 +62,9 @@ pub enum KeyError {
     /// A suite this release does not implement: "this key needs a newer
     /// release of LicketySync" (`keys.md` 0.1, 6.1).
     UnimplementedSuite(u16),
+    /// Another test version's key (`suites.md` 1.1); the folder is shared again
+    /// under a new one.
+    TestVersion(u16),
     /// A verification key is not 1 952 bytes; the length found.
     VerifyingKeyLength(usize),
     /// A verification key does not hash to the folder ID (`keys.md` 1.4).
@@ -92,6 +95,9 @@ impl fmt::Display for KeyError {
             Self::UnimplementedSuite(_) => {
                 f.write_str("this key needs a newer release of LicketySync")
             }
+            Self::TestVersion(_) => {
+                f.write_str("another test version of LicketySync made this key")
+            }
             Self::VerifyingKeyLength(n) => write!(
                 f,
                 "the folder's verification key is {n} bytes, not {}",
@@ -111,10 +117,12 @@ impl fmt::Display for KeyError {
 
 impl std::error::Error for KeyError {}
 
-/// Requires that this release implements `suite`.
+/// Requires that this release opens folders under `suite`.
 fn implemented(suite: Suite) -> Result<Suite, KeyError> {
-    if suite.is_implemented() {
+    if suite.is_for_folders() {
         Ok(suite)
+    } else if suite.is_test() {
+        Err(KeyError::TestVersion(suite.as_u16()))
     } else {
         Err(KeyError::UnimplementedSuite(suite.as_u16()))
     }
@@ -236,13 +244,18 @@ impl fmt::Debug for WriteKey {
 
 impl WriteKey {
     /// A new folder (`keys.md` 7.1): 32 fresh bytes from the caller's
-    /// randomness, drawn straight into the write secret, under suite 1.
+    /// randomness, drawn straight into the write secret, under
+    /// [`Suite::FOLDER`].
     ///
     /// # Errors
     ///
     /// [`KeyError::Library`].
     pub fn generate(rng: &mut RandomFill<'_>) -> Result<WriteKey, KeyError> {
-        WriteKey::derive(Suite::ONE, WriteSecret::generate(rng), Signing::default())
+        WriteKey::derive(
+            Suite::FOLDER,
+            WriteSecret::generate(rng),
+            Signing::default(),
+        )
     }
 
     /// The write key of `secret` under `suite` (a key the caller holds as
@@ -439,8 +452,8 @@ impl From<SealedKey> for FolderKey {
     }
 }
 
-/// The payload length of each tier under suite 1, the one suite this release
-/// implements (`keys.md` 6.1).
+/// The payload length of each tier under suite 1 and the test versions'
+/// numbers, which share its sizes (`keys.md` 6.1).
 pub(crate) fn payload_len(tier: Tier) -> usize {
     match tier {
         Tier::Write => sizes::WRITE_PAYLOAD,
@@ -700,8 +713,13 @@ pub(crate) mod tests {
     use crate::ids::hex;
     use proptest::prelude::*;
 
+    /// A write key as 1.0 will have it, which no public function gives.
+    pub(crate) fn suite_1_key(secret: WriteSecret) -> WriteKey {
+        WriteKey::derive(Suite::ONE, secret, Signing::default()).unwrap()
+    }
+
     pub(crate) fn write_key(byte: u8) -> WriteKey {
-        WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes([byte; 32])).unwrap()
+        WriteKey::from_secret(Suite::FOLDER, WriteSecret::from_bytes([byte; 32])).unwrap()
     }
 
     /// The access key a folder key holds or derives.
@@ -729,9 +747,9 @@ pub(crate) mod tests {
         assert_eq!(w.verifier().verifying_key(), &vk);
         assert_eq!(
             w.verifier().folder_id().0,
-            labelled_hash(labels::HASH_ID_FOLDER, &[&[0, 1], &vk])
+            labelled_hash(labels::HASH_ID_FOLDER, &[&Suite::FOLDER.be16(), &vk])
         );
-        assert_eq!(w.verifier().suite(), Suite::ONE);
+        assert_eq!(w.verifier().suite(), Suite::FOLDER);
         // Deterministic, and another secret is another folder.
         assert_eq!(write_key(1).verifier(), w.verifier());
         assert_ne!(
@@ -762,7 +780,7 @@ pub(crate) mod tests {
         ];
         for k in &keys {
             assert_eq!(k.folder_id(), w.verifier().folder_id());
-            assert_eq!(k.suite(), Suite::ONE);
+            assert_eq!(k.suite(), Suite::FOLDER);
             assert_eq!(k.verifier(), Some(w.verifier()));
             assert_eq!(access_key_of(k), *w.data_key().access_key().expose());
         }
@@ -826,7 +844,7 @@ pub(crate) mod tests {
         for key in &keys {
             let payload = key.payload();
             assert_eq!(payload.len(), payload_len(key.tier()));
-            assert_eq!(&payload[..2], &[0, 1]);
+            assert_eq!(&payload[..2], &Suite::FOLDER.be16());
             assert_eq!(payload.capacity(), payload.len(), "sized once");
             let back = FolderKey::from_payload(key.tier(), &payload).unwrap();
             assert_eq!(back.folder_id(), key.folder_id());
@@ -881,7 +899,7 @@ pub(crate) mod tests {
             length(Tier::Write, 66)
         );
         assert_eq!(
-            FolderKey::from_payload(Tier::Write, &[0, 1]).unwrap_err(),
+            FolderKey::from_payload(Tier::Write, &Suite::FOLDER.be16()).unwrap_err(),
             length(Tier::Write, 2)
         );
         // Suite 0 and suite 2 are judged before the length, at every tier.
@@ -902,8 +920,20 @@ pub(crate) mod tests {
                     e.to_string(),
                     "this key needs a newer release of LicketySync"
                 );
+                // Suite 1 is 1.0's, and 0xffff another test version's.
+                p[1] = 1;
+                let e = FolderKey::from_payload(tier, &p).unwrap_err();
+                assert_eq!(e, KeyError::UnimplementedSuite(1), "{tier:?} {len}");
+                p[..2].copy_from_slice(&[0xff, 0xff]);
+                let e = FolderKey::from_payload(tier, &p).unwrap_err();
+                assert_eq!(e, KeyError::TestVersion(0xffff), "{tier:?} {len}");
+                assert_eq!(
+                    e.to_string(),
+                    "another test version of LicketySync made this key"
+                );
             }
         }
+        let [high, low] = Suite::FOLDER.be16();
         // The stored form: empty, an unknown tier, then the payload's checks.
         assert_eq!(FolderKey::from_stored(&[]).unwrap_err(), KeyError::Empty);
         assert_eq!(
@@ -915,7 +945,7 @@ pub(crate) mod tests {
             KeyError::Tier(4)
         );
         assert_eq!(
-            FolderKey::from_stored(&[1, 0, 1]).unwrap_err(),
+            FolderKey::from_stored(&[1, high, low]).unwrap_err(),
             length(Tier::Write, 2)
         );
         assert_eq!(
@@ -1027,9 +1057,12 @@ pub(crate) mod tests {
             Err(KeyError::VerifyingKeyMismatch)
         );
         // Hashed as a device key's ID is, the same key names another ID.
-        let as_device = FolderId(labelled_hash(labels::HASH_ID_DEVICE, &[&[0, 1], &vk]));
+        let as_device = FolderId(labelled_hash(
+            labels::HASH_ID_DEVICE,
+            &[&Suite::FOLDER.be16(), &vk],
+        ));
         assert_eq!(
-            FolderVerifier::check(Suite::ONE, as_device, &vk),
+            FolderVerifier::check(Suite::FOLDER, as_device, &vk),
             Err(KeyError::VerifyingKeyMismatch)
         );
     }
@@ -1090,7 +1123,7 @@ pub(crate) mod tests {
         /// The stored form of any key at any tier reads back to the same key.
         #[test]
         fn stored_forms_round_trip(ws in any::<[u8; 32]>(), tier in tier_strategy()) {
-            let w = WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes(ws)).unwrap();
+            let w = WriteKey::from_secret(Suite::FOLDER, WriteSecret::from_bytes(ws)).unwrap();
             let key = FolderKey::from(w).lowered(tier).unwrap();
             let stored = key.to_stored();
             let back = FolderKey::from_stored(&stored).unwrap();
@@ -1114,7 +1147,7 @@ pub(crate) mod tests {
         /// check is reached; no folder ID is refused.
         #[test]
         fn any_payload_after_a_valid_suite(tier in tier_strategy(), rest in proptest::collection::vec(any::<u8>(), 0..70)) {
-            let mut payload = vec![0, 1];
+            let mut payload = Suite::FOLDER.be16().to_vec();
             payload.extend(&rest);
             match FolderKey::from_payload(tier, &payload) {
                 Ok(key) => prop_assert_eq!(&*key.payload(), &payload[..]),

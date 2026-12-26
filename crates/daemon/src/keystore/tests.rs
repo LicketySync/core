@@ -138,7 +138,7 @@ fn secret(text: &str) -> Secret {
 
 fn write_key(byte: u8) -> FolderKey {
     let secret = WriteSecret::from_bytes([byte; 32]);
-    WriteKey::from_secret(Suite::ONE, secret).unwrap().into()
+    WriteKey::from_secret(Suite::FOLDER, secret).unwrap().into()
 }
 
 /// A lower key as another device gave it: without the verification key.
@@ -466,6 +466,7 @@ fn each_problem_with_the_file_has_its_own_words() {
     for (error, word) in [
         (KeyStoreError::Damaged, "damaged"),
         (KeyStoreError::Newer, "newer"),
+        (KeyStoreError::TestVersion, "test version"),
         (KeyStoreError::Unsafe, "link"),
         (KeyStoreError::Appeared, "while"),
     ] {
@@ -632,10 +633,17 @@ fn a_damaged_file_is_refused_and_left_alone() {
         let mut bad = good.clone();
         bad[at] ^= 0x10;
         let error = refuses(&bad, "changed");
-        // The version's two bytes follow the magic.
-        let newer = (16..18).contains(&at);
+        // The version's two bytes follow the magic: the first says whether a
+        // test version made the file.
+        let newer = at == 16;
+        let test = at == 17;
+        assert_eq!(matches!(error, KeyStoreError::TestVersion), test, "{at}");
         assert_eq!(matches!(error, KeyStoreError::Newer), newer, "byte {at}");
-        assert_eq!(matches!(error, KeyStoreError::Damaged), !newer, "byte {at}");
+        assert_eq!(
+            matches!(error, KeyStoreError::Damaged),
+            !newer && !test,
+            "byte {at}"
+        );
     }
     let long = [good.as_slice(), &vec![0; MAX_FILE]].concat();
     assert!(matches!(refuses(&long, "too long"), KeyStoreError::Damaged));
@@ -691,7 +699,8 @@ fn a_file_that_asks_for_a_weak_or_endless_passphrase_is_damaged() {
 fn the_file_is_laid_out_as_the_specification_says() {
     let file = file_with(Source::Passphrase([4; 16], Cost::CURRENT));
     assert_eq!(&file[..16], MAGIC);
-    assert_eq!(file[16..19], [0, 1, 2]);
+    let [high, low] = Suite::FOLDER.be16();
+    assert_eq!(file[16..19], [high, low, 2]);
     assert_eq!(file[19..35], [4; 16]);
     assert_eq!(file[35..47], [0, 1, 0, 0, 0, 0, 0, 3, 0, 0, 0, 4]);
     // The nonce, the seed, the number of folders, no key left with the
@@ -856,8 +865,11 @@ fn contents_that_are_not_whole_are_damaged() {
     let mut bad = good.clone();
     bad[38] = 9;
     assert!(matches!(read(&bad), Err(KeyStoreError::Damaged)));
+    let mut test = good.clone();
+    test[40] = 0xff;
+    assert!(matches!(read(&test), Err(KeyStoreError::TestVersion)));
     let mut newer = good.clone();
-    newer[40] = 2;
+    newer[39..41].copy_from_slice(&[0, 2]);
     assert!(matches!(read(&newer), Err(KeyStoreError::Newer)));
     // A verification key of another folder is asked for again.
     let mut other = good;
@@ -878,7 +890,7 @@ proptest! {
     ) {
         let _ = Contents::read(&noise);
         let _ = Sealed::read(&noise);
-        let mut file = [MAGIC.as_slice(), &[0, 1], &noise].concat();
+        let mut file = [MAGIC.as_slice(), &Suite::FOLDER.be16(), &noise].concat();
         file.extend_from_slice(&checksum(&file));
         let _ = Sealed::read(&file);
         let mut near = sample();

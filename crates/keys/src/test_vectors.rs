@@ -46,6 +46,7 @@ use crate::sealed_meta::MAX_INDEX_SEALED_BYTES;
 use crate::secret::{DeviceSeed, WriteSecret};
 use crate::sig::{Signature, Signing};
 use crate::suite::{Suite, Tier};
+use crate::words::{read_words, write_words};
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/vectors/");
 
@@ -110,7 +111,7 @@ fn check(name: &str, generated: &Value) {
 }
 
 fn write_key(start: u8) -> WriteKey {
-    WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes(fixed32(start)))
+    WriteKey::from_secret(Suite::FOLDER, WriteSecret::from_bytes(fixed32(start)))
         .unwrap()
         .with_signing(Signing::Deterministic)
         .unwrap()
@@ -144,7 +145,7 @@ fn vector_folder_derivations() {
     check(
         "folder",
         &json!({
-            "suite": 1,
+            "suite": Suite::FOLDER.as_u16(),
             "write_secret": h(w.secret().expose()),
             "folder_signing_seed": h(&*derive_key(labels::FOLDER_ML_DSA_65, w.secret().expose())),
             "folder_vk": h(w.verifier().verifying_key()),
@@ -212,10 +213,9 @@ fn vector_key_string() {
             .chars()
             .collect()
     };
-    let with_suite = |payload: &[u8], suite: u8| {
+    let with_suite = |payload: &[u8], suite: u16| {
         let mut p = payload.to_vec();
-        p[0] = 0;
-        p[1] = suite;
+        p[..2].copy_from_slice(&suite.to_be_bytes());
         p
     };
     let rejected: Vec<Value> = [
@@ -256,6 +256,14 @@ fn vector_key_string() {
             enc(HRP_WRITE, &with_suite(&write_payload, 2)),
         ),
         (
+            "suite 1, 1.0's",
+            enc(HRP_READ, &with_suite(&read_payload, 1)),
+        ),
+        (
+            "another test version's number",
+            enc(HRP_READ, &with_suite(&read_payload, 0xffff)),
+        ),
+        (
             "suite 2, not implemented, with a length other than suite 1's",
             enc(HRP_WRITE, &with_suite(&read_payload, 2)),
         ),
@@ -279,31 +287,31 @@ fn vector_key_string() {
     // The verification key a read or sealed holder is sent (section 1.4).
     let write = folder_key();
     let v = write.verifier();
-    let (one, vk) = (Suite::ONE, v.verifying_key());
+    let (ours, vk) = (Suite::FOLDER, v.verifying_key());
     assert_eq!(
-        crate::FolderVerifier::check(one, v.folder_id(), vk).as_ref(),
+        crate::FolderVerifier::check(ours, v.folder_id(), vk).as_ref(),
         Ok(v)
     );
     let mut bit = *vk;
     bit[0] ^= 1;
     // Another suite number, in the key's own field and in the hash.
-    let id_of = |label, suite: u8| crate::FolderId(labelled_hash(label, &[&[0, suite], vk]));
+    let id_of = |label, suite: Suite| crate::FolderId(labelled_hash(label, &[&suite.be16(), vk]));
     let two = Suite::from_wire(2).unwrap();
     let refused: Vec<Value> = [
-        ("one bit flipped", one, v.folder_id(), bit.to_vec()),
-        ("one byte short", one, v.folder_id(), vk[..1951].to_vec()),
-        ("one byte long", one, v.folder_id(), [&vk[..], &[0]].concat()),
+        ("one bit flipped", ours, v.folder_id(), bit.to_vec()),
+        ("one byte short", ours, v.folder_id(), vk[..1951].to_vec()),
+        ("one byte long", ours, v.folder_id(), [&vk[..], &[0]].concat()),
         ("under suite 2", two, v.folder_id(), vk.to_vec()),
         (
             "against the ID it would have under suite 2",
-            one,
-            id_of(labels::HASH_ID_FOLDER, 2),
+            ours,
+            id_of(labels::HASH_ID_FOLDER, two),
             vk.to_vec(),
         ),
         (
             "against the ID a device key's hash would give it",
-            one,
-            id_of(labels::HASH_ID_DEVICE, 1),
+            ours,
+            id_of(labels::HASH_ID_DEVICE, ours),
             vk.to_vec(),
         ),
     ]
@@ -328,7 +336,7 @@ fn vector_key_string() {
 #[test]
 fn vector_words() {
     let w = folder_key();
-    let text = w.to_words().unwrap().to_string();
+    let text = write_words(w.secret()).unwrap().to_string();
     let words: Vec<&str> = text.split(' ').collect();
     assert_eq!(words.len(), 24);
     assert_eq!(text, text.to_lowercase(), "shown in lower case");
@@ -361,8 +369,8 @@ fn vector_words() {
     ]
     .iter()
     .map(|(name, entry)| {
-        let back = WriteKey::from_words(entry).unwrap();
-        assert!(bool::from(back.secret().ct_eq(w.secret())), "{name}");
+        let back = read_words(entry).unwrap();
+        assert!(bool::from(back.ct_eq(w.secret())), "{name}");
         json!({ "name": name, "words": entry })
     })
     .collect();
@@ -397,7 +405,7 @@ fn vector_words() {
     ]
     .iter()
     .map(|(name, p)| {
-        let e = WriteKey::from_words(p).unwrap_err();
+        let e = read_words(p).unwrap_err();
         json!({ "name": name, "words": p, "error": dbg(&e), "message": e.to_string() })
     })
     .collect();
@@ -1008,7 +1016,7 @@ fn vector_index_record() {
     let mut replaces = vec![fixed32(0x90).to_vec(), fixed32(0x30).to_vec()];
     replaces.sort();
     let body_of = |sealed: Vec<u8>| IndexRecord {
-        suite: 1,
+        suite: Suite::FOLDER.to_wire(),
         record_type: 16,
         folder_id: folder.0.to_vec(),
         chunks: vec![ChunkRef {
@@ -1068,7 +1076,7 @@ fn vector_index_record() {
         .unwrap();
     assert_eq!(cleanup_sealed.len(), 296);
     let cleanup_body = CleanupRecord {
-        suite: 1,
+        suite: Suite::FOLDER.to_wire(),
         record_type: 17,
         folder_id: folder.0.to_vec(),
         groups: vec![
@@ -1103,7 +1111,7 @@ fn vector_index_record() {
         .seal_cleanup_meta(&watermark_meta, &mut |b| b.fill(0x5d))
         .unwrap();
     let watermark_body = CleanupRecord {
-        suite: 1,
+        suite: Suite::FOLDER.to_wire(),
         record_type: 17,
         folder_id: folder.0.to_vec(),
         groups: Vec::new(),

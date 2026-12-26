@@ -88,7 +88,8 @@ Sizes the keys crate checks on every parse:
 
 A key string that names a suite this release does not implement is refused with "this key needs a
 newer release of LicketySync" (§6.1); the suite is judged before the payload's length, since a later
-suite's payloads may have other lengths, so the sizes above apply to suite 1 only. A record whose
+suite's payloads may have other lengths, so the sizes above apply to suite 1, and to test versions'
+numbers (`suites.md` §1.1), only. A record whose
 `suite` is not its folder's suite is
 malformed (`protocol.md` §5), since the folder's key exists under one suite only.
 
@@ -150,9 +151,9 @@ and no record of who holds which key: holding a key is the access.
 ### 1.1 The write secret
 
 - A device creates a folder (§7.1) by drawing 32 bytes through the runtime's randomness trait: the
-  **write secret** `ws`. The folder's suite is the suite this release creates folders under
-  (suite 1); it is carried in every key string of the folder (§6.1) and hashed into its folder ID
-  (§0.3).
+  **write secret** `ws`. The folder's suite is the suite this release creates folders under (suite
+  1, or a test version's number for it, `suites.md` §1.1); it is carried in every key string of the
+  folder (§6.1) and hashed into its folder ID (§0.3).
 - `ws` is the write key. It is never derived from anything, and it leaves a device only as the
   write key string or words (§6), each time only after the operating system's own user
   authentication (§6).
@@ -456,7 +457,7 @@ cipher_hash    = H("licketysync/v1/hash/chunk", stored)          # 32 bytes; wha
   identical `stored` bytes and sealed peers can deduplicate and verify by `cipher_hash`. The nonce
   is a keyed hash of the exact padded plaintext, never of the raw content alone, so two different
   plaintexts never share a nonce under one key, and the associated data is a function of the key
-  alone (`suites.md` §2.3).
+  and the folder's suite, under which alone the secret is used (`suites.md` §1.1, §2.3).
 - Writer rules: `1 ≤ len(raw) ≤ MAX_CHUNK_PLAINTEXT`; with compression `0`, `payload = raw`; with
   any other code the writer falls back to `0` when the compressed form is not shorter, so
   `len(payload) ≤ len(raw)` always.
@@ -755,10 +756,11 @@ key_string     = Bech32m(hrp, to_5bit(payload))        # BIP-350; hrp "lsw" writ
 - Decoding, in this order, the first failure deciding: (1) the Bech32m string: a prefix other than
   the three, a bad checksum, a Bech32 (non-m) checksum, mixed case or a non-zero padding bit is
   malformed; (2) a payload shorter than 2 bytes is malformed; (3) the suite, `be16` of the first two
-  bytes: suite 0 is malformed, and a suite this release does not implement is refused with "this
-  key needs a newer release of LicketySync", whatever the payload's length; (4) the length, under
-  that suite: for suite 1, 34 bytes for `lsw` and 66 for `lsr` and `lss`, and any other is
-  malformed. A folder ID has no further check: a wrong one names a folder no peer has.
+  bytes: suite 0 is malformed, and a suite this release does not implement is refused with "this key
+  needs a newer release of LicketySync", or, for another test version's number (`suites.md` §1.1),
+  with "another test version of LicketySync made this key", whatever the payload's length; (4) the
+  length, under that suite: for suite 1, 34 bytes for `lsw` and 66 for `lsr` and `lss`, and any
+  other is malformed. A folder ID has no further check: a wrong one names a folder no peer has.
 - The secret parts of a decoded string are zeroised as soon as the key is stored (§8.2).
 - The drafts' single `lsk` prefix, whose payload was a folder ID and an issued key's seed, is gone.
 
@@ -784,7 +786,8 @@ key_string     = Bech32m(hrp, to_5bit(payload))        # BIP-350; hrp "lsw" writ
   write key of that one folder and nothing else. They look like a cryptocurrency wallet's recovery
   phrase (the same list and length), which the threat model notes (TM-39).
 - The words carry no suite: 24 words always mean a suite 1 write secret. A later suite defines its
-  own word form (`suites.md` §5).
+  own word form (`suites.md` §5). A test version's keys are not under suite 1, so it has no words
+  (`suites.md` §1.1): it shows none, and refuses good ones as it does any suite 1 key.
 - Only the write key has words: read and sealed keys are 66 bytes, beyond what BIP39 encodes.
 
 ### 6.3 Link form
@@ -966,7 +969,7 @@ keeps here a second copy of `folder_vk`, which is public, beside the one in the 
 **The file.** `keys`, in the service's data directory, readable by the user alone:
 
 ```
-head     = "licketysync-keys" || be16(1) || u8(source) || name (16)
+head     = "licketysync-keys" || be16(version) || u8(source) || name (16)
            || be32(memory) || be32(passes) || be32(lanes)                              # 47 bytes
 contents = device_seed (32) || be32(n) || folder_1 || … || folder_n || left
 folder   = be16(length) || u8(tier) || payload || u8(0)                      # no copy of folder_vk
@@ -978,15 +981,17 @@ file     = head || body || H("licketysync/v1/hash/key-store", head || body)
 ```
 
 - `source` 1: the platform holds the store key under `name`, 16 random bytes, and the three numbers
-  are 0. `source` 2: `name` is the salt, and the numbers are Argon2id's m in KiB, t and p. `1` after
-  the magic is the format's version. `length` counts the tier byte and the payload (§6.1).
+  are 0. `source` 2: `name` is the salt, and the numbers are Argon2id's m in KiB, t and p. `version`
+  is 1.0's own, from 2 on, or a test version's number (`suites.md` §1.1). `length` counts the tier
+  byte and the payload (§6.1).
 - The nonce is fresh and random on every write.
-- Reading, in this order: another magic is damage; a version above 1 needs a newer release; then the
-  checksum, the source and the parameters (`suites.md` §2.5). So a damaged file is told from a wrong
-  passphrase, which only the tag shows. The checksum is no protection: whoever changes the file can
-  mend it, and the tag then refuses. In the contents, a folder twice, an unknown tier, a wrong length
-  or a byte too many is damage, and a suite this release does not have needs a newer one. A
-  `folder_vk` that does not fit its folder ID is dropped, and asked for again (§1.4).
+- Reading, in this order: another magic is damage; another test version's number, or any other
+  version, is refused as such, the latter as a newer release's; then the checksum, the source and
+  the parameters (`suites.md` §2.5). So a damaged file is told from a wrong passphrase, which only
+  the tag shows. The checksum is no protection: whoever changes the file can mend it, and the tag
+  then refuses. In the contents, a folder twice, an unknown tier, a wrong length or a byte too many
+  is damage, and a suite this release does not have is refused as in §6.1. A `folder_vk` that does
+  not fit its folder ID is dropped, and asked for again (§1.4).
 - A file that is damaged, newer, a link or another user's is never replaced or changed: the service
   says what is wrong and does not start. A good file that others may read keeps its contents and is
   closed to them.
@@ -1072,7 +1077,8 @@ crates; the production signer's are hedged, so a test checks that they verify, n
    three, a Bech32 (non-m) checksum, a write payload under `lsr` and a read payload under `lsw`
    (wrong length), payloads one byte short and one byte long, a payload of 1 byte (malformed), a
    non-zero padding bit, suite 0, a suite this release does not implement with suite 1's length and
-   with another length (both refused with the newer-release message, the suite judged first); and
+   with another length (both refused with the newer-release message, the suite judged first), suite 1
+   in a test version, and another test version's number; and
    the verification key (§1.4): the folder's own accepted, and refused with one bit flipped, one
    byte short, one byte long, under another suite number, and as a device key's hash would have it
    (the `hash/id/device` label).

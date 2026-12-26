@@ -13,9 +13,9 @@
     reason = "test code"
 )]
 
-use licketysync_keys::WriteKey;
 use licketysync_keys::folder::FolderKey;
 use licketysync_keys::records::{Malformed, SignRecordError};
+use licketysync_keys::{Suite, WriteKey};
 use proptest::prelude::*;
 
 use super::*;
@@ -108,7 +108,7 @@ fn forge_at(key: &WriteKey, path_tag: PathTag, chunks: &[Chunk], plain: &[u8]) -
 fn forge_sealed(key: &WriteKey, path_tag: PathTag, chunks: &[Chunk], sealed: Vec<u8>) -> Record {
     let folder = key.verifier();
     let body = IndexRecord {
-        suite: 1,
+        suite: Suite::FOLDER.to_wire(),
         record_type: INDEX_RECORD_TYPE,
         folder_id: folder.folder_id().0.to_vec(),
         chunks: chunks
@@ -139,7 +139,7 @@ fn forge_cleanup(key: &WriteKey, plain: &[u8]) -> Record {
         .seal_cleanup_meta(plain, &mut fill(3))
         .unwrap();
     let body = CleanupRecord {
-        suite: 1,
+        suite: Suite::FOLDER.to_wire(),
         record_type: CLEANUP_RECORD_TYPE,
         folder_id: folder.folder_id().0.to_vec(),
         groups: vec![CleanupGroup {

@@ -566,11 +566,11 @@ pub const Q_PATH: &str = "shared/q.txt";
 
 /// When the cut of `engine-partition` and `engine-tree-delete` begins. In
 /// `engine-partition`, once every peer has P and Q on its disk (the probe
-/// [`p_and_q_on_every_disk`]): a five-peer mesh writing at once has every
-/// chunk some 35 s in (at most 33.5 s over seeds 0 to 11 999, first in seed
-/// 7296), or some 65 s in when a hash was kept for a connection whose trigger
-/// windows were both spent (the module documentation); this leaves room for
-/// one such hand-off.
+/// [`p_and_q_on_every_disk`]): a five-peer mesh writing at once has every chunk
+/// some 35 s in (at most 33.5 s over seeds 0 to 11 999, first in seed 7296,
+/// with the record hashes of suite 1), or some 65 s in when a hash was kept for
+/// a connection whose trigger windows were both spent (the module
+/// documentation); this leaves room for one such hand-off.
 /// An edit made before the version it edits is on the editor's disk is
 /// concurrent with it (4.4, "Bases"), which is not what these scenarios test,
 /// and a delete of a path with nothing on the disk is refused.
@@ -2070,24 +2070,25 @@ mod tests {
         assert_eq!(failure(1), None);
     }
 
-    /// The bug: a hash a refusal frees is kept for the next connection in
-    /// line whose pass waits (4.6, "Several connections"), and that
-    /// connection's freed-hash trigger shared the one `STATUS_INTERVAL` window
-    /// its own peer's Statuses kept spent. In seed 29, Q's one chunk, refused
-    /// to peer 0 by peer 4 at 32 s, was kept for its connection to peer 1,
-    /// whose trigger could act only at 62 s, while its connection to peer 2,
-    /// Q's writer, could have asked at once; in these seeds P and Q reached
-    /// the last disk at 61.5 to 62.25 s. A freed hash is now acted on in a
-    /// window of its own. The probe the cut relies on ([`CUT_FROM`]) does see
-    /// a peer without them, early on.
+    /// The bug: a hash a refusal frees is kept for the next connection in line
+    /// whose pass waits (4.6, "Several connections"), and that connection's
+    /// freed-hash trigger shared the one `STATUS_INTERVAL` window its own
+    /// peer's Statuses kept spent. With the record hashes of suite 1, in seed
+    /// 29, Q's one chunk, refused to peer 0 by peer 4 at 32 s, was kept for its
+    /// connection to peer 1, whose trigger could act only at 62 s, while its
+    /// connection to peer 2, Q's writer, could have asked at once, and P and Q
+    /// reached the last disk only after 61.5 s. The seeds here fail so with
+    /// this test version's. A freed hash is now acted on in a window of its
+    /// own. The probe the cut relies on ([`CUT_FROM`]) does see a peer without
+    /// them, early on.
     #[test]
     fn a_chunk_kept_for_a_waiting_connection_reaches_every_disk_by_35_s() {
-        for seed in [12, 29, 60, 77, 91] {
+        for seed in [0, 1, 2, 5, 9] {
             let mut run = partition(seed);
             run.sim.run_until(Instant::from_secs(35));
             assert_eq!(p_and_q_on_every_disk(&run), Ok(()), "seed {seed}");
         }
-        let mut run = partition(29);
+        let mut run = partition(0);
         run.sim.run_until(Instant::from_secs(5));
         assert!(p_and_q_on_every_disk(&run).is_err(), "the probe sees one");
     }

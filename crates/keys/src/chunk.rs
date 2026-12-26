@@ -10,7 +10,8 @@
 //! deterministic for the folder and the plaintext (sealed peers deduplicate
 //! and verify by `cipher_hash`) and two different plaintexts never share a
 //! nonce under one key (TM-12); the associated data, the folder ID, is a
-//! function of the key alone. The plaintext hash is keyed under the folder's
+//! function of the key and the folder's suite, and no secret is ever used under
+//! two suites (`suites.md` 1.1). The plaintext hash is keyed under the folder's
 //! `hk`, so it is a fingerprint only to key holders (TM-14).
 //! `MAX_CHUNK_PLAINTEXT` is enforced before anything is allocated (TM-2).
 //!

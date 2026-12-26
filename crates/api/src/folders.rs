@@ -57,6 +57,15 @@ impl Wire for FolderRef {
     }
 }
 
+impl KeyForm {
+    /// Whether this version shows and reads keys in this form. The words name
+    /// no version, so test versions have none (`suites.md` 1.1).
+    #[must_use]
+    pub const fn is_offered(self) -> bool {
+        !matches!(self, Self::Words | Self::Other)
+    }
+}
+
 words! {
     /// What a folder key allows.
     pub enum Tier {

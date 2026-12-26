@@ -252,6 +252,32 @@ refreshes `supply-chain/imports.lock` from the Mozilla and Google audits), then
 crate or `cargo vet add-exemption` with a reason; commit `supply-chain/` with the
 change.
 
+## Raising the test version
+
+A change after which this version cannot work with the one before, or read its data, raises the
+number that `spec/suites.md` 1.1 gives test versions: a change to a message, a record, a key, a
+derivation or what the store or key store holds. Raise it once between two published versions.
+
+1. Raise `Suite::TEST_VERSION` in `crates/keys/src/suite.rs` and N in `spec/suites.md` 1.1.
+2. Change `PROTOCOL_ID` in `crates/protocol/src/lib.rs` to match, `SYNC` in
+   `crates/net/tests/binding.rs`, `PROTOCOL` in `browser-tests/webtransport/tests/web.rs` and the
+   number in `crates/daemon/src/registry/tests.rs`.
+3. Write the vectors and fuzz seeds again, keys first, since the others read its files:
+   `LICKETYSYNC_REGENERATE_VECTORS=1 cargo test -p licketysync-keys vector_`, then the same for
+   `licketysync-index` and `licketysync-protocol`.
+4. The hash of every record has changed, and what a simulated run does goes by them. Find
+   `OWN_MTIME` and `OTHER_MTIME` in `crates/engine/src/regressions.rs` again, with the ignored test
+   beside them. Find the seeds again of
+   `a_chunk_kept_for_a_waiting_connection_reaches_every_disk_by_35_s` in
+   `crates/sim/src/scenarios/engine.rs`: with a freed hash given no window of its own
+   (`FolderChunks::window`), the test must fail with each of them.
+
+1.0 raises it once more, in its own way: `Suite::FOLDER` is `Suite::ONE`, the protocol has its own
+name, and the formats of the store and the key store are constants of their own, from 2 on: builds
+from before test versions had numbers used 1. Steps 2 to 4 follow. `KeyForm::is_offered` becomes
+true for words, whose text on `folder join --help` comes back, with the field's label in
+`ui/tests/browser.mjs`; and the largest Hello (`spec/protocol.md` 2) is 2 bytes shorter.
+
 ## Pins and the weekly refresh
 
 Every version a workflow here, `gate.sh` or `bootstrap.sh` uses is written once,

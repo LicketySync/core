@@ -494,14 +494,14 @@ mod tests {
         // Suite 0 and an unimplemented suite, at suite 1's length and at
         // another: the suite is judged first.
         let mut zero = payload.to_vec();
-        zero[1] = 0;
+        zero[..2].copy_from_slice(&[0, 0]);
         assert_eq!(
             FolderKey::from_key_string(&bech32m_encode(hrp_of(Tier::Read), &zero, false))
                 .unwrap_err(),
             KeyStringError::Key(KeyError::Suite(SuiteError::Zero))
         );
         let mut newer = w.payload().to_vec();
-        newer[1] = 2;
+        newer[..2].copy_from_slice(&[0, 2]);
         for p in [&newer[..], &newer[..2], &[&newer[..], &[9; 20]].concat()] {
             let e = FolderKey::from_key_string(&bech32m_encode(hrp_of(Tier::Write), p, false))
                 .unwrap_err();
@@ -796,8 +796,11 @@ mod tests {
     fn key_strategy() -> impl Strategy<Value = FolderKey> {
         (any::<[u8; 32]>(), prop::sample::select(Tier::ALL.to_vec())).prop_map(|(ws, tier)| {
             FolderKey::from(
-                crate::WriteKey::from_secret(crate::Suite::ONE, crate::WriteSecret::from_bytes(ws))
-                    .unwrap(),
+                crate::WriteKey::from_secret(
+                    crate::Suite::FOLDER,
+                    crate::WriteSecret::from_bytes(ws),
+                )
+                .unwrap(),
             )
             .lowered(tier)
             .unwrap()

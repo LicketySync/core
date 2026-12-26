@@ -57,7 +57,7 @@ pub(crate) const FOLDER_B: [u8; 32] = [0x11; 32];
 
 /// A write key from its secret.
 pub(crate) fn write_key(secret: [u8; 32]) -> WriteKey {
-    WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes(secret))
+    WriteKey::from_secret(Suite::FOLDER, WriteSecret::from_bytes(secret))
         .unwrap()
         .with_signing(Signing::Deterministic)
         .unwrap()

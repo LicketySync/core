@@ -72,7 +72,7 @@ const MAX_OPS: usize = 160;
 
 fn new_write_key() -> WriteKey {
     let ws: [u8; 32] = core::array::from_fn(|i| 0x10 + i as u8);
-    WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes(ws)).expect("suite 1")
+    WriteKey::from_secret(Suite::FOLDER, WriteSecret::from_bytes(ws)).expect("our suite")
 }
 
 fn write_key() -> &'static (WriteKey, RecordKeys) {
@@ -252,7 +252,7 @@ fn index_record(i: &mut In<'_>, pool: &[SignedRecord], rng: &mut Rng) -> Option<
         .seal_index_meta(&tag, &meta.encode_to_vec(), &mut |b: &mut [u8]| rng.fill(b))
         .ok()?;
     let body = IndexRecord {
-        suite: 1,
+        suite: Suite::FOLDER.to_wire(),
         record_type: 16,
         folder_id: w.verifier().folder_id().0.to_vec(),
         chunks,
@@ -298,7 +298,7 @@ fn cleanup_record(i: &mut In<'_>, pool: &[SignedRecord], rng: &mut Rng) -> Optio
         })
         .collect();
     let body = CleanupRecord {
-        suite: 1,
+        suite: Suite::FOLDER.to_wire(),
         record_type: 17,
         folder_id: w.verifier().folder_id().0.to_vec(),
         groups,

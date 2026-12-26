@@ -30,7 +30,7 @@ fn keys() -> &'static ChunkKeys {
     static KEYS: OnceLock<ChunkKeys> = OnceLock::new();
     KEYS.get_or_init(|| {
         let ws: [u8; 32] = core::array::from_fn(|i| 0x10 + i as u8);
-        let w = WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes(ws)).expect("suite 1");
+        let w = WriteKey::from_secret(Suite::FOLDER, WriteSecret::from_bytes(ws)).expect("our suite");
         w.chunk_keys()
     })
 }

@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The stream behaviour of `/licketysync/sync/1`: open a stream to a
+//! The stream behaviour of the sync protocol: open a stream to a
 //! connected peer, accept the streams a peer opens, and nothing else.
 //!
 //! Negotiation is multistream-select on each new stream, after the
@@ -591,9 +591,9 @@ mod tests {
     const FIRST: Duration = Duration::from_millis(4_321);
 
     #[test]
-    fn speaks_sync_1_only() {
+    fn speaks_one_protocol() {
         let names: Vec<&str> = PROTOCOLS.iter().map(StreamProtocol::as_ref).collect();
-        assert_eq!(names, ["/licketysync/sync/1"]);
+        assert_eq!(names, [PROTOCOL_ID]);
     }
 
     fn peer(byte: u8) -> PeerId {

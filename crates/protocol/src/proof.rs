@@ -199,7 +199,7 @@ mod tests {
     use super::*;
 
     fn folder(byte: u8) -> WriteKey {
-        WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes([byte; 32])).unwrap()
+        WriteKey::from_secret(Suite::FOLDER, WriteSecret::from_bytes([byte; 32])).unwrap()
     }
 
     fn tiers(byte: u8) -> [FolderKey; 3] {
@@ -243,7 +243,7 @@ mod tests {
         let [w, _, _] = tiers(1);
         let c = FolderCredential::new(&w);
         assert_eq!(c.folder_id(), w.folder_id());
-        assert_eq!(c.suite(), Suite::ONE);
+        assert_eq!(c.suite(), Suite::FOLDER);
         assert_eq!(c.tier(), Tier::Write);
         let proof = c.prove(&th, Role::A, &mut fill).unwrap();
         // Replayed into another connection: another proof key.
@@ -280,7 +280,7 @@ mod tests {
             let c = FolderCredential::new(&bare);
             let needs_key = key.tier() != Tier::Write;
             assert_eq!(c.verifier().is_none(), needs_key);
-            assert_eq!(c.suite(), Suite::ONE);
+            assert_eq!(c.suite(), Suite::FOLDER);
             let proof = c.prove(&th, Role::A, &mut fill).unwrap();
             let said = Opened {
                 tier: key.tier(),

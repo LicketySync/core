@@ -35,6 +35,7 @@ use licketysync_engine::runtime::{Storage, StorageError};
 use licketysync_keys::folder::KeyError;
 use licketysync_keys::keystring::Link;
 use licketysync_keys::{FolderId, FolderKey, Tier as KeyTier, WriteKey};
+use licketysync_protocol::PROTOCOL_ID;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 
@@ -65,8 +66,11 @@ const SETTINGS: &[u8] = b"settings";
 /// What a folder's key starts with; its number follows, as 16 hex digits.
 const FOLDER: &[u8] = b"folder/";
 
-/// The major version of the protocol, the only one there is.
-const PROTOCOL: &str = "1";
+/// The version of the protocol, the only one there is: the end of its name.
+pub(crate) fn protocol_version() -> String {
+    let version = PROTOCOL_ID.rsplit('/').next();
+    version.unwrap_or_default().to_owned()
+}
 
 /// The settings that do something in this release. No file syncs, so none is
 /// kept in an archive or held back. Before `archive` is on, a last right
@@ -1095,7 +1099,8 @@ impl Backend for Registry {
 
     fn show_key(&self, folder: FolderRef, request: &ShowKey, caller: &Caller) -> Answer<ShownKey> {
         let tier = tier_from(request.tier)?;
-        if request.form == KeyForm::Words && tier != KeyTier::Write {
+        if !request.form.is_offered() || (request.form == KeyForm::Words && tier != KeyTier::Write)
+        {
             return Err(ErrorCode::BadRequest.into());
         }
         if request.addresses == Some(true) {
@@ -1193,7 +1198,7 @@ impl Backend for Registry {
                 rate_up: 0,
                 paused: false,
                 free_disk: None,
-                protocol: shared.via.map(|_| PROTOCOL.to_owned()),
+                protocol: shared.via.map(|_| protocol_version()),
             };
             Some((device.number, peer))
         });

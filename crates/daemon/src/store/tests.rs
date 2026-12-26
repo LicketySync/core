@@ -601,6 +601,10 @@ fn another_programs_files_are_refused_unopened_and_left_byte_for_byte() {
         .execute_batch("PRAGMA user_version = 2")
         .unwrap();
     refused(&other, Foreign::OtherFormat(2));
+    let test = OpenError::NotAStore(Foreign::OtherFormat(0xffff)).to_string();
+    assert!(test.starts_with("another test version"), "{test}");
+    let newer = Foreign::OtherFormat(0x1_ff01).to_string();
+    assert!(newer.contains("format 130817"), "{newer}");
     // This store's header over another schema: refused once SQLite reads it.
     let schema = dir.join("schema.db");
     drop(SqliteStorage::open(&schema).unwrap());
@@ -625,7 +629,7 @@ fn another_programs_files_are_refused_unopened_and_left_byte_for_byte() {
 fn headers_say_what_a_file_is() {
     let mut header = MAGIC.to_vec();
     header.resize(100, 0);
-    header[60..64].copy_from_slice(&1u32.to_be_bytes());
+    header[60..64].copy_from_slice(&FORMAT.to_be_bytes());
     header[68..72].copy_from_slice(b"LkSy");
     assert_eq!(files::verdict(&header), Ok(()));
     assert_eq!(
@@ -647,6 +651,8 @@ fn headers_say_what_a_file_is() {
     assert_eq!(with(68, &[0; 4]), not(Foreign::OtherProgram));
     assert_eq!(with(60, &[0; 4]), not(Foreign::OtherFormat(0)));
     assert_eq!(with(60, &[0, 0, 1, 0]), not(Foreign::OtherFormat(256)));
+    // From before test versions had numbers of their own.
+    assert_eq!(with(60, &[0, 0, 0, 1]), not(Foreign::OtherFormat(1)));
 }
 
 #[test]

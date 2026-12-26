@@ -11,7 +11,7 @@
 use licketysync_keys::chunk::PlainHash;
 use licketysync_keys::records::{Malformed, SignRecordError, SignedRecord};
 use licketysync_keys::suite::sizes::ML_DSA_65_SIG;
-use licketysync_keys::{CipherHash, DeviceId, RecordHash};
+use licketysync_keys::{CipherHash, DeviceId, RecordHash, Suite};
 use prost::Message as _;
 use serde_json::{Value, json};
 
@@ -778,7 +778,7 @@ fn vector_index_record() {
             .seal_cleanup_meta(&m.encode_to_vec(), &mut |b: &mut [u8]| nonce_of(b, 0x45))
             .unwrap();
         let body = CleanupRecord {
-            suite: 1,
+            suite: Suite::FOLDER.to_wire(),
             record_type: 17,
             folder_id: key.verifier().folder_id().0.to_vec(),
             groups: vec![],
@@ -906,7 +906,7 @@ fn forge_body(
     sealed: Vec<u8>,
 ) -> SignedRecord {
     let body = IndexRecord {
-        suite: 1,
+        suite: Suite::FOLDER.to_wire(),
         record_type: 16,
         folder_id: key.verifier().folder_id().0.to_vec(),
         chunks: chunks

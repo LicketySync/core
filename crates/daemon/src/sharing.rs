@@ -49,8 +49,12 @@ pub(crate) fn tier_from(tier: Tier) -> Answer<KeyTier> {
 /// Writes the key of a tier no higher than `key`'s out, in this form.
 ///
 /// # Errors
-/// `key-not-held`; `bad-request` for words of another tier than write.
+/// `key-not-held`; `bad-request` for a form that is not offered, or for words
+/// of another tier than write.
 pub(crate) fn write_out(key: &FolderKey, tier: KeyTier, form: KeyForm) -> Answer<Secret> {
+    if !form.is_offered() {
+        return Err(ErrorCode::BadRequest.into());
+    }
     let key = key.lowered(tier).map_err(|_| ErrorCode::KeyNotHeld)?;
     let mut text = match form {
         KeyForm::String => key.to_key_string(),
@@ -82,7 +86,12 @@ pub(crate) fn read_key(given: &Secret) -> Answer<Link> {
         });
     }
     if text.contains(char::is_whitespace) {
-        let key = WriteKey::from_words(text).map_err(bad_words)?;
+        let key = WriteKey::from_words(text).map_err(|e| match e {
+            WordsError::Key(e) => bad_material(&e),
+            e if KeyForm::Words.is_offered() => bad_words(e),
+            // Words are not spoken of where they are not taken.
+            _ => ApiError::bad_key(KeyProblem::Malformed),
+        })?;
         return Ok(Link::bare(key.into()));
     }
     let key = FolderKey::from_key_string(text).map_err(bad_string)?;
@@ -99,6 +108,7 @@ fn bad_string(e: KeyStringError) -> ApiError {
 fn bad_material(e: &KeyError) -> ApiError {
     match e {
         KeyError::UnimplementedSuite(_) => ApiError::bad_key(KeyProblem::NeedsNewerRelease),
+        KeyError::TestVersion(_) => ApiError::bad_key(KeyProblem::TestVersion),
         // It says nothing about the key.
         KeyError::Library => ErrorCode::Internal.into(),
         _ => ApiError::bad_key(KeyProblem::Malformed),
@@ -119,7 +129,7 @@ fn bad_words(e: WordsError) -> ApiError {
         }
         WordsError::Checksum => ApiError::bad_key(KeyProblem::WordChecksum),
         WordsError::TooLong => ApiError::bad_key(KeyProblem::Malformed),
-        WordsError::Entropy => ErrorCode::Internal.into(),
+        WordsError::Entropy | WordsError::NotSuiteOne => ErrorCode::Internal.into(),
         WordsError::Key(e) => bad_material(&e),
     }
 }
@@ -163,7 +173,7 @@ mod tests {
     const _: () = assert!(WORD_COUNT == 24, "as the API's words say");
 
     fn key() -> WriteKey {
-        WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes([7; 32])).unwrap()
+        WriteKey::from_secret(Suite::FOLDER, WriteSecret::from_bytes([7; 32])).unwrap()
     }
 
     fn read(text: &str) -> Answer<Link> {
@@ -178,14 +188,11 @@ mod tests {
 
     #[test]
     fn a_key_is_read_in_each_of_its_forms() {
-        let words = key().to_words().unwrap();
         let folder = FolderKey::from(key());
         let string = folder.to_key_string();
         let link = Link::bare(folder).to_text().unwrap();
         let address = "/ip4/192.0.2.7/udp/1/quic-v1";
         for text in [
-            words.to_string(),
-            words.replace(' ', "\n"),
             string.to_string(),
             string.to_uppercase(),
             format!("  {} \n", link.as_str()),
@@ -201,9 +208,13 @@ mod tests {
         assert_eq!(tier_of(&read.key), Tier::Sealed);
     }
 
+    fn in_words(text: &str) -> ApiError {
+        bad_words(WriteKey::from_words(text).err().unwrap())
+    }
+
     #[test]
     fn a_key_that_is_wrong_says_how() {
-        let words = key().to_words().unwrap();
+        let words = [&["abandon"; 23][..], &["art"]].concat();
         let string = FolderKey::from(key()).to_key_string();
         let mut other = string.to_string();
         let end = if other.pop() == Some('q') { 'p' } else { 'q' };
@@ -226,29 +237,43 @@ mod tests {
         assert_eq!(problem(&format!("{LINK_PREFIX}x=1")), KeyProblem::Malformed);
         assert_eq!(problem(&"word ".repeat(2000)), KeyProblem::Malformed);
 
-        let error = read("one two three").err().unwrap();
+        // Words, where they are offered; elsewhere nothing speaks of them.
+        let error = in_words("one two three");
         assert_eq!(error.details.reason, Some(KeyProblem::WordCount));
         assert_eq!(error.details.words, Some(3));
-        let mut list: Vec<_> = words.split(' ').collect();
+        let mut list = words.clone();
         list[4] = "licketysync";
-        let error = read(&list.join(" ")).err().unwrap();
+        let error = in_words(&list.join(" "));
         assert_eq!(error.details.reason, Some(KeyProblem::UnknownWord));
         assert_eq!(error.details.word, Some(5));
-        list[4] = if words.split(' ').nth(4) == Some("zoo") {
-            "abandon"
-        } else {
-            "zoo"
-        };
-        assert_eq!(problem(&list.join(" ")), KeyProblem::WordChecksum);
+        list[4] = "zoo";
+        let error = in_words(&list.join(" "));
+        assert_eq!(error.details.reason, Some(KeyProblem::WordChecksum));
+        for text in ["one two three", &list.join(" ")] {
+            assert_eq!(problem(text), KeyProblem::Malformed);
+        }
     }
 
     #[test]
     fn a_key_of_a_later_suite_asks_for_an_update() {
         let newer = bad_material(&KeyError::UnimplementedSuite(2));
         assert_eq!(newer.details.reason, Some(KeyProblem::NeedsNewerRelease));
+        let test = bad_material(&KeyError::TestVersion(0xffff));
+        assert_eq!(test.details.reason, Some(KeyProblem::TestVersion));
         // What went wrong here says nothing about the key.
         assert_eq!(bad_material(&KeyError::Library).code, ErrorCode::Internal);
         assert_eq!(bad_words(WordsError::Entropy).code, ErrorCode::Internal);
+    }
+
+    /// `suites.md` 1.1: the keys crate and the API agree that a test version
+    /// has no words, and good words are 1.0's.
+    #[test]
+    fn a_test_version_neither_shows_nor_reads_words() {
+        assert_eq!(KeyForm::Words.is_offered(), key().to_words().is_ok());
+        let shown = write_out(&key().into(), KeyTier::Write, KeyForm::Words);
+        assert_eq!(shown.err().unwrap().code, ErrorCode::BadRequest);
+        let good = [&["abandon"; 23][..], &["art"]].concat().join("\n");
+        assert_eq!(problem(&good), KeyProblem::NeedsNewerRelease);
     }
 
     #[test]

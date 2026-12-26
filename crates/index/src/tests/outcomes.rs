@@ -12,7 +12,7 @@
 //! they replace nothing held, verified and dropping what they replace
 //! otherwise.
 
-use licketysync_keys::RecordHash;
+use licketysync_keys::{RecordHash, Suite};
 use licketysync_protocol::Cause;
 use licketysync_protocol::connection::Judgement;
 use licketysync_protocol::limits::{MAX_COUNTER, TOMBSTONE_HORIZON};
@@ -339,7 +339,7 @@ fn vector_outcomes() {
         let tag = keys.path_tag("docs/report.txt");
         let over = include_bytes!("../../../../fuzz/seeds/sealed_meta_open/index-300-in-1024");
         let body = licketysync_protocol::messages::IndexRecord {
-            suite: 1,
+            suite: Suite::FOLDER.to_wire(),
             record_type: 16,
             folder_id: w.verifier().folder_id().0.to_vec(),
             chunks: vec![],

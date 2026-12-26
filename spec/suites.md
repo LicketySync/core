@@ -22,7 +22,8 @@ downgraded (FREAK, Logjam, POODLE) and what TLS 1.3 fixed by shrinking the menu 
 suites.
 
 - **Every record and every key carries a suite number.** It is an unsigned 16-bit integer. 0 is
-  invalid and never appears on the wire or on disk. 1 is the suite in section 2. A record, key,
+  invalid and never appears on the wire or on disk. 1 is the suite in section 2, and 65 280 to
+  65 535 are test versions' (section 1.1). A record, key,
   signature or encrypted blob is entirely under one suite; its suite number is inside the signed or
   authenticated bytes, so it cannot be changed without detection.
 - **A suite is a whole set, never a menu.** It fixes the signature, the data cipher, the hash, the
@@ -46,6 +47,37 @@ suites.
 - **Where a suite pairs two algorithms, both are required.** A later suite that pairs a classical
   and a post-quantum algorithm uses both, and both must succeed; there is no mode that accepts one
   of the two (TM-33). Suite 1 pairs none: its signature is ML-DSA-65 alone (section 2.2 says why).
+
+### 1.1 Test versions
+
+Versions before 1.0 owe nothing to each other or to 1.0: each may change what is sent and stored,
+and none reads what another wrote. So that none of it is ever taken for 1.0's, they use names and
+numbers of their own, which all carry one number N (`Suite::TEST_VERSION`, 1 to 255, now 1):
+
+- **Folders** are under suite 65 280 + N in place of suite 1, with the same algorithms, sizes and
+  labels. The number is in the folder's key strings and records and hashed into its ID, so the same
+  secret names another folder in every version. Hello lists it. 65 280 to 65 535 are kept for this
+  and never become a real suite.
+- **The sync protocol** is `/licketysync/sync/0.N`, and every other protocol name a test version adds,
+  such as the relay's, ends in `0.N` too.
+- **The daemon's store and its key store** carry 65 280 + N as their format number.
+- **The write key's 24 words are not offered**, shown or read, since they name no suite (`keys.md`
+  §6.2).
+- **The device key stays under suite 1**: it opens no folder, and the protocol's name is in the
+  transcript that it signs.
+
+N is no release number. It rises with every change after which a version cannot work with, or
+read the data of, the one before. Whatever is of another N is refused as "another test version's"
+and left alone; the folder's files stay, and it is shared again under a new key: a secret never
+moves to another suite number, since the data key does not depend on it and one nonce would then
+come with two folder IDs (`keys.md` §3.2).
+
+Beacons and mDNS names keep one form: they carry a hash of the folder ID, so they match no folder
+of another version.
+
+1.0 uses `/licketysync/sync/1`, suite 1 and format numbers of its own, from 2 on, since 1 was used
+before test versions had numbers. It offers the words, and refuses a test version's keys and data as
+such.
 
 ## 2. Suite 1
 
@@ -178,9 +210,10 @@ significant findings).
    **and** the associated data are both byte-identical, because the Poly1305 key is the first block
    of the keystream for that (key, nonce) and a second message under it with different bytes forges
    or leaks. Rule 1 makes this true for chunks: the nonce is a function of the padded plaintext, and
-   the chunk associated data, the folder ID, is a function of the key alone, so identical plaintext
-   under one key always meets identical associated data. A folder's keys never change, and a folder
-   that needs new keys is a new folder with all-new keys, so no (key, nonce) pair crosses folders.
+   the chunk associated data, the folder ID, is a function of the key and the suite, and a key is
+   used under one suite only (1.1), so identical plaintext under one key always meets identical
+   associated data. A folder's keys never change, and a folder that needs new keys is a new folder
+   with all-new keys, so no (key, nonce) pair crosses folders.
 4. **One key, bounded use.** No counter is kept, and none is needed: a chunk is at most 4 MiB
    (`MAX_CHUNK_PLAINTEXT`), far below the 2^38-byte message bound; derived chunk nonces collide only
    if BLAKE3 does; and a 192-bit random nonce stays collision-free far beyond any number of records
@@ -589,7 +622,7 @@ certificate, and refused when it is not.
   certificate hashes bound (the listener, as responder, reports the hash of the certificate it
   serves; the browser refuses a listener whose reported set lacks a hash it dialed), each side
   checks the other's peer ID, and a stream chosen by multistream-select carries
-  `/licketysync/sync/1`. **The listener takes the hybrid whenever the dialer offers it**, whatever
+  the sync protocol. **The listener takes the hybrid whenever the dialer offers it**, whatever
   order the dialer lists its groups in, after a HelloRetryRequest if it sent no share for it (rustls
   0.23.49; the QUIC and TCP listeners do the same). `KxPolicy::PreferPq`, the listener's setting,
   permits X25519MLKEM768 and X25519, so only a dialer that does not offer the hybrid gets X25519;

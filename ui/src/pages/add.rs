@@ -7,7 +7,9 @@
 use leptos::ev::SubmitEvent;
 use leptos::prelude::*;
 use licketysync_api::Secret;
-use licketysync_api::folders::{AddFolder as AddFolderRequest, FolderRef, InspectedKey, KeyInput};
+use licketysync_api::folders::{
+    AddFolder as AddFolderRequest, FolderRef, InspectedKey, KeyForm as Form, KeyInput,
+};
 use licketysync_api::route::{AddFolder, InspectKey, Query, RaiseFolder};
 use licketysync_api::settings::{ConnectivitySetting, SettingState};
 use zeroize::Zeroizing;
@@ -110,12 +112,20 @@ fn KeyForm(#[prop(into)] on_known: Callback<(Secret, InspectedKey)>) -> impl Int
         });
     };
     let hint = new_id("key-hint");
+    let (label, how) = if Form::Words.is_offered() {
+        (
+            "Link, key or 24 words",
+            "Paste it, or type the words with spaces between them.",
+        )
+    } else {
+        ("Link or key", "Paste it.")
+    };
     view! {
         <form class="card form" on:submit=submit>
             <div class="field">
-                <label for=KEY>"Link, key or 24 words"</label>
+                <label for=KEY>{label}</label>
                 <p class="hint" id=hint.clone()>
-                    "Paste it, or type the words with spaces between them."
+                    {how}
                 </p>
                 <textarea
                     id=KEY

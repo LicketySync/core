@@ -97,7 +97,7 @@ impl DevicePublicKey {
             .and_then(|(s, k)| Some((s, <&[u8; sizes::ML_DSA_65_PK]>::try_from(k).ok()?)))
             .ok_or(DeviceKeyError::Length(bytes.len()))?;
         let suite = Suite::from_be16(*suite).map_err(DeviceKeyError::Suite)?;
-        if !suite.is_implemented() {
+        if suite != Suite::ONE {
             return Err(DeviceKeyError::UnimplementedSuite(suite.as_u16()));
         }
         let key = PublicKey::from_bytes(key).ok_or(DeviceKeyError::Library)?;
@@ -421,6 +421,13 @@ mod tests {
         assert_eq!(
             DevicePublicKey::from_hello(&two),
             Err(DeviceKeyError::UnimplementedSuite(2))
+        );
+        // A folder's number is not a device key's.
+        let mut folder = hello;
+        folder[..2].copy_from_slice(&Suite::FOLDER.be16());
+        assert_eq!(
+            DevicePublicKey::from_hello(&folder),
+            Err(DeviceKeyError::UnimplementedSuite(Suite::FOLDER.as_u16()))
         );
         assert_eq!(
             format!("{back:?}"),

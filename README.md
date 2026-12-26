@@ -41,7 +41,7 @@ Licensed under the Mozilla Public License 2.0.
 | Crate | Holds |
 | --- | --- |
 | `licketysync-keys` | A folder's three shared keys and their derivations, signed records, chunk and metadata encryption, the keyed chunker, path tags and set digests, handshake proofs, key strings and words |
-| `licketysync-protocol` | The wire protocol `/licketysync/sync/1`: framing and a bounded decoder for every message, the handshake and folder proof, index records and version vectors, the index exchange and chunk rules, and the sans-IO state machine of one connection |
+| `licketysync-protocol` | The sync wire protocol: framing and a bounded decoder for every message, the handshake and folder proof, index records and version vectors, the index exchange and chunk rules, and the sans-IO state machine of one connection |
 | `licketysync-index` | One folder's index: the latest versions of each path, tree deletes and cleanups, expiry by a signed watermark, set digests and serving, every record verified before it is held and again at open |
 | `licketysync-engine` | The sync engine on runtime traits (time, timers, transport, storage, randomness): a connection per peer and an index per folder, chunks, writes, conflicts, issues and status; reads and writes a folder's files through a disk interface; runs in the simulator and, in tests, on real directories; not yet on a real network |
 | `licketysync-fs` | A folder's disk: the name policy for Linux, macOS and Windows, the one resolver beneath a folder's root, which never follows a symbolic link, the scan, and the writer that places, archives and recovers files; the engine's disk interface over them (Unix so far), not yet used by the daemon; and the listing of directories to choose a folder's place from |

@@ -625,7 +625,7 @@ test("the key a person brings moves the keyboard on", async (t) => {
   const key = await page.run(`return document.querySelector(".key-text").innerText`);
   await page.run(`location.hash = "#/join"`);
   await page.until(`document.querySelector("textarea")`, "the field");
-  await page.fill("Link, key or 24 words", key);
+  await page.fill("Link or key", key);
   await page.click("Continue");
   await page.until(`document.activeElement.id === "join-known"`, "the key's note");
   await page.click("Use another");
@@ -780,7 +780,7 @@ test("a real folder is made, shared, unlinked and joined with its key", async (t
     await page.run(`location.hash = "${view}"`);
     if (view === "#/join") {
       await page.until(`document.querySelector("textarea")`, "the field");
-      await page.fill("Link, key or 24 words", key);
+      await page.fill("Link or key", key);
       await page.click("Continue");
     }
     await page.until(`document.querySelector("input[type=text]")`, "the place");

@@ -1618,22 +1618,22 @@ async fn tm_39_tm_42_a_key_is_shown_after_its_warnings_and_apart_from_them() {
 #[tokio::test]
 async fn tm_39_a_write_key_needs_the_prompt_or_the_passphrase() {
     let show = "POST /folders/7/show-key";
-    let words = json!({ "key": "abandon ability able" });
-    let line = ["key", "show", "7", "--tier", "write", "--form", "words"];
+    let key = json!({ "key": "lsw1madeup" });
+    let line = ["key", "show", "7", "--tier", "write"];
 
     let prompt = with_folder()
         .on("GET /service", service(true, "open"))
-        .on(show, words.clone());
+        .on(show, key.clone());
     let ran = run(&prompt, Lines::typing(&[]), &line).await;
-    assert_eq!(ran.console.out, [" 1. abandon", " 2. ability", " 3. able"]);
-    let sent = json!({ "tier": "write", "form": KeyForm::Words });
+    assert_eq!(ran.console.out, ["lsw1madeup"]);
+    let sent = json!({ "tier": "write", "form": KeyForm::String });
     assert_eq!(prompt.bodies(show), [sent]);
 
     let headless = with_folder()
         .on("GET /service", with_passphrase("open"))
-        .on(show, words.clone());
+        .on(show, key.clone());
     let ran = run(&headless, Lines::piped(&["my secret"]), &line).await;
-    assert_eq!(ran.console.out, ["abandon ability able"]);
+    assert_eq!(ran.console.out, ["lsw1madeup"]);
     assert_eq!(headless.bodies(show)[0]["passphrase"], "my secret");
     assert!(!ran.console.notes().contains("my secret"));
 
@@ -1641,7 +1641,7 @@ async fn tm_39_a_write_key_needs_the_prompt_or_the_passphrase() {
     let over_ssh = with_folder()
         .on("GET /service", service(true, "open"))
         .fail(show, ErrorCode::WrongPassphrase)
-        .on(show, words);
+        .on(show, key);
     let ran = run(&over_ssh, Lines::typing(&["my secret"]), &line).await;
     assert_eq!(ran.code(), 0);
     assert_eq!(over_ssh.bodies(show)[1]["passphrase"], "my secret");
@@ -1651,6 +1651,26 @@ async fn tm_39_a_write_key_needs_the_prompt_or_the_passphrase() {
         .fail(show, ErrorCode::WrongPassphrase);
     let ran = run(&wrong, Lines::typing(&["a", "b"]), &line).await;
     assert_eq!((ran.code(), wrong.bodies(show).len()), (1, 1));
+}
+
+/// No test version offers them (`suites.md` 1.1), so no line asks for them.
+#[tokio::test]
+async fn words_are_numbered_to_be_copied_by_hand() {
+    let fake = with_folder().on("GET /service", service(true, "open")).on(
+        "POST /folders/7/show-key",
+        json!({ "key": "abandon ability able" }),
+    );
+    let mut app = App {
+        client: Client::new(fake),
+        console: Lines::typing(&[]),
+        json: false,
+        yes: false,
+    };
+    app.key_show("7", Tier::Write, KeyForm::Words, false)
+        .await
+        .unwrap();
+    assert_eq!(app.console.out, [" 1. abandon", " 2. ability", " 3. able"]);
+    assert!(app.console.notes().contains("cryptocurrency"));
 }
 
 #[tokio::test]

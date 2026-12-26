@@ -1729,7 +1729,6 @@ async fn tm_39_no_other_answer_has_a_real_folders_key() {
     let mut keys = Vec::new();
     for (tier, form) in [
         ("write", "string"),
-        ("write", "words"),
         ("write", "link"),
         ("read", "string"),
         ("read", "link"),
@@ -1740,7 +1739,7 @@ async fn tm_39_no_other_answer_has_a_real_folders_key() {
         let shown: Value = page.post(&format!("{one}/show-key"), ask).await.ok();
         keys.push(shown["key"].as_str().unwrap().to_owned());
     }
-    assert_eq!(prompt.asked(), 3);
+    assert_eq!(prompt.asked(), 2);
 
     let mut answers = Vec::new();
     for route in ROUTES {

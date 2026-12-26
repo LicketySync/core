@@ -90,7 +90,7 @@ impl World {
 
     fn write_key(&self, folder: usize) -> Option<WriteKey> {
         let secret = WriteSecret::from_bytes(*self.folders.get(folder)?);
-        WriteKey::from_secret(Suite::ONE, secret)
+        WriteKey::from_secret(Suite::FOLDER, secret)
             .and_then(|k| k.with_signing(Signing::Deterministic))
             .ok()
     }

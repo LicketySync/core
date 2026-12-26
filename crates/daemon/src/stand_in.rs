@@ -39,6 +39,7 @@ use licketysync_api::{Page, Secret};
 use crate::api::Changes;
 use crate::autostart::is;
 use crate::clock::Clock;
+use crate::registry::protocol_version;
 use crate::service::{
     Answer, Backend, Caller, Confirming, check_room, issues, page, waiting_files,
 };
@@ -602,12 +603,11 @@ fn read_key(key: &Secret) -> Answer<(Tier, bool)> {
     let bad = ApiError::bad_key;
     let words = text.split_whitespace().count();
     if words > 1 {
-        if words == 24 {
-            return Ok((Tier::Write, false));
-        }
-        let mut error = bad(KeyProblem::WordCount);
-        error.details.words = Some(words as u64);
-        return Err(error);
+        return Err(bad(if words == 24 {
+            KeyProblem::NeedsNewerRelease
+        } else {
+            KeyProblem::Malformed
+        }));
     }
     let link = text.split_once("#k=").map(|(_, rest)| rest);
     if link.is_none() && text.contains("://") {
@@ -873,7 +873,9 @@ impl Backend for StandIn {
         if rank(request.tier) > rank(made.tier) {
             return Err(ErrorCode::KeyNotHeld.into());
         }
-        if request.form == KeyForm::Words && request.tier != Tier::Write {
+        if !request.form.is_offered()
+            || (request.form == KeyForm::Words && request.tier != Tier::Write)
+        {
             return Err(ErrorCode::BadRequest.into());
         }
         if request.tier == Tier::Write {
@@ -1015,7 +1017,7 @@ impl Backend for StandIn {
                 rate_up: 0,
                 paused: *at == 1,
                 free_disk: Some(*free),
-                protocol: Some("1".to_owned()),
+                protocol: Some(protocol_version()),
             };
             Some((*at as u64 + 1, peer))
         });

@@ -197,7 +197,7 @@ impl Rig {
 /// A folder's key as a string.
 fn key(byte: u8, tier: KeyTier) -> String {
     let secret = WriteSecret::from_bytes([byte; 32]);
-    let key = FolderKey::from(WriteKey::from_secret(Suite::ONE, secret).unwrap());
+    let key = FolderKey::from(WriteKey::from_secret(Suite::FOLDER, secret).unwrap());
     key.lowered(tier).unwrap().to_key_string().to_string()
 }
 
@@ -209,6 +209,11 @@ fn input(key: &str) -> KeyInput {
 
 fn code<T>(answer: Answer<T>) -> Option<ErrorCode> {
     answer.err().map(|error| error.code)
+}
+
+#[test]
+fn the_page_shows_the_number_in_the_protocols_name() {
+    assert_eq!(protocol_version(), "0.1");
 }
 
 #[test]
@@ -880,7 +885,7 @@ fn a_key_is_shown_in_every_form_and_tier_it_has() {
     ] {
         for form in [KeyForm::String, KeyForm::Words, KeyForm::Link] {
             let shown = registry.show_key(photos, &show(tier, form), &caller);
-            if form == KeyForm::Words && tier != Tier::Write {
+            if form == KeyForm::Words {
                 assert_eq!(code(shown), Some(ErrorCode::BadRequest));
                 continue;
             }
@@ -889,8 +894,9 @@ fn a_key_is_shown_in_every_form_and_tier_it_has() {
             assert_eq!(shown.to_key_string().as_str(), key(1, of));
         }
     }
-    // Only the write key asks the person.
-    assert_eq!(rig.prompt.asked(), 3);
+    // Only the write key asks the person, and words, which are not offered,
+    // ask nobody.
+    assert_eq!(rig.prompt.asked(), 2);
     for (tier, form) in [(Tier::Other, KeyForm::String), (Tier::Read, KeyForm::Other)] {
         let shown = registry.show_key(photos, &show(tier, form), &caller);
         assert_eq!(code(shown), Some(ErrorCode::BadRequest));
@@ -1038,14 +1044,14 @@ fn tm_39_a_passphrase_stands_in_where_there_is_no_prompt() {
         rig.prompt.set(Some(none));
         let shown = registry.show_key(photos, &with_passphrase("mine"), &caller);
         assert_eq!(shown.unwrap().key.expose(), key(1, KeyTier::Write));
-        for wrong in [with_passphrase("yours"), show(Tier::Write, KeyForm::Words)] {
+        for wrong in [with_passphrase("yours"), show(Tier::Write, KeyForm::Link)] {
             let shown = registry.show_key(photos, &wrong, &caller);
             assert_eq!(code(shown), Some(ErrorCode::WrongPassphrase));
         }
         // A browser has none to give, and is sent to the command line.
         let page = Caller::new(Listener::Browser, None);
         let error = registry
-            .show_key(photos, &show(Tier::Write, KeyForm::Words), &page)
+            .show_key(photos, &show(Tier::Write, KeyForm::Link), &page)
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::NeedsCommandLine);
         assert_eq!(

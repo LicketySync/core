@@ -34,7 +34,7 @@ fn hello_of(p: &Pair, a: bool) -> Vec<u8> {
 /// its longest, the widest varints.
 fn largest_config(libp2p: [u8; 32]) -> Config {
     let mut c = Config::new(libp2p, Channel::Simulator);
-    c.suites = vec![Suite::ONE];
+    c.suites = vec![Suite::FOLDER];
     c.compressions = std::iter::once("none".to_string())
         .chain((1..32).map(|i| format!("c{i:0>19}")))
         .collect();
@@ -215,8 +215,8 @@ fn vector_hello_transcript_and_device_proof() {
     .unwrap();
     let largest = out.frames[0].clone();
     assert!(largest.len() - 4 <= PRE_HELLO_LIMIT as usize);
-    // Section 2: a frame of 4 504 bytes, 4 508 with the length field.
-    assert_eq!((largest.len() - 4, largest.len()), (4_504, 4_508));
+    // Section 2: a frame of 4 506 bytes, 4 510 with the length field.
+    assert_eq!((largest.len() - 4, largest.len()), (4_506, 4_510));
     assert_eq!(big.state(), State::AwaitingHello);
     seed("hello_check", "largest", &largest[6..]);
 
@@ -262,13 +262,17 @@ fn vector_hello_transcript_and_device_proof() {
     );
     variant(
         "no-common-suite",
-        &|v| v.suites = vec![2],
+        &|v| v.suites = vec![1, 2, 0xffff],
         "close NO_COMMON_SUITE (NoCommonSuite)",
     );
     variant("suite-0", &|v| v.suites = vec![0], pe);
     variant("suite-65536", &|v| v.suites = vec![65_536], pe);
     variant("17-suites", &|v| v.suites = (1..=17).collect(), pe);
-    variant("duplicate-suites", &|v| v.suites = vec![1, 1], pe);
+    variant(
+        "duplicate-suites",
+        &|v| v.suites = vec![Suite::FOLDER.to_wire(); 2],
+        pe,
+    );
     variant("identity-31-bytes", &|v| v.libp2p_identity.truncate(31), pe);
     variant(
         "feature-grammar",
@@ -564,7 +568,7 @@ fn vector_folder_proof() {
     assert_eq!(statuses.iter().filter(|s| **s == 2).count(), 1);
     assert_eq!(statuses.len(), 65);
     // The peer's Hello not listing the folder's suite cannot be reached while
-    // suite 1 is the only one: a peer without it has no common suite.
+    // there is only one: a peer without it has no common suite.
 
     // Envelopes and results that close.
     let mut closing = Vec::new();

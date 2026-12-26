@@ -44,7 +44,7 @@ pub(crate) fn fixed32(start: u8) -> [u8; 32] {
 
 /// The write key of the keys crate's vectors: write secret `10 11 .. 2f`.
 pub(crate) fn write_key() -> WriteKey {
-    WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes(fixed32(0x10)))
+    WriteKey::from_secret(Suite::FOLDER, WriteSecret::from_bytes(fixed32(0x10)))
         .unwrap()
         .with_signing(Signing::Deterministic)
         .unwrap()
@@ -57,7 +57,7 @@ pub(crate) fn folder_key(tier: Tier) -> FolderKey {
 
 /// Another folder's write key.
 pub(crate) fn other_key() -> WriteKey {
-    WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes(fixed32(0x40)))
+    WriteKey::from_secret(Suite::FOLDER, WriteSecret::from_bytes(fixed32(0x40)))
         .unwrap()
         .with_signing(Signing::Deterministic)
         .unwrap()
@@ -547,7 +547,7 @@ fn forge_body(
     names.sort();
     names.dedup();
     let body = IndexRecord {
-        suite: 1,
+        suite: Suite::FOLDER.to_wire(),
         record_type: 16,
         folder_id: w.verifier().folder_id().0.to_vec(),
         chunks: chunks
@@ -628,7 +628,7 @@ pub(crate) fn watermarked(
         .seal_cleanup_meta(&meta, &mut |b: &mut [u8]| b.fill(0x45))
         .unwrap();
     let body = CleanupRecord {
-        suite: 1,
+        suite: Suite::FOLDER.to_wire(),
         record_type: 17,
         folder_id: w.verifier().folder_id().0.to_vec(),
         groups: groups

@@ -73,8 +73,8 @@ fn main() -> ExitCode {
     };
     // The test vectors' write secret, `10 11 .. 2f`: a public test key.
     let ws: [u8; 32] = core::array::from_fn(|i| 0x10 + u8::try_from(i).unwrap_or(0));
-    let Ok(key) = WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes(ws)) else {
-        eprintln!("suite 1 is not implemented");
+    let Ok(key) = WriteKey::from_secret(Suite::FOLDER, WriteSecret::from_bytes(ws)) else {
+        eprintln!("the key could not be made");
         return ExitCode::FAILURE;
     };
     let mut chunker = key.chunk_keys().chunker();

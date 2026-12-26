@@ -26,7 +26,7 @@ use wasm_bindgen_test::{console_log, wasm_bindgen_test, wasm_bindgen_test_config
 
 wasm_bindgen_test_configure!(run_in_browser);
 
-const PROTOCOL: &str = "/licketysync/sync/1";
+const PROTOCOL: &str = "/licketysync/sync/0.1";
 const MIB: usize = 1024 * 1024;
 const PIECE: usize = 64 * 1024;
 const BROWSER_SEED: u8 = 2;

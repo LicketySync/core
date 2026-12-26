@@ -1,6 +1,6 @@
 #![no_main]
 //! A peer's Hello body: the bounded decoder, then every check of
-//! `protocol.md` 3.2 against a side that implements suite 1, without and
+//! `protocol.md` 3.2 against this test version's side, without and
 //! with a transport-authenticated identity. Field 11, the removed
 //! `clock_days`, is skipped as unknown: a Hello that carries it parses to the
 //! same value as one without it.
@@ -22,7 +22,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     for identity in [None, Some([7u8; 32])] {
-        if let Ok(peer) = check_peer_hello(hello.clone(), &frame, &[Suite::ONE], identity.as_ref()) {
+        if let Ok(peer) = check_peer_hello(hello.clone(), &frame, &[Suite::FOLDER], identity.as_ref()) {
             assert_eq!(peer.device_id, peer.device.device_id());
             assert!(peer.max_message_size <= licketysync_protocol::limits::MAX_MESSAGE_SIZE);
         }

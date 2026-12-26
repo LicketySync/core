@@ -508,6 +508,7 @@ impl KeyProblem {
         match self {
             Self::Malformed => "Part of the key is missing or changed.",
             Self::NeedsNewerRelease => "This key needs a newer release of LicketySync.",
+            Self::TestVersion => "Another test version of LicketySync made this key.",
             Self::WordCount => "A write key has 24 words.",
             Self::UnknownWord => "One of the words is not a word such a key can have.",
             Self::WordChecksum => {
@@ -524,6 +525,10 @@ impl KeyProblem {
         match self {
             Self::Malformed => "Copy the whole key again from the device that has the folder.",
             Self::NeedsNewerRelease | Self::Other => "Update LicketySync, then try again.",
+            Self::TestVersion => {
+                "Install the same version on both devices, then share the folder again: its old \
+                 keys no longer work."
+            }
             Self::WordCount => "Check that you typed all 24 words, with a space between them.",
             Self::UnknownWord => "Check the spelling of the words.",
             Self::WordChecksum => "Compare the words and their order with the ones you wrote down.",

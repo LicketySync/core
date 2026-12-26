@@ -16,7 +16,7 @@ fn credential() -> &'static FolderCredential {
     static C: OnceLock<FolderCredential> = OnceLock::new();
     C.get_or_init(|| {
         let ws: [u8; 32] = core::array::from_fn(|i| 0x10 + i as u8);
-        let key = WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes(ws)).expect("suite 1");
+        let key = WriteKey::from_secret(Suite::FOLDER, WriteSecret::from_bytes(ws)).expect("our suite");
         FolderCredential::new(&FolderKey::from(key))
     })
 }

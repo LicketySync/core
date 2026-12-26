@@ -17,6 +17,21 @@ changed and why.
   `ci/repeat-races.sh` now skips them: one run of the store's tests takes 1.9 s instead of 7.1 s on a
   Raspberry Pi 500. On a busier machine with slower disks, the 50 runs, the fs race's included, had
   taken 434 s of a gate of 1 564 s.
+- Test versions, all those before 1.0, now have names and numbers of their own (`suites.md` 1.1). They
+  used 1.0's: a key saved from a test would have opened the same folder in 1.0, and records from the
+  test could have been played into it.
+  - The sync protocol is `/licketysync/sync/0.1`, folders are under suite 65 281 in place of suite 1, and
+    the store and the key store carry that number as their format. One constant,
+    `Suite::TEST_VERSION`, rises with every change that breaks what an earlier version wrote or sent;
+    `CONTRIBUTING.md` says how. Device keys stay under suite 1.
+  - Folders and keys made with earlier builds do not open any more. The files stay; share the folder
+    again. A key, store or key store of another test version is refused with a message that says so
+    (`KeyProblem::TestVersion`, `KeyStoreError::TestVersion`) and is left as it is. What a build from
+    before this change made has 1.0's number, so it is refused as a newer version's. Throw keys
+    from such a build away: 1.0 could not tell them from its own.
+  - The write key's 24 words come with 1.0. They say nothing of the version that made them, so test
+    versions neither show nor read them.
+  - All vectors and fuzz seeds that hold a folder's ID, key or record are written again.
 - Index, protocol, engine: what a device sends after a peer's `RECORDS` reply no longer takes memory
   for the whole folder (`protocol.md` 4.5, "Pushes"; TM-22). It pushes every record that the reply
   did not carry, and it copied them all into pages before it sent the first. A peer with any key to

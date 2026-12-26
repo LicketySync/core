@@ -22,7 +22,7 @@ fn place() -> &'static Place {
     static PLACE: OnceLock<Place> = OnceLock::new();
     PLACE.get_or_init(|| {
         let ws: [u8; 32] = core::array::from_fn(|i| 0x10 + i as u8);
-        let w = WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes(ws)).expect("suite 1");
+        let w = WriteKey::from_secret(Suite::FOLDER, WriteSecret::from_bytes(ws)).expect("our suite");
         let keys = w.record_keys();
         Place {
             tag: keys.path_tag("docs/report.txt"),

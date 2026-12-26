@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The wire protocol of `/licketysync/sync/1` (`spec/protocol.md`) for the
+//! The wire protocol of the sync protocol (`spec/protocol.md`) for the
 //! shared-key model: what crosses a connection, how every byte of it is
 //! judged, and the per-connection state machine. Sans-IO: time, the
 //! transport's unsent bytes and randomness come from the caller, and nothing
@@ -73,8 +73,9 @@ pub use rules::{Cause, Keep, Outcome, Report};
 pub use wire::WireError;
 
 /// The protocol identifier libp2p negotiates and the transcript binds
-/// (`protocol.md` section 1).
-pub const PROTOCOL_ID: &str = "/licketysync/sync/1";
+/// (`protocol.md` section 1): this test version's own, which ends in
+/// [`Suite::TEST_VERSION`](licketysync_keys::Suite::TEST_VERSION).
+pub const PROTOCOL_ID: &str = "/licketysync/sync/0.1";
 
 /// The crate's name as it appears in logs and diagnostics.
 pub const CRATE: &str = "licketysync-protocol";
@@ -84,6 +85,17 @@ mod tests {
     #[test]
     fn crate_name_is_set() {
         assert_eq!(super::CRATE, "licketysync-protocol");
-        assert_eq!(super::PROTOCOL_ID, "/licketysync/sync/1");
+    }
+
+    /// `suites.md` 1.1: the number of the folders and the protocol's name rise
+    /// together.
+    #[test]
+    fn the_protocol_name_is_this_test_versions() {
+        let version = licketysync_keys::Suite::TEST_VERSION;
+        assert_eq!(super::PROTOCOL_ID, format!("/licketysync/sync/0.{version}"));
+        // The browser's test has no crate of the workspace to take it from.
+        let browser = include_str!("../../../browser-tests/webtransport/tests/web.rs");
+        let named = format!("const PROTOCOL: &str = \"{}\";", super::PROTOCOL_ID);
+        assert!(browser.contains(&named));
     }
 }

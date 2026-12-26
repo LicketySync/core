@@ -913,7 +913,7 @@ fn numbered(i: usize) -> FolderKey {
     ws[31] = 0x5a;
     FolderKey::from(
         licketysync_keys::WriteKey::from_secret(
-            licketysync_keys::Suite::ONE,
+            licketysync_keys::Suite::FOLDER,
             licketysync_keys::secret::WriteSecret::from_bytes(ws),
         )
         .unwrap(),

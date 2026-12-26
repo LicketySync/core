@@ -118,9 +118,9 @@ pub struct PeerHello {
 }
 
 /// Checks a peer's Hello against 3.2, in the spec's order: the device key
-/// (exactly `be16(suite) || device_pk` of an implemented suite), the libp2p identity (32 bytes, and equal to the
-/// transport-authenticated key when one is known), the suite list (non-empty,
-/// no duplicates, sharing an implemented suite with `ours`, else
+/// (exactly `be16(1) || device_pk`), the libp2p identity (32 bytes, and equal
+/// to the transport-authenticated key when one is known), the suite list
+/// (non-empty, no duplicates, sharing a suite for folders with `ours`, else
 /// `NO_COMMON_SUITE`), `none` and `blake3`, the message-size floor (else
 /// `LIMIT_TOO_SMALL`), `max_requests_in_flight ≥ 1` and the 32-byte nonce.
 /// The list bounds, entry ranges and the feature grammar were judged when the
@@ -151,7 +151,7 @@ pub fn check_peer_hello(
     }
     if !ours
         .iter()
-        .any(|s| s.is_implemented() && suites.contains(&s.to_wire()))
+        .any(|s| s.is_for_folders() && suites.contains(&s.to_wire()))
     {
         return Err(CloseReason::NoCommonSuite);
     }
@@ -197,7 +197,7 @@ mod tests {
     fn hello(key: &DeviceKey) -> Hello {
         Hello {
             device_public_key: key.public().to_hello().to_vec(),
-            suites: vec![1],
+            suites: vec![Suite::FOLDER.to_wire()],
             compressions: vec!["none".into()],
             hashes: vec!["blake3".into()],
             features: vec![],
@@ -210,7 +210,7 @@ mod tests {
 
     fn check(h: Hello, transport: Option<&[u8; 32]>) -> Result<PeerHello, CloseReason> {
         let frame = Frame::new(MessageType::Hello.as_u16(), h.encode_to_vec()).unwrap();
-        check_peer_hello(h, &frame, &[Suite::ONE], transport)
+        check_peer_hello(h, &frame, &[Suite::FOLDER], transport)
     }
 
     #[test]
@@ -221,7 +221,7 @@ mod tests {
             ..hello(&key)
         };
         let frame = Frame::new(MessageType::Hello.as_u16(), h.encode_to_vec()).unwrap();
-        let peer = check_peer_hello(h.clone(), &frame, &[Suite::ONE], Some(&[9; 32])).unwrap();
+        let peer = check_peer_hello(h.clone(), &frame, &[Suite::FOLDER], Some(&[9; 32])).unwrap();
         assert_eq!(peer.device_id, key.device_id());
         assert_eq!(
             peer.max_message_size, MAX_MESSAGE_SIZE,
@@ -230,7 +230,7 @@ mod tests {
         assert_eq!(peer.bytes, frame.type_and_body());
         assert_eq!(peer.hello, h);
         assert_eq!(peer.libp2p_identity, [9; 32]);
-        assert!(peer.suites.contains(&1));
+        assert!(peer.suites.contains(&Suite::FOLDER.to_wire()));
     }
 
     #[test]
@@ -256,7 +256,7 @@ mod tests {
         );
         assert_eq!(bad(&|h| h.libp2p_identity.truncate(31)), pe);
         assert_eq!(bad(&|h| h.suites.clear()), pe);
-        assert_eq!(bad(&|h| h.suites = vec![1, 1]), pe);
+        assert_eq!(bad(&|h| h.suites = vec![Suite::FOLDER.to_wire(); 2]), pe);
         assert_eq!(
             bad(&|h| h.suites = vec![2]),
             Some(CloseReason::NoCommonSuite)

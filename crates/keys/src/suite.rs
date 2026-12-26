@@ -36,8 +36,24 @@ impl std::error::Error for SuiteError {}
 
 impl Suite {
     /// Suite 1: ML-DSA-65 signatures, XChaCha20-Poly1305, BLAKE3 and Argon2id
-    /// (`suites.md` section 2). The suite this release creates folders under.
+    /// (`suites.md` section 2). Every device key is under it; folders are only
+    /// from 1.0 on.
     pub const ONE: Suite = Suite(1);
+
+    /// Which test version this is, raised with every change that breaks what
+    /// an earlier one wrote or sent (`suites.md` 1.1). The protocol's name,
+    /// the store and the key store carry it too.
+    pub const TEST_VERSION: u8 = 1;
+
+    /// The suite this release makes and opens folders under: suite 1's
+    /// algorithms, under this test version's number.
+    pub const FOLDER: Suite = Suite::of_test_version(Suite::TEST_VERSION);
+
+    /// The number of a test version's folders, from the range that no real
+    /// suite uses.
+    const fn of_test_version(version: u8) -> Suite {
+        Suite(u16::from_be_bytes([0xff, version]))
+    }
 
     /// Reads a suite number from its `uint32` wire form.
     ///
@@ -62,15 +78,23 @@ impl Suite {
         Suite::from_wire(u32::from(u16::from_be_bytes(bytes)))
     }
 
-    /// Whether this release implements the suite. Only suite 1 exists.
+    /// Whether this release makes and opens folders under the suite.
     #[must_use]
-    pub fn is_implemented(self) -> bool {
-        self == Suite::ONE
+    pub fn is_for_folders(self) -> bool {
+        self == Suite::FOLDER
+    }
+
+    /// Whether the number is one of the 256 kept for test versions, 65 280 to
+    /// 65 535 (`suites.md` 1.1).
+    #[must_use]
+    pub fn is_test(self) -> bool {
+        let [range, _] = self.be16();
+        range == 0xff
     }
 
     /// The number itself.
     #[must_use]
-    pub fn as_u16(self) -> u16 {
+    pub const fn as_u16(self) -> u16 {
         self.0
     }
 
@@ -83,7 +107,7 @@ impl Suite {
     /// `be16(suite)`: the two big-endian bytes that lead key-string payloads,
     /// the Hello device key and identity-hash preimages.
     #[must_use]
-    pub fn be16(self) -> [u8; 2] {
+    pub const fn be16(self) -> [u8; 2] {
         self.0.to_be_bytes()
     }
 }
@@ -197,8 +221,6 @@ mod tests {
         assert_eq!(Suite::from_be16([0, 0]), Err(SuiteError::Zero));
         assert_eq!(Suite::from_be16([0, 1]), Ok(Suite::ONE));
         assert_eq!(Suite::from_be16([1, 0]).map(Suite::as_u16), Ok(256));
-        assert!(Suite::ONE.is_implemented());
-        assert!(!Suite(2).is_implemented());
         assert_eq!(Suite::ONE.be16(), [0, 1]);
         assert_eq!(Suite::ONE.to_wire(), 1);
         assert_eq!(SuiteError::Zero.to_string(), "suite 0 is invalid");
@@ -206,6 +228,23 @@ mod tests {
             SuiteError::OutOfRange(70_000).to_string(),
             "suite 70000 does not fit in 16 bits"
         );
+    }
+
+    /// `suites.md` 1.1: a test version's folders are under a number of its own,
+    /// which neither suite 1 nor another test version opens.
+    #[test]
+    fn a_test_versions_folders_have_a_number_of_their_own() {
+        assert_eq!(
+            Suite::FOLDER.as_u16(),
+            0xff00 + u16::from(Suite::TEST_VERSION)
+        );
+        assert!(Suite::FOLDER.is_test() && Suite::FOLDER.is_for_folders());
+        for other in [Suite::ONE, Suite(2), Suite::of_test_version(0xff)] {
+            assert!(!other.is_for_folders(), "{other:?}");
+        }
+        for (n, test) in [(1, false), (0xfeff, false), (0xff00, true), (0xffff, true)] {
+            assert_eq!(Suite(n).is_test(), test, "{n}");
+        }
     }
 
     #[test]

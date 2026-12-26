@@ -77,7 +77,7 @@ pub(crate) fn proptest_config(cases: u32) -> proptest::test_runner::Config {
 
 /// The write key of `seed`.
 pub(crate) fn write_key(seed: u8) -> WriteKey {
-    WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes([seed; 32]))
+    WriteKey::from_secret(Suite::FOLDER, WriteSecret::from_bytes([seed; 32]))
         .unwrap()
         .with_signing(Signing::Deterministic)
         .unwrap()

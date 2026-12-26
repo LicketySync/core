@@ -19,7 +19,7 @@
 //!
 //! Each side prints the peer ID the other side proved in its TLS handshake
 //! (the one the other side printed for itself), the protocol both agreed
-//! on, `/licketysync/sync/1`, and the dialer prints "1 MiB echoed in order"
+//! on, and the dialer prints "1 MiB echoed in order"
 //! once the listener has echoed a mebibyte back unchanged. Both identities
 //! come from the keys crate's public test seeds (the listener's is its
 //! vector seed, so its peer ID is the vector's `12D3KooWLbwY…`); never a real

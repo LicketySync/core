@@ -21,7 +21,7 @@ fn key() -> &'static (WriteKey, RecordKeys) {
     static K: OnceLock<(WriteKey, RecordKeys)> = OnceLock::new();
     K.get_or_init(|| {
         let ws: [u8; 32] = core::array::from_fn(|i| 0x10 + i as u8);
-        let w = WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes(ws)).expect("suite 1");
+        let w = WriteKey::from_secret(Suite::FOLDER, WriteSecret::from_bytes(ws)).expect("our suite");
         let keys = w.record_keys();
         (w, keys)
     })
@@ -41,7 +41,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let body = IndexRecord {
-        suite: 1,
+        suite: Suite::FOLDER.to_wire(),
         record_type: 16,
         folder_id: w.verifier().folder_id().0.to_vec(),
         chunks: meta

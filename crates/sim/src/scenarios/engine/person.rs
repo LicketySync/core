@@ -1346,6 +1346,28 @@ mod tests {
         run.check().outcome.failure
     }
 
+    /// The first seed with which `acts` fail for the reason `why`. What a run
+    /// does at once goes by the hashes of its records, so the seed that shows a
+    /// case changes with the folder key's suite.
+    fn seed_that_fails(third: Tier, acts: &[(u64, u64, What)], why: &str) -> u64 {
+        (0..SEEDS)
+            .find(|seed| failure(seeded(*seed, third, acts)).is_some_and(|f| f.contains(why)))
+            .unwrap_or_else(|| panic!("no seed below {SEEDS} fails with {why:?}"))
+    }
+
+    const SEEDS: u64 = 64;
+
+    /// Two devices change one file at once, and one deletes it.
+    fn contested() -> [(u64, u64, What); 5] {
+        [
+            (0, 0, save("f", 1)),
+            (6000, 0, delete("f")),
+            (2500, 1, save("f", 2)),
+            (1500, 0, save("f", 3)),
+            (3000, 1, delete("f")),
+        ]
+    }
+
     fn on(run: &Run, peer: u64) -> Contents {
         files(
             run.sim.disk(p(peer)).unwrap(),
@@ -1544,17 +1566,12 @@ mod tests {
     #[test]
     fn a_sealed_device_still_keeps_an_old_version_of_a_file_that_two_devices_change_at_once() {
         // No device and no store fails. One in nine such timings does this.
-        let acts = [
-            (0, 0, save("f", 1)),
-            (6000, 0, delete("f")),
-            (2500, 1, save("f", 2)),
-            (1500, 0, save("f", 3)),
-            (3000, 1, delete("f")),
-        ];
+        let acts = contested();
         let why = "hold different records";
-        is_gap_at(1, Gap::SealedKeepsContested, Tier::Sealed, &acts, why);
+        let seed = seed_that_fails(Tier::Sealed, &acts, why);
+        is_gap_at(seed, Gap::SealedKeepsContested, Tier::Sealed, &acts, why);
         // Not if the changes were further apart.
-        let mut run = excusing(GAPS, 1, Tier::Sealed, &acts);
+        let mut run = excusing(GAPS, seed, Tier::Sealed, &acts);
         assert_eq!(run.check().outcome.failure, None);
         let mut person = run.person.clone().unwrap();
         assert!(person.check(&run).is_ok());
@@ -2087,13 +2104,8 @@ mod tests {
 
     #[test]
     fn a_state_may_change_once_it_was_checked_only_if_it_needed_an_excuse() {
-        let first = [
-            (0, 0, save("f", 1)),
-            (6000, 0, delete("f")),
-            (2500, 1, save("f", 2)),
-            (1500, 0, save("f", 3)),
-            (3000, 1, delete("f")),
-        ];
+        let first = contested();
+        let seed = seed_that_fails(Tier::Sealed, &first, "hold different records");
         // A sealed device keeps an old version, or one save reached every device.
         for (acts, third, changed) in [
             (&first[..], Tier::Sealed, None),
@@ -2103,7 +2115,7 @@ mod tests {
                 Some("the state changed during the recheck"),
             ),
         ] {
-            let mut run = excusing(GAPS, 1, third, acts);
+            let mut run = excusing(GAPS, seed, third, acts);
             assert_eq!(run.check().outcome.failure, None);
             assert_eq!(run.recheck(), None, "nothing happens");
             let What::Do(edit) = save("g", 4) else {
@@ -2281,27 +2293,39 @@ mod tests {
 
     #[test]
     fn a_failing_script_is_cut_down_to_the_acts_that_fail() {
-        let mut run = seeded(
-            0,
-            Tier::Sealed,
-            &[
-                (0, 1, save("d/f", 7)),
-                (900, 0, save("f", 1)),
-                (100, 1, mkdir("j")),
-                (4000, 2, What::StoreFull),
-                (100, 0, delete("f")),
-                (3900, 0, save("f", 2)),
-                (100, 1, save("g", 8)),
-            ],
-        );
-        run.shrinks = true;
-        let failed = failure(run).unwrap();
-        let least = failed.split_once("another way (4): ").unwrap().1;
-        let acts: Vec<&str> = least.lines().skip(1).collect();
-        assert!(
-            least.contains("different records") && acts.len() == 4,
-            "{failed}"
-        );
+        let acts = [
+            (0, 1, save("d/f", 7)),
+            (900, 0, save("f", 1)),
+            (100, 1, mkdir("j")),
+            (4000, 2, What::StoreFull),
+            (100, 0, delete("f")),
+            (3900, 0, save("f", 2)),
+            (100, 1, save("g", 8)),
+        ];
+        // Four acts are enough: a file, a store that fails, the file's end and
+        // its return. With some seeds a fifth only moves the others in time,
+        // and stays.
+        let why = "different records";
+        let mut seen = Vec::new();
+        for seed in 0..SEEDS {
+            if !failure(seeded(seed, Tier::Sealed, &acts)).is_some_and(|f| f.contains(why)) {
+                continue;
+            }
+            let mut run = seeded(seed, Tier::Sealed, &acts);
+            run.shrinks = true;
+            let failed = failure(run).unwrap();
+            let (_, least) = failed.split_once("in another way (").unwrap();
+            let left = least.lines().skip(1).count();
+            assert!(
+                least.starts_with(&format!("{left}): ")) && left < acts.len(),
+                "seed {seed}: {failed}"
+            );
+            if left == 4 && least.contains(why) {
+                return;
+            }
+            seen.push(left);
+        }
+        panic!("no seed below {SEEDS} fails with four acts: {seen:?}");
     }
 
     /// How many milliseconds after a file is saved, at 1 s, device 0 writes it

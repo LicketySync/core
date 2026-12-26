@@ -55,7 +55,7 @@ const LABEL: &[u8] = b"licketysync/v1/handshake/channel-binding";
 /// What the opener of a stream sends to agree on the sync protocol, and what
 /// the other side answers: multistream-select's header and the name, each a
 /// line behind its length.
-const SYNC: &[u8] = b"\x13/multistream/1.0.0\n\x14/licketysync/sync/1\n";
+const SYNC: &[u8] = b"\x13/multistream/1.0.0\n\x16/licketysync/sync/0.1\n";
 
 #[derive(Clone, Copy, Debug)]
 enum Kind {

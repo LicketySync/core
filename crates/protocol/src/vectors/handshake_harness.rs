@@ -123,7 +123,7 @@ fn device(seed: u8) -> Option<(DeviceKey, [u8; 32])> {
 /// The keys crate's folder, write secret `10 11 .. 2f`.
 fn folder() -> Option<FolderKey> {
     let ws = core::array::from_fn(|i| 0x10u8.wrapping_add(u8::try_from(i).unwrap_or(0)));
-    WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes(ws))
+    WriteKey::from_secret(Suite::FOLDER, WriteSecret::from_bytes(ws))
         .ok()
         .map(FolderKey::from)
 }

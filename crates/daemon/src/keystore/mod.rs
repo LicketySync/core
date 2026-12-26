@@ -65,6 +65,8 @@ pub enum KeyStoreError {
     Damaged,
     /// A later release made the file.
     Newer,
+    /// Another test version made the file.
+    TestVersion,
     /// The file or its directory is a link, another user's, or open to
     /// others.
     Unsafe,
@@ -155,6 +157,14 @@ impl KeyStoreError {
             Self::Newer => failed(
                 "A newer LicketySync made the file \"keys\" with your folder keys.",
                 "Update LicketySync, then try again.",
+            ),
+            Self::TestVersion => failed(
+                "Another test version of LicketySync made the file \"keys\" with your folder \
+                 keys. It was left as it is.",
+                "Test versions do not take over each other's folders. Move LicketySync's data \
+                 folder away, restart LicketySync, then add and share your folders again. Your \
+                 files stay where they are. If you did not change versions, the file is damaged: \
+                 put back a copy of it from a backup instead.",
             ),
             Self::Unsafe => failed(
                 "The file \"keys\" with your folder keys, or the folder it is in, is a link, \

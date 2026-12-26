@@ -369,6 +369,9 @@ fn an_error_says_what_helps_in_its_case() {
     assert_eq!(newer.details.reason, Some(KeyProblem::NeedsNewerRelease));
     assert!(newer.message.contains("newer release"), "{newer}");
     assert!(newer.fix.starts_with("Update"), "{newer}");
+    let test = ApiError::bad_key(KeyProblem::TestVersion);
+    assert!(test.message.contains("test version"), "{test}");
+    assert!(test.fix.contains("share the folder again"), "{test}");
     let folders = ApiError::too_many_folders();
     assert_eq!(folders.code, ErrorCode::TooMany);
     assert!(!folders.to_string().contains("Wait"), "{folders}");

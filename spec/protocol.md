@@ -35,7 +35,9 @@ of index records changes.
   site publishes which release speaks which major.
 - This document is major 1. Minor evolution is by feature flags in Hello (section 4.2) and by
   Protocol Buffers' own rule that unknown fields are skipped.
-- Phase 0: the simulator's transport hands each connection the string `/licketysync/sync/1`;
+- **Test versions**, all those before 1.0, use `/licketysync/sync/0.N` instead, and a folder suite of
+  their own (`suites.md` §1.1). Two of different N have no major in common.
+- Phase 0: the simulator's transport hands each connection that string;
   nothing else is negotiated.
 
 ## 2. Framing
@@ -76,7 +78,7 @@ Limits:
 
 | Name | Value | Meaning |
 | --- | --- | --- |
-| `PRE_HELLO_LIMIT` | 65 536 | Applies to every frame received on a connection until the peer's DeviceProof has verified (its Hello, its DeviceProof or a Close), and to anything sent before the peer's Hello has arrived. The largest Hello a release of major 1 sends is a frame of 4 504 bytes (length field included, 4 508) and a DeviceProof one of 3 314 (3 318), so both fit |
+| `PRE_HELLO_LIMIT` | 65 536 | Applies to every frame received on a connection until the peer's DeviceProof has verified (its Hello, its DeviceProof or a Close), and to anything sent before the peer's Hello has arrived. The largest Hello sent is a frame of 4 506 bytes (length field included, 4 510; 2 fewer once the only suite is 1) and a DeviceProof one of 3 314 (3 318), so both fit |
 | `MIN_MESSAGE_SIZE` | 8 388 608 (8 MiB) | The smallest `max_message_size` a Hello may advertise; a smaller one is `Close(LIMIT_TOO_SMALL)` |
 | `DEFAULT_MESSAGE_SIZE` | 16 777 216 (16 MiB) | What a device advertises unless configured otherwise |
 | `MAX_MESSAGE_SIZE` | 67 108 864 (64 MiB) | The largest value a Hello may advertise; larger is treated as this value |
@@ -340,12 +342,12 @@ included; who dialled enters only the binding of the Noise paths (3.3). Equal ke
 connected to itself: `Close(PROTOCOL_ERROR)`.
 
 Hello checks, each a `Close(PROTOCOL_ERROR)` unless noted: `device_public_key` is exactly
-`be16(suite) || device_pk` (1 954 bytes under suite 1) for an implemented suite, which is all there
+`be16(suite) || device_pk` (1 954 bytes under suite 1) for suite 1, which is all there
 is to check, since every ML-DSA-65 key has one encoding and so one device ID (`keys.md` §0.3; a key
 of another length, the 34 bytes of an Ed25519 key included, is malformed);
 `libp2p_identity` is 32 bytes (and equals the transport-authenticated key, 3.1);
 `suites` is non-empty, has no duplicates, each entry is 1 to 65 535, and it shares at least one
-implemented suite with ours (else `Close(NO_COMMON_SUITE)`); `compressions` contains `"none"`;
+folder suite this release opens with ours (else `Close(NO_COMMON_SUITE)`); `compressions` contains `"none"`;
 `hashes` contains `"blake3"`; `max_message_size ≥ MIN_MESSAGE_SIZE` (else `Close(LIMIT_TOO_SMALL)`);
 `max_requests_in_flight ≥ 1`; `nonce` is 32 bytes; list lengths and the feature grammar (section 5)
 are within section 4.2's bounds. Hello carries no device name: field 2 is reserved, and the name
@@ -357,7 +359,7 @@ clock rule's reading, is reserved, and no side compares its clock with a peer's 
 
 ```
 th = H("licketysync/v1/hash/transcript",                      # H(label, x) = BLAKE3(label || 0x00 || x), keys.md §0
-        be32(len(protocol_id)) || protocol_id                  # "/licketysync/sync/1"
+        be32(len(protocol_id)) || protocol_id                  # section 1
      || be32(len(channel_kind)) || channel_kind                # ASCII, the table below
      || be32(32) || binding                                    # the table below
      || be32(32) || libp2p_identity_A                          # A's libp2p identity key, as A's Hello carries it
@@ -3931,13 +3933,13 @@ interval in section 5's constants is a vector.
    carrying a reserved field number (read as an unknown field: skipped, and kept in a signed body);
    two frames of one unknown non-critical type (one `Unsupported`, the second ignored).
 2. **Hello** (decoder; protocol): canonical bytes of two fixed Hellos (A and B by the role rule,
-   including one pair where the dialer is B), the largest Hello (4 504-byte frame), a Hello that
+   including one pair where the dialer is B), the largest Hello (4 506-byte frame), a Hello that
    carries field 11, the removed `clock_days` (accepted, the field skipped as unknown, its bytes in
    the transcript as sent), and each failing variant (a device key of 1 953, of 1 955 and of 34
    bytes, the last the Ed25519 form; missing `none`, missing `blake3`, limit below the floor, no
    common suite, a suite entry of 0 and one of 65 536, 17 suites, bad identity length, bad feature
    grammar, equal device keys); a second Hello (`Close(PROTOCOL_ERROR)`).
-3. **Transcript** (protocol): `th` for those Hellos and `/licketysync/sync/1` under each
+3. **Transcript** (protocol): `th` for those Hellos and section 1's protocol name under each
    `channel_kind` of 3.3, with a fixed 32-byte binding for `tls-exporter` and, for each Noise kind,
    A and then B as the dialer; refused: each kind with a binding of the wrong length (0, 31 and 33
    bytes).

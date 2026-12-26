@@ -3,14 +3,14 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Known-answer tests of the primitives as this crate uses them (`suites.md`
-//! section 4.4): RFC 8032 Ed25519 and the BIP39 Trezor vectors through this
-//! crate's words API. The BLAKE3 official vectors are tested in the labels
-//! module, the one place this crate calls BLAKE3, and the XChaCha20-Poly1305
-//! draft's AEAD vector in the aead module, whose functions are private to the
-//! crate. The vectors are the published ones, copied into `tests/vectors/` as
-//! data. Argon2id: RFC 9106's vector through the crate, since it has a secret and
-//! associated data, which the key store does not use, and OpenSSL's outputs
-//! through the key store's own function.
+//! section 4.4): RFC 8032 Ed25519. The BLAKE3 official vectors are tested in
+//! the labels module, the one place this crate calls BLAKE3, BIP39's Trezor
+//! vectors in the words module, and the XChaCha20-Poly1305 draft's AEAD vector
+//! in the aead module, whose functions are private to the crate. The vectors
+//! are the published ones, copied into `tests/vectors/` as data. Argon2id: RFC
+//! 9106's vector through the crate, since it has a secret and associated data,
+//! which the key store does not use, and OpenSSL's outputs through the key
+//! store's own function.
 
 #![allow(
     clippy::unwrap_used,
@@ -25,7 +25,6 @@
 
 use ed25519_dalek::Signer as _;
 use licketysync_keys::key_store::{Cost, StoreKey};
-use licketysync_keys::{Suite, WriteKey, WriteSecret};
 use serde_json::Value;
 
 fn load(text: &str) -> Value {
@@ -100,22 +99,5 @@ fn vector_argon2id_store_key() {
         let salt = bytes(&case["salt"]).try_into().unwrap();
         let key = StoreKey::from_passphrase(&bytes(&case["passphrase"]), &salt, cost).unwrap();
         assert_eq!(key.expose().to_vec(), bytes(&case["output"]));
-    }
-}
-
-#[test]
-fn vector_bip39_trezor_english() {
-    let v = load(include_str!("vectors/bip39_trezor.json"));
-    let cases = v["vectors"].as_array().unwrap();
-    assert_eq!(cases.len(), 8, "every 256-bit entry of the Trezor list");
-    for case in cases {
-        let entropy: [u8; 32] = bytes(&case["entropy"]).try_into().unwrap();
-        let key = WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes(entropy)).unwrap();
-        assert_eq!(
-            key.to_words().unwrap().as_str(),
-            case["mnemonic"].as_str().unwrap()
-        );
-        let back = WriteKey::from_words(case["mnemonic"].as_str().unwrap()).unwrap();
-        assert!(bool::from(back.secret().ct_eq(key.secret())));
     }
 }

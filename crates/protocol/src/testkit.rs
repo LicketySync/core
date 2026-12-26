@@ -99,7 +99,7 @@ pub(crate) fn device(seed: u8) -> (DeviceKey, [u8; 32]) {
 
 /// The write key of `seed` (the keys crate's vectors use `0x10`).
 pub(crate) fn folder(seed: u8) -> WriteKey {
-    WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes(fixed32(seed)))
+    WriteKey::from_secret(Suite::FOLDER, WriteSecret::from_bytes(fixed32(seed)))
         .unwrap()
         .with_signing(Signing::Deterministic)
         .unwrap()
@@ -241,7 +241,7 @@ pub(crate) fn record_of(body: &[u8], signature: &[u8; ML_DSA_65_SIG]) -> SignedR
 /// would refuse one without the record prefix.
 pub(crate) fn record_of_any(body: &[u8], signature: &[u8; ML_DSA_65_SIG]) -> SignedRecord {
     let mut prefixed = crate::messages::IndexRecord {
-        suite: 1,
+        suite: Suite::FOLDER.to_wire(),
         record_type: 16,
         ..crate::messages::IndexRecord::default()
     }

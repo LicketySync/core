@@ -2027,9 +2027,52 @@ fn plant_files(net: &mut Net, i: usize, records: &[SignedRecord], chunks: &[Seal
 const PLANTED: u64 = 1_767_225_600_000_000;
 /// The modification times of node 0's copy and another device's of
 /// `s.txt`, found by trying times until the two records' hashes shared
-/// their first four bytes, and so their copy name.
-const OWN_MTIME: i64 = 10_876;
-const OTHER_MTIME: i64 = 75_613;
+/// their first four bytes, and so their copy name. The other device's is the
+/// later, and so its copy the first in display order.
+const OWN_MTIME: i64 = 42_053;
+const OTHER_MTIME: i64 = 67_153;
+
+/// Finds the two times above, which change with the folder key's suite:
+/// `cargo test -p licketysync-engine --lib times_that_give -- --ignored --nocapture`.
+#[test]
+#[ignore = "a search, run when the folder key's suite changes"]
+#[expect(clippy::print_stderr, reason = "what it finds")]
+fn times_that_give_two_copies_one_name() {
+    use std::collections::HashMap;
+    use std::sync::atomic::Ordering::Relaxed;
+    let own = |time| crafted_file("s.txt", device_of(0), PLANTED + 2, time, b"one");
+    let other = |time| crafted_file("s.txt", DeviceId([0x77; 32]), PLANTED + 3, time, b"two");
+    let start = |(record, _): (SignedRecord, SealedChunk)| record.hash().0[..4].to_vec();
+    let workers = std::thread::available_parallelism().map_or(1, usize::from);
+    // By the first four bytes: node 0's time, and the other device's.
+    let found = std::sync::Mutex::new((HashMap::new(), HashMap::new()));
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|threads| {
+        for worker in 0..workers {
+            let (found, done) = (&found, &done);
+            threads.spawn(move || {
+                for time in (0..1 << 20).skip(worker).step_by(workers) {
+                    if done.load(Relaxed) {
+                        return;
+                    }
+                    let (of_own, of_other) = (start(own(time)), start(other(time)));
+                    let mut found = found.lock().unwrap();
+                    found.0.insert(of_own.clone(), time);
+                    found.1.insert(of_other.clone(), time);
+                    for name in [of_own, of_other] {
+                        if let (Some(own), Some(other)) = (found.0.get(&name), found.1.get(&name))
+                            && own < other
+                        {
+                            eprintln!("OWN_MTIME = {own}, OTHER_MTIME = {other}");
+                            done.store(true, Relaxed);
+                        }
+                    }
+                }
+            });
+        }
+    });
+    assert!(done.into_inner(), "no two times below 2^20 give one name");
+}
 
 /// Nodes 0 and 1, apart, node 0 holding at `s.txt` a first version by a
 /// third device and two conflict copies whose names are one: another
@@ -2056,6 +2099,7 @@ fn copies_sharing_a_name() -> (Net, RecordHash, RecordHash, RecordHash) {
         other.hash().0[..4],
         "the times give one name"
     );
+    const { assert!(OWN_MTIME < OTHER_MTIME, "the other's copy is the first") };
     let mut net = Net::new(vec![key_config(0), key_config(1)]);
     let hashes = (first.hash(), other.hash(), own.hash());
     plant_files(&mut net, 0, &[first, own, other], &[a, b, c]);

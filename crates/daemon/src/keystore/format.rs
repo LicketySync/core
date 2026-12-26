@@ -14,13 +14,14 @@ use licketysync_engine::config::MAX_FOLDERS;
 use licketysync_keys::folder::KeyError;
 use licketysync_keys::key_store::{Cost, SALT, SEAL_OVERHEAD, StoreKey, checksum};
 use licketysync_keys::suite::sizes;
-use licketysync_keys::{FolderId, FolderKey, RandomFill};
+use licketysync_keys::{FolderId, FolderKey, RandomFill, Suite};
 use zeroize::Zeroizing;
 
 use super::KeyStoreError;
 
 pub(super) const MAGIC: &[u8; 16] = b"licketysync-keys";
-const VERSION: u16 = 1;
+/// This test version's number (`suites.md` 1.1).
+const VERSION: u16 = Suite::FOLDER.as_u16();
 /// Magic, version, kind, name or salt, and cost.
 pub(super) const HEAD: usize = 16 + 2 + 1 + SALT + 12;
 const SUM: usize = 32;
@@ -96,6 +97,9 @@ impl Sealed {
         match u16::from_be_bytes(reader.array()?) {
             VERSION => {}
             0 => return Err(KeyStoreError::Damaged),
+            other if Suite::from_wire(other.into()).is_ok_and(Suite::is_test) => {
+                return Err(KeyStoreError::TestVersion);
+            }
             _ => return Err(KeyStoreError::Newer),
         }
         let (rest, sum) = file
@@ -142,6 +146,7 @@ impl Contents {
             let len = usize::from(u16::from_be_bytes(reader.array()?));
             let mut key = FolderKey::from_stored(reader.take(len)?).map_err(|e| match e {
                 KeyError::UnimplementedSuite(_) => KeyStoreError::Newer,
+                KeyError::TestVersion(_) => KeyStoreError::TestVersion,
                 _ => KeyStoreError::Damaged,
             })?;
             match reader.array()? {

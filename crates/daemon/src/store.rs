@@ -10,7 +10,8 @@
 //! One table, `kv`, of binary keys and values, `WITHOUT ROWID`, so that the
 //! table is the key's own B-tree and a scan by prefix is a range of it. The
 //! header marks the file as this store: application ID `LkSy` (offset 68) and
-//! user version 1 (offset 60), the format.
+//! the format as its user version (offset 60), which each test version has its
+//! own number for.
 //!
 //! Write-ahead logging with `synchronous = FULL`, and `fullfsync` and
 //! `checkpoint_fullfsync` on macOS, whose plain `fsync` leaves the drive's
@@ -148,6 +149,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use licketysync_engine::runtime::{Entry, Storage, StorageError, scan_start};
+use licketysync_keys::Suite;
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, ffi};
 
@@ -168,8 +170,12 @@ const MAGIC: &[u8; 16] = b"SQLite format 3\0";
 /// The database header's application ID that marks this store: `LkSy` in ASCII.
 const APPLICATION_ID: i32 = 0x4c6b_5379;
 
-/// The store's format, in the header's user version.
-const FORMAT: i32 = 1;
+/// The store's format, in the header's user version: this test version's
+/// number (`suites.md` 1.1).
+const FORMAT: i32 = {
+    let [high, low] = Suite::FOLDER.be16();
+    i32::from_be_bytes([0, 0, high, low])
+};
 
 /// The log's size kept after a checkpoint: a large transaction grows it, and
 /// without a limit it would keep that size until the store closes.
@@ -245,6 +251,14 @@ impl fmt::Display for OpenError {
         match self {
             Self::Symlink => f.write_str("a symbolic link is where the store's files go"),
             Self::NotAFile => f.write_str("the store's path is not a file with one name"),
+            Self::NotAStore(Foreign::OtherFormat(v))
+                if Suite::from_wire(*v).is_ok_and(Suite::is_test) =>
+            {
+                f.write_str(
+                    "another test version of LicketySync made the store. Move LicketySync's data \
+                     folder away, then add your folders again",
+                )
+            }
             Self::NotAStore(what) => write!(f, "the file is not a LicketySync store: {what}"),
             Self::Leftover(path) => write!(
                 f,

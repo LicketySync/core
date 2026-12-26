@@ -14,7 +14,7 @@
 use proptest::prelude::*;
 use prost::Message as _;
 
-use licketysync_keys::RecordHash;
+use licketysync_keys::{RecordHash, Suite};
 
 use super::*;
 use crate::frame::MessageType;
@@ -197,7 +197,7 @@ fn page_limits() {
 /// unknown field.
 fn record(body_len: usize) -> SignedRecord {
     let mut body = crate::messages::IndexRecord {
-        suite: 1,
+        suite: Suite::FOLDER.to_wire(),
         record_type: 16,
         folder_id: vec![1; 32],
         ..crate::messages::IndexRecord::default()

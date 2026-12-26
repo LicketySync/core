@@ -102,7 +102,7 @@ struct Device {
 }
 
 fn write_key() -> WriteKey {
-    WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes([1; 32])).unwrap()
+    WriteKey::from_secret(Suite::FOLDER, WriteSecret::from_bytes([1; 32])).unwrap()
 }
 
 fn engine(n: u8, key: FolderKey) -> Engine {

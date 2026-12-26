@@ -241,7 +241,7 @@ mod tests {
 
     fn key(byte: u8) -> FolderKey {
         FolderKey::from(
-            WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes([byte; 32])).unwrap(),
+            WriteKey::from_secret(Suite::FOLDER, WriteSecret::from_bytes([byte; 32])).unwrap(),
         )
     }
 
@@ -313,7 +313,7 @@ mod tests {
                 let mut secret = [0u8; 32];
                 secret[..8].copy_from_slice(&(i as u64).to_le_bytes());
                 FolderKey::from(
-                    WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes(secret)).unwrap(),
+                    WriteKey::from_secret(Suite::FOLDER, WriteSecret::from_bytes(secret)).unwrap(),
                 )
             })
             .collect();

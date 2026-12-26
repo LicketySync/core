@@ -12,8 +12,8 @@ fn folder() -> &'static FolderVerifier {
     static FOLDER: OnceLock<FolderVerifier> = OnceLock::new();
     FOLDER.get_or_init(|| {
         let ws: [u8; 32] = core::array::from_fn(|i| 0x10 + i as u8);
-        WriteKey::from_secret(Suite::ONE, WriteSecret::from_bytes(ws))
-            .expect("suite 1")
+        WriteKey::from_secret(Suite::FOLDER, WriteSecret::from_bytes(ws))
+            .expect("our suite")
             .verifier()
             .clone()
     })

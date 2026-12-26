@@ -246,8 +246,8 @@ from the same namespace.
 ## 5. Showing a key
 
 `POST /api/v1/folders/{ref}/show-key` with `{tier, form}` is the only route that returns a key, and
-only a tier the device holds or can derive. `form` is `string`, `words` (write key only) or `link`,
-the last with `addresses: true` to append this device's addresses, off by default (TM-37). The page
+only a tier the device holds or can derive. `form` is `string`, `words` (write key only, and not in
+test versions, `suites.md` §1.1) or `link`, the last with `addresses: true` to append this device's addresses, off by default (TM-37). The page
 draws a QR code itself from the string. The client calls it on the person's click or command, never
 ahead of it.
 
@@ -515,7 +515,7 @@ say the same.
 - **Name.** What the person typed as they added the folder or later; without that, the name of its
   directory. Clients send `name` only when the person typed one.
 - **Making** takes `path`, `name`, `create` (make the directory if it is missing) and any switches
-  changed from default. **Joining** adds `key`: a key string, 24 words or a link. Confirming is
+  changed from default. **Joining** adds `key`: a key string, 24 words (from 1.0) or a link. Confirming is
   needed only when the directory already holds files; the consequences say how many, and what
   happens to them (`keys.md` §7.2); where there are too many to count, the words say at least how
   many, and no number is given. A folder already here answers `folder-exists`, and with a higher

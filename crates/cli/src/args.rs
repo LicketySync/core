@@ -585,9 +585,8 @@ fn command() -> Command {
                     .after_help(KEEP_OUT),
             ]),
             add("join", "Join a folder with a key someone gave you").after_help(
-                "You are asked for the key, which is not shown as you type or paste it. The 24 \
-                 words of a write key may come on several lines. \
-                 A script gives it on standard input, never as part of the command.",
+                "You are asked for the key, which is not shown as you type or paste it. A script \
+                 gives it on standard input, never as part of the command.",
             ),
             group("key", "Share a folder's key, and protect your keys").subcommands([
                 Command::new("show")
@@ -605,8 +604,13 @@ fn command() -> Command {
                         Arg::new("form")
                             .long("form")
                             .default_value(KeyForm::String.as_str())
-                            .value_parser(words(KeyForm::ALL.iter().map(|form| form.as_str())))
-                            .help("How to write it; words are for the write key only"),
+                            .value_parser(words(
+                                KeyForm::ALL
+                                    .iter()
+                                    .filter(|form| form.is_offered())
+                                    .map(|form| form.as_str()),
+                            ))
+                            .help("How to write it"),
                         switch_arg(
                             "addresses",
                             "Add this device's addresses to a link, so that it is found sooner",
@@ -1073,7 +1077,8 @@ mod tests {
         assert!(show(&[]).is_err());
         assert!(show(&["--tier", "read", "--form", "words"]).is_err());
         assert!(show(&["--tier", "read", "--addresses"]).is_err());
-        assert!(show(&["--tier", "write", "--form", "words"]).is_ok());
+        // A test version has no words.
+        assert!(show(&["--tier", "write", "--form", "words"]).is_err());
         let link = show(&["--tier", "read", "--form", "link", "--addresses"]).unwrap();
         let expected = Task::KeyShow {
             folder: "Photos".to_owned(),

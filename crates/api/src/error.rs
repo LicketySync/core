@@ -231,6 +231,8 @@ words! {
         Malformed = "malformed",
         /// Made by a later version.
         NeedsNewerRelease = "needs-newer-release",
+        /// Made by another test version, which this one shares no folders with.
+        TestVersion = "test-version",
         /// Not 24 words; `words` says how many.
         WordCount = "word-count",
         /// A word that is not in the list; `word` says which.

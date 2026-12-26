@@ -79,7 +79,7 @@ impl AsyncWrite for Pipe {
 /// The key to folder `byte`.
 fn key(byte: u8, tier: Tier) -> FolderKey {
     let secret = WriteSecret::from_bytes([byte; 32]);
-    let key = FolderKey::from(WriteKey::from_secret(Suite::ONE, secret).unwrap());
+    let key = FolderKey::from(WriteKey::from_secret(Suite::FOLDER, secret).unwrap());
     key.lowered(tier).unwrap()
 }
 

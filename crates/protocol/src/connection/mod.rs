@@ -222,7 +222,7 @@ impl Config {
     #[must_use]
     pub fn new(libp2p_identity: [u8; 32], channel: Channel) -> Self {
         Self {
-            suites: vec![Suite::ONE],
+            suites: vec![Suite::FOLDER],
             compressions: vec![COMPRESSION_NONE.to_owned()],
             hashes: vec![HASH_BLAKE3.to_owned()],
             features: Vec::new(),

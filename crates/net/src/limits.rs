@@ -183,7 +183,7 @@ pub struct Limits {
     /// outbound, ends with an error after this long, and the stream is
     /// dropped. At most [`Limits::idle_timeout`].
     pub negotiation_timeout: Duration,
-    /// Streams of `/licketysync/sync/1` the remote may open over one
+    /// Streams of the sync protocol the remote may open over one
     /// connection's whole life; later ones are refused in negotiation. The
     /// protocol runs one stream per connection (`protocol.md` 3.1).
     pub max_inbound_sync_streams: u32,

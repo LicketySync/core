@@ -131,7 +131,7 @@ fn Keys(folder: FolderRef, held: Tier) -> impl IntoView {
     });
     let ways = move || {
         let mut ways = vec![Way::Key, Way::Code];
-        if tier.get() == Tier::Write {
+        if tier.get() == Tier::Write && KeyForm::Words.is_offered() {
             ways.push(Way::Words);
         }
         let options: Vec<_> = ways

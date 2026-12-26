@@ -1040,7 +1040,7 @@ label registry, their test vectors in `suites.md` section 4.4.
 192-bit random nonce through the runtime's randomness trait (the operating system's generator in
 production) or, for chunks only, a nonce derived with a keyed hash, under the folder's chunk-nonce
 key, from the padded plaintext being encrypted, whose associated data, the folder ID, is a function
-of the key alone, so that the same key and nonce never
+of the key and of the one suite it is used under, so that the same key and nonce never
 meet two different plaintexts or two different associated data. Stops nonce reuse on re-encryption
 and the two-time pad it creates (Nextcloud 2024; pCloud, Icedrive and Seafile 2024). Enforced by
 `keys` (chunk and record sealing, with `keys.md`'s chunk vectors) and `engine`, which calls it and

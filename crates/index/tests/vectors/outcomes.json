@@ -8,7 +8,7 @@
           "dropped": [],
           "judgement": "held",
           "own_counter_ahead": false,
-          "record": "db91455bc1c2624f3987904440f71b573d61437f446169d0993ffa1bb6e8fd28",
+          "record": "500cdd974b697be44ceb84a6caf259012737e4b2ecc24c0cc02a1ef0cd9c52a4",
           "rows": [],
           "writer_fault": null
         },
@@ -16,7 +16,7 @@
           "dropped": [],
           "judgement": "duplicate",
           "own_counter_ahead": false,
-          "record": "db91455bc1c2624f3987904440f71b573d61437f446169d0993ffa1bb6e8fd28",
+          "record": "500cdd974b697be44ceb84a6caf259012737e4b2ecc24c0cc02a1ef0cd9c52a4",
           "rows": [
             "Duplicate"
           ],
@@ -32,7 +32,7 @@
           "dropped": [],
           "judgement": "held",
           "own_counter_ahead": false,
-          "record": "db91455bc1c2624f3987904440f71b573d61437f446169d0993ffa1bb6e8fd28",
+          "record": "500cdd974b697be44ceb84a6caf259012737e4b2ecc24c0cc02a1ef0cd9c52a4",
           "rows": [],
           "writer_fault": null
         },
@@ -40,7 +40,7 @@
           "dropped": [],
           "judgement": "duplicate",
           "own_counter_ahead": false,
-          "record": "db91455bc1c2624f3987904440f71b573d61437f446169d0993ffa1bb6e8fd28",
+          "record": "500cdd974b697be44ceb84a6caf259012737e4b2ecc24c0cc02a1ef0cd9c52a4",
           "rows": [
             "Duplicate"
           ],
@@ -56,7 +56,7 @@
           "dropped": [],
           "judgement": "held",
           "own_counter_ahead": false,
-          "record": "db91455bc1c2624f3987904440f71b573d61437f446169d0993ffa1bb6e8fd28",
+          "record": "500cdd974b697be44ceb84a6caf259012737e4b2ecc24c0cc02a1ef0cd9c52a4",
           "rows": [],
           "writer_fault": null
         },
@@ -64,7 +64,7 @@
           "dropped": [],
           "judgement": "duplicate",
           "own_counter_ahead": false,
-          "record": "db91455bc1c2624f3987904440f71b573d61437f446169d0993ffa1bb6e8fd28",
+          "record": "500cdd974b697be44ceb84a6caf259012737e4b2ecc24c0cc02a1ef0cd9c52a4",
           "rows": [
             "Duplicate"
           ],
@@ -80,7 +80,7 @@
           "dropped": [],
           "judgement": "obsolete",
           "own_counter_ahead": false,
-          "record": "db91455bc1c2624f3987904440f71b573d61437f446169d0993ffa1bb6e8fd28",
+          "record": "500cdd974b697be44ceb84a6caf259012737e4b2ecc24c0cc02a1ef0cd9c52a4",
           "rows": [
             "Obsolete"
           ],
@@ -97,11 +97,11 @@
       "steps": [
         {
           "dropped": [
-            "a4cfdb3735df6dd42c9ad3e3da61e7ec39de60ecc84eeb766627b3b6fa83dfc2"
+            "80a027f2548b728bbb8439b8feeed9af34fad0fac9f90f2b7ca138d7f95f61a3"
           ],
           "judgement": "held",
           "own_counter_ahead": false,
-          "record": "8addb99562a0e7bb04a93617c4a5314f27c7c05b98c7aa38f35ceb98adc2b9c6",
+          "record": "0c5b24229084c6f76676dd38e94aad21113da55b894f074182e707c5b95cc236",
           "rows": [],
           "writer_fault": null
         },
@@ -109,7 +109,7 @@
           "dropped": [],
           "judgement": "expired",
           "own_counter_ahead": false,
-          "record": "a4cfdb3735df6dd42c9ad3e3da61e7ec39de60ecc84eeb766627b3b6fa83dfc2",
+          "record": "80a027f2548b728bbb8439b8feeed9af34fad0fac9f90f2b7ca138d7f95f61a3",
           "rows": [
             "Expired"
           ],
@@ -123,11 +123,11 @@
       "steps": [
         {
           "dropped": [
-            "a4cfdb3735df6dd42c9ad3e3da61e7ec39de60ecc84eeb766627b3b6fa83dfc2"
+            "80a027f2548b728bbb8439b8feeed9af34fad0fac9f90f2b7ca138d7f95f61a3"
           ],
           "judgement": "held",
           "own_counter_ahead": false,
-          "record": "8addb99562a0e7bb04a93617c4a5314f27c7c05b98c7aa38f35ceb98adc2b9c6",
+          "record": "0c5b24229084c6f76676dd38e94aad21113da55b894f074182e707c5b95cc236",
           "rows": [],
           "writer_fault": null
         },
@@ -144,7 +144,7 @@
           "dropped": [],
           "judgement": "held opaque",
           "own_counter_ahead": false,
-          "record": "7868b0485d24290817e5b4775eaeda926776bc46d8db7417a433af0d71916d83",
+          "record": "d4dae5c8a5189b1fc5041c7f018a7a6390ffbd169fa27f70a4f3a8cbff23b776",
           "rows": [
             "Writer fault"
           ],
@@ -152,7 +152,7 @@
         },
         {
           "names_it": true,
-          "next_write": "e6f91a66044d59aff402eadb06db16c915a5808cedeaac0cad18d06f4f7cd2c1"
+          "next_write": "3fbb6a138635c884750b0f27f3ebdeba6eb92e76c70b5b819f850be683335b80"
         }
       ]
     },
@@ -164,7 +164,7 @@
           "dropped": [],
           "judgement": "held",
           "own_counter_ahead": true,
-          "record": "7f5f93db8843bfb3b352ca1710add52381440c4aed1f6310a08880ba662c1903",
+          "record": "e3428b1548f7b574af819332a671b922bc5e4ce6cdfe1c0ea3481044f23e3abe",
           "rows": [
             "Own counter ahead"
           ],
@@ -174,7 +174,7 @@
           "dropped": [],
           "judgement": "held",
           "own_counter_ahead": false,
-          "record": "7836f434730be1776993d644fc7dd7d75578e63ca5574b348f81ff4e89302502",
+          "record": "37828c58c0087845f0cc828f3f667e2b6e4484d330e4148187459973fae71829",
           "rows": [],
           "writer_fault": null
         }
@@ -188,7 +188,7 @@
           "dropped": [],
           "judgement": "held",
           "own_counter_ahead": false,
-          "record": "d60e7c9f6cbd991b7182e122aaa91ba653e7d0a09216ef71bcaf2e1e3f1aa1c1",
+          "record": "c0b37229b8fa967e6abc8d47158fa61f758a1f99269d0b03a1d539a42edcaae2",
           "rows": [],
           "writer_fault": null
         },
@@ -196,7 +196,7 @@
           "dropped": [],
           "judgement": "held",
           "own_counter_ahead": false,
-          "record": "62c3b55a2ab34ab792592d2f6c7026eecf4efbd16c89266ca76db8410a66dfed",
+          "record": "f1ef43b5d86195e31eab8e89e7d0483acb80b7b0e4754fbfadf4397ff476906b",
           "rows": [],
           "writer_fault": null
         },
@@ -204,7 +204,7 @@
           "dropped": [],
           "judgement": "held",
           "own_counter_ahead": false,
-          "record": "08bcca0366776139ca400910b221271935d46ef0cc66ca38a8f0414ce45e3ee8",
+          "record": "2ec9eb7dbf43570f76f3d705a455406d9f6b1dcfdd3bcb8159324d58b9e90347",
           "rows": [],
           "writer_fault": null
         }
@@ -218,7 +218,7 @@
           "dropped": [],
           "judgement": "held",
           "own_counter_ahead": false,
-          "record": "267d22553b587438f3103f583f508209124a4797337eb71f2219f3f8e0d70695",
+          "record": "a4b49e1c5ee9c050ea466f6e6ee6e38fbc5ff3d7fae0c93270ad0f1e6edf7645",
           "rows": [],
           "writer_fault": null
         },
@@ -226,7 +226,7 @@
           "dropped": [],
           "judgement": "held opaque",
           "own_counter_ahead": false,
-          "record": "142878e03a8e4e5ffd3d6b9149cad2cfa74fbc8c894bd924aa2256b60aa4e55e",
+          "record": "5e444fde11c8af0be7c4b0a732619a944e0fd9a74a26b815742f64d22b8b47ac",
           "rows": [
             "Writer fault"
           ],
@@ -234,11 +234,11 @@
         },
         {
           "dropped": [
-            "267d22553b587438f3103f583f508209124a4797337eb71f2219f3f8e0d70695"
+            "a4b49e1c5ee9c050ea466f6e6ee6e38fbc5ff3d7fae0c93270ad0f1e6edf7645"
           ],
           "judgement": "held",
           "own_counter_ahead": false,
-          "record": "50ff522a451468f1948e7dc0b5df0daa28b3e343530329878a5ddc3e729de8d0",
+          "record": "60802acc86df72d62ebb31650824017549a0bd5b57f873df93c676fcbba849a4",
           "rows": [],
           "writer_fault": null
         }
@@ -252,7 +252,7 @@
           "dropped": [],
           "judgement": "held opaque",
           "own_counter_ahead": false,
-          "record": "cdb9a6b69dd9a8ce64c2c5736d852e369d1af99594df32033f7f44eb1e5af84b",
+          "record": "de5f110f8f7d70b222665e9665d170812bb549dc1f3083ed677098f8b23ab73e",
           "rows": [
             "Writer fault"
           ],
@@ -262,17 +262,17 @@
           "dropped": [],
           "judgement": "held",
           "own_counter_ahead": false,
-          "record": "5a41c4ea8839acae32306ff5573cbc868f618d99ee3fac2dfea010b8490690a2",
+          "record": "2e867c891f9f043c46d3bbb806f3c01e7df46181a0058ea732336af3c9814ce3",
           "rows": [],
           "writer_fault": null
         },
         {
           "dropped": [
-            "5a41c4ea8839acae32306ff5573cbc868f618d99ee3fac2dfea010b8490690a2"
+            "2e867c891f9f043c46d3bbb806f3c01e7df46181a0058ea732336af3c9814ce3"
           ],
           "judgement": "held",
           "own_counter_ahead": false,
-          "record": "ed90bc565b4895608394aa1d74f267562f10f6faa986a52cdc95fcc2a9908226",
+          "record": "73f4ab1a5c63ff96a662b659df8c7419effe10c36e8c70291da6c010d44ac55f",
           "rows": [
             "Replaces held records"
           ],
@@ -288,7 +288,7 @@
           "dropped": [],
           "judgement": "held",
           "own_counter_ahead": false,
-          "record": "5a41c4ea8839acae32306ff5573cbc868f618d99ee3fac2dfea010b8490690a2",
+          "record": "2e867c891f9f043c46d3bbb806f3c01e7df46181a0058ea732336af3c9814ce3",
           "rows": [],
           "writer_fault": null
         },
@@ -296,7 +296,7 @@
           "dropped": [],
           "judgement": "held opaque",
           "own_counter_ahead": false,
-          "record": "cdb9a6b69dd9a8ce64c2c5736d852e369d1af99594df32033f7f44eb1e5af84b",
+          "record": "de5f110f8f7d70b222665e9665d170812bb549dc1f3083ed677098f8b23ab73e",
           "rows": [
             "Writer fault"
           ],
@@ -304,11 +304,11 @@
         },
         {
           "dropped": [
-            "5a41c4ea8839acae32306ff5573cbc868f618d99ee3fac2dfea010b8490690a2"
+            "2e867c891f9f043c46d3bbb806f3c01e7df46181a0058ea732336af3c9814ce3"
           ],
           "judgement": "held",
           "own_counter_ahead": false,
-          "record": "ed90bc565b4895608394aa1d74f267562f10f6faa986a52cdc95fcc2a9908226",
+          "record": "73f4ab1a5c63ff96a662b659df8c7419effe10c36e8c70291da6c010d44ac55f",
           "rows": [
             "Replaces held records"
           ],
@@ -324,7 +324,7 @@
           "dropped": [],
           "judgement": "held opaque",
           "own_counter_ahead": false,
-          "record": "be3a079a9269a59a9212123db8b9c02078e9f0529d573e248e419c9c8b713da3",
+          "record": "2c0261c2b17f9aa705271d39f4ffa8eb9264b0bd94250f8170305c1ef71f4a13",
           "rows": [
             "Writer fault"
           ],
@@ -368,7 +368,7 @@
           "dropped": [],
           "judgement": "held opaque",
           "own_counter_ahead": false,
-          "record": "19907f5101b8952bee3fcbc5c0bc832c139bd0920cdfdf0486d923db7a5054f7",
+          "record": "d8b3e54399e993b384c3102b0d6a528a4af3eedc1570770943464440363997b7",
           "rows": [
             "Writer fault"
           ],
@@ -378,7 +378,7 @@
           "dropped": [],
           "judgement": "held opaque",
           "own_counter_ahead": false,
-          "record": "50dae25de164e839dd1c72d5a310dab3c4915085c1ad6c1a183db6083ba43850",
+          "record": "f1f511dfcc666611d7b8e6b48f9e3292fe7d6fab4fc06ef2d1a1353c6b902413",
           "rows": [
             "Writer fault"
           ],
@@ -386,12 +386,12 @@
         },
         {
           "dropped": [
-            "19907f5101b8952bee3fcbc5c0bc832c139bd0920cdfdf0486d923db7a5054f7",
-            "50dae25de164e839dd1c72d5a310dab3c4915085c1ad6c1a183db6083ba43850"
+            "d8b3e54399e993b384c3102b0d6a528a4af3eedc1570770943464440363997b7",
+            "f1f511dfcc666611d7b8e6b48f9e3292fe7d6fab4fc06ef2d1a1353c6b902413"
           ],
           "judgement": "held",
           "own_counter_ahead": false,
-          "record": "14fdd7d47dd6f2a3cbb51dfe977db793e7baa9ea3870cd8a0fe86b17a6c4dd0a",
+          "record": "f2facfdebb57360beb1308c7d414fe3e1a64515c13f19c7b6a7712479dfcc989",
           "rows": [
             "Replaces held records"
           ],
@@ -416,7 +416,7 @@
           "dropped": [],
           "judgement": "held",
           "own_counter_ahead": false,
-          "record": "ebb67f441fd96eba50686648a615066b483b53cd7ced40004ffe6dcbf0d67b59",
+          "record": "d940a8d573696da305e6be9b97e60c3895073f5d13edc93eaeba6876fbad6070",
           "rows": [],
           "writer_fault": null
         }
