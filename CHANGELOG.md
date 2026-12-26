@@ -18,6 +18,19 @@ changed and why.
     lines. The channel kinds of `protocol.md` 3.3 keep their names.
   - No manifest may name a `vendor/` path any more, and the ban on the word for foreign code has one
     exception fewer.
+- Packaging: the same commit gives the same bytes on every x86-64 Linux computer, for the five Linux
+  programs, the page in them, the archives and the packages, so that anyone can build a release again
+  and compare. The C libraries (aws-lc, SQLite) already did; three things did not.
+  - The page depended on the directory it was built in, which goes into the names of the crates that
+    its workspace takes from outside itself. Telling rustc other names for the directories did not
+    help with that. It is now built in the container as well, where the path is always the same.
+  - The container took its compilers from Ubuntu's archive as it was on the day. It takes them from
+    Ubuntu's snapshot of a time that `ci/pins.env` names.
+  - The list of crates in the program changed with the version of `cargo auditable` on the computer.
+    The container builds the pinned one, and wasm-bindgen, itself, from sources with a pinned SHA-256.
+  - Besides, the container gets a copy of the commit and no longer the checkout, and the packages are
+    made from one: nothing that is not committed can end up in a release, and what is built cannot
+    change the checkout.
 - Specs: version 1.0 has no public relays, hole-punch coordinators, selective sync or browser
   client, and links that send a single file are gone (`threat-model.md`, its start, TM-25, TM-28 and
   TM-37; `protocol.md` 3.1 and 9; `keys.md` 6.3; `suites.md` 2.6). None is needed to sync a person's

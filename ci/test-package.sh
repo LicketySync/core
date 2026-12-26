@@ -41,7 +41,9 @@ fi
 strip "$work/before/licketysync"
 cp -r "$work/before" "$work/older" # the same files with another time
 find "$work/older" -exec touch -d 2001-01-01 {} +
-packaging/linux/packages.sh "$work/older" "$work/again" > "$work/again.log" 2>&1 &
+# Nor do a person's settings for git change them.
+printf '[core]\n\tautocrlf = true\n[log]\n\tshowSignature = true\n' > "$work/gitconfig"
+GIT_CONFIG_GLOBAL="$work/gitconfig" packaging/linux/packages.sh "$work/older" "$work/again" > "$work/again.log" 2>&1 &
 again=$!
 packaging/linux/packages.sh "$work/before" "$work/packages" | tee "$work/log"
 grep -qF "hold what they should" "$work/log" # check_packages.py ran
@@ -50,6 +52,12 @@ diff -r "$work/packages" "$work/again" || {
   echo "test-package: the same program gives other packages the second time" >&2
   exit 1
 }
+# So does the archive, whoever's umask made the files.
+chmod -R g+w "$work/older"
+find "$work/older" -type d -exec chmod g+s {} +
+packaging/linux/archive.sh "$work/before" "$work/archive.tar.gz"
+GZIP=--rsyncable packaging/linux/archive.sh "$work/older" "$work/again.tar.gz"
+cmp "$work/archive.tar.gz" "$work/again.tar.gz"
 # not_packed WHY COMMAND...: it fails for this reason.
 not_packed() {
   local why=$1
@@ -62,6 +70,7 @@ not_packed() {
 }
 not_packed "newer than 2.17" packaging/linux/packages.sh --glibc 2.17 "$work/before" "$work/old"
 not_packed "File exists" env LC_ALL=C packaging/linux/packages.sh "$work/before" "$work/packages"
+not_packed "cannot overwrite existing file" packaging/linux/archive.sh "$work/before" "$work/archive.tar.gz"
 # other_program NAME: a program directory in which the test then changes it.
 other_program() {
   mkdir "$work/$1"
@@ -177,25 +186,76 @@ chmod +x "$work/stand-ins/"*
 with=(env LC_ALL=C PATH="$work/stand-ins:$PATH")
 not_packed "(found: 0.0.1)" "${with[@]}" packaging/linux/packages.sh "$work/before" "$work/old"
 # The container's build itself is only run by release.yml.
-not_packed "a stand-in docker" "${with[@]}" packaging/linux/in-container.sh "$work/old"
+not_packed "a stand-in docker" "${with[@]}" packaging/linux/in-container.sh --page ui/dist "$work/old"
 # A docker that builds this program: it goes no further without its protections.
 cat > "$work/stand-ins/docker" << 'EOF'
 #!/usr/bin/env bash
 set -eu
-[ "$1" != build ] || { echo image > "$3"; exit; }
-for argument in "$@"; do
-  [[ $argument != *:/build ]] || install -D "$BUILT" "${argument%:/build}/out/licketysync"
+pinned() { sed -n "s/^$1=//p" ci/pins.env; }
+if [ "$1" = build ]; then
+  file=$(cat)
+  for pin in BUILD_IMAGE_DIGEST BUILD_IMAGE_SNAPSHOT BUILD_IMAGE_SNAPSHOT_SHA256; do
+    [[ $file == *"$(pinned "$pin")"* ]] || { echo "the image is not $pin's" >&2; exit 1; }
+  done
+  [[ $file != *archive.ubuntu.com* && $file != *ports.ubuntu.com* ]]
+  echo image > "$3"
+  exit
+fi
+[[ " $* " == *" --workdir /build/src "*" --env SOURCE_DATE_EPOCH=$(git log -1 --no-show-signature --format=%ct) "* ]] ||
+  { echo "another directory or time" >&2; exit 1; }
+for confined in "--cap-drop ALL" "--security-opt no-new-privileges" "--user $(id -u):"; do
+  [[ " $* " == *" $confined"* ]] || { echo "without $confined" >&2; exit 1; }
 done
+all=" $* "
+while [ $# -gt 0 ]; do
+  if [ "$1" = --volume ]; then
+    # Paths go into what is built, so inside they are the same everywhere.
+    [[ $2 =~ :/(build|rust:ro|musl:ro)$ ]] || { echo "in the container: $2" >&2; exit 1; }
+    [[ $2 != *:/build ]] || build=${2%:/build}
+    [[ $2 != *:/rust:ro || ! -d ${2%:/rust:ro}/lib/rustlib/src || $all == *" --tmpfs /rust/lib/rustlib/src "* ]] ||
+      { echo "with the standard library's source" >&2; exit 1; }
+  fi
+  shift
+done
+# A copy of the commit, so without the page that ci/ui.sh built just before.
+cmp "$build/src/ui/build.sh" <(git show HEAD:ui/build.sh)
+[ ! -e "$build/src/ui/dist" ] || { echo "not the commit" >&2; exit 1; }
+grep -qx "  ci/check-dep-info.sh" "$build/run.sh"
+[ "$(grep -c "ci/check-dep-info.sh --workspace ui$" "$build/run.sh")" = 2 ]
+install -D "$BUILT" "$build/out/licketysync"
+[ -z "${LINK-}" ] || ln -s /etc/passwd "$build/out/link"
 EOF
 from_container() { # from_container PROGRAM OPTION...
-  "${with[@]}" BUILT="$1" packaging/linux/in-container.sh "${@:2}" "$work/old"
+  "${with[@]}" BUILT="$1" packaging/linux/in-container.sh --page ui/dist "${@:2}" "$work/old"
 }
 not_packed "always loads at the same address" from_container "$work/fixed/licketysync"
 not_packed "is not static" \
   from_container "$work/before/licketysync" --target x86_64-unknown-linux-musl
-"${with[@]}" BUILT="$work/before/licketysync" packaging/linux/in-container.sh \
+"${with[@]}" BUILT="$work/before/licketysync" packaging/linux/in-container.sh --page ui/dist \
   --target x86_64-unknown-linux-gnu "$work/built-musl"
 cmp "$work/before/licketysync" "$work/built-musl/licketysync"
+# Nor do a person's settings for git or for the time change it.
+GIT_CONFIG_GLOBAL="$work/gitconfig" SOURCE_DATE_EPOCH=1 BUILT="$work/before/licketysync" "${with[@]}" \
+  packaging/linux/in-container.sh --page ui/dist "$work/built-anyhow"
+printf '#!/bin/sh\necho "a stand-in rustup: $*" >&2\nexit 1\n' > "$work/stand-ins/rustup"
+chmod +x "$work/stand-ins/rustup"
+not_packed "rustup: run $(sed -n 's/^RUST_STABLE=//p' ci/pins.env)-x86_64-unknown-linux-gnu rustc" \
+  "${with[@]}" packaging/linux/in-container.sh --page ui/dist "$work/old"
+mkdir -p "$work/rust/lib/rustlib/src"
+printf '#!/bin/sh\necho "%s"\n' "$work/rust" > "$work/stand-ins/rustup"
+BUILT="$work/before/licketysync" "${with[@]}" packaging/linux/in-container.sh --page ui/dist "$work/built-with-source"
+rm "$work/stand-ins/rustup"
+# A download of the container's tools that is not the pinned one.
+cat > "$work/stand-ins/curl" << 'EOF'
+#!/bin/sh
+for argument in "$@"; do last=$before before=$argument; [ "$last" != -o ] || echo other > "$argument"; done
+EOF
+chmod +x "$work/stand-ins/curl"
+not_packed "did NOT match" from_container "$work/before/licketysync" --auditable
+rm "$work/stand-ins/curl"
+not_packed "neither a file nor a directory" env LINK=1 "${with[@]}" BUILT="$work/before/licketysync" \
+  packaging/linux/in-container.sh --page ui/dist "$work/old"
+not_packed "Usage: " packaging/linux/in-container.sh --page-only --auditable "$work/old"
 not_packed "File exists" "${with[@]}" packaging/linux/in-container.sh "$work/before"
 [ ! -e "$work/old" ] || { echo "test-package: half a pair of packages is left" >&2; exit 1; }
 echo >> "$work/before/licketysync-page/assets/start.js"

@@ -69,10 +69,13 @@ static file that runs on any distribution (`x86_64-unknown-linux-musl`,
 `aarch64-unknown-linux-musl`, and `armv7-unknown-linux-musleabihf` for 32-bit
 ARM from ARMv7 on, so not the first Raspberry Pi, the Pi Zero or the Pi Zero W).
 On a 64-bit system install the 64-bit package: the start at sign-in does not
-work there with the one for 32-bit ARM. Each needs its Rust target
-(`rustup target add`). Current Fedora installs a package that you built
-yourself, which is unsigned, only with `sudo rpm -i --nosignature`; never use
-that for one from somewhere else.
+work there with the one for 32-bit ARM. Each needs its Rust target (`rustup
+target add`), and the page needs `wasm32-unknown-unknown`. What is built and
+packed is the last commit, and the same commit gives the same files on every
+x86-64 Linux computer; `packaging/linux/archive.sh DIR FILE` packs `DIR` into a
+`.tar.gz` that is the same everywhere too. Current Fedora installs a package
+that you built yourself, which is unsigned, only with `sudo rpm -i
+--nosignature`; never use that for one from somewhere else.
 
 While devices on your network may be found, `licketysync doctor` shows the
 command that opens the ports in firewalld or, with the package installed, ufw.

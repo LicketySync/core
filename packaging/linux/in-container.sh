@@ -10,38 +10,64 @@
 # What is built for ARM is tried in QEMU, which runs programs for another
 # processor. Run by release.yml. As the user who runs this, never as root:
 # package.sh tries the program, whose service refuses to run as root.
-# The image is the one that ci/pins.env names by digest, with build tools from
-# Ubuntu's signed archive as it is when docker first builds it here. The Rust
-# toolchain and cargo's tools are this user's own; cargo fetches every crate
-# anew. This is no wall against what is built: that can change this checkout. The
-# build goes into target/, where one made outside the container would be in its
-# way: use a fresh checkout. Needs docker and readelf.
+# The same commit gives the same bytes on every x86-64 Linux computer. For that:
+# - The commit is built, in a copy that has the same path everywhere; what is
+#   not committed is left out. The page depends on that path too, so a release's
+#   is built here first, once for all targets (--page-only), then given (--page).
+# - The image is the one that ci/pins.env names by digest, with build tools from
+#   Ubuntu's signed archive as it was at the time that is named there, whose
+#   lists have the SHA-256 that is named there.
+# - Rust is ci/pins.env's, from this user's rustup, without the standard
+#   library's source, whose place rustc would write into the program. The tools
+#   that write a part of what is built, cargo auditable and wasm-bindgen, are
+#   ci/pins.env's too, by SHA-256, and built here: the first cannot say its
+#   version.
+# - cargo fetches every crate anew, to the same place.
+# When it is built, ci/check-dep-info.sh reads what rustc read. All of it is in
+# a directory in target/ that goes away. Needs docker, git, readelf and, without
+# --page, Rust's target wasm32-unknown-unknown.
 # Usage: packaging/linux/in-container.sh [OPTION...] OUT
-#   as packaging/package.sh; a page (--page) is a directory in the repository
+#        packaging/linux/in-container.sh --page-only OUT
+#   OPTION       as packaging/package.sh
+#   --page-only  OUT is only the page, for --page
 set -euo pipefail
-[[ $# -gt 0 && ${!#} != -* ]] || { sed -n '/^# Usage/,/^set/ { /^set/d; s/^# \{0,1\}//; p; }' "$0" >&2; exit 2; }
+usage() { sed -n '/^# Usage/,/^set/ { /^set/d; s/^# \{0,1\}//; p; }' "$0" >&2; exit 2; }
+[[ $# -gt 0 && ${!#} != -* ]] || usage
+[[ $# -eq 2 || " $* " != *' --page-only '* ]] || usage
 [ "$(id -u)" != 0 ] || { echo "in-container.sh: not as root" >&2; exit 1; }
 umask 022
 mkdir -- "${!#}" # nothing of anyone's is replaced
 out=$(realpath -- "${!#}")
-work=$(mktemp -d)
-trap 'rm -rf -- "$work" "$out"' EXIT # whole, or not there
+trap 'rm -rf -- "$out"' EXIT # whole, or not there
+options=("${@:1:$#-1}") page=''
+for ((i = 0; i < ${#options[@]}; i++)); do
+  [ "${options[i]}" = --page ] || continue
+  page=$(realpath -- "${options[i + 1]:?--page needs a directory}")
+  options[i + 1]=/build/page
+done
 cd "$(dirname "$0")/../.."
 ci/check-pins.sh
 # shellcheck source=../../ci/pins.env
 . ci/pins.env
-tools=$(realpath -- "${CARGO_HOME:-$HOME/.cargo}/bin")
-rustup=$(realpath -- "${RUSTUP_HOME:-$HOME/.rustup}")
-# musl's files for ARM come from the archive of Ubuntu's ports, under the same
-# signature.
+mkdir -p target
+work=$(mktemp -d "$PWD/target/container.XXXXXX")
+trap 'rm -rf -- "$work" "$out"' EXIT
+# By its full name: a distribution's own Rust of that version is another one.
+rust=$(RUSTUP_AUTO_INSTALL=0 rustup run "$RUST_STABLE-x86_64-unknown-linux-gnu" rustc --print sysroot)
+# The image has no certificates to check the server's with, so apt is told not
+# to: the lists are Ubuntu's by their signatures, and this day's by their
+# SHA-256, and they have the SHA-256 of every package.
 docker build --iidfile "$work/image" - << EOF
 FROM ubuntu:22.04@$BUILD_IMAGE_DIGEST
-RUN sed -i 's/^deb http/deb [arch=amd64] http/' /etc/apt/sources.list && \
-  for suite in jammy jammy-updates jammy-security; do \
-    echo "deb [arch=arm64,armhf] http://ports.ubuntu.com/ubuntu-ports \$suite main universe"; \
-  done > /etc/apt/sources.list.d/ports.list && \
+RUN for suite in jammy jammy-updates jammy-security; do \
+    echo "deb [arch=amd64,arm64,armhf] https://snapshot.ubuntu.com/ubuntu/$BUILD_IMAGE_SNAPSHOT \$suite main universe"; \
+  done > /etc/apt/sources.list && \
+  echo 'Acquire::https::snapshot.ubuntu.com { Verify-Peer "false"; Verify-Host "false"; };' \
+    > /etc/apt/apt.conf.d/snapshot && \
   dpkg --add-architecture arm64 && dpkg --add-architecture armhf && \
-  apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends \
+  apt-get update --error-on=any && \
+  cat /var/lib/apt/lists/*_InRelease | sha256sum | tee /dev/stderr | grep -q '^$BUILD_IMAGE_SNAPSHOT_SHA256 ' && \
+  DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends \
   ca-certificates cmake g++ gcc git libc6-dev make perl python3 \
   gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf libc6-dev-arm64-cross libc6-dev-armhf-cross \
   musl-dev musl-dev:arm64 musl-dev:armhf qemu-user-static
@@ -58,23 +84,65 @@ target aarch64-unknown-linux-gnu aarch64-linux-gnu-gcc "qemu-aarch64-static -L /
 target x86_64-unknown-linux-musl /musl/x86_64-unknown-linux-musl
 target aarch64-unknown-linux-musl /musl/aarch64-unknown-linux-musl qemu-aarch64-static
 target armv7-unknown-linux-musleabihf /musl/armv7-unknown-linux-musleabihf qemu-arm-static
+[ -z "$(git status --porcelain)" ] || echo "in-container.sh: what is not committed is not built" >&2
+mkdir "$work/build"
+# Without the person's settings for git, which can change the files.
+GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+  git clone --quiet --depth 1 "file://$PWD" "$work/build/src"
+time=$(git -C "$work/build/src" log -1 --no-show-signature --format=%ct)
 mkdir "$work/musl"
 for triple in x86_64-unknown-linux-musl aarch64-unknown-linux-musl armv7-unknown-linux-musleabihf; do
-  install -m 755 packaging/linux/musl-cc.sh "$work/musl/$triple"
+  install -m 755 "$work/build/src/packaging/linux/musl-cc.sh" "$work/musl/$triple"
 done
-# The checkout has the same path inside, as the lists of what rustc read name
-# files by it (ci/check-dep-info.sh).
-mkdir "$work/build"
+mkdir "$work/build/tools"
+tool() { # tool NAME VERSION SHA256: its source, which run.sh builds
+  local crate=$work/$1.crate
+  ci/download.sh "https://static.crates.io/crates/$1/$1-$2.crate" "$crate"
+  echo "$3  $crate" | sha256sum --check --strict --quiet
+  tar -xzf "$crate" -C "$work/build/tools"
+}
+[[ " ${options[*]-} " != *' --auditable '* ]] ||
+  tool cargo-auditable "$CARGO_AUDITABLE" "$CARGO_AUDITABLE_SHA256"
+if [ -n "$page" ]; then
+  cp -r -- "$page" "$work/build/page"
+else
+  tool wasm-bindgen-cli "$WASM_BINDGEN_CLI" "$WASM_BINDGEN_CLI_SHA256"
+fi
+# What runs inside. CI: check-dep-info.sh lets no name of a missing file pass.
+cat > "$work/build/run.sh" << 'EOF'
+set -euo pipefail
+export CI=true
+shopt -s nullglob
+for tool in /build/tools/*; do
+  cargo install --quiet --locked --path "$tool"
+done
+if [ "$1" = --page-only ]; then
+  ui/build.sh
+  cp -r ui/dist "$2"
+  ci/check-dep-info.sh --workspace ui
+else
+  packaging/package.sh "$@"
+  ci/check-dep-info.sh
+  [ ! -d ui/target ] || ci/check-dep-info.sh --workspace ui
+fi
+EOF
+no_source=()
+[ ! -d "$rust/lib/rustlib/src" ] || no_source=(--tmpfs /rust/lib/rustlib/src)
 docker run --rm --init --user "$(id -u):$(id -g)" \
   --cap-drop ALL --security-opt no-new-privileges \
-  --volume "$PWD:$PWD" --workdir "$PWD" --volume "$work/build:/build" \
-  --volume "$tools:/tools:ro" --volume "$rustup:/rustup:ro" \
+  --volume "$work/build:/build" --workdir /build/src \
+  --volume "$rust:/rust:ro" ${no_source[@]+"${no_source[@]}"} \
   --volume "$work/musl:/musl:ro" "${settings[@]}" \
-  --env HOME=/build --env CARGO_HOME=/build/cargo --env RUSTUP_HOME=/rustup \
-  --env RUSTUP_TOOLCHAIN --env PATH=/tools:/usr/local/bin:/usr/bin:/bin \
-  "$(cat "$work/image")" packaging/package.sh "${@:1:$#-1}" /build/out
-kind=()
-[[ " ${*:1:$#-1} " != *' --target '*-musl* ]] || kind=(--static)
-packaging/linux/check-hardened.sh ${kind[@]+"${kind[@]}"} "$work/build/out/licketysync"
+  --env HOME=/build --env CARGO_HOME=/build/cargo --env PATH=/rust/bin:/build/cargo/bin:/usr/bin:/bin \
+  --env SOURCE_DATE_EPOCH="$time" \
+  "$(cat "$work/image")" bash /build/run.sh ${options[@]+"${options[@]}"} /build/out
+# A link would lead whoever copies or packs it to a file of this computer.
+odd=$(find "$work/build/out" ! -type f ! -type d)
+[ -z "$odd" ] || { echo "in-container.sh: neither a file nor a directory: $odd" >&2; exit 1; }
+if [ "${options[*]-}" != --page-only ]; then
+  kind=()
+  [[ " ${options[*]-} " != *' --target '*-musl* ]] || kind=(--static)
+  packaging/linux/check-hardened.sh ${kind[@]+"${kind[@]}"} "$work/build/out/licketysync"
+fi
 cp -a -- "$work/build/out/." "$out/"
 trap 'rm -rf -- "$work"' EXIT

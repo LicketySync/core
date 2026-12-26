@@ -7,7 +7,7 @@
 # build that wrote it, so the check runs after each build that matters:
 # gate.sh at its end; in CI, clippy and a release `cargo check` on Linux,
 # nextest on Linux, Windows and macOS, and net's builds for Android and iOS;
-# and release.yml after its release build.
+# and packaging/linux/in-container.sh after a release build.
 # It reads every .d file under the target directory but in build scripts'
 # output directories, which hold other tools' depfiles (the workspace has no
 # build script). A .d file is a workspace crate's when it names, read loosely,

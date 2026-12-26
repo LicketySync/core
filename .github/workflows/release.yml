@@ -3,7 +3,7 @@
 # signing accounts exist (plan: Packaging).
 #
 # Least privilege (TM-29). The build job runs third-party actions, the tools
-# they install, compilers from Ubuntu's archive as it is that day, and every
+# they install, compilers from Ubuntu's archive, and every
 # dependency's build script, so its token can read the repository and
 # nothing else, and checkout keeps it out of .git/config. The
 # attest job runs only GitHub's own actions and a shell check, on the archives
@@ -87,17 +87,36 @@ jobs:
       - run: cargo install cargo-vet --version 0.10.5 --locked
       - run: cargo install wasm-bindgen-cli --version 0.2.129 --locked
       - run: ci/ui.sh
+
+  # The page that is released, built in the container, where it always gets the
+  # same bytes, on a runner that has run nothing of its dependencies before.
+  page:
+    name: page
+    needs: ui
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.100.1
+          targets: wasm32-unknown-unknown
+      - run: packaging/linux/in-container.sh --page-only "$RUNNER_TEMP/page"
       # The one page that every target's build takes. Its name is not
       # licketysync-*, so the attest job leaves it alone.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web-gui
-          path: ui/dist/
+          path: ${{ runner.temp }}/page
           if-no-files-found: error
 
   build:
     name: build (${{ matrix.target }})
-    needs: [ready, ui]
+    needs: [ready, page]
     strategy:
       matrix:
         # All in one kind of container (packaging/linux/in-container.sh), which
@@ -140,15 +159,14 @@ jobs:
         with:
           toolchain: 1.100.1
           targets: ${{ matrix.target }}
-      # CARGO_AUDITABLE and CARGO_CYCLONEDX (ci/pins.env), so that no new
-      # release changes what a tag builds; the weekly refresh moves them
-      # (CONTRIBUTING.md).
+      # CARGO_CYCLONEDX (ci/pins.env), so that no new release changes what a tag
+      # builds; the weekly refresh moves it (CONTRIBUTING.md).
       # install-action checks each download's SHA-256 against its manifest, and
       # `fallback: none` makes a version missing from it fail here instead of
       # going to cargo-binstall (see the note in ci.yml's deps job).
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
-          tool: cargo-auditable@0.7.8,cargo-cyclonedx@0.5.10
+          tool: cargo-cyclonedx@0.5.10
           fallback: none
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -156,11 +174,10 @@ jobs:
           path: ui/dist
       # The program with the page beside it, whose digest is compiled in
       # (spec/local-api.md section 8). Never with the stand-in feature, which
-      # does not compile with a page.
+      # does not compile with a page. It also checks what rustc read for each
+      # workspace crate: only files the project rules scan
+      # (ci/check-dep-info.sh; threat-model.md TM-7).
       - run: packaging/linux/in-container.sh --page ui/dist --target "$TARGET" --auditable "$RUNNER_TEMP/licketysync"
-      # What rustc read for each workspace crate in the build that ships: only
-      # files the project rules scan (ci/check-dep-info.sh; threat-model.md TM-7).
-      - run: ci/check-dep-info.sh
       - run: cargo cyclonedx --format json --all --target "$TARGET"
       - run: >-
           cargo cyclonedx --format json --all --manifest-path ui/Cargo.toml
@@ -169,13 +186,7 @@ jobs:
       - run: mkdir dist
       - name: Pack the program and the page
         if: matrix.archive
-        run: |
-          mkdir "$RUNNER_TEMP/unpacked"
-          archive="dist/licketysync-$TARGET.tar.gz"
-          tar -C "$RUNNER_TEMP" --owner=0 --group=0 --numeric-owner --sort=name \
-            -czf "$archive" licketysync
-          tar -C "$RUNNER_TEMP/unpacked" -xzf "$archive"
-          diff -r "$RUNNER_TEMP/licketysync" "$RUNNER_TEMP/unpacked/licketysync"
+        run: packaging/linux/archive.sh "$RUNNER_TEMP/licketysync" "dist/licketysync-$TARGET.tar.gz"
       # Unsigned. 2.34 is RHEL 9's C library; Ubuntu 22.04, where they are
       # built, and Debian 12 have newer ones.
       - name: Make the .deb and the .rpm
@@ -229,7 +240,7 @@ jobs:
           licketysync --version
 
   # The attestation says that this workflow built these archives from this tag
-  # on GitHub's runners. It cannot vouch for what the ui, build and arm jobs ran:
+  # on GitHub's runners. It cannot vouch for what the page, build and arm jobs ran:
   # a compromised step there still gets a genuine attestation for any bytes it
   # hands on. merge-multiple puts all legs' files in one directory, so a
   # compromised leg could replace another leg's files; that is inside the

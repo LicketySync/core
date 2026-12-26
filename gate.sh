@@ -184,7 +184,6 @@ need_tool wasm-bindgen-cli "$WASM_BINDGEN_CLI" \
   "cargo install wasm-bindgen-cli --version $WASM_BINDGEN_CLI --locked" \
   $wf/ci.yml $wf/release.yml
 # release.yml's tools, which the gate does not run.
-need_installs cargo-auditable "$CARGO_AUDITABLE" "cargo-auditable@$CARGO_AUDITABLE" $wf/release.yml
 need_installs cargo-cyclonedx "$CARGO_CYCLONEDX" "cargo-cyclonedx@$CARGO_CYCLONEDX" $wf/release.yml
 # The other copies: cargo-geiger's in the baseline it measured, semgrep's image
 # by version and digest, and the Codecov CLI's.

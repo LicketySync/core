@@ -6,7 +6,8 @@
 # checks both. Neither is signed.
 # A package asks for the C library that its program was linked against, so a
 # release is built where that is an old one (in-container.sh); one with a static
-# program asks for none. Runs nothing of the program. Needs nfpm
+# program asks for none. What else is in them is the commit's: what is not
+# committed is left out. Runs nothing of the program. Needs git, nfpm
 # (ci/nfpm-install.sh), readelf and Python 3.
 # Usage: packaging/linux/packages.sh [--glibc VERSION] BUILT OUT
 #   --glibc  fail if the program needs a newer C library than this one
@@ -14,6 +15,7 @@
 #   OUT      a new directory
 set -euo pipefail
 export LC_ALL=C # what readelf says is read
+unset GZIP
 usage() { sed -n '/^# Usage/,/^set/ { /^set/d; s/^# \{0,1\}//; p; }' "$0" >&2; exit 2; }
 most=''
 while [ $# -gt 0 ]; do
@@ -74,10 +76,16 @@ LS_VERSION=$(sed -n 's/^\.TH licketysync 1 .*"LicketySync \([0-9][0-9A-Za-z.-]*\
 LS_BUILT=$built LS_MANUALS=$work/man
 export LS_DEB_LIBC LS_DEB_LIBGCC LS_RPM_LIBC LS_RPM_LIBGCC LS_VERSION LS_ARCH LS_BUILT LS_MANUALS
 # One time for every file, the commit's, so that a second run gives the same bytes.
-SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}
+SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git log -1 --no-show-signature --format=%ct)}
 export SOURCE_DATE_EPOCH
 
+[ -z "$(git status --porcelain)" ] || echo "packages.sh: what is not committed is not packed" >&2
 mkdir "$LS_MANUALS"
+# Without the person's and this checkout's settings for git, which can change
+# the files.
+GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+  git clone --quiet --depth 1 "file://$PWD" "$work/src"
+cd "$work/src"
 for page in "$built"/share/man/man1/*.1; do
   gzip -9n < "$page" > "$LS_MANUALS/${page##*/}.gz"
 done

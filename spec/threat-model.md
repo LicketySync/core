@@ -1886,9 +1886,12 @@ checks of buffer sizes; whoever controls the package repository's host can hold 
 for as long as the signed index is valid with apt and without a sign with dnf; and a stolen
 repository key can ship a bad LicketySync, whose install scripts run as root, though no other
 package. Every Linux program is built to load at a random address
-(`packaging/linux/check-hardened.sh`). Stops auto-update downgrade and malformed-archive attacks
-(Syncthing 0.12.23) and tampered or unreproducible releases. Enforced by the release workflow and
-each platform's package or store channel.
+(`packaging/linux/check-hardened.sh`). The same commit gives the same Linux programs, page, archives
+and packages on every x86-64 Linux computer (`packaging/linux/in-container.sh`), so that anyone can
+compare; comparing before a release is signed is to come. Every such build shares what it is built
+with, from Rust, crates.io and Ubuntu: a flaw there is in all of them alike. Stops auto-update
+downgrade and malformed-archive attacks (Syncthing 0.12.23) and tampered or unreproducible releases.
+Enforced by the release workflow and each platform's package or store channel.
 
 **TM-30. Suite lists are bound to the transcript.** The Hello lists the suites each side supports,
 the lists are bound into the transcript that the session keys authenticate, and a mismatch between

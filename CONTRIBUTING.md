@@ -292,6 +292,26 @@ that computer's own processor. On a computer that has other work, start it with
 `nice` and `--disk-speed`. On Ubuntu, `TMPDIR` has to be unset or in `/tmp` or the
 home directory: its AppArmor keeps swtpm out of all others.
 
+## The same bytes from the same commit
+
+`packaging/linux/in-container.sh`, `archive.sh` and `packages.sh` give the same
+files for the same commit on every x86-64 Linux computer, so that anyone can
+build a release again and compare. The archive and the manual pages are packed
+with the computer's own gzip and tar (tried with gzip 1.10, 1.14 and 1.15, and
+tar 1.34 and 1.35). After a change to them, to a dependency that compiles C, or
+to a pin that they use, build each target on two computers, from checkouts in
+different places, and compare the files' SHA-256:
+
+    packaging/linux/in-container.sh --page-only PAGE
+    packaging/linux/in-container.sh --page PAGE --target TARGET --auditable BUILT
+    packaging/linux/archive.sh BUILT licketysync-TARGET.tar.gz
+    packaging/linux/packages.sh BUILT PACKAGES
+
+`SOURCE_DATE_EPOCH` must not be set, as the last two take it in place of the
+commit's time. Where a program differs, `readelf --sections` and a hash of each
+section show which part. The SBOMs differ each time: they carry a time and a
+random number.
+
 ## Changing a format
 
 `crates/daemon/tests/vectors/` keeps one sample of every format that LicketySync stores or sends, as
@@ -368,8 +388,9 @@ not its `pins.env` version, printing the command that installs it, or when a
 copy in a workflow or in `ci/geiger-baseline.txt` differs, naming the file and
 the line it expects; `bootstrap.sh` installs every version from the file.
 Three tools that `bootstrap.sh` installs are not checked by the gate on this
-machine: cargo-auditable and cargo-cyclonedx (the gate checks only
-`release.yml`'s copies of their versions) and cargo-semver-checks; and
+machine: cargo-cyclonedx (the gate checks only `release.yml`'s copy of its
+version), cargo-auditable (`packaging/linux/in-container.sh` installs its own)
+and cargo-semver-checks; and
 gitleaks, which `bootstrap.sh` does not install, only draws a warning from
 `ci/gitleaks.sh` when it is another version than `GITLEAKS`.
 
@@ -439,7 +460,12 @@ digest on Docker Hub; `GITLEAKS_LINUX_X64_SHA256` is the linux_x64 line of the
 release's checksums file (`ci/gitleaks-install.sh` says how to read it), and
 `NFPM_LINUX_X86_64_SHA256` the same of nfpm's (`ci/nfpm-install.sh`);
 `BUILD_IMAGE_DIGEST` is the index digest on Docker Hub of the newest dated tag
-of Ubuntu 22.04 (`jammy-<date>`) that is old enough;
+of Ubuntu 22.04 (`jammy-<date>`) that is old enough, and `BUILD_IMAGE_SNAPSHOT`,
+which moves with it, a time at least 7 days ago, later when Ubuntu has since
+mended a critical or high vulnerability in a tool that the image installs
+(`in-container.sh` prints the new `BUILD_IMAGE_SNAPSHOT_SHA256` as it stops);
+`CARGO_AUDITABLE_SHA256` and `WASM_BINDGEN_CLI_SHA256` move with their tools,
+from the `cksum` in the crates.io index;
 `RUST_NIGHTLY` must be a date whose nightly has miri and rust-src;
 `ANDROID_NDK` and `XCODE`, which only `ci.yml`'s `net-cross` job uses, must be
 versions the runner images carry (ubuntu-latest's `$ANDROID_HOME/ndk/<version>`,
