@@ -223,6 +223,13 @@ async fn dialed_by_a_node(kind: Kind, groups: Groups) -> Result<(), String> {
     let mut dial = |address: Multiaddr| {
         let peer = key_of(0xa0).public().to_peer_id();
         let dial = DialOpts::peer_id(peer).addresses(vec![address]);
+        // Over TCP not from the port it listens on: where another program on
+        // the computer has that one in use too, the dial fails and nothing
+        // arrives. Over QUIC a new port would be on every address (TM-31).
+        let dial = match kind {
+            Kind::Quic => dial,
+            Kind::Tcp => dial.allocate_new_port(),
+        };
         node.dial(dial.build()).unwrap();
     };
     match kind {

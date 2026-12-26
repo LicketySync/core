@@ -110,6 +110,10 @@ changed and why.
   - They no longer have the writer that puts session secrets in a file when `SSLKEYLOGFILE` is set. A
     node is still not built while it is (TM-6).
   - The Mainline DHT is not affected: its messages are plain UDP, with no TLS.
+- Net's tests: the test that a node connects over TCP only with a post-quantum key exchange could wait
+  a minute for a connection and fail (11 of 8,000 runs, 12 at a time). The node dialed from the port it
+  listens on, which another program may have in use too; the dial then failed at once and nothing
+  came. It dials from a new port now, as LAN discovery does. A longer deadline would not have helped.
 - Specs: a device that was restored from a backup goes on under a new writer ID, before it is built
   (`protocol.md` §4.4, "Writer IDs" and "Why it is safe" 3 and 8; TM-40, TM-41). It used to number
   its versions on under its old ID, so a file it saved could count as made after a version it no
