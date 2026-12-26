@@ -1875,31 +1875,47 @@ the running service may start that file, never another, and only if it and every
 belong to the person or root, nobody else may write there and no folder holds it (`local-api.md`
 §7.1). The same holds for what is registered to start at sign-in, which is only ever the running
 program, never one that a request names (§7.1.1), and whose files no folder may come to hold.
-Signing keys are never on the host that builds and publishes (to come). What that gives: whoever
-takes over that host cannot give a bad file to someone who already has our key and updates with apt
-or dnf or checks the signature. Updates through other package managers rest on the accounts there.
-Residuals: a first download is not protected, since the page, the files and the keys shown there
-hang on one account; a rebuild that gives the same bytes proves the build, not that the source is
-good; whoever can write to the repository can change or publish a draft, and a tool taken over in a
-build can swap a file before it is attested, which is why what is signed is to be what was compared,
-not what the draft holds (to come); files that could not be compared are listed as such in the
-signed text; what starts at sign-in is checked when it is turned on, not each time, and against the
-folders of this LicketySync only, not of another with a data directory of its own, nor in a
-directory of units that only a variable of systemd's own names, nor through a link that the person
-has put among the files and directories that decide on it, which may lead into a folder, nor while
-the system names no home directory for the account, as when a company's directory does not answer;
-the static Linux programs leave their tables of functions writable once they run, though the file
-marks them, and lack glibc's checks of buffer sizes; whoever controls the package repository's host
-can hold back a new version, for as long as the signed index is valid with apt and without a sign
-with dnf; and a stolen repository key can ship a bad LicketySync, whose install scripts run as root,
-though no other package. Every Linux program is built to load at a random address
+Signing keys are never on GitHub, which builds and publishes, nor on a computer that runs what is
+built. What is signed is what a build on a computer of our own gave, from the person's own clone,
+and only when every file of the draft is the same to the byte (`packaging/compare_release.py`); a
+code typed by hand carries that list to the computer that signs (`packaging/sign_release.py`).
+`SHA256SUMS` names the version, the commit and every file, and is signed with Ed25519 and SLH-DSA;
+the `.rpm` files have an OpenPGP signature of their own, made after the comparison and changing
+nothing else in them. The draft is published only if it holds what was signed and nothing else
+(GitHub adds archives of the source), its tag still names that commit, and GitHub lets nobody change
+a published release's files (`packaging/publish_release.py`). What that gives: whoever takes over
+that host cannot give a bad file to someone who already has our key and updates with apt or dnf or
+checks the signature. Updates through other package managers rest on the accounts there. Residuals:
+a first download is not protected, since the page, the files and the keys shown there hang on one
+account; a rebuild that gives the same bytes proves the build, not that the source is good; whoever
+can write to the repository can change or publish a draft, and a tool taken over in a build can swap
+a file before it is attested, which is why what is signed is what was compared, not what the draft
+holds; a file that cannot be compared stops all of this (there is none yet; the first will be listed
+as such in the signed text); whoever takes over the computer with the clone can put bad source into
+it; only the list of new commits that the comparison shows can reveal that, counted from a commit
+that the signing computer has signed, so that a tag added on GitHub hides none; whoever takes over
+the comparing computer can show a false code or list, but the upload then finds that the draft
+differs, unless they control GitHub too; a stolen release key with its passphrase signs anything,
+and nothing takes it back from those who have it; an older release that is really signed can be
+offered as the newest, and only the version in `SHA256SUMS` and in its signatures' comment shows it;
+the notes on GitHub are not signed and can be changed after publishing; the OpenPGP signature is
+RSA's, which a quantum computer breaks, since the oldest rpm we support knows no better; what starts
+at sign-in is checked when it is turned on, not each time, and against the folders of this
+LicketySync only, not of another with a data directory of its own, nor in a directory of units that
+only a variable of systemd's own names, nor through a link that the person has put among the files
+and directories that decide on it, which may lead into a folder, nor while the system names no home
+directory for the account, as when a company's directory does not answer; the static Linux programs
+leave their tables of functions writable once they run, though the file marks them, and lack glibc's
+checks of buffer sizes; whoever controls the package repository's host can hold back a new version,
+for as long as the signed index is valid with apt and without a sign with dnf; and a stolen
+repository key can ship a bad LicketySync, whose install scripts run as root, though no other
+package. Every Linux program is built to load at a random address
 (`packaging/linux/check-hardened.sh`). The same commit gives the same Linux programs, page, bills of
 materials, archives and packages on every x86-64 Linux computer (`packaging/linux/in-container.sh`),
-so that anyone can compare; comparing before a release is signed is to come. Every such build shares
-what it is built with, from Rust, crates.io and Ubuntu: a flaw there is in all of them alike. Stops
-auto-update downgrade and malformed-archive attacks (Syncthing 0.12.23) and tampered or
-unreproducible releases. Enforced by the release workflow and each platform's package or store
-channel.
+so that anyone can compare. Every such build shares what it is built with, from Rust, crates.io and
+Ubuntu: a flaw there is in all of them alike. Stops auto-update downgrade and malformed-archive
+attacks (Syncthing 0.12.23) and tampered or unreproducible releases. Enforced by the release
+workflow and each platform's package or store channel.
 
 **TM-30. Suite lists are bound to the transcript.** The Hello lists the suites each side supports,
 the lists are bound into the transcript that the session keys authenticate, and a mismatch between

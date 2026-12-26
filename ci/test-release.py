@@ -17,6 +17,7 @@ import sys
 import tempfile
 import unittest
 import zlib
+from unittest import mock
 
 TOP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(TOP, "packaging"))
@@ -119,6 +120,17 @@ class Release(unittest.TestCase):
         os.remove(self.path("docs/releases/0.1.0.md"))
         self.refused("does not say what is in", notes, "refs/tags/v0.1.0")
 
+    def test_a_tag_needs_the_public_keys(self):
+        for name in release.KEYS:
+            self.refused(f"{name} is missing", release.check_keys, self.top, "refs/tags/v0.1.0")
+            self.write(f"{release.PUBLIC}/{name}", "")
+        release.check_keys(self.top, "refs/tags/v0.1.0")
+        release.check_keys(self.path("elsewhere"), "refs/heads/main")
+        with mock.patch.object(release, "TOP", self.top):
+            self.quietly(release.main, ["ready", "refs/tags/v0.1.0"])
+            os.remove(self.path(release.PUBLIC, release.KEYS[2]))
+            self.refused("licketysync.asc is missing", release.main, ["ready", "refs/tags/v0.1.0"])
+
     def test_the_program_and_the_page_have_one_plain_version(self):
         self.assertEqual(release.workspace_version(self.top), "0.1.0")
         self.version("0.1.0", "0.1.1")
@@ -149,13 +161,13 @@ class Release(unittest.TestCase):
         self.built("0.1.0")
         self.gather()
         names = {it[0] for it in release.expected("0.1.0").values()}
-        self.assertEqual(set(os.listdir(self.path("out/files"))), names | {release.SUMS})
+        self.assertEqual(set(os.listdir(self.path("out/files"))), names | {release.BUILD_SUMS})
         self.assertIn("licketysync_0.1.0-1_armhf.deb", names)
         self.assertIn("licketysync-0.1.0-1.armv7hl.rpm", names)
         self.assertIn("licketysync-aarch64-unknown-linux-musl.tar.gz", names)
         self.assertIn("licketysync-page.cdx.json", names)
         self.assertEqual(len(names), 15)
-        sums = dict(reversed(line.split("  ")) for line in self.read("out/files", release.SUMS).splitlines())
+        sums = dict(reversed(line.split("  ")) for line in self.read("out/files", release.BUILD_SUMS).splitlines())
         self.assertEqual(sums.keys(), names)
         for (_, built), (released, _) in release.expected("0.1.0").items():
             self.assertEqual(self.read("out/files", released), f"it is {built}")

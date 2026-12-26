@@ -6,7 +6,8 @@ Usage: python3 -I packaging/release.py ready REF
        python3 -I packaging/release.py gather BUILT OUT REF COMMIT
 REF is a full git ref. One that is no tag gives files to look at, never a release.
 ready   fails if REF is a tag that cannot become a release: another version than
-        the workspace's, or one without notes in docs/releases/VERSION.md
+        the workspace's, one without notes in docs/releases/VERSION.md, or one
+        in a commit without the public keys that releases are signed with
 parts   fails unless LIST, the parts list (SBOM) for PROGRAM, has exactly the
         crates that cargo auditable wrote into the program
 gather  fails unless BUILT holds exactly the workflow's artifacts, a directory
@@ -38,7 +39,11 @@ COMPUTERS = {
     "aarch64-unknown-linux-musl": ("64-bit ARM", None, None),
     "armv7-unknown-linux-musleabihf": ("32-bit ARM (ARMv7)", "armhf", "armv7hl"),
 }
-SUMS = "BUILD-SHA256SUMS"
+BUILD_SUMS = "BUILD-SHA256SUMS"
+# The public keys that sign_release.py makes, in this repository:
+# minisign's Ed25519 key, its SLH-DSA key, and the OpenPGP key of the .rpm files.
+PUBLIC = "packaging/release-keys"
+KEYS = "licketysync.pub", "licketysync2.pub", "licketysync.asc"
 WARNING = "**This is an early test version. Use it only for folders that are backed up.**"
 
 
@@ -78,6 +83,25 @@ def notes_for(top, version, ref):
     if not notes:
         sys.exit(f"docs/releases/{version}.md does not say what is in this version")
     return notes + "\n"
+
+
+def full_notes(top, version, ref, commit):
+    """The notes as people read them on GitHub."""
+    table = sorted(f"| `{name}` | {use} |\n" for name, use in expected(version).values() if use)
+    return (
+        (f"{WARNING}\n\n" if is_test_version(version) else "")
+        + f"{notes_for(top, version, ref)}\n## Files\n\n| File | For |\n| --- | --- |\n{''.join(table)}\n"
+        + "The `.cdx.json` files list the crates that each program and the page were built from.\n"
+        + f"`SHA256SUMS` has the checksum of every file and is signed twice; the keys are in `{PUBLIC}`.\n"
+        + f"Built from commit {commit}.\n"
+    )
+
+
+def check_keys(top, ref):
+    if ref.startswith("refs/tags/"):
+        for name in KEYS:
+            if not os.path.isfile(os.path.join(top, PUBLIC, name)):
+                sys.exit(f"{PUBLIC}/{name} is missing: nobody could check this release")
 
 
 def crates_in(program):
@@ -148,7 +172,7 @@ def expected(version):
 
 def gather(top, built, out, ref, commit):
     version = workspace_version(top)
-    notes = notes_for(top, version, ref)
+    notes = full_notes(top, version, ref, commit)
     files = expected(version)
     have = {}
     with os.scandir(built) as artifacts:
@@ -165,25 +189,15 @@ def gather(top, built, out, ref, commit):
         sys.exit(f"missing from {built}: {', '.join(missing)}")
     os.mkdir(out)  # nothing of anyone's is replaced
     os.mkdir(os.path.join(out, "files"))
-    sums, table = [], []
-    for name, (released, use) in sorted(files.items(), key=lambda it: it[1][0]):
+    sums = []
+    for name, (released, _) in sorted(files.items(), key=lambda it: it[1][0]):
         path = os.path.join(out, "files", released)
         shutil.copyfile(os.path.join(built, *name), path)
         with open(path, "rb") as file:
             sums.append(f"{hashlib.file_digest(file, 'sha256').hexdigest()}  {released}\n")
-        if use:
-            table.append(f"| `{released}` | {use} |\n")
-    write(out, f"files/{SUMS}", "".join(sums))
-    test = is_test_version(version)
-    write(
-        out,
-        "notes.md",
-        (f"{WARNING}\n\n" if test else "")
-        + f"{notes}\n## Files\n\n| File | For |\n| --- | --- |\n{''.join(table)}\n"
-        + "The `.cdx.json` files list the crates that each program and the page were built from.\n"
-        + f"Built from commit {commit}.\n",
-    )
-    if test:
+    write(out, f"files/{BUILD_SUMS}", "".join(sums))
+    write(out, "notes.md", notes)
+    if is_test_version(version):
         write(out, "prerelease", "")
     print(f"release.py: version {version}, {len(files)} files")
 
@@ -197,6 +211,7 @@ def main(words):
     match words:
         case ["ready", ref]:
             notes_for(TOP, workspace_version(TOP), ref)
+            check_keys(TOP, ref)
             print("release.py: ready")
         case ["parts", program, path]:
             check_parts(program, path)

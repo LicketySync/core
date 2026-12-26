@@ -9,7 +9,7 @@
 #   behind when the stand-in succeeds without a file, with an empty file, or
 #   fails after writing part of one (a failure or nothing: no file), also when
 #   the output file's name begins with a dash;
-# - ci/gitleaks-install.sh and ci/nfpm-install.sh on the same stand-in: they
+# - ci/gitleaks-install.sh, ci/nfpm-install.sh and ci/minisign-install.sh on the same stand-in: they
 #   download their pinned URLs through it, with retries, and still refuse a
 #   download that is not the pinned file (the SHA-256 check);
 # - the real curl against a server on 127.0.0.1 (HTTPS with a certificate made
@@ -544,6 +544,13 @@ check_ "nfpm-install.sh's download retries" all_retry
 check_ "nfpm-install.sh downloads the pinned release to a file named for it" \
   called_with "nfpm_${v}_Linux_x86_64.tar.gz" \
   "https://github.com/goreleaser/nfpm/releases/download/v${v}/nfpm_${v}_Linux_x86_64.tar.gz"
+v=$(pin MINISIGN)
+run_install minisign-install.sh
+check_ "minisign-install.sh downloads once" ncalls_are 1
+check_ "minisign-install.sh's download retries" all_retry
+check_ "minisign-install.sh downloads the pinned release to a file named for it" \
+  called_with "minisign-${v}-linux.tar.gz" \
+  "https://github.com/jedisct1/minisign/releases/download/${v}/minisign-${v}-linux.tar.gz"
 
 # The SHA-256 checks still follow the downloads. The stand-in delivers a file of
 # a body chosen here; scripts copied beside a pins.env whose hash is that file's
@@ -553,7 +560,7 @@ body='the file the stand-in delivers'
 good=$(printf '%s\n' "$body" | sha256sum | cut -d ' ' -f 1)
 bad=$(printf '%s' "$good" | tr '0-9a-f' '1-9a-f0')
 mkdir "$tmp/ci2"
-cp "$here/download.sh" "$here/check-pins.sh" "$here/gitleaks-install.sh" "$here/nfpm-install.sh" "$tmp/ci2/"
+cp "$here/download.sh" "$here/check-pins.sh" "$here/gitleaks-install.sh" "$here/nfpm-install.sh" "$here/minisign-install.sh" "$tmp/ci2/"
 install_with_pins() { # install_with_pins <script> <KEY=value>...: sets rc; $tmp/ci2/pins.env has those values
   local script=$1 kv
   shift
@@ -575,6 +582,10 @@ install_with_pins nfpm-install.sh "NFPM_LINUX_X86_64_SHA256=$good"
 check_ "nfpm-install.sh: the tarball with the pinned hash passes the SHA-256 check" passed_sha256
 install_with_pins nfpm-install.sh "NFPM_LINUX_X86_64_SHA256=$bad"
 check_ "nfpm-install.sh: a tarball with another hash is refused" refused_by_sha256 _Linux_x86_64.tar.gz
+install_with_pins minisign-install.sh "MINISIGN_LINUX_SHA256=$good"
+check_ "minisign-install.sh: the tarball with the pinned hash passes the SHA-256 check" passed_sha256
+install_with_pins minisign-install.sh "MINISIGN_LINUX_SHA256=$bad"
+check_ "minisign-install.sh: a tarball with another hash is refused" refused_by_sha256 linux.tar.gz
 
 # --- the real curl against a server that fails, then answers the file -------
 exit_of() { [ "$(cat "$tmp/f/$1.rc")" = "$2" ]; }                  # exit_of <path> <status>

@@ -315,34 +315,93 @@ section show which part.
 ## Making a release
 
 `.github/workflows/release.yml` builds a version when its tag is pushed and
-leaves a draft on GitHub, unsigned, that only the repository's writers see. It
-publishes nothing. Comparing, signing and publishing (TM-29) are done by hand,
-away from GitHub; their scripts are to come, and until then no draft may be
-published.
+leaves a draft on GitHub that only the repository's writers see. Three scripts
+in `packaging/` do the rest by hand, away from GitHub (TM-29), each on a
+computer of its own, with Python 3.11 or later:
+
+| Script | Where | What it needs there |
+| --- | --- | --- |
+| `compare_release.py` | a computer that builds, without any signing key | what `in-container.sh` needs, and nfpm (`ci/nfpm-install.sh`) |
+| `sign_release.py`, this one file | a computer that runs nothing else of this project, offline while it signs | the keys, minisign 2, gpg, `rpmsign` (package `rpm` on Debian, `rpm-sign` on Fedora) |
+| `publish_release.py` | the clone that the tag was pushed from | gh, signed in as an administrator; minisign 2 |
+
+`ci/minisign-install.sh DIR` installs the pinned minisign for x86-64. For signing,
+run it on the computer with the clone, put `sign_release.py` from the clone into
+DIR as well, and bring DIR to the signing computer: whatever has another origin
+could be made to take the keys. `DRAFT`, `COMPARED`, `SIGNED` and `KEYS` below are
+directories outside any checkout, which has to be as it was committed.
+
+**Once, before the first release:**
+
+- On the signing computer, `python3 -I sign_release.py new-keys KEYS`. It makes
+  three keys under one passphrase: minisign's Ed25519 and SLH-DSA keys for the
+  checksums, since minisign before 2.0 knows only the first, and an OpenPGP key
+  for the `.rpm` files, which Fedora refuses without a signature. The passphrase
+  is drawn at random and shown once: GnuPG does little to slow down who guesses
+  at a stolen copy. Copy `KEYS` whole to a second place, and `KEYS/public` to
+  `packaging/release-keys/` here.
+- Publish what `sign_release.py fingerprints packaging/release-keys` prints in a
+  place that the GitHub account does not control.
+- On GitHub, turn on immutable releases (`publish_release.py` refuses to go on
+  without them) and protect the tags `v*` from being moved or deleted.
+
+**Each time:**
 
 1. Raise the version in `Cargo.toml` and `ui/Cargo.toml`, and write
    `docs/releases/VERSION.md`: what is new, what is missing and, before 1.0,
    what `spec/threat-model.md` wants before 1.0 and this version lacks. The
-   workflow puts the warning of a test version above it (every 0.x, and a version
-   with a suffix such as `1.0.0-rc.1`) and a table of the files below it.
+   notes on GitHub get the warning of a test version above it (every 0.x, and a
+   version with a suffix such as `1.0.0-rc.1`) and a table of the files below it.
 2. Run the workflow by hand from `main` (`gh workflow run release.yml`): it does
    everything but the attestation and the draft. Try its packages ("Trying the
    packages") on both processors, over those of the last release.
 3. On that commit, `ci/release-ready.sh refs/tags/vVERSION` and
    `python3 -I packaging/release.py ready refs/tags/vVERSION` must pass: the
-   run by hand does not ask for the notes.
-4. Push the tag `vVERSION` on that commit. A tag with another version or without
-   notes is refused before anything is built.
+   run by hand does not ask for the notes and the keys.
+4. Push the tag `vVERSION` on that commit. A tag with another version, without
+   notes or without the public keys is refused before anything is built.
+5. **Compare.** Download the draft with `gh release download vVERSION --dir DRAFT`
+   and bring it to the comparing computer. Push its tag and the last version's
+   there from your own clone, not from GitHub, and `git checkout vVERSION`. Then
+   `python3 -I packaging/compare_release.py VERSION DRAFT COMPARED`. It lists the
+   commits since the last version: look through them, since a rebuild cannot find
+   bad source. It builds all five programs again, which takes from ten minutes to
+   an hour (a number at the end is how many at a time), and stops if a file is
+   not the same. If all are, `COMPARED` has the files that were built there, and a
+   code is shown; write it down.
+6. **Sign.** Bring `COMPARED` to the signing computer, not by way of GitHub:
+   `python3 -I sign_release.py sign KEYS COMPARED SIGNED`. It asks for the code and
+   the passphrase. It refuses to sign other files under a version that it has
+   signed before, or when the commits were listed since one that it never signed:
+   somebody else's tag could hide some. Both go by the file `KEYS/signed`, so copy
+   that to the second place afterwards.
+7. **Upload.** In the clone, at `vVERSION`,
+   `python3 -I packaging/publish_release.py upload VERSION SIGNED` puts the signed
+   files into the draft. It refuses a draft with any other file.
+8. **Try it.** Download the draft once more, as in step 5, and there
+   `python3 -I packaging/sign_release.py check packaging/release-keys DRAFT` says
+   whether it is what was signed. Install it on one more computer and use it.
+9. **Publish.** In the clone, at `vVERSION`,
+   `python3 -I packaging/publish_release.py publish VERSION SIGNED` asks for the
+   version and publishes. From then on no file can be changed, and the version
+   number is used up, even if the release is deleted.
 
-The draft holds the archives, the packages, a parts list (SBOM, CycloneDX) for
-each program and for the page, and `BUILD-SHA256SUMS`: their checksums as built,
-before a signature changes the `.rpm` files. All of them are attested. A parts
+Steps 5 to 9 can be run again after a failure. A run of the workflow is not
+repeated over a draft: delete the draft first.
+
+The release holds the archives, the packages, a parts list (SBOM, CycloneDX) for
+each program and for the page, `BUILD-SHA256SUMS` with their checksums as built,
+and `SHA256SUMS` with its two signatures, `.minisig` and `.minisig2`. GitHub adds
+archives of the source by itself, which nobody signs. The
+attestations are for the files as built, so not for a signed `.rpm` file. A parts
 list names exactly the crates that `cargo auditable` wrote into the program. It
 does not name what comes with the tools: Rust's standard library and, in the
 static programs, musl. In file names a test version of 1.0 has `-` where the
 packages' own version has `~`, which GitHub would change.
 
-A run is not repeated over a draft: delete the draft first.
+After a change to signing, to the packages or to minisign's pin,
+`packaging/try-signing.sh PACKAGES` signs packages with the real programs and
+keys that it throws away, and has AlmaLinux, Fedora and openSUSE check them.
 
 ## Changing a format
 
@@ -442,7 +501,7 @@ unused is tested, not counted unviable. `ci/test-mutants.sh` also needs
 python3 (3.11 or later), prlimit and flock (util-linux), and
 `ci/test-download.sh` python3, openssl and flock.
 gitleaks is optional (`ci/gitleaks-install.sh ~/.local/bin` installs the
-release CI pins). Every download in the CI scripts (gitleaks and nfpm) goes
+release CI pins). Every download in the CI scripts (gitleaks, nfpm and minisign) goes
 through `ci/download.sh`, which retries any failure for about four minutes,
 such as the HTTP 504 that failed CI run 42568260092 (so a failure no retry
 cures, such as a 404 from a wrong pin, is reported only after those four
@@ -490,6 +549,8 @@ as the baseline's header says; `SEMGREP_IMAGE_DIGEST` is the new tag's index
 digest on Docker Hub; `GITLEAKS_LINUX_X64_SHA256` is the linux_x64 line of the
 release's checksums file (`ci/gitleaks-install.sh` says how to read it), and
 `NFPM_LINUX_X86_64_SHA256` the same of nfpm's (`ci/nfpm-install.sh`);
+`MINISIGN_LINUX_SHA256` is that of a tarball whose signatures were checked
+(`ci/minisign-install.sh` says how);
 `BUILD_IMAGE_DIGEST` is the index digest on Docker Hub of the newest dated tag
 of Ubuntu 22.04 (`jammy-<date>`) that is old enough, and `BUILD_IMAGE_SNAPSHOT`,
 which moves with it, a time at least 7 days ago, later when Ubuntu has since

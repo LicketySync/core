@@ -1,12 +1,15 @@
 [default]
-# The last pattern is a review agent's ID (a and 16 hex digits), as review records name them.
-extend-ignore-re = ["(?i)licketysync", "Padm[eé]", "FastCDC", "Noise_XX", "UPnP\\w*", "\\ba[0-9a-f]{16}\\b"]
+# The last two patterns are a review agent's ID (a and 16 hex digits), as review
+# records name them, and a public key of minisign.
+extend-ignore-re = ["(?i)licketysync", "Padm[eé]", "FastCDC", "Noise_XX", "UPnP\\w*", "\\ba[0-9a-f]{16}\\b", "\\b(RW|U0)[0-9A-Za-z+/]{54}\\b"]
 
 [default.extend-words]
 # Python's root-certificate package, which the Codecov CLI bundles.
 certifi = "certifi"
 # A crate of ICU4X, beneath the web GUI's Leptos.
 writeable = "writeable"
+# What gpg calls a fingerprint.
+fpr = "fpr"
 
 [default.extend-identifiers]
 # netlink's name for a route's outgoing interface.
