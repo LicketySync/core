@@ -1688,8 +1688,8 @@ machines from a friend's when both share the same folders.
 
 **Connectivity settings.** Every
 connectivity switch has a device-wide default that each folder may override: LAN discovery, direct
-connections, the DHT, public relays, Tor, and the hole-punch level (below); the plan's "Connectivity
-per folder" lists all six, with their device-wide defaults under Settings → Connectivity, and a
+connections, the DHT, public relays and the hole-punch level (below); the plan's "Connectivity
+per folder" lists all five, with their device-wide defaults under Settings → Connectivity, and a
 new folder starts from the device-wide settings; each switch,
 a folder's included, has the four states below, and a folder's at default follows the device's.
 Offering to relay and offering to coordinate stay device-wide, and so do port mapping (TM-26) and
@@ -1715,7 +1715,7 @@ on a connection they do not allow the folder is treated as paused (`protocol.md`
   levels rather than on and off, is likewise at a level the person chose, at default (the fourth
   level, or the device's), or unconfirmed (acting as never); and so is coordinating (below).
 - **Before the answer.** Until the person answers the guided setup, every connectivity setting of
-  the device is unconfirmed, and so acts as off: the six device-wide defaults above, the hole-punch
+  the device is unconfirmed, and so acts as off: the five device-wide defaults above, the hole-punch
   level among them, which acts as never; port mapping (TM-26); the DHT's server mode; serving as a
   relay; coordinating; and the browser listeners, WebTransport and the secure WebSocket (HTTPS)
   listener with its certificate, the person's own, Let's Encrypt's or a self-signed one
@@ -1744,7 +1744,7 @@ on a connection they do not allow the folder is treated as paused (`protocol.md`
   using public relays; on
   computers, coordinating punches for the devices of this device's own folders only (below); and
   each folder's hole-punch level at the fourth, through any device it knows and any public relay
-  its person turned on. Tor, serving as a relay, the DHT's server mode, coordinating for anyone and
+  its person turned on. Serving as a relay, the DHT's server mode, coordinating for anyone and
   the browser listeners stay off.
 - **"Yes" and "No".** "Yes" sets every setting the setup showed to default, so each follows its
   recommended default, and every new folder starts from them. "No" opens the settings screen with
@@ -1755,7 +1755,7 @@ on a connection they do not allow the folder is treated as paused (`protocol.md`
   and the listeners they need) starts only when the first folder that uses it starts to sync, and
   stops when the last such folder is paused or unlinked; and no folder starts to sync until the
   setup has closed and the person has confirmed making or joining it. Before a folder starts to
-  sync, the person can turn any of them off: the six switches above for the device or for one
+  sync, the person can turn any of them off: the five switches above for the device or for one
   folder, and port mapping, coordinating, relaying, the DHT's server mode and the browser listeners
   for the device, the only place they are set.
 - **Settings a later release adds.** The setup shows only the settings its release has, and its

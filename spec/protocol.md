@@ -5130,7 +5130,7 @@ be helped. A coordinator needs no key to the folder.
 
 Every way of connecting has a setting for the whole device that each folder may override: finding
 devices on the local network, direct connections (hole punching among them), the internet-wide DHT,
-public relays, Tor, and whom a folder may use to coordinate a punch: never; only devices it shares a
+public relays, and whom a folder may use to coordinate a punch: never; only devices it shares a
 folder with; also devices it is directly connected to; or also any device it knows and any public
 relay its
 person turned on. Asking the home router to open a port, relaying for others, coordinating,
@@ -5173,7 +5173,7 @@ showing whether that is on or off, and nothing works until the person confirms t
 way, each setting, once on, starts working only when the first folder that uses it starts to sync,
 and stops when the last one is paused or unlinked, and no folder syncs before the setup is closed
 and its person has confirmed making or joining it. Before a folder starts to sync, any of them can
-be turned off: the six above for the whole device or for one folder, and the router's port,
+be turned off: the five above for the whole device or for one folder, and the router's port,
 relaying, helping with punches, serving in the DHT and the listeners a browser connects to for the
 whole device. A setting that a later release adds starts unconfirmed; an app with a window asks
 about it once, explaining it and suggesting its recommended value, which, if chosen, puts it at

@@ -631,7 +631,6 @@ certificate, and refused when it is not.
   computer is what a sealed peer sees, the folder ID among it (threat model, section 5's quantum
   entry). The relay hop between each peer and the device in the middle is an ordinary QUIC or TCP
   connection, under the rules above.
-- **Tor** (phase 7) through Arti: onion-service cryptography is Tor's.
 
 **The libp2p identity key.** The transport authenticates each side's libp2p identity, an
 Ed25519 key. It is not the device key, which signs only the DeviceProof, because no key serves two

@@ -5,6 +5,11 @@ changed and why.
 
 ## Unreleased
 
+- Specs: Tor is no longer planned (`threat-model.md` TM-25, `protocol.md` 9, `suites.md` 2.6). It
+  needed a second program with cryptography of its own that is not post-quantum, and it is slow for
+  files; direct connections, hole punching and public relays connect most devices without it. It
+  can come back if people ask for it. The code still knows a setting and a kind of connection
+  named `tor` (`local-api.md` 7.4), which no version offers or uses.
 - Gate: the tests that race are again the only ones it repeats 50 times, and every step says how long
   it took. The filter for the daemon store's tests, `store::tests::`, matches anywhere in a name, so
   since the key store came it had also repeated the 31 tests of `keystore::tests::`, whose Argon2id is
