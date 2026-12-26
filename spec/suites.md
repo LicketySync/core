@@ -975,8 +975,9 @@ draws randomness through its runtime trait; in a simulator run that trait is bac
 simulator's own seeded statistical generator, SplitMix64 in the `sim` crate, so that a failure
 replays exactly, and secrets, nonces and salts in such a run come from it. It is not cryptography
 and it is the one generator TM-5 permits to be written in this workspace: `sim` is never a
-dependency of `daemon`, `cli` or `decrypt` (reviewed on every `Cargo.toml` change), so no production
-build contains it.
+normal or build dependency of `daemon`, `cli` or `decrypt` (reviewed on every `Cargo.toml` change,
+and `ci/no-test-signer.sh` refuses the signer that it would bring; `daemon`'s tests use it), so no
+production build contains it.
 
 ### 4.4 Test vectors
 

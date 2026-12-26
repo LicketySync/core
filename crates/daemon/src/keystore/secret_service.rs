@@ -97,11 +97,16 @@ fn flag(r: &mut Reader<'_>) -> Result<bool> {
     r.bool()
 }
 
+/// What tells LicketySync's keys from others, and then the name of what tells
+/// one from another.
+const APPLICATION: (&str, &str) = ("application", "licketysync");
+const STORE: &str = "store";
+
 /// What tells this key from others.
 fn attributes(w: &mut Writer, id: &StoreId) {
     let store = crate::hex(id);
     w.array(8, |w| {
-        for (name, value) in [("application", "licketysync"), ("store", &store)] {
+        for (name, value) in [APPLICATION, (STORE, &store)] {
             w.align(8);
             w.text(name);
             w.text(value);

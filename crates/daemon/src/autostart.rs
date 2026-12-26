@@ -19,7 +19,7 @@ mod linux;
 #[cfg(target_os = "linux")]
 mod manager;
 #[cfg(target_os = "linux")]
-mod record;
+pub(crate) mod record;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
 

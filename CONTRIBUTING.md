@@ -255,11 +255,45 @@ refreshes `supply-chain/imports.lock` from the Mozilla and Google audits), then
 crate or `cargo vet add-exemption` with a reason; commit `supply-chain/` with the
 change.
 
+## Changing a format
+
+`crates/daemon/tests/vectors/` keeps one sample of every format that LicketySync stores or sends, as
+a build wrote it. `numbers.txt` beside them lists the numbers, names and limits of the formats, and
+the source of what lays out a stored row, since a sample can hold the same bytes for a reader that
+takes them for something else. The tests in `crates/daemon/src/samples/` read each sample as the
+program does and compare the list with the program. The vectors of the other crates say how a value
+is computed; these say what an earlier build left behind.
+
+- **A new format** gets a sample, a test that reads it and a line in `ALL` (`samples/mod.rs`); its
+  numbers and names go into `samples/numbers.rs`, but for the fields of the messages and records,
+  which are found in the source. `LICKETYSYNC_WRITE_SAMPLES=1 cargo test -p licketysync-daemon --lib
+  samples::` writes what is missing. It never writes over a sample.
+- **A sample that is no longer read** means that this build cannot read what an earlier one wrote. If
+  nobody meant that, the change is wrong, not the sample.
+- **Replacing one on purpose** is for the test versions before 0.12 only. Delete the file, and no
+  file that the change did not touch, and run the command above; an engine's store and the `.json`
+  beside it go together. If a published version wrote the old one, raise the test version (below).
+  The CHANGELOG says what can no longer be read.
+- **A changed list** says which numbers and names came and went. Replace `numbers.txt` the same way,
+  and read its diff line by line: a line that is added is no harm, one that goes or changes may mean
+  that old data is misread, unless only the code around a layout was written anew.
+- **The review** of a replaced sample is never the short one for small changes. The commit names the
+  change behind each file, and a format that is sealed or signed, or that holds keys, has the
+  security reviewer. A `.db` says nothing in a diff, and the secret scanner does not look into one:
+  the reviewer looks at its rows.
+
+From 0.12 on, whose formats are 1.0's, no sample is replaced: a new way of writing gets a sample of
+its own, beside the old one, which is still read. Only `numbers.txt` still changes. No test checks
+that yet; a review does.
+
 ## Raising the test version
 
 A change after which this version cannot work with the one before, or read its data, raises the
 number that `spec/suites.md` 1.1 gives test versions: a change to a message, a record, a key, a
 derivation or what the store or key store holds. Raise it once between two published versions.
+
+Before that, every kept sample must be read, or a change by accident would go with the number: the
+samples of a change that was meant are replaced first, by themselves ("Changing a format").
 
 1. Raise `Suite::TEST_VERSION` in `crates/keys/src/suite.rs` and N in `spec/suites.md` 1.1.
 2. Change `PROTOCOL_ID` in `crates/protocol/src/lib.rs` to match, `SYNC` in
@@ -274,10 +308,13 @@ derivation or what the store or key store holds. Raise it once between two publi
    `a_chunk_kept_for_a_waiting_connection_reaches_every_disk_by_35_s` in
    `crates/sim/src/scenarios/engine.rs`: with a freed hash given no window of its own
    (`FolderChunks::window`), the test must fail with each of them.
+5. Write again the samples that hold the number or a folder ID ("Changing a format"). Delete only
+   those that fail, and see that each fails for the number. The others, such as the settings file
+   and the ignore file, stay as they are.
 
 1.0 raises it once more, in its own way: `Suite::FOLDER` is `Suite::ONE`, the protocol has its own
 name, and the formats of the store and the key store are constants of their own, from 2 on: builds
-from before test versions had numbers used 1. Steps 2 to 4 follow. `KeyForm::is_offered` becomes
+from before test versions had numbers used 1. Steps 2 to 5 follow. `KeyForm::is_offered` becomes
 true for words, whose text on `folder join --help` comes back, with the field's label in
 `ui/tests/browser.mjs`; and the largest Hello (`spec/protocol.md` 2) is 2 bytes shorter.
 

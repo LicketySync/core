@@ -1373,6 +1373,7 @@ dependencies = [
  "licketysync-keys",
  "licketysync-net",
  "licketysync-protocol",
+ "licketysync-sim",
  "nix",
  "proptest",
  "rusqlite",

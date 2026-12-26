@@ -155,7 +155,7 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, ffi};
 
 mod files;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use files::{FileId, Names};
 #[cfg(unix)]

@@ -1,0 +1,39 @@
+{
+  "sample": {
+    "book": {
+      "advanced": true,
+      "answered": true,
+      "archive_days": 45,
+      "closed": [
+        "port-mapping"
+      ],
+      "connectivity": {
+        "direct-connections": "default",
+        "hole-punching": "folder-peers",
+        "lan-discovery": "on"
+      },
+      "defaults": {
+        "direct-connections": "on"
+      },
+      "device_name": "Kitchen laptop",
+      "revision": 7
+    },
+    "edits": {
+      "advanced": {
+        "after": "on",
+        "before": "off"
+      }
+    },
+    "file": {
+      "before": {
+        "text": "lan-discovery = off\n"
+      },
+      "data_dir": "/home/robin/.local/share/licketysync",
+      "doubted": true,
+      "path": "/home/robin/.config/licketysync/settings.ini",
+      "text": "lan-discovery = on\n"
+    }
+  },
+  "what": "The settings in the service's store (service.db), under the key settings",
+  "written_by": "test version 1"
+}

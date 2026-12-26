@@ -1,0 +1,26 @@
+{
+  "sample": {
+    "addresses": [
+      "/ip4/192.0.2.1/udp/17962/quic-v1"
+    ],
+    "book": {
+      "archive_days": 10,
+      "brake": {
+        "files": 500,
+        "on": false,
+        "percent": 30
+      },
+      "name": "Our photos",
+      "paused": true,
+      "revision": 3,
+      "switches": {
+        "lan-discovery": "off"
+      }
+    },
+    "folder_id": "55ef95d66eeee0949ff9c84e37a143f031d960869af34d29a13f81a2286d648a",
+    "path": "/home/robin/Photos",
+    "tier": "read"
+  },
+  "what": "A folder in the service's store, under folder/ and its number in 16 hex digits",
+  "written_by": "test version 1"
+}

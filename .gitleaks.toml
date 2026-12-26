@@ -18,6 +18,7 @@
 # string allowlist takes another tier only when a vector needs it.
 #
 # Still missed: a real secret of one of those two forms inside a vectors file;
+# anything in a database there (the daemon's samples, `.db`);
 # and anything no default rule knows. No rule knows LicketySync's key strings,
 # links or the write key's 24 words by their form: generic-api-key
 # reports one only where one of its keywords (key, secret, token, auth and a

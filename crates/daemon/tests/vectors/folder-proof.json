@@ -1,0 +1,5 @@
+{
+  "sample": "0a20ef9029d3e29f4a27857ffbf9ee3941433ea1d23b258f734a0329917fd264a7ae121448c5192ba9c29163b9bd5f29f015eb20f70e30501a18555555555555555555555555555555555555555555555555",
+  "what": "The body of a message FolderProof, by which a device proves a read key",
+  "written_by": "test version 1"
+}

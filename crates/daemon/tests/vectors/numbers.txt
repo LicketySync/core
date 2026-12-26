@@ -1,0 +1,419 @@
+Every number and name in what LicketySync stores and sends. A test compares
+this with the program (crates/daemon/src/samples/numbers.rs).
+
+[suites]
+0x0001
+0xff01
+
+[message types]
+0x8001 Hello
+0x8002 Close
+0x8003 DeviceProof
+0x8004 FolderProof
+0x8005 ProofResult
+0x8006 FolderKey
+0x8007 IndexRequest
+0x8008 IndexRecords
+0x8009 ChunkRequest
+0x800a ChunkReply
+0x800b ReconcileRequest
+0x800c ReconcileReply
+0x0001 Status
+0x0002 Unsupported
+
+[fields in keys/src/records.rs]
+Envelope.body: bytes = "vec", tag = "1"
+Envelope.signature: bytes = "vec", tag = "2"
+Prefix.suite: uint32, tag = "1"
+Prefix.record_type: uint32, tag = "2"
+Prefix.folder_id: bytes = "vec", tag = "3"
+
+[fields in protocol/src/messages.rs]
+Hello.device_public_key: bytes = "vec", tag = "1"
+Hello.suites: uint32, repeated, tag = "3"
+Hello.compressions: string, repeated, tag = "4"
+Hello.hashes: string, repeated, tag = "5"
+Hello.features: string, repeated, tag = "6"
+Hello.max_message_size: uint32, tag = "7"
+Hello.max_requests_in_flight: uint32, tag = "8"
+Hello.nonce: bytes = "vec", tag = "9"
+Hello.libp2p_identity: bytes = "vec", tag = "10"
+Close.reason: uint32, tag = "1"
+Close.detail: string, tag = "2"
+Unsupported.message_type: uint32, tag = "1"
+DeviceProof.signature: bytes = "vec", tag = "1"
+FolderProof.hint: bytes = "vec", tag = "1"
+FolderProof.sealed: bytes = "vec", tag = "2"
+FolderProof.nonce: bytes = "vec", tag = "3"
+ProofPayload.tier: uint32, tag = "4"
+ProofPayload.folder_key: uint32, tag = "5"
+ProofResult.hint: bytes = "vec", tag = "1"
+ProofResult.status: uint32, tag = "2"
+FolderKey.folder_id: bytes = "vec", tag = "1"
+FolderKey.folder_vk: bytes = "vec", tag = "2"
+IndexRecord.suite: uint32, tag = "1"
+IndexRecord.record_type: uint32, tag = "2"
+IndexRecord.folder_id: bytes = "vec", tag = "3"
+IndexRecord.chunks: message, repeated, tag = "12"
+IndexRecord.sealed: bytes = "vec", tag = "13"
+IndexRecord.path_tag: bytes = "vec", tag = "15"
+IndexRecord.replaces: bytes = "vec", repeated, tag = "17"
+ChunkRef.cipher_hash: bytes = "vec", tag = "1"
+ChunkRef.stored_len: uint32, tag = "2"
+SealedMeta.path: string, tag = "1"
+SealedMeta.kind: uint32, tag = "2"
+SealedMeta.size: uint64, tag = "3"
+SealedMeta.mtime_ns: int64, tag = "4"
+SealedMeta.mode: uint32, tag = "5"
+SealedMeta.plain_hashes: bytes = "vec", repeated, tag = "6"
+SealedMeta.written_at: uint64, tag = "7"
+SealedMeta.device_id: bytes = "vec", tag = "8"
+SealedMeta.counter: uint64, tag = "9"
+SealedMeta.vector: message, repeated, tag = "10"
+SealedMeta.deleted: bool, tag = "11"
+SealedMeta.tree: bool, tag = "12"
+VectorEntry.device_id: bytes = "vec", tag = "1"
+VectorEntry.counter: uint64, tag = "2"
+CleanupRecord.suite: uint32, tag = "1"
+CleanupRecord.record_type: uint32, tag = "2"
+CleanupRecord.folder_id: bytes = "vec", tag = "3"
+CleanupRecord.groups: message, repeated, tag = "4"
+CleanupRecord.sealed: bytes = "vec", tag = "5"
+CleanupGroup.because: bytes = "vec", tag = "1"
+CleanupGroup.forget: bytes = "vec", repeated, tag = "2"
+CleanupMeta.device_id: bytes = "vec", tag = "1"
+CleanupMeta.counter: uint64, tag = "2"
+CleanupMeta.forget_before: uint64, tag = "3"
+IndexRequest.folder_id: bytes = "vec", tag = "1"
+IndexRequest.max_records: uint32, tag = "3"
+IndexRequest.request_id: uint32, tag = "4"
+IndexRequest.epoch: fixed64, tag = "8"
+IndexRequest.since: uint64, tag = "9"
+IndexRecords.folder_id: bytes = "vec", tag = "1"
+IndexRecords.records: bytes = "vec", repeated, tag = "2"
+IndexRecords.more: bool, tag = "3"
+IndexRecords.request_id: uint32, tag = "4"
+IndexRecords.epoch: fixed64, tag = "5"
+IndexRecords.through: uint64, tag = "6"
+IndexRecords.reset: bool, tag = "7"
+ReconcileRequest.folder_id: bytes = "vec", tag = "1"
+ReconcileRequest.request_id: uint32, tag = "2"
+ReconcileRequest.prefix: bytes = "vec", tag = "3"
+ReconcileRequest.digest: bytes = "vec", tag = "4"
+ReconcileReply.folder_id: bytes = "vec", tag = "1"
+ReconcileReply.request_id: uint32, tag = "2"
+ReconcileReply.outcome: uint32, tag = "3"
+ReconcileReply.children: bytes = "vec", repeated, tag = "4"
+ReconcileReply.epoch: fixed64, tag = "5"
+ReconcileReply.through: uint64, tag = "6"
+Status.folders: message, repeated, tag = "1"
+Status.device_name: string, tag = "2"
+FolderStatus.folder_id: bytes = "vec", tag = "1"
+FolderStatus.index_records: uint64, tag = "2"
+FolderStatus.bytes_needed: uint64, tag = "3"
+FolderStatus.paused: bool, tag = "4"
+FolderStatus.free_disk_bytes: uint64, tag = "5"
+FolderStatus.chunks_stored: uint64, tag = "6"
+FolderStatus.extra_versions: uint64, tag = "7"
+ChunkRequest.folder_id: bytes = "vec", tag = "1"
+ChunkRequest.cipher_hash: bytes = "vec", tag = "2"
+ChunkReply.folder_id: bytes = "vec", tag = "1"
+ChunkReply.cipher_hash: bytes = "vec", tag = "2"
+ChunkReply.status: uint32, tag = "3"
+ChunkReply.data: bytes = "vec", tag = "4"
+
+[close reasons]
+0 Unspecified
+1 Shutdown
+2 ProtocolError
+3 MessageTooLarge
+4 UnsupportedCriticalType
+5 NoCommonSuite
+6 LimitTooSmall
+7 ProofRejected
+8 NoCommonFolder
+9 VerificationFailed
+10 TooManyConnections
+11 Timeout
+12 UpdateNeeded
+
+[proof results]
+1 Accepted
+2 Rejected
+
+[chunk replies]
+1 Ok
+2 NotFound
+3 Busy
+
+[reconcile replies]
+1 Equal
+2 Children
+3 Records
+
+[record kinds]
+1 File
+2 Directory
+
+[tiers]
+1 Write
+2 Read
+3 Sealed
+
+[roles]
+1 A
+2 B
+
+[labels]
+licketysync/v1/folder/ml-dsa-65 (DeriveKey of write secret)
+licketysync/v1/folder/data-key (DeriveKey of write secret)
+licketysync/v1/data/access-key (DeriveKey of data key)
+licketysync/v1/data/chunk-key (DeriveKey of data key)
+licketysync/v1/data/chunk-nonce-key (DeriveKey of data key)
+licketysync/v1/data/chunk-hash-key (DeriveKey of data key)
+licketysync/v1/data/chunk-table-key (DeriveKey of data key)
+licketysync/v1/data/chunk-cut-key (DeriveKey of data key)
+licketysync/v1/data/record-key (DeriveKey of data key)
+licketysync/v1/data/path-tag-key (DeriveKey of data key)
+licketysync/v1/handshake/hint-key (DeriveKey of access key)
+licketysync/v1/handshake/payload-key (DeriveKey of access key)
+licketysync/v1/handshake/channel-binding (TlsExporter of empty context, 32 bytes)
+licketysync/v1/key/device-ml-dsa-65 (DeriveKey of device seed)
+licketysync/v1/key/libp2p-identity (DeriveKey of device seed)
+licketysync/v1/key/dht-bep44 (DeriveKey of device seed)
+licketysync/v1/key/key-store (DeriveKey of store key)
+licketysync/v1/hash/id/folder (Hash of be16(suite) || folder verification key)
+licketysync/v1/hash/id/device (Hash of be16(suite) || device public key)
+licketysync/v1/hash/record (Hash of record body)
+licketysync/v1/hash/chunk (Hash of stored chunk blob)
+licketysync/v1/hash/set-leaf (Hash of be32(count) || record hashes, ascending)
+licketysync/v1/hash/set-node (Hash of 16 child digests (32 each))
+licketysync/v1/hash/discovery-peer (Hash of salt (16) || announcer libp2p identity key (32))
+licketysync/v1/hash/discovery-lan (Hash of salt || folder ID || peer tag || be64(minute))
+licketysync/v1/hash/discovery-dht (Hash of folder ID || be64(day))
+licketysync/v1/hash/transcript (Hash of protocol ID, channel kind, channel binding, both libp2p identity keys, both Hellos)
+licketysync/v1/hash/key-store (Hash of key store file before its checksum)
+licketysync/v1/hash/page (Hash of be64(length) || bytes of each file's path, then of its contents, in order)
+licketysync/v1/sig/index (SigPrefix of index record body)
+licketysync/v1/sig/cleanup (SigPrefix of cleanup record body)
+licketysync/v1/sig/device-proof (SigPrefix of transcript hash || role)
+
+[settings]
+lan-discovery
+direct-connections
+hole-punching
+internet-discovery
+public-relays
+tor
+port-mapping
+coordinating
+relaying
+internet-directory
+browser-connections
+browser-web-socket
+
+[levels of a setting]
+off
+on
+folder-peers
+connected-devices
+known-devices
+own-folders
+anyone
+
+[constants]
+protocol: "/licketysync/sync/0.1"
+sync port: 17_962
+beacon port: 17_963
+mDNS port: 5353
+mDNS group, IPv4: Ipv4Addr::new(224, 0, 0, 251)
+mDNS group, IPv6: Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0xfb)
+mDNS service: b"\x0c_licketysync\x04_udp\x05local\0"
+no compression: "none"
+index record type: 16
+cleanup record type: 17
+hash: "blake3"
+holds the folder's verification key: 1
+needs the folder's verification key: 2
+write key prefix: "lsw"
+read key prefix: "lsr"
+sealed key prefix: "lss"
+link prefix: "https://licketysync.app/join#"
+store table: "CREATE TABLE kv (k BLOB PRIMARY KEY NOT NULL, v BLOB NOT NULL) WITHOUT ROWID"
+store application: 0x4c6b_5379
+store format: { let [high, low] = Suite::FOLDER.be16(); i32::from_be_bytes([0, 0, high, low]) }
+engine records: b"e/r/"
+engine arrivals: b"e/a/"
+engine base-only records: b"e/b/"
+engine slots: b"e/s/"
+engine numbers: b"e/m/"
+engine peers: b"e/p/"
+engine chunks: b"e/c/"
+engine held chunks: b"e/h/"
+engine chunks to free: b"e/f/"
+engine file entries: b"e/l/"
+engine trust: b"e/v/"
+engine verification keys: b"e/k/"
+engine probe: b"e/probe"
+file entry format: 1
+file entry states: [ (0x0f, false, false), (0x33, false, true), (0x55, true, false), (0x69, true, true), ]
+engine stopped: 0x0f
+engine runs: 0xf0
+engine waited: 0x33
+service store: "service.db"
+service settings: b"settings"
+service folders: b"folder/"
+key store: "keys"
+key store magic: b"licketysync-keys"
+key store version: Suite::FOLDER.as_u16()
+attribute of the platform's keys: ("application", "licketysync")
+attribute with a key's ID: "store"
+settings file: "settings.ini"
+data directory record: "data-dir"
+data directory record, off: b"off"
+systemd unit: "licketysync.service"
+desktop entry: "app.licketysync.desktop"
+systemd unit's first line: "# LicketySync wrote this unit, and writes it anew when \"Start when you sign in\" is turned on."
+hidden directory: ".licketysync"
+marker: "folder"
+unfinished files: "tmp"
+held files: "held"
+archive: "archive"
+held file's note: ".note"
+held file that is done: ".old"
+archived file without a name: "file"
+ignore file: ".syncignore"
+
+[numbers in protocol/src/limits.rs]
+PRE_HELLO_LIMIT: 65_536
+MIN_MESSAGE_SIZE: 8_388_608
+DEFAULT_MESSAGE_SIZE: 16_777_216
+MAX_MESSAGE_SIZE: 67_108_864
+MAX_FIELD_NUMBER: (1 << 29) - 1
+MAX_INDEX_RECORD_BYTES: licketysync_keys::records::MAX_INDEX_RECORD_BYTES
+MAX_SEND_QUEUE: 128 << 20
+MAX_PROOFS_PER_CONNECTION: 256
+MAX_OPEN_FOLDERS_PER_CONNECTION: 64
+MAX_SUITES: 16
+MAX_LIST_ENTRIES: 32
+MAX_LIST_ENTRY_BYTES: 20
+MAX_FEATURES: 32
+MAX_FEATURE_NAME_BYTES: 32
+HELLO_NONCE_LEN: 32
+LIBP2P_IDENTITY_LEN: 32
+MAX_CLOSE_DETAIL_BYTES: 256
+DEVICE_SIGNATURE_LEN: licketysync_keys::suite::sizes::ML_DSA_65_SIG
+HINT_LEN: 32
+PROOF_NONCE_LEN: 24
+MIN_PROOF_SEALED: 16
+MAX_PROOF_SEALED: 1_024
+INDEX_RECORD_TYPE: licketysync_keys::records::INDEX_RECORD_TYPE
+CLEANUP_RECORD_TYPE: licketysync_keys::records::CLEANUP_RECORD_TYPE
+MAX_CHUNKS: 32_768
+MAX_SEALED_BYTES: licketysync_keys::sealed_meta::MAX_INDEX_SEALED_BYTES
+MAX_CLEANUP_SEALED_BYTES: licketysync_keys::sealed_meta::MAX_CLEANUP_SEALED_BYTES
+MAX_VECTOR_ENTRIES: 32
+DAY_US: 86_400_000_000
+MAX_COUNTER: 315_569_520_000_000_000
+CLOCK_FLOOR_MAX: MAX_COUNTER / 2
+MARK_SLACK: DAY_US
+TOMBSTONE_HORIZON: 365 * DAY_US
+PEER_NAMES_WINDOW: 30 * DAY_US
+MAX_REPLACES: 64
+MAX_CLEANUP_ENTRIES: 16_384
+MAX_CLEANUP_GROUPS: 1_024
+MAX_STALE_KNOWN: 65_536
+MAX_PENDING_PUSHES: 4_096
+MAX_NOTE_VERIFICATIONS: 4_096
+MAX_PEER_NAMES: 1_048_576
+MAX_PATH_BYTES: 4_096
+MAX_NAME_BYTES: 255
+MAX_CHUNK_PLAINTEXT: licketysync_keys::chunk::MAX_CHUNK_PLAINTEXT
+MIN_STORED_LEN: licketysync_keys::chunk::MIN_STORED_LEN
+MAX_STORED_LEN: licketysync_keys::chunk::MAX_STORED_LEN
+MAX_PAGE_RECORDS: 4_096
+MIN_PAGE_RECORDS: 64
+MAX_LOCAL_SEQ: 1 << 62
+RECONCILE_LEAF_MAX: 64
+KEY_BYTES: 64
+MAX_PREFIX_NIBBLES: 2 * KEY_BYTES
+MAX_WORK_LIST: 15 * MAX_PREFIX_NIBBLES + 1
+MAX_RECONCILE_PASSES: 4
+MAX_PASS_REQUESTS: 65_536
+PEER_STATE_HORIZON: 90 * DAY_US
+MAX_PEER_STATES: 4_096
+MAX_STATUS_FOLDERS: 1_024
+MAX_DEVICE_NAME_BYTES: 64
+DEFAULT_REQUESTS_IN_FLIGHT: 64
+MAX_REQUESTS_IN_FLIGHT: 1_024
+MAX_UNSUPPORTED_TYPES: 32_768
+SYNC_PORT: 17_962
+BEACON_PORT: 17_963
+
+[numbers in keys/src/chunk.rs]
+MAX_CHUNK_PLAINTEXT: 4 * 1024 * 1024
+HEADER_LEN: 5
+MIN_STORED_LEN: 46
+MAX_STORED_LEN: 4_325_416
+
+[numbers in keys/src/chunker.rs]
+MIN_CHUNK_LEN: 512 * 1024
+WINDOW: 64
+CUT_BITS: 20
+P_LOW: 0x1b
+SPEC: Bounds { min: MIN_CHUNK_LEN, max: MAX_CHUNK_PLAINTEXT, threshold: 1 << (u32::BITS - CUT_BITS), }
+P: (1 << 64) | 0b1_1011
+
+[numbers in keys/src/key_store.rs]
+SALT: 16
+SEAL_OVERHEAD: sizes::NONCE + sizes::TAG
+CURRENT: Self { memory: 65_536, passes: 3, lanes: 4, }
+
+[numbers in keys/src/sealed_meta.rs]
+MIN_SEALED_BYTES: sizes::NONCE + sizes::TAG
+MIN_BUCKET: 256
+MAX_INDEX_BUCKET: 1 << 21
+MAX_CLEANUP_BUCKET: 1024
+MAX_INDEX_SEALED_BYTES: MIN_SEALED_BYTES + MAX_INDEX_BUCKET
+MAX_CLEANUP_SEALED_BYTES: MIN_SEALED_BYTES + MAX_CLEANUP_BUCKET
+
+[numbers in keys/src/suite.rs]
+ONE: Suite(1)
+TEST_VERSION: 1
+FOLDER: Suite::of_test_version(Suite::TEST_VERSION)
+ALL: [Tier::Write, Tier::Read, Tier::Sealed]
+SUITE: 2
+ML_DSA_65_PK: 1952
+ML_DSA_65_SIG: 3309
+ED25519_PK: 32
+ED25519_SIG: 64
+KEY: 32
+ID: 32
+DEVICE_PUBLIC_KEY: SUITE + ML_DSA_65_PK
+WRITE_PAYLOAD: SUITE + KEY
+READ_PAYLOAD: SUITE + ID + KEY
+SEALED_PAYLOAD: SUITE + ID + KEY
+WRITE_KEY_STRING: 65
+READ_KEY_STRING: 116
+SEALED_KEY_STRING: 116
+NONCE: 24
+TAG: 16
+
+[layouts]
+engine numbers: fn encode_meta(m: &StoredMeta) -> Vec<u8> { [m.hw, m.next_seq, m.epoch] .iter() .chain(m.last_signed_us.as_ref()) .flat_map(|n| n.to_be_bytes()) .collect() }
+engine peer: fn encode_peer(p: &PeerState) -> Vec<u8> { let mut out: Vec<u8> = [ p.epoch, p.cursor, p.round_ended_us, p.names_window_us, p.names, ] .iter() .flat_map(|n| n.to_be_bytes()) .collect(); out.push(u8::from(p.caught_up)); out }
+engine slot: fn slot_key(folder: &FolderId, tag: &PathTag, place: &Place) -> Vec<u8> { let mut id = tag.as_bytes().to_vec(); match place { Place::Path => id.push(0), Place::Copy(name) => { id.push(1); id.extend_from_slice(name.as_bytes()); } } key_of(SLOTS, folder, &id) }
+engine changes: pub(crate) fn stage_changes( storage: &mut dyn Storage, folder: &FolderId, changes: &ChangeSet, ) -> Result<(), StorageError> { for (record, seq) in &changes.put { let mut value = seq.to_be_bytes().to_vec(); value.extend_from_slice(&record.to_bytes()); storage.put(&record_key(folder, &record.hash()), &value)?; } for (hash, arrival) in &changes.arrivals { storage.put( &key_of(ARRIVALS, folder, hash.as_bytes()), &arrival.to_be_bytes(), )?; } for record in &changes.base_only_put { storage.put( &key_of(BASE_ONLY, folder, record.hash().as_bytes()), &record.to_bytes(), )?; } if let Some(meta) = &changes.meta { storage.put(&meta_key(folder), &encode_meta(meta))?; } for ((tag, place), record) in &changes.bases { let key = slot_key(folder, tag, place); match record { Some(h) => storage.put(&key, h.as_bytes())?, None => storage.delete(&key)?, } } for (device, state) in &changes.peers { let key = key_of(PEERS, folder, device.as_bytes()); match state { Some(p) => storage.put(&key, &encode_peer(p))?, None => storage.delete(&key)?, } } for hash in &changes.freed { storage.put(&free_key(folder, hash), &[])?; } for hash in &changes.remove { storage.delete(&record_key(folder, hash))?; storage.delete(&key_of(ARRIVALS, folder, hash.as_bytes()))?; } for hash in &changes.base_only_remove { storage.delete(&key_of(BASE_ONLY, folder, hash.as_bytes()))?; } Ok(()) }
+engine file entry, trust: fn encode(&self) -> Vec<u8> { let says = (self.unseen, self.stamp.is_some()); let state = STATES.iter().find(|s| (s.1, s.2) == says); let mut out = vec![FORMAT, state.map_or(0, |s| s.0)]; out.extend_from_slice(self.record.as_bytes()); if let Some((stamp, generation)) = &self.stamp { out.extend_from_slice(&generation.to_be_bytes()); out.extend_from_slice(&stamp.0); } out }
+engine file entry, trust: fn encode(&self) -> Vec<u8> { let mut out = self.generation.to_be_bytes().to_vec(); match self.running { Running::No => out.push(STOPPED), Running::Waited => out.push(WAITED), Running::In(boot) => { out.push(RUNS); out.extend(boot.iter().flat_map(|b| b.0)); } } out }
+held file's names: pub(super) fn held_names(&self, number: u64) -> Result<(Name, Name, Name), ResolveError> { Ok(( self.name(&format!("h{number}"))?, self.name(&format!("h{number}{NOTE}"))?, self.name(&format!("h{number}{DONE}"))?, )) }
+kinds of channel: pub const fn kind(&self) -> &'static str { match self { Self::TlsExporter(_) => "tls-exporter", Self::NoiseWebSocket(_) => "noise-websocket", Self::NoiseWebTransport(_) => "noise-webtransport", Self::NoiseWebRtc(_) => "noise-webrtc", Self::NoiseCircuit(_) => "noise-circuit", Self::Simulator => "simulator", } }
+words of the settings file: pub(super) const fn as_str(self) -> &'static str { match self { Self::Connectivity(id) => id.as_str(), Self::DeviceName => "device-name", Self::ArchiveDays => "archive-days", Self::Advanced => "advanced", } }
+service settings: pub(crate) struct Kept { pub(crate) book: Book, file: KeptFile, edits: BTreeMap<String, Edited>, }
+service settings, file: struct KeptFile { #[serde(with = "any_path")] data_dir: PathBuf, #[serde(with = "any_path")] path: PathBuf, text: Option<String>, before: Option<Before>, doubted: bool, }
+service settings, saved: struct Before { text: Option<String>, }
+service settings, edit: struct Edited { before: Option<String>, after: Option<String>, }
+service settings, book: pub struct Book { revision: u64, answered: bool, connectivity: BTreeMap<SettingId, SettingState>, defaults: BTreeMap<SettingId, SettingLevel>, device_name: Option<String>, archive_days: u32, advanced: bool, closed: BTreeSet<SettingId>, }
+service folder: pub struct Record { pub path: PathBuf, pub folder_id: String, pub tier: Tier, #[serde(default)] pub addresses: Vec<String>, pub book: FolderBook, }
+service folder, book: pub struct FolderBook { pub name: Option<String>, pub paused: bool, revision: u64, switches: BTreeMap<SettingId, SettingState>, brake: Brake, archive_days: Option<u32>, }
+service folder, brake: pub struct Brake { pub on: bool, pub percent: u32, pub files: u64, }

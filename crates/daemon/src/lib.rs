@@ -40,6 +40,8 @@ pub mod registry;
 #[cfg(unix)]
 mod replace;
 pub mod run;
+#[cfg(test)]
+mod samples;
 pub mod serve;
 #[cfg(unix)]
 pub mod service;

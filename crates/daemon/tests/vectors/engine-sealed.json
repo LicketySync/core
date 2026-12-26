@@ -1,0 +1,25 @@
+{
+  "sample": {
+    "device_seed": "4242424242424242424242424242424242424242424242424242424242424242",
+    "finds": {
+      "chunks": [
+        "0be4531a50deda1dc7b48245f9f055d161104b40b7a91f70e8250de084ed8e1a"
+      ],
+      "extra_versions": 0,
+      "files": [],
+      "high_water": 0,
+      "lacking": 0,
+      "last_signed_us": null,
+      "records": [
+        "171103b89dac91520ecb846e180ff7b65ddc81a7e3aa47b9b98ad57df345c81b",
+        "bf0a596cc4f094dd8b17b3178577f9cc2f0b835b37f9756b0246738f903e419c"
+      ],
+      "tier": "Sealed",
+      "watermark": 0
+    },
+    "opened_with": "6c7373316c75716d37676a75737a767470657866766e3963656663613237636639347067723976377166346e617a706663756c6776366a757338746b78783278326a773838397475396d6d6465737033376e6d38737963326d6e7478743463616166667278303639787a79717371616c32723379",
+    "unix_seconds": 1767225701
+  },
+  "what": "What a device finds in engine-sealed.db, at the time that it starts",
+  "written_by": "test version 1"
+}

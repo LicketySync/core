@@ -80,6 +80,8 @@ licketysync-protocol = { path = "../protocol" }
 serde_json = "1"
 # The storage conformance suite (runtime::conformance).
 licketysync-engine = { path = "../engine", features = ["testkit"] }
+# The devices whose stores are kept as samples (`samples`).
+licketysync-sim = { path = "../sim" }
 # commit_hook, to make a commit fail in tests as a full disk does; set_limit,
 # to make a row too large without a gigabyte of it.
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache", "hooks", "limits"] }

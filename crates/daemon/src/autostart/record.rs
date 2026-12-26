@@ -39,10 +39,10 @@ const OFF: &[u8] = b"off";
 
 /// What is on record.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Record {
-    pub(super) data_dir: PathBuf,
+pub(crate) struct Record {
+    pub(crate) data_dir: PathBuf,
     /// Whether the start was turned on here, and not off again.
-    pub(super) on: bool,
+    pub(crate) on: bool,
 }
 
 /// The account the service runs as.
@@ -118,7 +118,7 @@ impl Account {
         self.home.join(".local/state/licketysync")
     }
 
-    pub(super) fn record(&self) -> PathBuf {
+    pub(crate) fn record(&self) -> PathBuf {
         self.record_dir().join(NAME)
     }
 
@@ -134,7 +134,7 @@ impl Account {
     }
 
     /// What is recorded; `None` without a record.
-    pub(super) fn read(&self) -> Result<Option<Record>, Unusable> {
+    pub(crate) fn read(&self) -> Result<Option<Record>, Unusable> {
         let at = self.record();
         let failed = |why: io::Error| Unusable::Io(at.clone(), why);
         // Opened without waiting for anything, as a pipe would make it.
@@ -174,7 +174,7 @@ impl Account {
     }
 
     /// Puts this on record, or with `None` removes the record.
-    pub(super) fn write(&self, record: Option<&Record>) -> Result<(), Unusable> {
+    pub(crate) fn write(&self, record: Option<&Record>) -> Result<(), Unusable> {
         let at = self.record();
         let failed = |why: io::Error| Unusable::Io(at.clone(), why);
         let Some(Record { data_dir, on }) = record else {

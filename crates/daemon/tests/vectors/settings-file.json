@@ -1,0 +1,5 @@
+{
+  "sample": "# LicketySync's settings on this device. You can also change everything on its\n# page, or with \"licketysync settings\".\n# After you change this file, run: licketysync settings reload\n# Until then, or until LicketySync starts again, the old settings count.\n\n# Find devices on my network: off, on or default\nlan-discovery = on\n\n# Connect directly: off, on or default\ndirect-connections = off\n\n# This device's name\ndevice-name = Kitchen laptop\n\n# Show advanced details: on or off\nadvanced = on\n",
+  "what": "The settings file (settings.ini)",
+  "written_by": "test version 1"
+}

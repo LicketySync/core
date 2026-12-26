@@ -1,0 +1,8 @@
+{
+  "sample": {
+    "h0": "What the person wrote.",
+    "h0.note": "Fotos/Ärger im Büro.txt"
+  },
+  "what": "A held file and its note in .licketysync/held, by their names there",
+  "written_by": "test version 1"
+}

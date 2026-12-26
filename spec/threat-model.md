@@ -836,9 +836,10 @@ AES-128, as chunk lengths (`suites.md`, chunk boundaries). The one generator wri
 simulator's seeded statistical one (SplitMix64 in the `sim` crate), which feeds the runtime's
 randomness trait in simulator runs
 only, so secrets, nonces and salts in a simulated run come from it; it is not cryptography, `sim` is
-never a dependency of `daemon`, `cli` or `decrypt` (reviewed on every `Cargo.toml` change), and no
-production build contains it, so this rule permits both and says so (`suites.md`, randomness). Stops
-the class of flaw that hand-written combiners and wrappers introduced in MEGA 2022 and Nextcloud
+never a normal or build dependency of `daemon`, `cli` or `decrypt` (reviewed on every `Cargo.toml`
+change, and `ci/no-test-signer.sh` refuses the signer that it would bring; `daemon`'s tests use it),
+and no production build contains it, so this rule permits both and says so (`suites.md`,
+randomness). Stops the class of flaw that hand-written combiners and wrappers introduced in MEGA 2022 and Nextcloud
 2024. Enforced by `deny.toml` bans and cargo-vet; reviewed in every change that touches `keys`,
 `protocol` or `engine`.
 

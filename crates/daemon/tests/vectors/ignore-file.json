@@ -1,0 +1,22 @@
+{
+  "sample": {
+    "file": "# Built, not written.\n*.tmp\n!keep.tmp\n/build/\ndocs/**/draft-?.txt\n\\#1\n",
+    "ignored": [
+      "a.tmp",
+      "d/b.tmp",
+      "build/",
+      "build/x",
+      "docs/a/draft-1.txt",
+      "#1"
+    ],
+    "not_ignored": [
+      "keep.tmp",
+      "build",
+      "d/build/",
+      "docs/draft-10.txt",
+      "a.txt"
+    ]
+  },
+  "what": "An ignore file (.syncignore) in the folder's root, and what it ignores",
+  "written_by": "test version 1"
+}

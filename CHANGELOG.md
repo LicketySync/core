@@ -67,6 +67,18 @@ changed and why.
   stops or restarts closes its socket, with the connections it had not taken yet. That now counts as
   a service on its way out, as one that breaks off later did already: `stop` and `open` ask again, and
   so does `restart` once the service has agreed to it.
+- Tests: a change by accident to a format that LicketySync stores or sends now fails a test.
+  `crates/daemon/tests/vectors/` keeps a sample of each format as a build wrote it: every message,
+  the records and chunks, the keys as text, link and file, the discovery beacons, the stores of a
+  write, a read and a sealed device, the key store, the service's store, the settings file, a
+  folder's marker, a held file and an ignore file. Every later build must read them. `numbers.txt`
+  beside them lists the numbers, names and limits of the formats, and the source of what lays out a
+  stored row: two fields that change places leave a sample that is still read, but wrongly.
+  - The vectors could not do this: they are written again with each reviewed change, so none of them
+    says what an earlier build left on a disk.
+  - Test versions need not read each other's data, so a sample can be replaced: its file is deleted
+    by hand and written anew (`CONTRIBUTING.md`, "Changing a format"). Nothing writes over one, since
+    a switch that did would also hide a change that nobody meant.
 - Specs: Tor is no longer planned (`threat-model.md` TM-25, `protocol.md` 9, `suites.md` 2.6). It
   needed a second program with cryptography of its own that is not post-quantum, and it is slow for
   files; direct connections, hole punching and public relays connect most devices without it. It

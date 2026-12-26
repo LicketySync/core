@@ -1,0 +1,183 @@
+{
+  "sample": {
+    "device_seed": "4040404040404040404040404040404040404040404040404040404040404040",
+    "finds": {
+      "chunks": [
+        "0b93d064cd563aa0fcd1cd61b676d6a5d214c5b10f10caeccf5df20ea391c0dd",
+        "1c9be016f057d6c49583ce8424db2240cac66996340f1d5e9bf1197b9403c681",
+        "484a68ddd2bfcc3eb73ec1af5676d82a5d98935eb23bdc28d59f750e120339a2",
+        "6988b604cdbe2ec42a1d02f81e5237f45ac8acc82ae0670a64c78c5b537e0af4",
+        "cf527e0be838496793f7390692fa2ae3808fe6bce9edd08660f769011acf8091"
+      ],
+      "extra_versions": 0,
+      "files": [
+        {
+          "bases": [
+            [
+              "Path",
+              "e0c3417d365ca09f16056d7673102ae0fdb7d7c43491c6f1bb81d2b44cc7801d"
+            ]
+          ],
+          "heads": [
+            {
+              "content": null,
+              "deleted": false,
+              "mtime_ns": 1767225600100994487,
+              "record": "e0c3417d365ca09f16056d7673102ae0fdb7d7c43491c6f1bb81d2b44cc7801d",
+              "size": 0
+            }
+          ],
+          "path": "d"
+        },
+        {
+          "bases": [
+            [
+              "Path",
+              "4fb3d36a64bd601df6bd3bcb18974b1d931b729ad927a396e84345886755e928"
+            ]
+          ],
+          "heads": [
+            {
+              "content": null,
+              "deleted": false,
+              "mtime_ns": 1767225600100994487,
+              "record": "4fb3d36a64bd601df6bd3bcb18974b1d931b729ad927a396e84345886755e928",
+              "size": 0
+            }
+          ],
+          "path": "d/e"
+        },
+        {
+          "bases": [
+            [
+              "Path",
+              "552006b9b6647aaad8da5bfee6290d24943b9c8d29bb5285c5c7f9694fc62751"
+            ]
+          ],
+          "heads": [
+            {
+              "content": "191212c7b3e1cd747d3562fde1b1157b1408a9f40b2c35de7255899b7aace433",
+              "deleted": false,
+              "mtime_ns": 1767225638122215765,
+              "record": "552006b9b6647aaad8da5bfee6290d24943b9c8d29bb5285c5c7f9694fc62751",
+              "size": 58
+            }
+          ],
+          "path": "d/e/f"
+        },
+        {
+          "bases": [
+            [
+              "Path",
+              "ea96d34a177dc6b54f54823045c0a572b0d4f7a305c15765eb348122da66063f"
+            ]
+          ],
+          "heads": [
+            {
+              "content": "be12671189cc78cfbd9040eb2de968dbf2608dd31a68bb641770f1ca910ff11f",
+              "deleted": false,
+              "mtime_ns": 1767225667987417837,
+              "record": "ea96d34a177dc6b54f54823045c0a572b0d4f7a305c15765eb348122da66063f",
+              "size": 58
+            }
+          ],
+          "path": "d/f"
+        },
+        {
+          "bases": [
+            [
+              "Path",
+              "260f4b82ac0c15ae9a813a44da151c0a05ae5c7686ef7055a2c6924a88a3d3e6"
+            ]
+          ],
+          "heads": [
+            {
+              "content": "d402320b22e03ffc9606208f82f7fe50958a25bbf88d5a210645faa30b83da9d",
+              "deleted": false,
+              "mtime_ns": 1767225649138000495,
+              "record": "260f4b82ac0c15ae9a813a44da151c0a05ae5c7686ef7055a2c6924a88a3d3e6",
+              "size": 58
+            }
+          ],
+          "path": "d/f (conflict 013f3d76)"
+        },
+        {
+          "bases": [
+            [
+              "Path",
+              "db5298cd7bf79e83cb0dbe2354a55815804da388d1b0653cb30968917ac19d08"
+            ]
+          ],
+          "heads": [
+            {
+              "content": null,
+              "deleted": true,
+              "mtime_ns": 1767225646000000000,
+              "record": "db5298cd7bf79e83cb0dbe2354a55815804da388d1b0653cb30968917ac19d08",
+              "size": 0
+            }
+          ],
+          "path": "d/f.new"
+        },
+        {
+          "bases": [
+            [
+              "Path",
+              "5314f47b6e7f0aa28fe04fdaa865d35c029d8e2ef9f2e8bf32cbaa5928500a91"
+            ]
+          ],
+          "heads": [
+            {
+              "content": "27ba389274bd9daa0dc6c87180ca4d6795331d22e49666f22a82e73478fa39eb",
+              "deleted": false,
+              "mtime_ns": 1767225665225417837,
+              "record": "ae84b7fa381af695e79a8e028dea57ba2d5924debfdf724a3465b6bd06e73746",
+              "size": 58
+            }
+          ],
+          "path": "f"
+        },
+        {
+          "bases": [
+            [
+              "Path",
+              "07f7da83332f591dd3650f45ac95f4f6b908765fa588369ee9533945266e4479"
+            ]
+          ],
+          "heads": [
+            {
+              "content": "5e35a8860c415b66c473fa49ad1cd735f7d74975eed30e7466accf29e413821c",
+              "deleted": false,
+              "mtime_ns": 1767225651178417837,
+              "record": "07f7da83332f591dd3650f45ac95f4f6b908765fa588369ee9533945266e4479",
+              "size": 60008
+            }
+          ],
+          "path": "g"
+        }
+      ],
+      "high_water": 1767225668000001,
+      "lacking": 0,
+      "last_signed_us": null,
+      "records": [
+        "0191962bda4094854c69e503d711fdbcb733e821ad1193ac797360d21e8cfcc3",
+        "07f7da83332f591dd3650f45ac95f4f6b908765fa588369ee9533945266e4479",
+        "1d5a9235e01f2eb761733babc4a501fa1b93727b0568275ea57d741f44cdb522",
+        "260f4b82ac0c15ae9a813a44da151c0a05ae5c7686ef7055a2c6924a88a3d3e6",
+        "4fb3d36a64bd601df6bd3bcb18974b1d931b729ad927a396e84345886755e928",
+        "552006b9b6647aaad8da5bfee6290d24943b9c8d29bb5285c5c7f9694fc62751",
+        "7d7a2940c766027222bafbb8b834df181613a717accdc41af6c8f94b7944d8a8",
+        "ae84b7fa381af695e79a8e028dea57ba2d5924debfdf724a3465b6bd06e73746",
+        "db5298cd7bf79e83cb0dbe2354a55815804da388d1b0653cb30968917ac19d08",
+        "e0c3417d365ca09f16056d7673102ae0fdb7d7c43491c6f1bb81d2b44cc7801d",
+        "ea96d34a177dc6b54f54823045c0a572b0d4f7a305c15765eb348122da66063f"
+      ],
+      "tier": "Write",
+      "watermark": 0
+    },
+    "opened_with": "6c7377316c757133717971737a716770717971737a716770717971737a716770717971737a716770717971737a716770717971737a7167707179717a3972703830",
+    "unix_seconds": 1767225729
+  },
+  "what": "What a device finds in engine-write.db, at the time that it starts",
+  "written_by": "test version 1"
+}
