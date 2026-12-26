@@ -3,8 +3,8 @@
 # compile unsigned until the signing accounts exist (plan: Packaging).
 #
 # Least privilege (TM-29). The build job runs third-party actions, the tools
-# they install, for x86-64 a compiler from Ubuntu's archive as it is that day,
-# and every dependency's build script, so its token can read the repository and
+# they install, compilers from Ubuntu's archive as it is that day, and every
+# dependency's build script, so its token can read the repository and
 # nothing else, and checkout keeps it out of .git/config. The
 # attest job runs only GitHub's own actions and a shell check, on the archives
 # the build job hands it, and none of the repository's code; only it, in this
@@ -35,7 +35,7 @@ name: Release
 on:
   push:
     tags: ["v*"]
-  # A run by hand builds both targets from any branch or tag, to try the
+  # A run by hand builds every target from any branch or tag, to try the
   # workflow before the first tag; it never attests (see the attest job).
   workflow_dispatch:
 
@@ -100,22 +100,27 @@ jobs:
     needs: [ready, ui]
     strategy:
       matrix:
-        # Each target builds on a runner of its own architecture, so neither
-        # needs a cross linker or C cross-compiler (ubuntu-latest has neither
-        # for aarch64, where this leg could not have linked). The attest job
-        # names the same targets; a target is added in both places. x86-64 also
-        # makes the .deb and the .rpm, so it is built in a container
-        # (packaging/linux/in-container.sh): a program runs only with the C
-        # library it was linked against or a newer one, and the runner's is newer
-        # than that of systems the packages are for.
+        # All in one kind of container (packaging/linux/in-container.sh), which
+        # has the compilers for ARM and an old C library: a program runs only
+        # with the one it was linked against or a newer one. The archives hold
+        # the static programs, which run on any distribution. The packages for
+        # 64-bit computers hold those that use the system's C library: the
+        # static ones' memory allocator makes opening a large folder up to a
+        # third slower. The attest job names the same files; a target is added
+        # in both places.
         include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            package: packaging/linux/in-container.sh
-          - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            package: packaging/package.sh
-    runs-on: ${{ matrix.os }}
+          - target: x86_64-unknown-linux-gnu
+            packages: true
+          - target: aarch64-unknown-linux-gnu
+            packages: true
+          - target: x86_64-unknown-linux-musl
+            archive: true
+          - target: aarch64-unknown-linux-musl
+            archive: true
+          - target: armv7-unknown-linux-musleabihf
+            archive: true
+            packages: true
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
       contents: read
@@ -152,33 +157,35 @@ jobs:
       # The program with the page beside it, whose digest is compiled in
       # (spec/local-api.md section 8). Never with the stand-in feature, which
       # does not compile with a page.
-      - run: ${{ matrix.package }} --page ui/dist --target "$TARGET" --auditable "$RUNNER_TEMP/licketysync"
+      - run: packaging/linux/in-container.sh --page ui/dist --target "$TARGET" --auditable "$RUNNER_TEMP/licketysync"
       # What rustc read for each workspace crate in the build that ships: only
       # files the project rules scan (ci/check-dep-info.sh; threat-model.md TM-7).
       - run: ci/check-dep-info.sh
-      - run: cargo cyclonedx --format json --all
+      - run: cargo cyclonedx --format json --all --target "$TARGET"
       - run: >-
           cargo cyclonedx --format json --all --manifest-path ui/Cargo.toml
           --target wasm32-unknown-unknown
-      # The archive is what people get, so the program runs against the page
-      # once more out of it.
+      # The archive is what people get, so what is in it is what was tried.
+      - run: mkdir dist
       - name: Pack the program and the page
+        if: matrix.archive
         run: |
-          mkdir dist "$RUNNER_TEMP/unpacked"
+          mkdir "$RUNNER_TEMP/unpacked"
           archive="dist/licketysync-$TARGET.tar.gz"
           tar -C "$RUNNER_TEMP" --owner=0 --group=0 --numeric-owner --sort=name \
             -czf "$archive" licketysync
           tar -C "$RUNNER_TEMP/unpacked" -xzf "$archive"
-          python3 -I packaging/check.py "$RUNNER_TEMP/unpacked/licketysync"
-      # Unsigned. They ask for that container's C library or an older one.
+          diff -r "$RUNNER_TEMP/licketysync" "$RUNNER_TEMP/unpacked/licketysync"
+      # Unsigned. 2.34 is RHEL 9's C library; Ubuntu 22.04, where they are
+      # built, and Debian 12 have newer ones.
       - name: Make the .deb and the .rpm
-        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        if: matrix.packages
         run: |
           ci/nfpm-install.sh "$RUNNER_TEMP/bin"
-          PATH="$RUNNER_TEMP/bin:$PATH" packaging/linux/packages.sh --glibc 2.35 \
+          PATH="$RUNNER_TEMP/bin:$PATH" packaging/linux/packages.sh --glibc 2.34 \
             "$RUNNER_TEMP/licketysync" "$RUNNER_TEMP/packages"
           cp "$RUNNER_TEMP"/packages/* dist/
-      # The artifact holds the archive, named after its target, and the SBOMs
+      # The artifact holds the archive, the packages, or both, and the SBOMs
       # (one beside each workspace crate's Cargo.toml, and the web GUI's) under
       # sbom-<target>/, so that the attest job can merge the artifacts with no
       # name in common.
@@ -197,12 +204,36 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  # What the build job tried in QEMU, on a real 64-bit ARM processor. The 32-bit
+  # program is tried in QEMU alone.
+  arm:
+    name: try on 64-bit ARM
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: licketysync-aarch64-*
+          path: dist
+          merge-multiple: true
+      - run: |
+          tar -C "$RUNNER_TEMP" -xzf dist/licketysync-aarch64-unknown-linux-musl.tar.gz
+          python3 -I packaging/check.py "$RUNNER_TEMP/licketysync"
+          sudo apt-get install --yes ./dist/licketysync_*_arm64.deb
+          licketysync --version
+
   # The attestation says that this workflow built these archives from this tag
-  # on GitHub's runners. It cannot vouch for what the ui and build jobs ran:
+  # on GitHub's runners. It cannot vouch for what the ui, build and arm jobs ran:
   # a compromised step there still gets a genuine attestation for any bytes it
-  # hands on. merge-multiple puts both legs' files in one directory, so a
-  # compromised leg could replace the other leg's archive; that is inside the
-  # residual above, since both legs build the same code. What the split takes
+  # hands on. merge-multiple puts all legs' files in one directory, so a
+  # compromised leg could replace another leg's files; that is inside the
+  # residual above, since all legs build the same code. What the split takes
   # away is a third-party step's power to attest anything of its choosing at
   # any time, or to write the repository's contents. Only a pushed v* tag
   # attests, never a run by hand. Every action here is pinned by commit (the
@@ -210,7 +241,7 @@ jobs:
   # grants it; the job checks out nothing.
   attest:
     name: attest build provenance
-    needs: build
+    needs: [build, arm]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -218,28 +249,31 @@ jobs:
       id-token: write
       attestations: write
     env:
-      # The build job's matrix targets.
-      TARGETS: x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
+      # The build job's targets that make an archive, and what the .deb and the
+      # .rpm call the processors.
+      TARGETS: x86_64-unknown-linux-musl aarch64-unknown-linux-musl armv7-unknown-linux-musleabihf
+      DEB: amd64 arm64 armhf
+      RPM: x86_64 aarch64 armv7hl
     steps:
       # merge-multiple puts every artifact's files straight into dist/, whether
       # one artifact matches or several: dist/licketysync-<target>.tar.gz, the
-      # .deb and the .rpm, and dist/sbom-<target>/.
+      # .debs and the .rpms, and dist/sbom-<target>/.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: licketysync-*
           path: dist
           merge-multiple: true
-      # Exactly one archive per target, and the two packages of the tag's version,
-      # each a regular file (not a symlink), and no other licketysync* entry, or
-      # nothing is attested. Both packages write 1.0.0-beta.1 as 1.0.0~beta.1.
+      # Exactly one archive and one of each package per processor, of the tag's
+      # version, each a regular file (not a symlink), and no other licketysync*
+      # entry, or nothing is attested. Both packages write 1.0.0-beta.1 as 1.0.0~beta.1.
       - name: Check that dist holds exactly the expected archives and packages
         run: |
           version=${GITHUB_REF_NAME#v}
           version=${version/-/\~}
           want=$({
             for t in $TARGETS; do echo "f licketysync-$t.tar.gz"; done
-            echo "f licketysync_$version-1_amd64.deb"
-            echo "f licketysync-$version-1.x86_64.rpm"
+            for a in $DEB; do echo "f licketysync_$version-1_$a.deb"; done
+            for a in $RPM; do echo "f licketysync-$version-1.$a.rpm"; done
           } | sort)
           have=$(find dist -mindepth 1 -maxdepth 1 -name 'licketysync*' -printf '%y %f\n' | sort)
           if [ "$have" != "$want" ]; then

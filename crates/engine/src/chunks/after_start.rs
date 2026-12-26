@@ -225,7 +225,7 @@ fn one_check_reads_a_bounded_number_of_small_blobs() {
     let mut o = Opened::new(1, 10);
     let hash = |i: usize| {
         let mut h = [0; 32];
-        h[..8].copy_from_slice(&i.to_be_bytes());
+        h[..8].copy_from_slice(&(i as u64).to_be_bytes());
         CipherHash(h)
     };
     let many: BTreeSet<_> = (0..=CHECK_CHUNKS).map(hash).collect();

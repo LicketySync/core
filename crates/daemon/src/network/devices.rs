@@ -377,13 +377,13 @@ mod tests {
 
     fn device(n: usize) -> DeviceId {
         let mut id = [0; 32];
-        id[..8].copy_from_slice(&n.to_le_bytes());
+        id[..8].copy_from_slice(&(n as u64).to_le_bytes());
         DeviceId(id)
     }
 
     fn peer(n: usize) -> PeerId {
         let mut seed = [0; 32];
-        seed[..8].copy_from_slice(&n.to_le_bytes());
+        seed[..8].copy_from_slice(&(n as u64).to_le_bytes());
         let key = libp2p_identity::Keypair::ed25519_from_bytes(seed).unwrap();
         key.public().to_peer_id()
     }

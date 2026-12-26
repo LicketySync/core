@@ -2,6 +2,7 @@
 # says how to build them). Everything belongs to root, and nobody else may
 # change it: the program restarts itself after an update only then
 # (spec/local-api.md section 7.1). Nothing is switched on by installing.
+# The .deb for 32-bit ARM gets one script more, which packages.sh adds.
 # packaging/linux/check_packages.py holds both packages against its own list of
 # files, so a new file is added there too.
 name: licketysync
@@ -28,10 +29,11 @@ overrides:
   # What a desktop has already and a server can do without: the question before a
   # write key is shown, opening the page, and notices.
   deb:
-    depends: ["libc6 (>= ${LS_GLIBC})", libgcc-s1]
+    # For a static program these are empty, and nfpm leaves them out.
+    depends: ["${LS_DEB_LIBC}", "${LS_DEB_LIBGCC}"]
     suggests: [polkitd | policykit-1, xdg-utils, libnotify-bin]
   rpm:
-    depends: ["libc.so.6(GLIBC_${LS_GLIBC})(64bit)", "libgcc_s.so.1()(64bit)", /bin/sh]
+    depends: ["${LS_RPM_LIBC}", "${LS_RPM_LIBGCC}", /bin/sh]
     suggests: [polkit, xdg-utils, libnotify]
 deb:
   compression: xz

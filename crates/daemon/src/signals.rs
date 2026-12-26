@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
-use nix::sys::pthread::pthread_kill;
+use nix::sys::pthread::{Pthread, pthread_kill};
 use nix::sys::signal::{SigSet, SigmaskHow, Signal};
 use tokio::sync::watch;
 
@@ -28,7 +28,7 @@ const WAKE: Signal = Signal::SIGUSR1;
 ///
 /// A program these threads start inherits the block (`std`'s `Command` leaves
 /// the signal mask as it is), so SIGTERM and SIGINT would not end it: whoever
-/// has the service start one must undo that for it.
+/// has the service start one must undo that for it, or end it with SIGKILL.
 #[derive(Debug)]
 #[must_use = "dropped, it holds nothing back"]
 pub struct HeldSignals {
@@ -99,8 +99,10 @@ impl Asked {
     /// after this waits for the program that this process runs next.
     pub(crate) fn close(self) -> bool {
         self.enough.store(true, Ordering::Release);
+        // The standard library gives a number, which is a pointer in musl.
+        let thread = self.thread.as_pthread_t() as Pthread;
         // It fails only when the thread has ended.
-        let _ = pthread_kill(self.thread.as_pthread_t(), WAKE);
+        let _ = pthread_kill(thread, WAKE);
         let _ = self.thread.join();
         *self.came.borrow()
     }

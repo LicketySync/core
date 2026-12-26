@@ -4,8 +4,9 @@
 # never replaces it. And the builds that must not be: with a digest that is
 # none, and of a stand-in service that carries the page. Run by gate.sh and by
 # ci.yml's ui job. On Linux x86-64 it then writes the .deb and the .rpm from it
-# (packaging/linux/packages.sh, which checks them) and tries the script that
-# stops LicketySync before a removal.
+# (packaging/linux/packages.sh, which checks them), and those for ARM from
+# stand-ins for its programs, and tries the two scripts that packages run. The
+# builds for ARM and the static ones themselves are only run by release.yml.
 # Usage: ci/test-package.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -66,13 +67,109 @@ other_program() {
   mkdir "$work/$1"
   cp "$work/before/licketysync" "$work/$1/"
 }
-other_program arm # e_machine, of an ELF header, says ARM
-printf '\xb7' | dd of="$work/arm/licketysync" bs=1 seek=18 conv=notrunc status=none
-not_packed "is not for x86-64" packaging/linux/packages.sh "$work/arm" "$work/old"
+# is_for NUMBER FILE: its ELF header names another processor (e_machine).
+is_for() { printf "\\x$1" | dd of="$2" bs=1 seek=18 conv=notrunc status=none; }
+# compiled SOURCE FILE OPTION..., and linked FILE OPTION...: a program that does
+# nothing, linked so.
+compiled() {
+  local source=$1 file=$2
+  shift 2
+  cc -x c - -x none -o "$file" "$@" <<< "$source"
+}
+linked() { compiled 'int main(void) { return 0; }' "$@"; }
+other_program riscv
+is_for f3 "$work/riscv/licketysync"
+not_packed "for no processor that there are packages for" packaging/linux/packages.sh "$work/riscv" "$work/old"
 other_program library
-echo 'int main(void) { return 0; }' |
-  cc -x c - -o "$work/library/licketysync" -Wl,--no-as-needed -lresolv
+linked "$work/library/licketysync" -Wl,--no-as-needed -lresolv
 not_packed "do not ask for: libresolv.so.2" packaging/linux/packages.sh "$work/library" "$work/old"
+# Each protection that check-hardened.sh asks for is missed when it is not there.
+packaging/linux/check-hardened.sh "$work/before/licketysync"
+not_packed "is not static" packaging/linux/check-hardened.sh --static "$work/before/licketysync"
+unprotected() { # unprotected WHY OPTION...: a program linked so
+  local why=$1
+  shift
+  linked "$work/unprotected" -fPIE -pie -Wl,-z,relro,-z,now "$@"
+  not_packed "$why" packaging/linux/check-hardened.sh "$work/unprotected"
+}
+unprotected "always loads at the same address" -no-pie
+unprotected "bound at its start" -Wl,-z,lazy
+unprotected "open to writing" -Wl,-z,norelro
+unprotected "may hold code" -Wl,-z,execstack
+# With nothing but a loader it is not static; without one it is.
+compiled 'void _start(void) {}' "$work/unprotected" \
+  -nostdlib -pie -Wl,-z,relro,-z,now,--dynamic-linker=/lib/none
+not_packed "is not static" packaging/linux/check-hardened.sh --static "$work/unprotected"
+compiled 'void _start(void) {}' "$work/unprotected" \
+  -nostdlib -pie -Wl,-z,relro,-z,now,--no-dynamic-linker
+packaging/linux/check-hardened.sh --static "$work/unprotected"
+cp packaging/linux/musl-cc.sh "$work/x86_64-unknown-linux-musl"
+not_packed "no arguments from a file" "$work/x86_64-unknown-linux-musl" @arguments
+other_program fixed
+linked "$work/fixed/licketysync" -no-pie
+not_packed "always loads at the same address" packaging/linux/packages.sh "$work/fixed" "$work/old"
+other_program loader
+compiled 'void _start(void) {}' "$work/loader/licketysync" -nostdlib -pie -Wl,--dynamic-linker=/lib/none
+not_packed "is not static, but names no library" packaging/linux/packages.sh "$work/loader" "$work/old"
+compiled 'int it;' "$work/libc.so" -shared -nostdlib -Wl,-soname,libc.so.6
+compiled 'void _start(void) {}' "$work/loader/licketysync" -nostdlib -pie -Wl,--no-as-needed "$work/libc.so"
+not_packed "cannot tell which C library" packaging/linux/packages.sh "$work/loader" "$work/old"
+# To the header of a program for 32-bit ARM with hard-float ABI.
+other_program arm
+linked "$work/arm/licketysync"
+is_for 28 "$work/arm/licketysync"
+printf '\x00\x04\x00\x05' | dd of="$work/arm/licketysync" bs=1 seek=48 conv=notrunc status=none
+not_packed "32-bit ARM has to be static" packaging/linux/packages.sh "$work/arm" "$work/old"
+# The packages have the manual page's version, which is to be the program's.
+cp -r "$work/before" "$work/version"
+sed -i '/^\.TH/s/"LicketySync [0-9][^"]*"/"LicketySync 9.9.9"/' "$work/version/share/man/man1/licketysync.1"
+not_packed "its manual page's title" python3 packaging/check.py "$work/version"
+sed -i '/^\.TH/s/"LicketySync 9.9.9"/""/' "$work/version/share/man/man1/licketysync.1"
+not_packed "does not say the version" packaging/linux/packages.sh "$work/version" "$work/old"
+# packed_for DIR PROGRAM DEB RPM NEED: the packages of a program like this one
+# for another processor. packages.sh runs none, so a header is enough.
+packed_for() {
+  cp -r "$work/before" "$work/$1"
+  cp "$2" "$work/$1/licketysync"
+  packaging/linux/packages.sh "$work/$1" "$work/$1-packages" > "$work/log"
+  grep -qF "$3.deb and" "$work/log" && grep -qF "$4.rpm hold what they should, and need $5" "$work/log" || {
+    cat "$work/log" >&2
+    exit 1
+  }
+}
+# With its loader by name, as ours has it.
+compiled 'int it;' "$work/loader.so" -shared -nostdlib -Wl,-soname,ld-linux-aarch64.so.1
+linked "$work/arm64" -Wl,--no-as-needed "$work/loader.so"
+is_for b7 "$work/arm64"
+packed_for arm64-glibc "$work/arm64" _arm64 .aarch64 "glibc 2."
+# elf_header CLASS MACHINE FLAGS: the header of a program with nothing in it.
+elf_header() {
+  python3 -c '
+import struct, sys
+bits, machine, flags = (int(it, 0) for it in sys.argv[1:])
+word, size = ("I", 52) if bits == 32 else ("Q", 64)
+sys.stdout.buffer.write(
+    bytes([*b"\x7fELF", bits // 32, 1, 1]).ljust(16, b"\0")
+    + struct.pack(f"<HHI3{word}I6H", 3, machine, 1, 0, 0, 0, flags, size, 0, 0, 0, 0, 0)
+)' "$@"
+}
+elf_header 64 62 0 > "$work/header64"
+packed_for static "$work/header64" _amd64 .x86_64 "no library"
+elf_header 32 40 0x5000400 > "$work/header32"
+packed_for armv7 "$work/header32" _armhf .armv7hl "no library"
+elf_header 32 40 0x5000200 > "$work/riscv/licketysync" # no hard-float ABI
+not_packed "for no processor that there are packages for" packaging/linux/packages.sh "$work/riscv" "$work/old"
+# The first Raspberry Pis are refused, and nothing newer.
+for processor in armv5tel armv6l armv7l armv8l aarch64; do
+  printf '#!/bin/sh\necho %s\n' "$processor" > "$work/uname"
+  mkdir -p "$work/$processor"
+  install -m 755 "$work/uname" "$work/$processor/uname"
+  if PATH="$work/$processor:$PATH" packaging/linux/preinst-armhf.sh install 2> "$work/log"; then
+    [[ $processor != armv[56]* ]]
+  else
+    [[ $processor == armv[56]* ]] && grep -qF "needs an ARMv7 processor" "$work/log"
+  fi || { echo "test-package: preinst-armhf.sh on $processor" >&2; exit 1; }
+done
 mkdir "$work/stand-ins"
 printf '#!/bin/sh\necho "GitVersion: 0.0.1"\n' > "$work/stand-ins/nfpm"
 printf '#!/bin/sh\necho "a stand-in docker" >&2\nexit 1\n' > "$work/stand-ins/docker"
@@ -81,11 +178,29 @@ with=(env LC_ALL=C PATH="$work/stand-ins:$PATH")
 not_packed "(found: 0.0.1)" "${with[@]}" packaging/linux/packages.sh "$work/before" "$work/old"
 # The container's build itself is only run by release.yml.
 not_packed "a stand-in docker" "${with[@]}" packaging/linux/in-container.sh "$work/old"
+# A docker that builds this program: it goes no further without its protections.
+cat > "$work/stand-ins/docker" << 'EOF'
+#!/usr/bin/env bash
+set -eu
+[ "$1" != build ] || { echo image > "$3"; exit; }
+for argument in "$@"; do
+  [[ $argument != *:/build ]] || install -D "$BUILT" "${argument%:/build}/out/licketysync"
+done
+EOF
+from_container() { # from_container PROGRAM OPTION...
+  "${with[@]}" BUILT="$1" packaging/linux/in-container.sh "${@:2}" "$work/old"
+}
+not_packed "always loads at the same address" from_container "$work/fixed/licketysync"
+not_packed "is not static" \
+  from_container "$work/before/licketysync" --target x86_64-unknown-linux-musl
+"${with[@]}" BUILT="$work/before/licketysync" packaging/linux/in-container.sh \
+  --target x86_64-unknown-linux-gnu "$work/built-musl"
+cmp "$work/before/licketysync" "$work/built-musl/licketysync"
 not_packed "File exists" "${with[@]}" packaging/linux/in-container.sh "$work/before"
 [ ! -e "$work/old" ] || { echo "test-package: half a pair of packages is left" >&2; exit 1; }
 echo >> "$work/before/licketysync-page/assets/start.js"
 not_packed "start.js is not the file it was made from" \
-  python3 -I packaging/linux/check_packages.py "$work/before" "$work/packages"
+  env SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" python3 -I packaging/linux/check_packages.py "$work/before" "$work/packages"
 
 # preremove.sh, told that the program is in $work/home, with a shell in its
 # place: only a removal stops what runs from there, also after an update has

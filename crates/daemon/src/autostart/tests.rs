@@ -15,6 +15,7 @@
 use std::fs;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -23,7 +24,7 @@ use licketysync_api::service::{SignInStart, SignInState};
 
 use super::entry::{self, Files, UNIT, own_unit, plain, unit};
 use super::linux::{Running, START_TIME, SystemStart, TIME, is_enabled, is_masked};
-use super::record::{Record, Unusable};
+use super::record::{Account, GETENT, Record, Unusable, home_from_getent, home_in};
 use super::{Autostart as _, is};
 use crate::api::tests::TestDir;
 use crate::dbus::BusError;
@@ -1085,4 +1086,97 @@ fn a_program_is_the_same_by_way_of_a_link() {
     assert!(!rig.own_unit().exists());
     rig.start.program = rig.at("opt/licketysync");
     assert_eq!(rig.look(), another(&rig.at("lib/licketysync")));
+}
+
+#[test]
+fn the_home_is_read_from_one_line_about_this_user() {
+    let home = |answer: &str| home_in(answer.as_bytes(), 1000);
+    let line = "ann:*:1000:100:Ann, Desk 4:/home/corp/ann:/bin/bash\n";
+    assert_eq!(home(line), Some("/home/corp/ann".into()));
+    assert_eq!(home("ann:x:1000:100::/srv/ann:\n"), Some("/srv/ann".into()));
+    // Another's, a part of a line, more than one, too few or too many fields.
+    assert_eq!(home("bob:*:10000:100::/home/bob:/bin/sh\n"), None);
+    assert_eq!(home(line.trim_end()), None);
+    assert_eq!(home(&line.repeat(2)), None);
+    assert_eq!(home("x\nann:*:1000:100::/home/ann:/bin/sh\n"), None);
+    assert_eq!(home("ann:*:1000:100:/home/ann:/bin/sh\n"), None);
+    assert_eq!(home("ann:*:1000:100::/home/ann:/bin/sh:\n"), None);
+    assert_eq!(home(""), None);
+}
+
+/// Makes a script. Another program writes it: one that this process has open for
+/// writing cannot be started, and a test beside this one may start a program
+/// that inherits it open.
+fn script_at(program: &Path, script: &str) {
+    let made = Command::new("/bin/sh")
+        .args([
+            "-c",
+            r#"printf '#!/bin/sh\n%s\n' "$1" > "$0" && chmod 755 "$0""#,
+        ])
+        .arg(program)
+        .arg(script)
+        .status()
+        .unwrap();
+    assert!(made.success());
+}
+
+#[test]
+fn an_account_has_the_home_that_getent_names_when_the_c_library_names_none() {
+    let dir = TestDir::new();
+    let program = dir.0.join("getent");
+    let names = |home: &Path| {
+        script_at(
+            &program,
+            &format!("echo 'ann:*:1000:100::{}:/bin/sh'", home.display()),
+        );
+    };
+    let home = |listed: Option<&Path>| {
+        let account = Account::listed_or_from(&program, listed.map(Into::into), 1000);
+        account.ok().map(|account| account.home)
+    };
+    names(&dir.0);
+    assert_eq!(home(None), Some(dir.0.clone()));
+    // The C library's answer stands, also when it is of no use.
+    assert_eq!(home(Some(Path::new("/"))), Some("/".into()));
+    assert_eq!(home(Some(&dir.0.join("none"))), None);
+    // Of no use: no full path, and no directory.
+    for none in [Path::new("."), &program] {
+        names(none);
+        assert_eq!(home(None), None, "{}", none.display());
+    }
+}
+
+/// The system's own, about whoever runs the tests.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_systems_getent_names_the_home_that_the_c_library_does() {
+    let uid = nix::unistd::geteuid();
+    let listed = nix::unistd::User::from_uid(uid).unwrap().unwrap().dir;
+    assert_eq!(
+        home_from_getent(Path::new(GETENT), uid.as_raw(), LONG),
+        Some(listed)
+    );
+}
+
+#[test]
+fn a_user_whom_only_getent_knows_has_a_home() {
+    let dir = TestDir::new();
+    let program = dir.0.join("getent");
+    let ask_for = |within, script: &str| {
+        script_at(&program, script);
+        home_from_getent(&program, 1000, within)
+    };
+    let ask = |script: &str| ask_for(LONG, script);
+    // It is asked for this user alone, and sees no variable of the person's.
+    let line = r#"[ "$*" = "passwd 1000" ] && [ -z "${HOME-}" ] && [ "$(pwd)" = / ] || exit 1
+        echo "ann:*:1000:100::/home/corp/ann:/bin/sh""#;
+    assert_eq!(ask(line), Some("/home/corp/ann".into()));
+    // One that never stops talking is cut off.
+    assert_eq!(ask("exec cat /dev/zero"), None);
+    // One that does not come to an end is given up, and stopped: this waits
+    // for its end.
+    let unfinished = format!("{line}\nexec sleep 600");
+    assert_eq!(ask_for(Duration::from_millis(1), &unfinished), None);
+    fs::remove_file(&program).unwrap();
+    assert_eq!(home_from_getent(&program, 1000, LONG), None);
 }

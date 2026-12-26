@@ -929,13 +929,17 @@ change its options, `CC` and `CFLAGS` its compiler); the store refuses another r
 from untrusted input. Enforced by `core/Cargo.toml` (the lint), the rules, `ci/semgrep-scan.sh` and
 `ci/check-dep-info.sh`, `ci/geiger.sh` (the counts) and review (each change to them).
 
-**TM-8. A dependency enters only by a reviewed change with a written reason.** A new dependency needs
-the reason in the changelog and the report, an active upstream, a clean `cargo deny check`,
+**TM-8. A dependency enters only by a reviewed change with a written reason.** A new dependency
+needs the reason in the changelog and the report, an active upstream, a clean `cargo deny check`,
 `cargo audit` and `cargo vet --locked`, and an exemption, if one is needed, with its justification
 committed in `supply-chain/`; the lockfile is committed, Dependabot's updates are reviewed before
 merge, and cargo-audit runs daily in CI as the advisory feed, so a vulnerability published after a
-crate was added is caught without a code change. Stops a malicious or abandoned crate reaching the
-build. Enforced by `gate.sh` and CI.
+crate was added is caught without a code change. Residual: the static Linux programs hold musl, the
+C library that comes with the Rust toolchain, which is no crate, so neither cargo-audit nor the bill
+of materials names it. A flaw in it is not fixed by the system's updates, as one in the system's C
+library is, but by a release of ours with a newer Rust; the weekly refresh looks for musl's
+advisories (`CONTRIBUTING.md`). Stops a malicious or abandoned crate reaching the build. Enforced by
+`gate.sh` and CI.
 
 **TM-9. Updates are accepted only when signed by the folder's write key, and no secret key travels
 inside a folder.** Every index record is verified with the folder's verification key, to which the
@@ -2216,22 +2220,25 @@ program's place, the running service may start that file, never another, and onl
 directory above it belong to the person or root, nobody else may write there and no folder holds it
 (`local-api.md` §7.1). The same holds for what is registered to start at sign-in, which is only ever
 the running program, never one that a request names (§7.1.1), and whose files no folder may come to
-hold. Signing keys are never on the host that builds and publishes (to come). What
-that gives: whoever takes over that host cannot give a bad file to someone who already has our key and
-updates with apt or dnf or checks the signature. Updates through other package managers rest on the
-accounts there.
-Residuals: a first download is not protected, since the page, the files and the keys shown there
-hang on one account; a rebuild that gives the same bytes proves the build, not that the source is
-good; files that could not be compared are listed as such in the signed text; what starts at sign-in
-is checked when it is turned on, not each time, and against the folders of this LicketySync only,
-not of another with a data directory of its own, nor in a directory of units that only a variable of
-systemd's own names, nor through a link that the person has put among the files and directories that
-decide on it, which may lead into a folder; whoever controls the package repository's host can hold
-back a new version, for as long as the signed index is valid with apt and without a sign with dnf;
-and a stolen repository key can ship a bad LicketySync, whose install scripts run as root, though no
-other package. Stops auto-update downgrade and malformed-archive attacks (Syncthing 0.12.23) and
-tampered or unreproducible releases. Enforced by the release workflow and each platform's package or
-store channel.
+hold. Signing keys are never on the host that builds and publishes (to come). What that gives:
+whoever takes over that host cannot give a bad file to someone who already has our key and updates
+with apt or dnf or checks the signature. Updates through other package managers rest on the accounts
+there. Residuals: a first download is not protected, since the page, the files and the keys shown
+there hang on one account; a rebuild that gives the same bytes proves the build, not that the source
+is good; files that could not be compared are listed as such in the signed text; what starts at
+sign-in is checked when it is turned on, not each time, and against the folders of this LicketySync
+only, not of another with a data directory of its own, nor in a directory of units that only a
+variable of systemd's own names, nor through a link that the person has put among the files and
+directories that decide on it, which may lead into a folder, nor while the system names no home
+directory for the account, as when a company's directory does not answer; the static Linux programs
+leave their tables of functions writable once they run, though the file marks them, and lack glibc's
+checks of buffer sizes; whoever controls the package repository's host can hold back a new version,
+for as long as the signed index is valid with apt and without a sign with dnf; and a stolen
+repository key can ship a bad LicketySync, whose install scripts run as root, though no other
+package. Every Linux program is built to load at a random address
+(`packaging/linux/check-hardened.sh`). Stops auto-update downgrade and malformed-archive attacks
+(Syncthing 0.12.23) and tampered or unreproducible releases. Enforced by the release workflow and
+each platform's package or store channel.
 
 **TM-30. Suite lists are bound to the transcript.** The Hello lists the suites each side supports,
 the lists are bound into the transcript that the session keys authenticate, and a mismatch between

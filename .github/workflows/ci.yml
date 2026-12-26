@@ -85,8 +85,8 @@ jobs:
           toolchain: 1.100.1
           components: clippy
           # browser-tests/webtransport builds for wasm32 only;
-          # ci/cross-clippy.sh lints for Windows and macOS.
-          targets: wasm32-unknown-unknown,x86_64-pc-windows-msvc,aarch64-apple-darwin
+          # ci/cross-clippy.sh lints for Windows, macOS and 32-bit ARM.
+          targets: wasm32-unknown-unknown,x86_64-pc-windows-msvc,aarch64-apple-darwin,armv7-unknown-linux-musleabihf
       # No workspace crate's build in the cache, so that every .d file
       # ci/check-dep-info.sh reads is this run's (also the default).
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -98,6 +98,9 @@ jobs:
       # whether or not the macOS test job gets a runner.
       - run: ci/cross-clippy.sh windows
       - run: ci/cross-clippy.sh macos
+      # And as the static program for 32-bit ARM compiles them, which only
+      # release.yml builds.
+      - run: ci/cross-clippy.sh arm
       # The release build with default features, whose cfg clippy's does not
       # have (debug_assertions off), checked only.
       - run: cargo check --workspace --all-targets --release

@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
 # Clippy on every crate and its tests as another system compiles them, from
 # Linux: CI's macOS and Windows jobs are the only builds of that code, once a
-# day. A lint links nothing and runs nothing, so the C libraries' build scripts
-# get a stand-in for that system's compiler and archiver that writes empty
-# files. A real build for that system must use another target directory, or it
-# could take those for its own.
-# Usage: ci/cross-clippy.sh macos|windows. Needs `rustup target add` of the
+# day, and release.yml's of the static program for 32-bit ARM, whose sizes and
+# C library (musl) differ from every other Linux build's. A lint links nothing
+# and runs nothing, so the C libraries' build scripts get a stand-in for that
+# system's compiler and archiver that writes empty files. A real build for that
+# system must use another target directory, or it could take those for its own.
+# Usage: ci/cross-clippy.sh macos|windows|arm. Needs `rustup target add` of the
 # target below, and nothing of Apple's or Microsoft's. gate.sh and CI run it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 case ${1:-} in
   macos) target=aarch64-apple-darwin ;;
   windows) target=x86_64-pc-windows-msvc ;;
+  arm) target=armv7-unknown-linux-musleabihf ;;
   *)
-    echo "usage: $0 macos|windows" >&2
+    echo "usage: $0 macos|windows|arm" >&2
     exit 2
     ;;
 esac
@@ -48,7 +50,7 @@ export "AR_${target//-/_}=$tools/cc" "RANLIB_${target//-/_}=true"
 if [ "$1" = macos ]; then
   # Set, so that no build script asks xcrun for it; only the stand-in is told it.
   export SDKROOT=/
-else
+elif [ "$1" = windows ]; then
   # The objects that aws-lc-sys has ready, for want of the assembler NASM.
   export AWS_LC_SYS_PREBUILT_NASM=1
 fi

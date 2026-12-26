@@ -417,14 +417,16 @@ code that runs as the person reaches whatever the person can.
 
 **The record.** A start by the system sees neither the person's shell nor its variables, so turning
 it on records the data directory in `~/.local/state/licketysync/data-dir`, below the home directory
-that the system names for the account and never where a variable points. Turning it off adds the
-line `off` and keeps the path, which a service that runs in the unit needs after a crash. Only a
-start by the system (`serve --by-system`) reads it. Without a record, such a start uses
-`~/.local/share/licketysync`. A record that is a link or no file, that others can change, in itself
-or in a directory from the home directory on down, that holds no full path, or that a folder holds,
-stops the start with the reason. The folders are those of the data directory that the record names,
-so this stops a mistake, not somebody who can already change the record. A restart keeps the data
-directory that the service has, whatever the record says by then.
+that the system names for the account and never where a variable points (where the program's C
+library knows no such account, as the static one's asks only `/etc/passwd` and nscd,
+`/usr/bin/getent` is asked). Turning it off adds the line `off` and keeps the path, which a service
+that runs in the unit needs after a crash. Only a start by the system (`serve --by-system`) reads
+it. Without a record, such a start uses `~/.local/share/licketysync`. A record that is a link or no
+file, that others can change, in itself or in a directory from the home directory on down, that
+holds no full path, or that a folder holds, stops the start with the reason. The folders are those
+of the data directory that the record names, so this stops a mistake, not somebody who can already
+change the record. A restart keeps the data directory that the service has, whatever the record says
+by then.
 
 **`licketysync open`** starts the unit, switched on or not, if it would start this program with this
 data directory, and no copy beside it; otherwise it starts the service itself. "Already running" ends

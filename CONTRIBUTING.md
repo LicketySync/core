@@ -113,7 +113,8 @@ and to CI, and here only when it starts a group. The groups:
    copy of a version in a workflow or in `ci/geiger-baseline.txt` (below, "Pins
    and the weekly refresh"); `ci/toolchains.sh`.
 2. **Rust**: `cargo fmt`, clippy pedantic with `-D warnings` (all targets, all
-   features; again as Windows and macOS compile them, `ci/cross-clippy.sh`),
+   features; again as Windows, macOS and the static program for 32-bit ARM
+   compile them, `ci/cross-clippy.sh`),
    nextest on every crate but the five of group 8, the engine scenarios over
    seeds 0 to 39 (`ci/engine-seeds.sh`, tested first by
    `ci/test-engine-seeds.sh`), the tests that race 50 times in a row
@@ -135,9 +136,9 @@ and to CI, and here only when it starts a group. The groups:
    a real Chrome, are run by hand. `ci/test-package.sh` then puts the program
    and that page together as a release does (`packaging/package.sh`), with the
    manual pages and shell completions, and runs the result; and on Linux x86-64
-   makes the `.deb` and the `.rpm` of it (`packaging/linux/packages.sh`), holds
-   them against the list of what they are to have, and tries the script that
-   runs before a removal.
+   makes the `.deb` and the `.rpm` of it (`packaging/linux/packages.sh`), and
+   those for ARM from stand-ins for its programs, holds them against the list of
+   what they are to have, and tries the scripts that they run.
 5. **Unused dependencies and the fuzz targets**: `cargo udeps` on the pinned
    nightly; `fuzz/Cargo.lock` current (`cargo fetch --locked`), and every fuzz
    target compiles (`cargo check` on `fuzz/`).
@@ -429,6 +430,10 @@ change:
   and CI's `deps` job) fails unless each one's `Cargo.toml` requires
   exactly the CLI's version of `wasm-bindgen` and its `Cargo.lock` holds it;
 - cargo-geiger, which moves only with the baseline's counts;
+- musl, the C library inside the static Linux programs: it is part of the Rust
+  toolchain, and no advisory check here knows it. Look for advisories on its
+  mailing list; a fix comes with a Rust release that has it, and needs a release
+  of ours;
 - site's zola, in its `pages.yml` (site has no `pins.env`);
 - the commit pins of `dtolnay/rust-toolchain` and `google/clusterfuzzlite`:
   each has a single tag, `v1`, and no version releases, so Dependabot has no

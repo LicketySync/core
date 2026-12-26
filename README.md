@@ -61,12 +61,19 @@ moved anywhere whole; `DIR/licketysync open` then shows the page (Linux).
 `DIR/share` has the manual pages (`man -l DIR/share/man/man1/licketysync.1`) and
 the completions for bash, zsh and fish, all written from the commands
 themselves. `packaging/linux/packages.sh DIR NEW` makes a `.deb` and an `.rpm`
-of them for x86-64, unsigned, in the new directory `NEW`: with the menu entry,
-the service for the start at sign-in (off), the question for your password
-before a write key is shown, and the ports by name for ufw, which stay closed.
-They need the C library of the system the program was built on, or a newer one;
-`packaging/linux/in-container.sh`, in place of `packaging/package.sh`, builds it
-for Ubuntu 22.04 and later. Current Fedora installs a package that you built
+of them, unsigned, in the new directory `NEW`: with the menu entry, the service
+for the start at sign-in (off), the question for your password before a write
+key is shown, and the ports by name for ufw, which stay closed. They need the C
+library of the system the program was built on, or a newer one.
+`packaging/linux/in-container.sh`, in place of `packaging/package.sh` and with
+docker, builds it for other systems than yours: for Ubuntu 22.04, RHEL 9 and
+later, or with `--target` for 64-bit ARM (`aarch64-unknown-linux-gnu`) or as one
+static file that runs on any distribution (`x86_64-unknown-linux-musl`,
+`aarch64-unknown-linux-musl`, and `armv7-unknown-linux-musleabihf` for 32-bit
+ARM from ARMv7 on, so not the first Raspberry Pi, the Pi Zero or the Pi Zero W).
+On a 64-bit system install the 64-bit package: the start at sign-in does not
+work there with the one for 32-bit ARM. Each needs its Rust target
+(`rustup target add`). Current Fedora installs a package that you built
 yourself, which is unsigned, only with `sudo rpm -i --nosignature`; never use
 that for one from somewhere else.
 

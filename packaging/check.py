@@ -4,7 +4,8 @@ in a data directory of its own that goes away: it must hand out a sign-in link
 and serve every file of the page as it is on the disk; and, with one byte of
 the page changed in a copy, no link. Then it compares the manual pages and the
 shells' completions with the program's own help.
-Usage: python3 -I packaging/check.py DIR"""
+Usage: python3 -I packaging/check.py DIR [RUNNER...]
+RUNNER is the command that runs programs for another processor, if it is for one."""
 
 import http.client
 import json
@@ -19,6 +20,7 @@ import threading
 
 RUNNING = "LicketySync is running"
 TIMEOUT = 60
+RUNNER = []
 # What a browser wants to be told of each file; it runs no script and applies no
 # style of another type.
 TYPES = {
@@ -55,7 +57,7 @@ def with_service(package, scratch, use):
     data = os.path.join(scratch, "data")
     # Nothing of the person's: no home, no keyring, not this directory.
     service = subprocess.Popen(
-        [os.path.join(package, "licketysync"), "--data-dir", data, "serve"],
+        [*RUNNER, os.path.join(package, "licketysync"), "--data-dir", data, "serve"],
         env={"HOME": scratch, "PATH": os.defpath},
         cwd="/",
         stdin=subprocess.DEVNULL,
@@ -136,7 +138,7 @@ def help_of(package, *words):
     """What the program says of a command, as the page's sections have it, with the
     values that each of its arguments and options takes if they are few."""
     done = subprocess.run(
-        [os.path.join(package, "licketysync"), *words, "--help"],
+        [*RUNNER, os.path.join(package, "licketysync"), *words, "--help"],
         env={"PATH": os.defpath},
         capture_output=True,
         text=True,
@@ -269,6 +271,16 @@ SHELLS = {
 }
 
 
+def check_version(package):
+    """The first manual page has the program's version, where packages.sh reads it."""
+    program = [*RUNNER, os.path.join(package, "licketysync"), "--version"]
+    said = subprocess.run(program, capture_output=True, text=True, check=True).stdout.strip()
+    with open(os.path.join(package, "share/man/man1/licketysync.1"), encoding="utf-8") as f:
+        titles = [line for line in f if line.startswith(".TH licketysync 1 ")]
+    if len(titles) != 1 or f'"{said.replace("licketysync", "LicketySync")}"' not in titles[0]:
+        sys.exit(f"the program is {said!r}, and its manual page's title {titles}")
+
+
 def check_manuals(package):
     others = {}
     for shell, its in SHELLS.items():
@@ -284,9 +296,11 @@ def check_manuals(package):
 
 
 def main():
-    if len(sys.argv) != 2:
+    if len(sys.argv) < 2:
         sys.exit(__doc__)
     package = os.path.abspath(sys.argv[1])
+    RUNNER.extend(sys.argv[2:])
+    check_version(package)
     # Short, since a socket's path must be.
     with tempfile.TemporaryDirectory(prefix="ls-") as scratch:
         with_service(package, scratch, serves_the_page(package))

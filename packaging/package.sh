@@ -13,7 +13,8 @@
 # Usage: packaging/package.sh [--page DIR] [--target TRIPLE] [--dev]
 #   [--auditable] OUT
 #   --page       a page that ui/build.sh built already, instead of building it
-#   --target     for this target, which must run on this machine
+#   --target     for this target, whose programs run on this machine, or in what
+#                CARGO_TARGET_<TRIPLE>_RUNNER tells cargo to run them with
 #   --dev        with cargo's dev profile, which builds faster
 #   --auditable  with cargo auditable, as releases are
 set -euo pipefail
@@ -62,5 +63,10 @@ LICKETYSYNC_PAGE_DIGEST=$digest cargo "${build[@]}" "${options[@]}" --package li
 install -m 755 -- "$program" "$out/licketysync"
 env -u LICKETYSYNC_PAGE_DIGEST cargo run --quiet "${options[@]}" \
   --package licketysync-cli --example manuals -- "$out/share"
-python3 -I packaging/check.py "$out"
+runner=()
+if [ -n "$target" ]; then
+  name=CARGO_TARGET_$(tr a-z- A-Z_ <<< "$target")_RUNNER
+  read -r -a runner <<< "${!name-}"
+fi
+python3 -I packaging/check.py "$out" ${runner[@]+"${runner[@]}"}
 trap - EXIT

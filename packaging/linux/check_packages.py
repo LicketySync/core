@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Holds the .deb and the .rpm that packages.sh wrote against what they are to
-be: the same files, each with the content it was made from, all of them root's
-and closed to changes by others; what the packages need; and one script, which
-runs before a removal.
-Usage: python3 -I packaging/linux/check_packages.py BUILT PACKAGES
+be for the program's processor: the same files, each with the content it was
+made from and the time SOURCE_DATE_EPOCH, all of them root's and closed to
+changes by others; what the packages need; and the scripts: one that runs before
+a removal and, in the .deb for 32-bit ARM, one that runs before an installation.
+Usage: SOURCE_DATE_EPOCH=TIME python3 -I packaging/linux/check_packages.py BUILT PACKAGES
 BUILT is what packaging/package.sh made, PACKAGES the directory with both."""
 
 import gzip
@@ -14,10 +15,10 @@ import os
 import re
 import stat
 import struct
-import subprocess
 import sys
 import tarfile
 
+TIME = int(os.environ["SOURCE_DATE_EPOCH"])
 LINUX = os.path.dirname(os.path.abspath(__file__))
 TOP = os.path.dirname(os.path.dirname(LINUX))
 HOME = "/usr/lib/licketysync"
@@ -30,6 +31,14 @@ SUMMARY = "Keeps your folders the same on all your devices"
 ABOUT = """LicketySync syncs folders between your own devices and the people you share
 them with, over encrypted connections, with no account and no server.
 This is a test version. Use it only for folders that are backed up."""
+
+# What each format calls a processor, by the number of it in a program's header
+# (e_machine): the .deb's name, the .rpm's, and rpm's in what a package provides.
+PROCESSORS = {
+    40: ("armhf", "armv7hl", "armv7hl-32"),
+    62: ("amd64", "x86_64", "x86-64"),
+    183: ("arm64", "aarch64", "aarch-64"),
+}
 
 
 def read(*path):
@@ -105,6 +114,7 @@ def deb(path):
             at = entry.name.removeprefix(".").rstrip("/")
             if (entry.uid, entry.gid, entry.uname, entry.gname) != (0, 0, "root", "root"):
                 sys.exit(f"{path}: {at} is not root's")
+            same(f"{path}: the time of {at}", entry.mtime, TIME)
             if entry.isdir():
                 directories[at] = entry.mode
             elif entry.issym():
@@ -131,6 +141,7 @@ TAGS = {
     1020: "site",
     1022: "arch",
     1030: "modes",
+    1034: "times",
     1035: "digests",
     1036: "links",
     1037: "flags",
@@ -210,6 +221,7 @@ def rpm(path):
     for i, at in enumerate(names):
         if (head["users"][i], head["groups"][i]) != ("root", "root"):
             sys.exit(f"{path}: {at} is not root's")
+        same(f"{path}: the time of {at}", head["times"][i], TIME)
         mode = head["modes"][i]
         if stat.S_ISDIR(mode):
             directories[at] = stat.S_IMODE(mode)
@@ -265,24 +277,32 @@ def main():
     if len(sys.argv) != 3:
         sys.exit(__doc__)
     built, packages = sys.argv[1:]
-    said = subprocess.run([os.path.join(built, "licketysync"), "--version"], capture_output=True, text=True, check=True)
+    program = read(built, "licketysync")
+    (machine,) = struct.unpack_from("<H", program, 18)
+    debian, red_hat, provided = PROCESSORS[machine]
+    title = re.search(r'^\.TH licketysync 1 .*"LicketySync ([0-9]\S*)"', read(built, "share/man/man1/licketysync.1").decode(), re.M)
     # As both formats write 1.0.0-beta.1, so that it comes before 1.0.0.
-    version = said.stdout.split()[1].replace("-", "~", 1)
+    version = title[1].replace("-", "~", 1)
     script = read(LINUX, "preremove.sh")
     # What the test of the script puts another path in the place of.
     if f"\nprogram={HOME}/licketysync\n" not in script.decode():
         sys.exit("preremove.sh does not name the installed program")
-    names = [f"licketysync_{version}-1_amd64.deb", f"licketysync-{version}-1.x86_64.rpm"]
+    names = [f"licketysync_{version}-1_{debian}.deb", f"licketysync-{version}-1.{red_hat}.rpm"]
     same("the packages", sorted(os.listdir(packages)), sorted(names))
 
     files, directories, control = deb(os.path.join(packages, names[0]))
     same_files("the .deb", files, expected(built, "deb"))
     same("the .deb: directories with another mode", {at for at, mode in directories.items() if mode != 0o755}, set())
-    same("the .deb: control files", sorted(control), ["conffiles", "control", "md5sums", "prerm"])
-    same("the .deb: the script", control["prerm"], (0o755, script))
+    scripts = {"prerm": (0o755, script)}
+    if debian == "armhf":
+        scripts["preinst"] = (0o755, read(LINUX, "preinst-armhf.sh"))
+    same("the .deb: control files", sorted(control), sorted(["conffiles", "control", "md5sums", *scripts]))
+    same("the .deb: the scripts", {name: control[name] for name in scripts}, scripts)
     same("the .deb: conffiles", control["conffiles"][1].decode().split(), [FIREWALL])
     fields = dict(re.findall(r"^([A-Za-z-]+): (.*(?:\n .*)*)$", control["control"][1].decode(), re.M))
-    glibc = re.fullmatch(r"libc6 \(>= (2\.\d+)\), libgcc-s1", fields.pop("Depends", ""))
+    # A static program names no library, and its packages ask for none.
+    static = b"\0libc.so.6\0" not in program
+    glibc = re.fullmatch("()" if static else r"libc6 \(>= (2\.\d+)\), libgcc-s1", fields.pop("Depends", ""))
     if not glibc or not fields.pop("Installed-Size", ""):
         sys.exit(f"the .deb needs something else, or has no size:\n{control['control'][1].decode()}")
     # Every field, as one more could make apt remove another package.
@@ -291,7 +311,7 @@ def main():
         "Version": f"{version}-1",
         "Section": "net",
         "Priority": "optional",
-        "Architecture": "amd64",
+        "Architecture": debian,
         "Maintainer": f"LicketySync <{SITE}>",
         "Suggests": "polkitd | policykit-1, xdg-utils, libnotify-bin",
         "Homepage": SITE,
@@ -306,13 +326,14 @@ def main():
     # 1 is a configuration file and 128 a licence.
     same("the .rpm: what its files are", head["flags"], {FIREWALL: 1, LICENCE: 128})
     needs = {it for it in head["requires"] if not it.startswith("rpmlib(")}
-    same("the .rpm: needs", needs, {f"libc.so.6(GLIBC_{glibc[1]})(64bit)", "libgcc_s.so.1()(64bit)", "/bin/sh"})
+    libraries = set() if static else {f"libc.so.6(GLIBC_{glibc[1]})(64bit)", "libgcc_s.so.1()(64bit)"}
+    same("the .rpm: needs", needs, {"/bin/sh", *libraries})
     want = {
         "name": ["licketysync"],
         "version": [version],
         "release": ["1"],
         "epoch": [],
-        "arch": ["x86_64"],
+        "arch": [red_hat],
         "summary": [SUMMARY],
         "about": [f"{SUMMARY}\n{ABOUT}"],
         # Not the computer that packed it.
@@ -321,7 +342,7 @@ def main():
         "license": ["MPL-2.0"],
         "packager": [f"LicketySync <{SITE}>"],
         "site": [SITE],
-        "provides": ["licketysync", "licketysync(x86-64)"],
+        "provides": ["licketysync", f"licketysync({provided})"],
         "conflicts": [],
         "obsoletes": [],
         "recommends": [],
@@ -330,7 +351,7 @@ def main():
         "enhances": [],
     }
     same("the .rpm: its fields", {name: head[name] for name in want}, want)
-    print(f"packages: {' and '.join(names)} hold what they should, and need glibc {glibc[1]}")
+    print(f"packages: {' and '.join(names)} hold what they should, and need {f'glibc {glibc[1]}' if glibc[1] else 'no library'}")
 
 
 if __name__ == "__main__":

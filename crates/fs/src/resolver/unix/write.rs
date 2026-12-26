@@ -10,9 +10,8 @@ use std::fs::File;
 use std::io::ErrorKind;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::FileExt;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rustix::fs::{AtFlags, FileType, Mode, OFlags};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, Timespec, Timestamps, UTIME_OMIT};
 use rustix::io::Errno;
 
 use super::super::{Create, Entry, FileId, Marker, NewFile, Onto, ResolveError, Time};
@@ -108,15 +107,14 @@ fn rename_noreplace(_: &Dir, _: &Name, _: &Dir, _: &Name) -> Result<(), Errno> {
     Err(Errno::NOTSUP)
 }
 
-/// `time` as std has it, where it can.
-fn system_time(time: Time) -> Option<SystemTime> {
-    let whole = Duration::from_secs(time.secs.unsigned_abs());
-    let base = if time.secs < 0 {
-        UNIX_EPOCH.checked_sub(whole)
-    } else {
-        UNIX_EPOCH.checked_add(whole)
-    };
-    base?.checked_add(Duration::from_nanos(time.nanos.into()))
+/// `time` as the system takes it, which has other uses for a number of
+/// nanoseconds that is no part of a second.
+fn timespec(time: Time) -> Option<Timespec> {
+    const SECOND: u32 = 1_000_000_000;
+    Some(Timespec {
+        tv_sec: time.secs.checked_add((time.nanos / SECOND).into())?,
+        tv_nsec: (time.nanos % SECOND).into(),
+    })
 }
 
 /// A refusal to set a file's mode or time that leaves the file as it is: a
@@ -281,9 +279,17 @@ pub(crate) fn describe(
     fault::before(Op::Describe).map_err(io_error)?;
     let (mode, _) = give_group(file.as_fd(), mode, default, group)?;
     tolerated(rustix::fs::fchmod(file, permissions(mode)?))?;
-    if let Some(mtime) = system_time(mtime) {
-        let set = file.set_modified(mtime);
-        tolerated(set.map_err(|e| Errno::from_io_error(&e).unwrap_or(Errno::IO)))?;
+    if let Some(last_modification) = timespec(mtime) {
+        // Not std's `set_modified`, which takes no time after January 2038 from
+        // the static program for 32-bit ARM.
+        let times = Timestamps {
+            last_access: Timespec {
+                tv_sec: 0,
+                tv_nsec: UTIME_OMIT,
+            },
+            last_modification,
+        };
+        time_tolerated(rustix::fs::futimens(file, &times))?;
     }
     #[cfg(test)]
     fault::record(|| Change::Mode {
@@ -291,6 +297,15 @@ pub(crate) fn describe(
         mode,
     });
     Ok(())
+}
+
+/// [`tolerated`], and a time that the system cannot take: Linux before 5.1 takes
+/// none after January 2038 from a 32-bit program.
+fn time_tolerated(result: Result<(), Errno>) -> Result<(), ResolveError> {
+    match result {
+        Err(Errno::OVERFLOW) => Ok(()),
+        result => tolerated(result),
+    }
 }
 
 /// The nine permission bits of `mode`.
@@ -855,8 +870,10 @@ impl Dir {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "test code")]
 mod tests {
     use super::*;
+    use crate::resolver::scratch::Scratch;
 
     #[test]
     fn only_a_refused_flag_leads_to_the_fallback() {
@@ -892,12 +909,50 @@ mod tests {
     }
 
     #[test]
-    fn a_time_before_1970_counts_its_nanoseconds_forward() {
-        let at = |secs, nanos| system_time(Time { secs, nanos }).map(|t| (t < UNIX_EPOCH, t));
-        assert_eq!(at(0, 0), Some((false, UNIX_EPOCH)));
-        let half_before = UNIX_EPOCH.checked_sub(Duration::from_millis(500));
-        assert_eq!(at(-1, 500_000_000).map(|t| t.1), half_before);
-        let after = UNIX_EPOCH.checked_add(Duration::new(5, 7));
-        assert_eq!(at(5, 7).map(|t| t.1), after);
+    fn a_time_the_system_cannot_take_is_left_out() {
+        time_tolerated(Err(Errno::OVERFLOW)).unwrap();
+        time_tolerated(Err(Errno::PERM)).unwrap();
+        for e in [Errno::IO, Errno::ROFS, Errno::BADF] {
+            assert!(time_tolerated(Err(e)).is_err(), "{e}");
+        }
+        assert!(tolerated(Err(Errno::OVERFLOW)).is_err());
+    }
+
+    #[test]
+    fn nanoseconds_beyond_a_second_are_seconds() {
+        let at = |secs, nanos| timespec(Time { secs, nanos }).map(|t| (t.tv_sec, t.tv_nsec));
+        assert_eq!(at(-1, 500_000_000), Some((-1, 500_000_000)));
+        assert_eq!(at(5, 999_999_999), Some((5, 999_999_999)));
+        // The system takes these two for "now" and "leave it".
+        assert_eq!(at(5, 0x3fff_ffff), Some((6, 73_741_823)));
+        assert_eq!(at(5, 0x3fff_fffe), Some((6, 73_741_822)));
+        assert_eq!(at(i64::MAX, 1_000_000_000), None);
+    }
+
+    /// std's `set_modified` refused the last two on 32-bit ARM with musl. The
+    /// file system has to keep such times and nanoseconds, as ext4, tmpfs and
+    /// APFS do.
+    #[test]
+    fn a_file_dated_after_2038_keeps_its_time_and_when_it_was_last_read() {
+        let scratch = Scratch::new();
+        let file = File::create(scratch.at("f")).unwrap();
+        let group = Group {
+            id: rustix::process::getegid().as_raw(),
+            inherited: false,
+            list: List::None,
+            new: false,
+        };
+        let times = || {
+            let stat = rustix::fs::fstat(&file).unwrap();
+            (
+                (stat.st_atime, stat.st_atime_nsec),
+                (stat.st_mtime, stat.st_mtime_nsec),
+            )
+        };
+        let (read, _) = times();
+        for secs in [-1, 1_600_000_000, 2_200_000_000, 5_000_000_000] {
+            describe(&file, Some(0o600), 0o600, &group, Time { secs, nanos: 7 }).unwrap();
+            assert_eq!(times(), (read, (secs, 7)), "{secs}");
+        }
     }
 }

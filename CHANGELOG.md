@@ -5,6 +5,28 @@ changed and why.
 
 ## Unreleased
 
+- Packaging: LicketySync is also built as one static file that runs on any Linux distribution, for
+  x86-64, 64-bit ARM and 32-bit ARM (ARMv7), and the `.deb` and the `.rpm` are made for both kinds
+  of ARM too. Nothing is signed or published yet.
+  - The 64-bit packages keep the program that uses the system's C library. With a static one, which
+    brings its own, musl, opening a folder of 20 000 files took 30% longer on a laptop with eight
+    threads and 7% longer on a Raspberry Pi 500. The ARMv7 packages hold the static program, so
+    there is one build for it.
+  - One container of Ubuntu 22.04 on x86-64 builds all five programs, and QEMU tries those for ARM.
+    Building each on its own processor was the other choice, but no runner has 32-bit ARM, and each
+    would need its own old system. The release workflow then tries the 64-bit ARM files on an ARM
+    runner.
+  - Rust links a static ARM program to one fixed address, which helps whoever exploits a flaw. The
+    linker is told otherwise, so these load at a random address as the x86-64 one does.
+  - On 32-bit ARM a file dated after January 2038 could not have been written, since Rust's standard
+    library keeps the seconds in 32 bits there. The time is set without it now, or left out where
+    Linux is older than 5.1. Its clock has the same limit: the ARMv7 program stops working in 2038,
+    unless a newer Rust has mended that by then.
+  - Raspberry Pi OS calls the first Raspberry Pis, which are ARMv6, by the same name as ARMv7. The
+    `.deb` refuses to install there and says why; the program would crash.
+- Daemon: the start at sign-in works for an account that only a company's directory knows, also in the
+  static program, whose C library knows only `/etc/passwd` and nscd. It then asks `/usr/bin/getent`,
+  for five seconds at most.
 - Engine: a file saved in a directory that was a file for a while is sent. When a person replaced a
   directory that the engine had made for the files in it with a file, and later made it a directory
   again, the engine still took the new one for its own, as no report of the file corrected that. It

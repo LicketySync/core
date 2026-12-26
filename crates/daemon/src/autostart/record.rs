@@ -12,7 +12,7 @@
 //! turned off here: the path stays, since a service that already runs in the
 //! unit is started again by it after a crash.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read as _};
@@ -20,6 +20,9 @@ use std::os::fd::OwnedFd;
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
@@ -33,6 +36,15 @@ const NAME: &str = "data-dir";
 const MAX_PATH: u64 = 4096;
 /// The bits that let group or others write.
 const OTHERS_WRITE: u32 = 0o022;
+
+/// Answers from every source of accounts that the system is set up with, such
+/// as a company's directory. The static program's C library knows no source but
+/// `/etc/passwd` and nscd. Only this path is tried: a variable could name another.
+pub(super) const GETENT: &str = "/usr/bin/getent";
+/// How long it may take: a company's directory may not answer.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(5);
+/// The most bytes read of its answer.
+const MAX_ANSWER: u64 = 64 * 1024;
 
 /// The second line of a start that was turned off here.
 const OFF: &[u8] = b"off";
@@ -48,7 +60,7 @@ pub(crate) struct Record {
 /// The account the service runs as.
 #[derive(Clone, Debug)]
 pub struct Account {
-    home: PathBuf,
+    pub(super) home: PathBuf,
 }
 
 /// Why the record cannot be used.
@@ -91,14 +103,69 @@ impl fmt::Display for Unusable {
 
 impl std::error::Error for Unusable {}
 
+/// The home directory that this `getent` names for the user, if it does in time.
+pub(super) fn home_from_getent(program: &Path, uid: u32, within: Duration) -> Option<PathBuf> {
+    let mut asked = Command::new(program)
+        .args(["passwd", &uid.to_string()])
+        .env_clear()
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let (sender, answered) = mpsc::channel();
+    let reader = asked.stdout.take().and_then(|out| {
+        let read = move || {
+            let mut answer = Vec::new();
+            let whole = out.take(MAX_ANSWER).read_to_end(&mut answer);
+            // It fails when nobody waits for it any more.
+            let _ = sender.send(whole.is_ok().then_some(answer));
+        };
+        std::thread::Builder::new().spawn(read).ok()
+    });
+    let answer = reader.and_then(|_| answered.recv_timeout(within).ok().flatten());
+    // It has said all it had to, or is given up. A signal to stop the service
+    // would not end it, since it inherits that these are held back.
+    let _ = asked.kill();
+    let _ = asked.wait();
+    home_in(&answer?, uid)
+}
+
+/// The home directory in an answer of `getent passwd UID`, one line as in
+/// `/etc/passwd`: name, password, user, group, comment, home and shell.
+pub(super) fn home_in(answer: &[u8], uid: u32) -> Option<PathBuf> {
+    let line = answer.strip_suffix(b"\n")?;
+    if line.contains(&b'\n') {
+        return None;
+    }
+    let fields: Vec<&[u8]> = line.split(|&byte| byte == b':').collect();
+    let [_, _, user, _, _, home, _] = fields.as_slice() else {
+        return None;
+    };
+    (*user == uid.to_string().as_bytes()).then(|| OsStr::from_bytes(home).into())
+}
+
 impl Account {
     /// This process's own, as the system's list of users has it.
     ///
     /// # Errors
     /// [`Unusable::NoHome`].
     pub fn own() -> Result<Self, Unusable> {
-        let user = nix::unistd::User::from_uid(nix::unistd::geteuid());
-        let home = user.ok().flatten().map(|user| user.dir);
+        let uid = nix::unistd::geteuid();
+        let user = nix::unistd::User::from_uid(uid).ok().flatten();
+        let listed = user.map(|user| user.dir);
+        Self::listed_or_from(Path::new(GETENT), listed, uid.as_raw())
+    }
+
+    /// The account with the home directory that the C library names or, when it
+    /// does not know the user, that this `getent` does.
+    pub(super) fn listed_or_from(
+        getent: &Path,
+        listed: Option<PathBuf>,
+        uid: u32,
+    ) -> Result<Self, Unusable> {
+        let home = listed.or_else(|| home_from_getent(getent, uid, ANSWERS_WITHIN));
         let home = home.filter(|home| home.is_absolute() && home.is_dir());
         Ok(Self::at(home.ok_or(Unusable::NoHome)?))
     }
