@@ -6,11 +6,11 @@
 //! (`suites.md` 2.6; TM-1, TM-22).
 //!
 //! - **QUIC** ([`quic`], on quinn): TLS 1.3 is part of QUIC, with
-//!   `libp2p-tls`'s configurations on `aws-lc-rs`, X25519MLKEM768 first. A
+//!   X25519MLKEM768, on `aws-lc-rs`, as its only key exchange (`tls`). A
 //!   dialer's address is validated, and these limits asked, before its
 //!   handshake.
 //! - **TCP** (`libp2p-tcp`): multistream-select offers exactly one security
-//!   protocol, `/tls/1.0.0` (`libp2p-tls`, the same configurations), then
+//!   protocol, `/tls/1.0.0` (`tls`, the same configurations), then
 //!   exactly one muxer, `/yamux/1.0.0` ([`muxer`]: yamux with a fixed
 //!   256 KiB window a stream). A dialer that proposes anything else
 //!   (Noise, plaintext) is answered `na` and gets no connection: no
@@ -71,14 +71,15 @@ use crate::binding::{self, Bound};
 use crate::expected::Expectations;
 use crate::limits::{Limits, LimitsError, has_memory_limit};
 use crate::provider::{self, ProviderError};
-use crate::{admission, identity, interfaces, lan, muxer, quic, sync, tcp, tls};
+use crate::tls::{self, TlsConfigError};
+use crate::{admission, identity, interfaces, lan, muxer, quic, sync, tcp};
 
 pub use libp2p_swarm::dial_opts;
 
-/// The environment variable through which rustls's `KeyLogFile`, which
-/// `libp2p-tls` installs in every configuration it builds, writes each
-/// session's secrets to a file. A node is not built while it is set (TM-6:
-/// session keys never reach a file or a log).
+/// The environment variable through which rustls's `KeyLogFile` writes each
+/// session's secrets to a file. This crate's configurations log none, but
+/// `libp2p-tls` puts it in all of its own, so a node is not built while the
+/// variable is set (TM-6: session keys never reach a file or a log).
 pub const KEY_LOG_VARIABLE: &str = "SSLKEYLOGFILE";
 
 /// A device's swarm.
@@ -442,8 +443,8 @@ pub enum BuildError {
     /// The identity's key was refused (not expected; see
     /// [`identity::keypair`]).
     Identity(DecodingError),
-    /// The TLS certificate could not be generated.
-    Certificate(libp2p_tls::certificate::GenError),
+    /// TLS could not be configured for TCP.
+    Tls(TlsConfigError),
     /// QUIC could not be configured.
     Quic(quic::ConfigError),
 }
@@ -467,7 +468,7 @@ impl fmt::Display for BuildError {
             Self::Provider(e) => write!(f, "{e}"),
             Self::Limits(e) => write!(f, "{e}"),
             Self::Identity(e) => write!(f, "the libp2p identity was refused: {e}"),
-            Self::Certificate(e) => write!(f, "the TLS certificate was not generated: {e}"),
+            Self::Tls(e) => write!(f, "{e}"),
             Self::Quic(e) => write!(f, "QUIC was not configured: {e}"),
         }
     }
@@ -576,7 +577,7 @@ fn transport(
         field: "max_streams_per_connection",
         rule: "must be between 1 and YAMUX_MAX_STREAMS",
     }))?;
-    let tls = tls::Upgrade::new(keypair, yamux).map_err(BuildError::Certificate)?;
+    let tls = tls::Upgrade::new(keypair, yamux).map_err(BuildError::Tls)?;
     let tcp = tcp::Transport::new(tls, limits.close_timeout, expectations.clone());
     let tcp = TransportTimeout::new(tcp, limits.handshake_timeout);
     let quic = quic::Config::new(keypair, limits).map_err(BuildError::Quic)?;

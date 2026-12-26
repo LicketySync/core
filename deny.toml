@@ -174,12 +174,12 @@ deny = [
   { crate = "ring", wrappers = ["libp2p-tls", "rcgen", "quinn-proto", "snow"], reason = "the libp2p TLS certificate, inside the transport crates only; Noise's cipher and hash in snow (webtransport feature)" },
   # The TLS stack and its provider (suites.md 2.6 and 3.1): rustls on
   # aws-lc-rs, used by the transport crates; licketysync-net installs the
-  # provider as the process default and checks it, turns session resumption off
-  # in libp2p-tls's configurations, and runs TCP's handshake through
-  # futures-rustls.
+  # provider as the process default and checks it, builds the configurations
+  # with X25519MLKEM768 alone and no session resumption, and runs TCP's
+  # handshake through futures-rustls.
   # WebTransport listener (feature `webtransport`, proposed; for review): wtransport's TLS; net builds
   # the listener's ServerConfig itself with builder_with_provider.
-  { crate = "rustls", wrappers = ["libp2p-tls", "futures-rustls", "quinn", "quinn-proto", "licketysync-net", "wtransport"], reason = "TLS 1.3 for QUIC and TCP through libp2p-tls; net installs the provider; the WebTransport listener's TLS (webtransport feature)" },
+  { crate = "rustls", wrappers = ["libp2p-tls", "futures-rustls", "quinn", "quinn-proto", "licketysync-net", "wtransport"], reason = "TLS 1.3 for QUIC and TCP with libp2p-tls's certificate; net builds its configurations and installs the provider; the WebTransport listener's TLS (webtransport feature)" },
   # quinn-proto's own crypto is aws-lc-rs's: the stateless-reset HMAC-SHA256,
   # the token keys (HKDF-SHA256, AES-256-GCM) and the Retry integrity tag
   # (AES-128-GCM).

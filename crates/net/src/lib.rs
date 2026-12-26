@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Networking on rust-libp2p: QUIC and TCP, each with TLS 1.3 on `aws-lc-rs`
-//! offering X25519MLKEM768 first, the device's libp2p identity, connection
+//! with X25519MLKEM768 as its only key exchange, the device's libp2p identity, connection
 //! limits, and the one byte stream of the sync protocol.
 //!
 //! Status: the transports, not yet wired to the engine. The
@@ -28,7 +28,8 @@
 //!   what changed between two readings.
 //! - [`lan`]: LAN discovery's network side: the beacons' sockets, the service
 //!   that follows the folders, and its dials.
-//! - `tls`, `binding`, `expected`: TLS 1.3 with no session resumed, its channel
+//! - `tls`, `binding`, `expected`: TLS 1.3 with X25519MLKEM768 alone and no session
+//!   resumed ([`TlsConfigError`]: why it was not configured), its channel
 //!   binding, brought to each stream's event, and the peer each dial expects,
 //!   checked before the dialer shows who it is.
 //! - [`node`]: the swarm: QUIC and TCP, each with exactly one security
@@ -78,3 +79,4 @@ pub mod webtransport;
 /// The one protocol a stream carries, the sync protocol by the protocol
 /// crate's identifier (imported, not defined here).
 pub use licketysync_protocol::PROTOCOL_ID;
+pub use tls::TlsConfigError;

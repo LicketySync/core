@@ -4,10 +4,11 @@
 
 //! `libp2p-tls` gives every rustls configuration it builds rustls's
 //! `KeyLogFile`, which writes each TLS session's secrets to the file that
-//! `SSLKEYLOGFILE` names. A node is not built while that variable is set
-//! (TM-6). The test starts its own binary again with the variable set in the
-//! child's environment, since the workspace lint refuses a change to the
-//! process's own.
+//! `SSLKEYLOGFILE` names. `net` takes the certificate and not the log from
+//! them, and a node is not built while that variable is set (TM-6). The test
+//! starts its own binary again with the variable set in the child's
+//! environment, since the workspace lint refuses a change to the process's
+//! own.
 
 #![allow(
     unused_crate_dependencies,

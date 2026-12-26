@@ -5,19 +5,16 @@
 //! The process-default rustls provider (`suites.md` 2.6, "Providers are
 //! passed explicitly").
 //!
-//! `libp2p-tls` and `net`'s QUIC build their rustls configurations on
-//! `aws_lc_rs::default_provider()` themselves and never read the process
-//! default. This crate still installs that provider as the default before it
-//! builds a transport, so that a dependency calling rustls's default
-//! builders gets it rather than a panic or another provider. If a default is
-//! already installed, it is accepted only when it is that provider: the same
-//! key-exchange groups and cipher suites, compared by identity (the same
-//! `aws-lc-rs` statics, in the same order, so X25519MLKEM768 first and TLS 1.3
-//! only), not merely by name; anything else is an error, and the transport is
-//! not built.
-//!
-//! First-party code builds no rustls configuration of its own: the two
-//! transports use `libp2p-tls`'s.
+//! `net`'s configurations (`tls`) and `libp2p-tls`'s are built on
+//! `aws_lc_rs::default_provider()`, `net`'s with X25519MLKEM768 as the only
+//! group, and never read the process default. This crate still installs that
+//! provider as the default before it builds a transport, so that a dependency
+//! calling rustls's default builders gets it rather than a panic or another
+//! provider. If a default is already installed, it is accepted only when it is
+//! that provider: the same key-exchange groups and cipher suites, compared by
+//! identity (the same `aws-lc-rs` statics, in the same order, so
+//! X25519MLKEM768 first and TLS 1.3 only), not merely by name; anything else
+//! is an error, and the transport is not built.
 
 use core::fmt;
 

@@ -47,8 +47,8 @@ const KEEP_ALIVE: Duration = Duration::from_secs(5);
 /// Why QUIC was not configured.
 #[derive(Debug)]
 pub enum ConfigError {
-    /// The TLS certificate could not be generated.
-    Certificate(libp2p_tls::certificate::GenError),
+    /// TLS could not be configured.
+    Tls(tls::TlsConfigError),
     /// The TLS configuration lacks the cipher suite QUIC's first packets use
     /// (not expected: `libp2p-tls` lists it).
     CipherSuite(NoInitialCipherSuite),
@@ -57,7 +57,7 @@ pub enum ConfigError {
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Certificate(e) => write!(f, "the TLS certificate was not generated: {e}"),
+            Self::Tls(e) => write!(f, "{e}"),
             Self::CipherSuite(e) => write!(f, "TLS does not suit QUIC: {e}"),
         }
     }
@@ -85,11 +85,10 @@ impl Config {
     ///
     /// [`ConfigError`], when TLS cannot be configured.
     pub fn new(keypair: &libp2p_identity::Keypair, limits: &Limits) -> Result<Self, ConfigError> {
-        let client = tls::Client::new(keypair).map_err(ConfigError::Certificate)?;
-        let server_tls = QuicServerConfig::try_from(
-            tls::server_config(keypair).map_err(ConfigError::Certificate)?,
-        )
-        .map_err(ConfigError::CipherSuite)?;
+        let client = tls::Client::new(keypair).map_err(ConfigError::Tls)?;
+        let server_tls =
+            QuicServerConfig::try_from(tls::server_config(keypair).map_err(ConfigError::Tls)?)
+                .map_err(ConfigError::CipherSuite)?;
 
         let transport = Arc::new(transport_config(limits));
 

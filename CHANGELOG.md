@@ -70,6 +70,18 @@ changed and why.
     the device where the files were deleted, and never names content that nobody has.
   - Changing or deleting a `.syncignore` with everything else no longer relies on that hold: what it
     left out stays unsent for an hour, and in a large change until the person agrees.
+- Net: devices connect only with a post-quantum key exchange (`suites.md` 2.6, `threat-model.md`
+  TM-1). QUIC and TCP offer and accept X25519MLKEM768 (RFC 10024) alone, dialing and dialed, so a
+  recording of a connection stays closed to a future quantum computer whoever the peer is. Until now
+  a peer that lacked it got a classical key exchange. Every earlier version of LicketySync has it, so
+  this refuses only other programs.
+  - `net` builds its TLS configurations itself, with the certificate, cipher suites and protocol name
+    of `libp2p-tls`, whose released version cannot leave out the classical groups. Waiting for the
+    version that can, and carrying a patched copy, were the other choices; this needs about a hundred
+    lines, most of them a check of the dialer's certificate that `libp2p-tls` keeps private.
+  - They no longer have the writer that puts session secrets in a file when `SSLKEYLOGFILE` is set. A
+    node is still not built while it is (TM-6).
+  - The Mainline DHT is not affected: its messages are plain UDP, with no TLS.
 - Packaging: LicketySync is also built as one static file that runs on any Linux distribution, for
   x86-64, 64-bit ARM and 32-bit ARM (ARMv7), and the `.deb` and the `.rpm` are made for both kinds
   of ARM too. Nothing is signed or published yet.

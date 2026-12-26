@@ -2,10 +2,16 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! TLS 1.3 as every connection uses it (`suites.md` 2.6): `libp2p-tls`'s
-//! configurations with session resumption off, the peer's identity, and the
+//! TLS 1.3 as every connection uses it (`suites.md` 2.6): X25519MLKEM768 as
+//! the only key exchange, no session resumption, the peer's identity, and the
 //! channel binding (`protocol.md` 3.3, TM-33). [`Upgrade`] is TCP's half; QUIC
 //! has TLS inside it.
+//!
+//! The certificate, the cipher suites and the protocol name are `libp2p-tls`'s.
+//! `libp2p-tls` 0.7 cannot leave out the classical groups, and rustls lets no
+//! one change the groups of a finished configuration, so the configurations are
+//! built here. A peer without X25519MLKEM768 gets no session, so a recording of
+//! one stays closed to a future quantum computer.
 //!
 //! A dialer's certificate carries its identity, and TLS 1.3 sends it only once
 //! the listener's has been verified. So a dialer has no configuration without
@@ -34,9 +40,14 @@ use licketysync_protocol::channel::{BINDING_LEN, Channel};
 use multistream_select::{NegotiationError, Version, dialer_select_proto, listener_select_proto};
 use rustls::client::Resumption;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::crypto::CryptoProvider;
+use rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
+use rustls::version::TLS13;
 use rustls::{
-    CertificateError, ClientConfig, DigitallySignedStruct, ServerConfig, SignatureScheme,
+    CertificateError, ClientConfig, DigitallySignedStruct, DistinguishedName, ServerConfig,
+    SignatureScheme,
 };
 
 use crate::expected::Expected;
@@ -44,6 +55,47 @@ use crate::muxer;
 
 /// The protocol name multistream-select negotiates on TCP.
 const PROTOCOL: &str = "/tls/1.0.0";
+
+/// Why TLS was not configured.
+#[derive(Debug)]
+pub enum TlsConfigError {
+    /// The certificate could not be generated.
+    Certificate(GenError),
+    /// rustls refused the provider (not expected: it has TLS 1.3's suites and
+    /// a group).
+    Provider(rustls::Error),
+}
+
+impl fmt::Display for TlsConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Certificate(e) => write!(f, "the TLS certificate was not generated: {e}"),
+            Self::Provider(e) => write!(f, "TLS was not configured: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for TlsConfigError {}
+
+impl From<GenError> for TlsConfigError {
+    fn from(e: GenError) -> Self {
+        Self::Certificate(e)
+    }
+}
+
+impl From<rustls::Error> for TlsConfigError {
+    fn from(e: rustls::Error) -> Self {
+        Self::Provider(e)
+    }
+}
+
+/// `libp2p-tls`'s `provider` with X25519MLKEM768 as its only group.
+fn post_quantum_only(provider: &CryptoProvider) -> Arc<CryptoProvider> {
+    Arc::new(CryptoProvider {
+        kx_groups: vec![X25519MLKEM768],
+        ..provider.clone()
+    })
+}
 
 /// What a dialer's configurations share. It gives out none that takes any peer.
 #[derive(Clone)]
@@ -57,8 +109,17 @@ impl fmt::Debug for Client {
 
 impl Client {
     /// For a dialer whose identity is `keypair`.
-    pub(crate) fn new(keypair: &Keypair) -> Result<Self, GenError> {
-        let mut config = libp2p_tls::make_client_config(keypair, None)?;
+    pub(crate) fn new(keypair: &Keypair) -> Result<Self, TlsConfigError> {
+        let libp2p = libp2p_tls::make_client_config(keypair, None)?;
+        let provider = post_quantum_only(libp2p.crypto_provider());
+        let mut config = ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&TLS13])?
+            // See `expecting`.
+            // nosemgrep: rust.lang.security.rustls-dangerous.rustls-dangerous
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(Verifier(None)))
+            .with_client_cert_resolver(libp2p.client_auth_cert_resolver);
+        config.alpn_protocols = libp2p.alpn_protocols;
         config.resumption = Resumption::disabled();
         Ok(Self(config))
     }
@@ -66,7 +127,7 @@ impl Client {
     /// The configuration of a dial to `expected`.
     pub(crate) fn expecting(&self, expected: Expected) -> ClientConfig {
         let mut config = self.0.clone();
-        let verifier = Arc::new(Verifier(expected));
+        let verifier = Arc::new(Verifier(Some(expected)));
         // The rule flags every verifier but rustls's own, which knows no libp2p
         // certificate. This one checks all that `libp2p-tls`'s does, and the peer.
         // nosemgrep: rust.lang.security.rustls-dangerous.rustls-dangerous
@@ -80,9 +141,10 @@ impl Client {
 ///
 /// The peer is judged last, once it has shown that it holds the certificate's
 /// key: refused earlier, a copy of someone's certificate would tell whoever
-/// answers whether the dial expects that peer.
+/// answers whether the dial expects that peer. With nobody expected, nobody is
+/// admitted.
 #[derive(Debug)]
-struct Verifier(Expected);
+struct Verifier(Option<Expected>);
 
 impl ServerCertVerifier for Verifier {
     fn verify_server_cert(
@@ -93,13 +155,9 @@ impl ServerCertVerifier for Verifier {
         _ocsp_response: &[u8],
         _now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        if !intermediates.is_empty() {
-            return Err(rustls::Error::General("more than one certificate".into()));
-        }
-        // Checks the dates, the certificate's own signature and the identity's.
         // `verify_tls13_signature`, which TLS 1.3 always calls next, judges whose
         // it is.
-        libp2p_tls::certificate::parse(certificate)?;
+        verify_certificate(certificate, intermediates)?;
         Ok(ServerCertVerified::assertion())
     }
 
@@ -109,8 +167,7 @@ impl ServerCertVerifier for Verifier {
         _certificate: &CertificateDer<'_>,
         _signature: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        // Not expected: the configuration has TLS 1.3 alone.
-        Err(rustls::Error::General("TLS 1.2".into()))
+        Err(tls12())
     }
 
     /// That whoever answers holds the certificate's key, not only a copy of the
@@ -121,34 +178,119 @@ impl ServerCertVerifier for Verifier {
         certificate: &CertificateDer<'_>,
         signature: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        let certificate = libp2p_tls::certificate::parse(certificate)?;
-        certificate.verify_signature(signature.scheme, message, signature.signature())?;
-        if !self.0.admits(&certificate.peer_id()) {
+        let peer = verify_signature(message, certificate, signature)?;
+        if !self
+            .0
+            .as_ref()
+            .is_some_and(|expected| expected.admits(&peer))
+        {
             return Err(CertificateError::ApplicationVerificationFailure.into());
         }
         Ok(HandshakeSignatureValid::assertion())
     }
 
-    /// `libp2p-tls`'s, in its order: every scheme that a libp2p certificate
-    /// may be signed with.
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        vec![
-            SignatureScheme::ECDSA_NISTP384_SHA384,
-            SignatureScheme::ECDSA_NISTP256_SHA256,
-            SignatureScheme::ED25519,
-            SignatureScheme::RSA_PSS_SHA512,
-            SignatureScheme::RSA_PSS_SHA384,
-            SignatureScheme::RSA_PSS_SHA256,
-            SignatureScheme::RSA_PKCS1_SHA512,
-            SignatureScheme::RSA_PKCS1_SHA384,
-            SignatureScheme::RSA_PKCS1_SHA256,
-        ]
+        SCHEMES.to_vec()
     }
 }
 
+/// Verifies a dialer's certificate as `libp2p-tls` does, whose own verifier is
+/// private. Every dialer must show one. Whose it is, the caller judges.
+#[derive(Debug)]
+struct AnyDialer;
+
+impl ClientCertVerifier for AnyDialer {
+    fn root_hint_subjects(&self) -> &[DistinguishedName] {
+        &[]
+    }
+
+    fn verify_client_cert(
+        &self,
+        certificate: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        _now: UnixTime,
+    ) -> Result<ClientCertVerified, rustls::Error> {
+        verify_certificate(certificate, intermediates)?;
+        Ok(ClientCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _certificate: &CertificateDer<'_>,
+        _signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Err(tls12())
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        certificate: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_signature(message, certificate, signature)?;
+        Ok(HandshakeSignatureValid::assertion())
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        SCHEMES.to_vec()
+    }
+}
+
+/// That `certificate` stands alone, and its dates, its own signature and the
+/// identity's.
+fn verify_certificate(
+    certificate: &CertificateDer<'_>,
+    intermediates: &[CertificateDer<'_>],
+) -> Result<(), rustls::Error> {
+    if !intermediates.is_empty() {
+        return Err(rustls::Error::General("more than one certificate".into()));
+    }
+    libp2p_tls::certificate::parse(certificate)?;
+    Ok(())
+}
+
+/// The peer in `certificate`, once `signature` shows that whoever sent
+/// `message` holds the certificate's key.
+fn verify_signature(
+    message: &[u8],
+    certificate: &CertificateDer<'_>,
+    signature: &DigitallySignedStruct,
+) -> Result<PeerId, rustls::Error> {
+    let certificate = libp2p_tls::certificate::parse(certificate)?;
+    certificate.verify_signature(signature.scheme, message, signature.signature())?;
+    Ok(certificate.peer_id())
+}
+
+/// Not expected: the configurations have TLS 1.3 alone.
+fn tls12() -> rustls::Error {
+    rustls::Error::General("TLS 1.2".into())
+}
+
+/// `libp2p-tls`'s, in its order: every scheme that a libp2p certificate may be
+/// signed with.
+const SCHEMES: [SignatureScheme; 9] = [
+    SignatureScheme::ECDSA_NISTP384_SHA384,
+    SignatureScheme::ECDSA_NISTP256_SHA256,
+    SignatureScheme::ED25519,
+    SignatureScheme::RSA_PSS_SHA512,
+    SignatureScheme::RSA_PSS_SHA384,
+    SignatureScheme::RSA_PSS_SHA256,
+    SignatureScheme::RSA_PKCS1_SHA512,
+    SignatureScheme::RSA_PKCS1_SHA384,
+    SignatureScheme::RSA_PKCS1_SHA256,
+];
+
 /// The configuration of a listener whose identity is `keypair`.
-pub(crate) fn server_config(keypair: &Keypair) -> Result<ServerConfig, GenError> {
-    let mut config = libp2p_tls::make_server_config(keypair)?;
+pub(crate) fn server_config(keypair: &Keypair) -> Result<ServerConfig, TlsConfigError> {
+    let libp2p = libp2p_tls::make_server_config(keypair)?;
+    let provider = post_quantum_only(libp2p.crypto_provider());
+    let mut config = ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&TLS13])?
+        .with_client_cert_verifier(Arc::new(AnyDialer))
+        .with_cert_resolver(libp2p.cert_resolver);
+    config.alpn_protocols = libp2p.alpn_protocols;
     give_no_tickets(&mut config);
     Ok(config)
 }
@@ -237,7 +379,7 @@ pub(crate) struct Upgrade {
 
 impl Upgrade {
     /// The upgrade of a device whose libp2p identity is `keypair`.
-    pub(crate) fn new(keypair: &Keypair, yamux: muxer::Config) -> Result<Self, GenError> {
+    pub(crate) fn new(keypair: &Keypair, yamux: muxer::Config) -> Result<Self, TlsConfigError> {
         Ok(Self {
             client: Client::new(keypair)?,
             server: Arc::new(server_config(keypair)?),
@@ -331,6 +473,11 @@ mod tests {
     use libp2p_core::Multiaddr;
     use libp2p_core::multiaddr::Protocol;
     use libp2p_tcp::tokio::TcpStream;
+    use libp2p_tls::certificate::generate;
+    use rustls::client::ResolvesClientCert;
+    use rustls::crypto::aws_lc_rs::sign::any_supported_type;
+    use rustls::sign::CertifiedKey;
+    use rustls::{CipherSuite, NamedGroup};
 
     use super::*;
     use crate::expected::Expectations;
@@ -340,8 +487,16 @@ mod tests {
         assert!(channel(|_, _, _| Err(())).is_err());
     }
 
-    /// The signature schemes that a dialer with `config` offers.
-    fn offered(config: ClientConfig) -> Vec<SignatureScheme> {
+    /// What a dialer with `config` offers: groups, signature schemes, cipher
+    /// suites and protocol names.
+    fn offered(
+        config: ClientConfig,
+    ) -> (
+        Vec<NamedGroup>,
+        Vec<SignatureScheme>,
+        Vec<CipherSuite>,
+        Vec<Vec<u8>>,
+    ) {
         let name = ServerName::IpAddress(Ipv4Addr::LOCALHOST.into());
         let mut dialer = rustls::ClientConnection::new(Arc::new(config), name).unwrap();
         let mut hello = Vec::new();
@@ -349,16 +504,154 @@ mod tests {
         let mut acceptor = rustls::server::Acceptor::default();
         acceptor.read_tls(&mut hello.as_slice()).unwrap();
         let accepted = acceptor.accept().unwrap().unwrap();
-        accepted.client_hello().signature_schemes().to_vec()
+        let hello = accepted.client_hello();
+        (
+            hello.named_groups().unwrap().to_vec(),
+            hello.signature_schemes().to_vec(),
+            hello.cipher_suites().to_vec(),
+            hello.alpn().unwrap().map(<[u8]>::to_vec).collect(),
+        )
+    }
+
+    /// A dialer that expects `key(2)`.
+    fn dialer() -> ClientConfig {
+        let peer = Protocol::P2p(key(2).public().to_peer_id());
+        let expected = Expectations::default().of(&Multiaddr::empty().with(peer));
+        Client::new(&key(1)).unwrap().expecting(expected.unwrap())
     }
 
     #[test]
-    fn a_dialer_offers_the_signature_schemes_of_libp2p_tls() {
-        let peer = Protocol::P2p(key(2).public().to_peer_id());
-        let expected = Expectations::default().of(&Multiaddr::empty().with(peer));
-        let ours = Client::new(&key(1)).unwrap().expecting(expected.unwrap());
+    fn a_dialer_offers_the_hybrid_alone_and_the_rest_as_libp2p_tls() {
+        let (groups, schemes, suites, names) = offered(dialer());
         let theirs = libp2p_tls::make_client_config(&key(1), None).unwrap();
-        assert_eq!(offered(ours), offered(theirs));
+        let (_, their_schemes, their_suites, their_names) = offered(theirs);
+        assert_eq!(groups, [NamedGroup::X25519MLKEM768]);
+        assert_eq!(schemes, their_schemes);
+        // A listener asks a dialer for the same ones.
+        assert_eq!(AnyDialer.supported_verify_schemes(), their_schemes);
+        assert_eq!(suites, their_suites);
+        // In the order of `suites.md` 2.6, so two devices take the first.
+        assert_eq!(
+            suites,
+            [
+                CipherSuite::TLS13_CHACHA20_POLY1305_SHA256,
+                CipherSuite::TLS13_AES_256_GCM_SHA384,
+                CipherSuite::TLS13_AES_128_GCM_SHA256,
+            ]
+        );
+        assert_eq!(names, their_names);
+    }
+
+    #[test]
+    fn a_listener_takes_the_hybrid_alone_and_the_rest_as_libp2p_tls() {
+        let ours = server_config(&key(1)).unwrap();
+        let theirs = libp2p_tls::make_server_config(&key(1)).unwrap();
+        let suites = |config: &ServerConfig| config.crypto_provider().cipher_suites.clone();
+        let groups = &ours.crypto_provider().kx_groups;
+        let groups: Vec<_> = groups.iter().map(|group| group.name()).collect();
+        assert_eq!(groups, [NamedGroup::X25519MLKEM768]);
+        assert_eq!(suites(&ours), suites(&theirs));
+        assert_eq!(ours.alpn_protocols, theirs.alpn_protocols);
+    }
+
+    /// Unlike `libp2p-tls`'s, which write them to a file on request (TM-6).
+    #[test]
+    fn no_session_secret_is_logged() {
+        let logs = [dialer().key_log, server_config(&key(1)).unwrap().key_log];
+        for log in logs {
+            assert_eq!(format!("{log:?}"), "NoKeyLog");
+        }
+    }
+
+    /// Runs a handshake between `client` and a listener whose identity is
+    /// `key(2)`: whose certificate the listener took, or why either refused.
+    fn accepted(client: ClientConfig) -> Result<PeerId, rustls::Error> {
+        let name = ServerName::IpAddress(Ipv4Addr::LOCALHOST.into());
+        let mut client = rustls::ClientConnection::new(Arc::new(client), name).unwrap();
+        let config = server_config(&key(2)).unwrap();
+        let mut server = rustls::ServerConnection::new(Arc::new(config)).unwrap();
+        while server.is_handshaking() {
+            let mut wire = Vec::new();
+            while client.wants_write() {
+                client.write_tls(&mut wire).unwrap();
+            }
+            assert!(!wire.is_empty(), "the handshake stalled");
+            let mut rest = wire.as_slice();
+            while !rest.is_empty() {
+                server.read_tls(&mut rest).unwrap();
+                server.process_new_packets()?;
+            }
+            let mut wire = Vec::new();
+            while server.wants_write() {
+                server.write_tls(&mut wire).unwrap();
+            }
+            let mut rest = wire.as_slice();
+            while !rest.is_empty() {
+                client.read_tls(&mut rest).unwrap();
+                client.process_new_packets()?;
+            }
+        }
+        Ok(peer_id(server.peer_certificates().unwrap()).unwrap())
+    }
+
+    /// Shows a listener these certificates, or none.
+    #[derive(Debug)]
+    struct Shows(Option<Arc<CertifiedKey>>);
+
+    impl ResolvesClientCert for Shows {
+        fn resolve(&self, _: &[&[u8]], _: &[SignatureScheme]) -> Option<Arc<CertifiedKey>> {
+            self.0.clone()
+        }
+
+        fn has_certs(&self) -> bool {
+            self.0.is_some()
+        }
+    }
+
+    /// As `libp2p-tls`'s listener does.
+    #[test]
+    fn a_listener_takes_only_a_dialer_that_proves_one_certificate() {
+        let (certificate, own) = generate(&key(1)).unwrap();
+        let (second, other) = generate(&key(1)).unwrap();
+        let shows = |chain: &[&CertificateDer<'static>], key| {
+            let chain = chain.iter().copied().cloned().collect();
+            let key = any_supported_type(key).unwrap();
+            let mut config = dialer();
+            let certified = Arc::new(CertifiedKey::new(chain, key));
+            config.client_auth_cert_resolver = Arc::new(Shows(Some(certified)));
+            accepted(config)
+        };
+        let peer = key(1).public().to_peer_id();
+        assert_eq!(accepted(dialer()), Ok(peer));
+        assert_eq!(shows(&[&certificate], &own), Ok(peer));
+        // Someone who only copied the certificate.
+        assert_eq!(
+            shows(&[&certificate], &other),
+            Err(CertificateError::BadSignature.into())
+        );
+        assert_eq!(
+            shows(&[&certificate, &second], &own),
+            Err(rustls::Error::General("more than one certificate".into()))
+        );
+        // One that names no libp2p identity.
+        let garbage = CertificateDer::from(vec![0x30, 0]);
+        assert_eq!(
+            shows(&[&garbage], &own),
+            Err(CertificateError::BadEncoding.into())
+        );
+        let mut none = dialer();
+        none.client_auth_cert_resolver = Arc::new(Shows(None));
+        assert_eq!(accepted(none), Err(rustls::Error::NoCertificatesPresented));
+    }
+
+    /// A configuration that was given no peer to expect fails closed.
+    #[test]
+    fn a_dialer_that_expects_nobody_admits_nobody() {
+        let unexpecting = Client::new(&key(1)).unwrap().0;
+        assert_eq!(
+            accepted(unexpecting),
+            Err(CertificateError::ApplicationVerificationFailure.into())
+        );
     }
 
     fn key(byte: u8) -> Keypair {

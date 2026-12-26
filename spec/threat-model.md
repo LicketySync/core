@@ -761,33 +761,33 @@ change cites every number that applies.
 dropped, on a LAN exactly as over the internet, and no setting turns this off; and each transport
 offers exactly one security protocol (TLS on QUIC and TCP; Noise only inside WebSocket, WebTransport
 and WebRTC), so nothing weaker can be negotiated before authentication either. A relay's or a
-coordinator's circuit (TM-25) carries an end-to-end channel of its own: TLS 1.3 with X25519MLKEM768
-first, as on QUIC and TCP, between two native ends (before 1.0, on every QUIC and TCP connection and
-those circuits, X25519MLKEM768 alone, with no classical fallback, `suites.md` §2.6), and Noise only
-where a browser client is one end, since libp2p TLS does not build there; a native dialer offers
-exactly one of them, so a device in the middle that rewrites the negotiation gets a failed
-handshake, never a weaker one between two native ends, and a native listener accepts Noise on a
-circuit only in a version with the browser client, for browser clients (`suites.md` §2.6). What this
-does not stop is stated: an attacker who blocks UDP and raw TCP steers a dialer onto the WebSocket
-path, which is classical end to end as `libp2p-websocket` ships it (its outer TLS is rustls on
-`ring`; a recorded deviation that is closed before 1.0, or WebSocket left out of 1.0, `suites.md`,
-transport); that path is still encrypted and authenticated, and the cost is what section 5's quantum
-entry lists. Every WebSocket runs inside TLS: a plain WebSocket (`/ws`) is never dialed, listened
-on, accepted or advertised, and a listener with neither its own certificate nor Let's Encrypt's
-serves a self-signed one. With the `libp2p-websocket` change required before 1.0, a native dialer
-does not check that certificate against the web PKI, since the Noise handshake inside checks the
-peer ID every WebSocket dial names; instead the listener reports the hashes of the certificates a
-dialer may see in front of it inside the Noise handshake, and a native dialer drops the connection
-before it opens or accepts any stream when the certificate it saw is not among them. So the attacker
-who forces WebSocket cannot end the outer TLS unseen either, and once that TLS is post-quantum it
-can record only the handshake of the classical Noise inside, whose last message carries the dialer's
-identity; a corporate proxy that re-signs TLS fails for a native dialer, though not for a browser
-that trusts its root, and behind a reverse proxy whoever can end the unbound leg from the proxy to
-the listener sees the Noise as the proxy does (section 5; `suites.md`, transport). Stops passive
-reading and active downgrade of the transport; the lesson of every protocol that kept a fallback.
-Enforced by `net` (no unencrypted listener or dialer exists, no plain WebSocket, every WebSocket
-dial naming its peer ID and every native one checking the certificate binding, one security protocol
-per transport) and `protocol` (no message type is defined outside a session).
+coordinator's circuit (TM-25) carries an end-to-end channel of its own: TLS 1.3 between two native
+ends, with X25519MLKEM768 as its only key exchange, as on every QUIC and TCP connection, and no
+classical fallback (`suites.md` §2.6), and Noise only where a browser client is one end, since
+libp2p TLS does not build there; a native dialer offers exactly one of them, so a device in the
+middle that rewrites the negotiation gets a failed handshake, never a weaker one between two native
+ends, and a native listener accepts Noise on a circuit only in a version with the browser client,
+for browser clients (`suites.md` §2.6). What this does not stop is stated: an attacker who blocks
+UDP and raw TCP steers a dialer onto the WebSocket path, which is classical end to end as
+`libp2p-websocket` ships it (its outer TLS is rustls on `ring`; a recorded deviation that is closed
+before 1.0, or WebSocket left out of 1.0, `suites.md`, transport); that path is still encrypted and
+authenticated, and the cost is what section 5's quantum entry lists. Every WebSocket runs inside
+TLS: a plain WebSocket (`/ws`) is never dialed, listened on, accepted or advertised, and a listener
+with neither its own certificate nor Let's Encrypt's serves a self-signed one. With the
+`libp2p-websocket` change required before 1.0, a native dialer does not check that certificate
+against the web PKI, since the Noise handshake inside checks the peer ID every WebSocket dial names;
+instead the listener reports the hashes of the certificates a dialer may see in front of it inside
+the Noise handshake, and a native dialer drops the connection before it opens or accepts any stream
+when the certificate it saw is not among them. So the attacker who forces WebSocket cannot end the
+outer TLS unseen either, and once that TLS is post-quantum it can record only the handshake of the
+classical Noise inside, whose last message carries the dialer's identity; a corporate proxy that
+re-signs TLS fails for a native dialer, though not for a browser that trusts its root, and behind a
+reverse proxy whoever can end the unbound leg from the proxy to the listener sees the Noise as the
+proxy does (section 5; `suites.md`, transport). Stops passive reading and active downgrade of the
+transport; the lesson of every protocol that kept a fallback. Enforced by `net` (no unencrypted
+listener or dialer exists, no plain WebSocket, every WebSocket dial naming its peer ID and every
+native one checking the certificate binding, one security protocol per transport, one key-exchange
+group in TLS) and `protocol` (no message type is defined outside a session).
 
 **TM-2. Every byte from a peer is untrusted, and length limits are checked before allocation.** Every
 length field is compared against the limit the Hello agreed or the protocol fixes before any buffer
@@ -878,7 +878,7 @@ the Tahoe-LAFS and BitTorrent Sync analyses found capability strings in the clea
 (2026-11-03, to raise upstream): beneath `net`, `libp2p-identity` 0.3.1 keeps the libp2p identity's
 secret key in types that are not wiped on drop and are cloned into the TLS and QUIC configurations
 (`suites.md` 4.1); `net` refuses to build a node while `SSLKEYLOGFILE` is set, since `libp2p-tls`
-gives every TLS configuration rustls's key-log writer. A second (spike B, feature `webtransport`;
+gives every TLS configuration of its own rustls's key-log writer, though `net`'s have none. A second (spike B, feature `webtransport`;
 proposed, for review): the WebTransport listener's certificate key is copied through `wtransport`
 and rustls types that are not wiped on drop (`suites.md` 4.1); its rustls configuration keeps
 rustls's default key log, which writes nothing. A third: what a client sends to the local API,
@@ -3144,8 +3144,8 @@ or a re-signing proxy a browser trusts records, and, of any other native session
 also includes a relay's or a coordinator's circuit with a browser client at one end, whose
 end-to-end channel is Noise, classical, so a relay that records one could later read in it the
 folder ID that TM-25 keeps from it today; between two native ends a circuit runs TLS 1.3 with
-X25519MLKEM768 first today, and only that group before 1.0 (TM-1, `suites.md`, transport), whose
-recording a quantum computer does not open once the hybrid is chosen. Content, names and structure
+X25519MLKEM768 alone, as every QUIC and TCP connection does (TM-1, `suites.md`, transport), whose
+recording a quantum computer does not open. Content, names and structure
 are encrypted under the folder's symmetric keys before transport, and no secret folder key crosses a
 transport session in the protocol, so the recovered session reveals what a sealed peer sees, the
 folder's verification key included when a `FolderKey` crossed it, and nothing more. That key is
