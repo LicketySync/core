@@ -14,6 +14,9 @@ changed and why.
   the peer fetch the rest in a round of its own. Before, the pages after it were built and dropped
   too, with an empty push each. Keeping the rest until there is room was the other choice; it needs
   a list of what waits for each connection, and the round brings the same records.
+- Net tests: the test that a QUIC peer's small frames do not keep whole reads in memory no longer
+  fails on a busy machine. Its peer opens no sync stream, so the node closed the connection after
+  10 s; the test's node now waits longer. The program's limit is unchanged.
 - Protocol, engine: a device that joined a folder with a read or sealed key string now syncs. The
   string holds the folder's ID but not the 1 952-byte key that verifies its records, and the engine
   refused a folder without it.

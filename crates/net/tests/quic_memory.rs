@@ -163,12 +163,14 @@ impl AsyncUdpSocket for Wrapping {
     }
 }
 
-/// A node on loopback, run until the test ends, which gives a stream longer
-/// to negotiate than the test takes.
+/// A node on loopback, run until the test ends. Its time limits are longer
+/// than the test takes on a busy machine; the peer never opens a sync stream.
 async fn listener() -> SocketAddr {
     let limits = Limits {
+        handshake_timeout: DEADLINE * 2,
         idle_timeout: DEADLINE * 2,
         negotiation_timeout: DEADLINE * 2,
+        first_stream_timeout: DEADLINE * 2,
         ..Limits::default()
     };
     let mut swarm = node::build(&identity_of(0xa0), &limits).unwrap();
