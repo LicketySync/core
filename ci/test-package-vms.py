@@ -80,6 +80,7 @@ class Vms(unittest.TestCase):
     def machine(self):
         made = machine.Machine(DEB, self.path("image"), self.work)
         self.addCleanup(made.log.close)
+        self.addCleanup(made.chip.cleanup)
         return made
 
     def pids(self, count):
@@ -118,11 +119,34 @@ class Vms(unittest.TestCase):
         made.has_chip = False
         self.assertNotIn("tpm", " ".join(made.command()).replace(self.top, ""))
 
+    def test_the_chip_is_among_the_temporary_files_and_goes_with_the_machine(self):
+        # Ubuntu's AppArmor refuses swtpm any other place but the home directory.
+        self.program("ssh", "#!/bin/sh\n")
+        temporary = self.path("temporary")
+        os.mkdir(temporary)
+        with mock.patch.object(machine.tempfile, "tempdir", temporary), self.machine() as made:
+            made.start()
+            self.pids(2)
+            self.assertIn(f"dir={temporary}/", self.read("pids.swtpm"))
+            self.assertIn(f"path={temporary}/", self.read("pids.swtpm"))
+            self.assertIn(f"path={temporary}/", self.read("pids.qemu-system-x86_64"))
+            made.kill()
+            self.assertTrue(os.path.isdir(made.chip_path("state")))  # its keys outlast a stop
+            self.assertFalse(os.path.exists(made.chip_path("socket")))  # or the next start does not wait for it
+        self.assertEqual(os.listdir(temporary), [])
+
+    def test_only_a_disk_with_a_limit_is_slowed(self):
+        made = self.machine()
+        self.assertNotIn("throttling", " ".join(made.command()))
+        made.disk_speed = 50
+        slowed = [part for part in made.command() if "throttling" in part]
+        self.assertEqual(slowed, [f"if=virtio,format=qcow2,cache=unsafe,file={made.path('disk')},throttling.bps-total=50000000"])
+
     def test_the_chip_is_cleared_with_all_its_state(self):
         made = self.machine()
-        os.mkdir(made.path("chip"))
+        os.mkdir(made.chip_path("state"))
         made.clear_chip()
-        self.assertFalse(os.path.exists(made.path("chip")))
+        self.assertFalse(os.path.exists(made.chip_path("state")))
 
     def test_nothing_runs_on_after_a_failure(self):
         with self.assertRaisesRegex(machine.Failure, "a mistake"), self.machine() as made:
@@ -140,7 +164,8 @@ class Vms(unittest.TestCase):
             f"made = machine.Machine(machine.Image{tuple(DEB)!r}, {self.path('image')!r}, {self.work!r})\n"
             "made.spawn(['swtpm']); time.sleep(1000)"
         )
-        trial = subprocess.Popen([sys.executable, "-I", "-c", script])
+        # Killed, it leaves the chip's directory.
+        trial = subprocess.Popen([sys.executable, "-I", "-c", script], env={**os.environ, "TMPDIR": self.top})
         try:
             pids = self.pids(1)
         finally:
@@ -250,9 +275,19 @@ printf t >> "$2"
         self.assertEqual({user["name"] for user in seed["users"]}, {machine.KEEPER, machine.TESTER})
 
     def test_a_path_that_qemu_or_ssh_would_split_is_refused(self):
-        for work in "a,b", "a b", "a" * 96:
-            with self.assertRaisesRegex(machine.Failure, "short path"):
+        for work in "a,b", "a b":
+            with self.assertRaisesRegex(machine.Failure, "without commas"):
                 machine.Machine(DEB, self.path("image"), work)
+        for temporary, why in ("/a,b", "without commas"), ("/a b", "without commas"), ("/" + "a" * 74, "shorter"):
+            with mock.patch.object(machine.tempfile, "tempdir", temporary):
+                with self.assertRaisesRegex(machine.Failure, why):
+                    machine.Machine(DEB, self.path("image"), self.work)
+
+    def test_the_chips_socket_has_a_name_that_fits(self):
+        temporary = f"{self.top}/".ljust(74, "a")
+        os.mkdir(temporary)
+        with mock.patch.object(machine.tempfile, "tempdir", temporary):
+            self.assertEqual(len(self.machine().chip_path("socket")), 107)
 
     def answering(self, status, said=""):
         self.program("ssh", f"#!/bin/sh\nprintf '{said}'\nexit {status}\n")
@@ -312,7 +347,7 @@ printf t >> "$2"
         self.assertEqual([one[0].rpartition(".")[2] for one in calls[1:5]], ["first_install", "stop", "start", "set_up"])
         self.assertEqual([one[2] for one in calls[1:]], [{}] * (len(calls) - 1))
 
-    def try_all(self, trial):
+    def try_all(self, trial, *options):
         """The whole script with this for a trial: what it says, how it ends,
         and what it leaves."""
         self.write("licketysync_1_amd64.deb", "")
@@ -321,7 +356,7 @@ printf t >> "$2"
         images = self.path("images")
         with (
             mock.patch.multiple(try_packages, trial=trial, images=lambda: systems),
-            mock.patch.object(sys, "argv", ["try", "--images", images, self.top, self.top]),
+            mock.patch.object(sys, "argv", ["try", *options, "--images", images, self.top, self.top]),
             mock.patch.object(try_packages.os, "access", return_value=True),
             mock.patch.object(try_packages.signal, "signal"),
             contextlib.redirect_stdout(said),
@@ -335,7 +370,7 @@ printf t >> "$2"
         return said.getvalue(), ended, sorted(name.partition("/")[2] for name in left)
 
     def test_one_system_that_fails_fails_the_script_and_leaves_its_logs(self):
-        def trial(image, old, new, disks, work, say):
+        def trial(image, old, new, disks, work, say, _):
             for name in "log", "console", "disk":
                 with open(os.path.join(work, name), "w", encoding="utf-8"):
                     pass
@@ -346,6 +381,18 @@ printf t >> "$2"
         self.assertIn("two: FAILED: it: 1, not 2", said)
         self.assertRegex(ended, "failed; the logs are in")
         self.assertEqual(left, ["one/console", "one/log", "two/console", "two/log"])
+
+    def test_the_limit_for_the_disk_reaches_each_machine(self):
+        for options, speed in ((), None), (("--disk-speed", "50"), 50):
+            did = mock.MagicMock(side_effect=machine.Failure("far enough"))
+            with mock.patch.multiple(try_packages, Machine=did, fetch=lambda *_: "disk"):
+                self.try_all(try_packages.trial, *options)
+            self.assertEqual([one.args[3] for one in did.call_args_list], [speed, speed])
+
+    def test_a_limit_of_nothing_is_refused(self):
+        for speed in "0", "-1":
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(self.try_all(self.fail, f"--disk-speed={speed}")[1:], ("2", []))
 
     def test_a_script_that_went_well_leaves_nothing(self):
         said, ended, left = self.try_all(lambda *_: None)

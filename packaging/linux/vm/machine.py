@@ -5,8 +5,9 @@ cannot stand in for: signing in, starting the computer, keys in the chip.
 It runs as the user who starts it, needs no rights but the use of /dev/kvm, and
 reaches nothing outside itself, not this computer, its network or the internet,
 unless it is started with `online`, for what a system has to fetch.
-All that it writes is in the directory it is given. It ends with the thread that
-started it, however that ends. Needs QEMU, qemu-img, swtpm, UEFI firmware
+All that it writes is in the directory it is given, and for the chip in one of its
+own among the temporary files. It ends with the thread that started it, however
+that ends. Needs QEMU, qemu-img, swtpm, UEFI firmware
 for virtual machines, OpenSSH and util-linux."""
 
 import collections
@@ -20,6 +21,7 @@ import shlex
 import shutil
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 
@@ -157,15 +159,21 @@ class Machine:
     """One machine with a disk of its own. In a `with` block it is gone at the
     end; its directory stays."""
 
-    def __init__(self, image, disk, work):
+    def __init__(self, image, disk, work, disk_speed=None):
         """`disk` is the image's file, which is only read; `work` a new
-        directory."""
+        directory; `disk_speed` the most that its disk reads and writes, in MB
+        a second."""
         # QEMU's options are split at commas, ssh's at blanks, and a socket's
-        # name has at most 107 bytes.
-        if re.search(r"[,\s%]", work) or len(os.fsencode(work)) > 95:
-            raise Failure(f"a machine cannot be in {work}: use a short path without commas, blanks and %")
+        # name has at most 107 bytes, 33 of them the chip's own.
+        temporary = tempfile.gettempdir()
+        for directory in work, temporary:
+            if re.search(r"[,\s%]", directory):
+                raise Failure(f"a machine cannot be in {directory}: use a path without commas, blanks and %")
+        if len(os.fsencode(temporary)) > 74:
+            raise Failure(f"the TPM cannot be in {temporary}: set TMPDIR to a shorter path")
         self.image = image
         self.work = work
+        self.disk_speed = disk_speed
         self.has_chip = True
         self.running = []
         self.port = None
@@ -176,11 +184,16 @@ class Machine:
             ["qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", os.path.abspath(disk), self.path("disk"), "12G"],
             check=True,
         )
+        # Not in `work`: Ubuntu's AppArmor lets swtpm use only /tmp and the home directory.
+        self.chip = tempfile.TemporaryDirectory(prefix="licketysync-chip-", dir=temporary)
         self.log = open(self.path("log"), "a", encoding="utf-8")
         self.first_start()
 
     def path(self, name):
         return os.path.join(self.work, name)
+
+    def chip_path(self, name):
+        return os.path.join(self.chip.name, name)
 
     def first_start(self):
         """What cloud-init, which these images have, reads at the first start."""
@@ -201,6 +214,7 @@ class Machine:
 
     def __exit__(self, *_):
         self.kill()
+        self.chip.cleanup()
         self.log.close()
 
     def note(self, text):
@@ -216,6 +230,8 @@ class Machine:
     def command(self, online=False):
         """QEMU's command for this machine."""
         board, chip, _ = QEMU[self.image.processor]
+        # By QEMU, since `ionice` does nothing on some file systems, ZFS among them.
+        speed = f",throttling.bps-total={self.disk_speed * 1_000_000}" if self.disk_speed else ""
         command = [
             f"qemu-system-{self.image.processor}",
             *("-name", "licketysync-trial", "-nodefaults", "-no-user-config", "-display", "none"),
@@ -223,7 +239,7 @@ class Machine:
             *("-serial", f"file:{self.path('console')}"),
             *("-drive", f"if=pflash,format=raw,readonly=on,file={self.firmware}"),
             *("-drive", f"if=pflash,format=raw,file={self.path('firmware')}"),
-            *("-drive", f"if=virtio,format=qcow2,cache=unsafe,file={self.path('disk')}"),
+            *("-drive", f"if=virtio,format=qcow2,cache=unsafe,file={self.path('disk')}{speed}"),
             # A small disk with the seed's files, by the name cloud-init looks for.
             "-drive",
             f"if=virtio,format=raw,read-only=on,file.driver=vvfat,file.label=CIDATA,file.dir={self.path('seed')}",
@@ -233,7 +249,7 @@ class Machine:
             *("-device", "virtio-net-pci,netdev=net,romfile=", "-device", "virtio-rng-pci"),
         ]
         if self.has_chip:
-            command += ["-chardev", f"socket,id=chip,path={self.path('chip.socket')}"]
+            command += ["-chardev", f"socket,id=chip,path={self.chip_path('socket')}"]
             command += ["-tpmdev", "emulator,id=tpm,chardev=chip", "-device", f"{chip},tpmdev=tpm"]
         return command
 
@@ -241,9 +257,9 @@ class Machine:
         """Starts it and waits until one can sign in."""
         assert not self.running
         if self.has_chip:
-            os.makedirs(self.path("chip"), exist_ok=True)
-            socket_path = self.path("chip.socket")
-            state = f"dir={self.path('chip')}"
+            os.makedirs(self.chip_path("state"), exist_ok=True)
+            socket_path = self.chip_path("socket")
+            state = f"dir={self.chip_path('state')}"
             chip = self.spawn(["swtpm", "socket", "--tpm2", "--tpmstate", state, "--ctrl", f"type=unixio,path={socket_path}"])
             self.wait("the software TPM", lambda: os.path.exists(socket_path) or chip.poll() is not None, 10)
         self.port = free_port()
@@ -343,14 +359,14 @@ class Machine:
     def clear_chip(self):
         """As the firmware's menu does, or another board: its keys are gone."""
         assert not self.running
-        shutil.rmtree(self.path("chip"))
+        shutil.rmtree(self.chip_path("state"))
 
     def kill(self):
         for program in reversed(self.running):
             end(program)
         self.running.clear()
-        if os.path.exists(self.path("chip.socket")):
-            os.remove(self.path("chip.socket"))
+        if os.path.exists(self.chip_path("socket")):
+            os.remove(self.chip_path("socket"))
 
 
 class Session:

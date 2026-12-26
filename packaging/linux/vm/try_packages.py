@@ -9,6 +9,8 @@ Usage: python3 -I packaging/linux/vm/try_packages.py [OPTION...] OLD NEW
                    processor are used
   --only SYSTEM    only this one of images.txt; may be repeated
   --at-once N      so many machines at a time, 2 GiB of memory each (default 2)
+  --disk-speed N   the most that each machine's disk reads and writes, in MB a
+                   second, for a computer that others need meanwhile
   --images DIR     where the images are kept (default: licketysync/vm-images in
                    the user's cache; about 5 GB)
   --keep DIR       a new directory for the machines' disks and logs, which
@@ -196,10 +198,10 @@ class Trial:
         return status == 0 and said.endswith("secret")
 
 
-def trial(image, old, new, disks, work, say):
+def trial(image, old, new, disks, work, say, disk_speed=None):
     """All of it on one system."""
     disk = fetch(image, disks)
-    with Machine(image, disk, work) as machine:
+    with Machine(image, disk, work, disk_speed) as machine:
         machine.start(online=True)
         it = Trial(machine)
         for name, path in ("old", package(old, image)), ("new", package(new, image)):
@@ -257,10 +259,13 @@ def main():
     parser.add_argument("new")
     parser.add_argument("--only", action="append", default=[])
     parser.add_argument("--at-once", type=int, default=2)
+    parser.add_argument("--disk-speed", type=int)
     cache = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
     parser.add_argument("--images", default=os.path.join(cache, "licketysync/vm-images"))
     parser.add_argument("--keep")
     options = parser.parse_args()
+    if options.disk_speed is not None and options.disk_speed < 1:
+        parser.error("--disk-speed is a number of MB a second, 1 or more")
     known = images()
     systems = list(dict.fromkeys(options.only)) or list(known)
     wrong = set(systems) - set(known)
@@ -283,7 +288,8 @@ def main():
         directory = os.path.join(work, system)
         os.mkdir(directory)
         try:
-            trial(known[system], options.old, options.new, options.images, directory, lambda text: print(f"{system}: {text}", flush=True))
+            say = lambda text: print(f"{system}: {text}", flush=True)  # noqa: E731
+            trial(known[system], options.old, options.new, options.images, directory, say, options.disk_speed)
             return True
         except (Failure, OSError, subprocess.SubprocessError) as error:
             print(f"{system}: FAILED: {error}", flush=True)

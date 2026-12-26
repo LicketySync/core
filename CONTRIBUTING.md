@@ -294,7 +294,9 @@ clear it, leave it out and restart the machine, for whatever a container cannot
 show. It needs an x86-64 or 64-bit ARM Linux computer with Python 3.11 or later,
 QEMU, `qemu-img`, swtpm, the UEFI firmware (`ovmf`, for ARM `qemu-efi-aarch64`),
 OpenSSH, curl and the right to use `/dev/kvm`, no root, and tries the packages for
-that computer's own processor.
+that computer's own processor. On a computer that has other work, start it with
+`nice` and `--disk-speed`. On Ubuntu, `TMPDIR` has to be unset or in `/tmp` or the
+home directory: its AppArmor keeps swtpm out of all others.
 
 ## Changing a format
 

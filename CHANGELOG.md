@@ -104,6 +104,10 @@ changed and why.
     another device that it went back. If it saves a file before it learns that, and had saved the
     same file between the backup and the restore, one of the two can still be replaced, and goes to
     the archive.
+  - The software TPM keeps its state among the temporary files, since Ubuntu's AppArmor lets it use only
+    `/tmp` and the home directory; with everything in one directory, a trial on another disk could not
+    start. `--disk-speed` limits what each machine reads and writes, for a computer that serves others
+    meanwhile: `ionice` does nothing on ZFS.
 - Packaging: LicketySync is also built as one static file that runs on any Linux distribution, for
   x86-64, 64-bit ARM and 32-bit ARM (ARMv7), and the `.deb` and the `.rpm` are made for both kinds
   of ARM too. Nothing is signed or published yet.
