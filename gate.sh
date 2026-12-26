@@ -239,8 +239,8 @@ step cargo fmt --all --check
 step cargo clippy --workspace --all-targets --all-features -- -D warnings
 # Every crate and its tests as Windows and macOS compile them (the script says
 # how), with the platform-FFI crates' calls, which no Linux build compiles
-# (TM-7): 87 s each in a new worktree on a Raspberry Pi 500, then only what
-# changed.
+# (TM-7). In a new worktree on a Raspberry Pi 500 the first takes 226 s and the
+# second 63 s; then only what changed.
 step ci/cross-clippy.sh windows
 step ci/cross-clippy.sh macos
 # Every crate's tests but those of the crates the coverage loop at the end

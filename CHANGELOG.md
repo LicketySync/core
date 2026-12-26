@@ -49,15 +49,19 @@ changed and why.
 - Tests: two that failed on macOS alone expect what is right there. `licketysync restart` says that it
   cannot do so on that system yet, and the service runs on. A name that differs from an ignore file's
   only in case finds that file where the disk ignores case, so the test tries it while there is none.
+- Tests: two that failed on macOS expect what is right there. `licketysync restart` says that it
+  cannot do so on that system yet, and the service runs on. A name that differs from an ignore
+  file's only in case finds that file where the disk ignores case, so the test tries it while there
+  is none.
 - Gate and CI: every crate is linted as Windows compiles it, not only the two that call Windows
   themselves. The daemon had stopped compiling there, and only CI's daily Windows job could tell.
   `ci/cross-clippy.sh` does it from Linux as it did for macOS (it was `ci/macos-clippy.sh`), with a
-  stand-in for the C compiler: 87 s on a Raspberry Pi 500 with nothing built before.
-- Daemon: it compiles on Windows again. The store reads the suite of this version from the keys crate,
-  which was a dependency on Unix alone.
-- Gate: `cargo udeps` and the build of the fuzz targets fail on a warning, as CI's do. CI's daily run
-  failed on a dependency that only the daemon's `folder_open` example uses and its unit tests do not,
-  where the gate had only warned. The unit tests now name it.
+  stand-in for the C compiler: 226 s on a Raspberry Pi 500 with nothing built before.
+- Daemon: it compiles on Windows again. The store reads the suite of this version from the keys
+  crate, which was a dependency on Unix alone.
+- Gate: `cargo udeps` and the build of the fuzz targets fail on a warning, as CI's do. CI's daily
+  run failed on a dependency that only the daemon's `folder_open` example uses and its unit tests do
+  not, where the gate had only warned. The unit tests now name it.
 - Command line: `licketysync restart`, `stop` and `open` no longer fail now and then with "Something
   went wrong on this computer: Connection reset by peer", or what macOS says there. A service that
   stops or restarts closes its socket, with the connections it had not taken yet. That now counts as

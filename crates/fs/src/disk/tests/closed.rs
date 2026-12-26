@@ -545,8 +545,8 @@ fn a_link_in_the_place_of_an_ignore_file_closes_the_folder() {
 #[test]
 fn a_peers_ignore_file_is_not_placed_and_stops_nothing() {
     let mut files = holding(&["d/a"]);
-    // None that some file system would take for one: first, while nothing has
-    // the name, which would be found in its place where case is ignored.
+    // None that some file system would take for one. First, while nothing has
+    // the name: where case is ignored, `.SyncIgnore` would find it.
     for path in [".SyncIgnore", "d/.syncignore.", "d/.sync\u{200b}ignore. ."] {
         files.fill(0, b"*");
         let placed = files.place(path, Expected::Absent, 1);

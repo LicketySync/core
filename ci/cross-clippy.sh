@@ -3,8 +3,8 @@
 # Linux: CI's macOS and Windows jobs are the only builds of that code, once a
 # day. A lint links nothing and runs nothing, so the C libraries' build scripts
 # get a stand-in for that system's compiler and archiver that writes empty
-# files. A real build for it needs another target directory: it could take
-# those for its own.
+# files. A real build for that system must use another target directory, or it
+# could take those for its own.
 # Usage: ci/cross-clippy.sh macos|windows. Needs `rustup target add` of the
 # target below, and nothing of Apple's or Microsoft's. gate.sh and CI run it.
 set -euo pipefail
