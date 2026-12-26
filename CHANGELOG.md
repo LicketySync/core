@@ -23,6 +23,20 @@ changed and why.
     builds. Signing on GitHub without a key of one's own (Sigstore) was the other choice: whoever
     takes over the account could sign as well. The OpenPGP key is RSA, as rpm in RHEL's FIPS mode
     takes no Ed25519. OpenPGP for the checksums too would have been one more signature to explain.
+- Service: a runner for the engine (`daemon`'s `runner`), with its thread, timers, clocks, store,
+  connections and disks, on Linux and macOS (where it does not see yet that the computer slept). The
+  service does not start it yet, so no files sync. Its tests sync directories made for them between
+  two engines, over a stop and start and while another folder is opened.
+  - Each folder has a thread for its disk, so that one that hangs holds up no other folder. The
+    engine's own thread takes one event at a time from one bounded queue, so that a peer that floods
+    it has to wait in line and cannot fill the memory. One lock around the engine, with a thread for
+    each connection, was the other choice; there, whoever holds it while a disk hangs stops
+    everything.
+  - Opening or closing a folder ends the engine in order and starts it again on the same store, with
+    new connections. Syncthing too closes its connections when its folders change. To open one folder
+    beside the others, the engine needs a call for it.
+  - Without random bytes from the system, nothing is stored or sent and the engine ends
+    (`threat-model.md` TM-12): a nonce made from anything else could be guessed or used twice.
 - Service, command line and page: the settings that version 1.0 does not have are gone: `tor`,
   `public-relays`, `relaying` and `coordinating`, and hole punching's levels. Hole punching is on or
   off, as `threat-model.md` TM-25 says, and its text tells of two devices that call each other at the

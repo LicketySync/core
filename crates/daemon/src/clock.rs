@@ -50,7 +50,8 @@ impl Clock for SystemClock {
     fn awake(&self) -> Duration {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         return read(rustix::time::ClockId::Monotonic);
-        // Only browser sessions need it, which no other system has yet.
+        // Browser sessions need it, which no other system has yet, and the runner,
+        // which there misses the time asleep.
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
         since_start()
     }

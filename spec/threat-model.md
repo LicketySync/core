@@ -1065,7 +1065,9 @@ of the key and of the one suite it is used under, so that the same key and nonce
 meet two different plaintexts or two different associated data. Stops nonce reuse on re-encryption
 and the two-time pad it creates (Nextcloud 2024; pCloud, Icedrive and Seafile 2024). Enforced by
 `keys` (chunk and record sealing, with `keys.md`'s chunk vectors) and `engine`, which calls it and
-never encrypts on its own; the rule is `suites.md` section 2.3.
+never encrypts on its own; the rule is `suites.md` section 2.3. When the system gives no random
+bytes, `daemon`'s `runner` stores and sends nothing of what the engine was making and ends the
+engine.
 
 **TM-13. Each file record signs its full chunk list.** A file's index record carries the ordered list
 of its chunks (their hashes and sizes, as `protocol.md` lays them out) under the folder key's
@@ -1209,12 +1211,16 @@ which a peer that lies about its digests can keep filled while its pass lasts, u
 `REPLY_PAGE_TIMEOUT` after its last answer, `protocol.md` §5) has a fixed maximum, counts against
 the Hello's agreed limits, and is dropped with its connection; no table grows with the number of
 writers or records in a folder, since an index request carries one cursor and a reconcile request
-one prefix, and the tables that outlive a connection are of a fixed size: per-peer state, at most
-`MAX_PEER_STATES` entries per folder (`protocol.md` §4.5); a device's own punch counters (TM-25);
-the devices the service has seen, at most 256, each with its last name and the folders here it
-proved a key to on a bound path (`protocol.md` §3.3), and the updates needed, one entry for each of
-those devices and one for each folder (`local-api.md` §7.5); and LAN discovery's listener
-(`protocol.md` §3.7), whose tables hold token buckets for 512 source addresses, at most 21 184
+one prefix, what connections brought and the engine has not taken yet waits in one queue of 64
+places (`daemon`'s `runner`), each a connection's piece of at most 64 KiB or a disk's answer of at
+most 4 MiB, of which each folder has one at a time under way, and a connection that finds it full
+keeps the one piece it has and reads no more; and the tables that outlive a connection are of a
+fixed size: per-peer state, at most `MAX_PEER_STATES` entries per folder (`protocol.md` §4.5); a
+device's own punch counters (TM-25); the devices the service has seen, at most 256, each with its
+last name and the folders here it proved a key to on a bound path (`protocol.md` §3.3), and the
+updates needed, one entry for each of those devices and one for each folder (`local-api.md` §7.5);
+and LAN discovery's listener (`protocol.md` §3.7), whose tables hold token buckets for 512 source
+addresses, at most 21 184
 beacons it has handled, each kept 11 minutes with its salt and at most four addresses, 16 dial
 candidates of at most 4 beacons each and backoffs for 256 addresses, about 2 MiB of entries in all.
 Before its buckets it spends on each datagram, at whatever rate datagrams arrive, as the kernel's

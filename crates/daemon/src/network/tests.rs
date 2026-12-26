@@ -44,7 +44,15 @@ use crate::clock::{NoRandomness, SystemClock, SystemRandom};
 use crate::syncing::OpenFolder;
 
 /// One end of a pipe.
-struct Pipe(DuplexStream);
+pub(crate) struct Pipe(DuplexStream);
+
+impl Pipe {
+    /// Both ends of one that holds `size` bytes each way.
+    pub(crate) fn pair(size: usize) -> (Self, Self) {
+        let (one, two) = duplex(size);
+        (Self(one), Self(two))
+    }
+}
 
 impl AsyncRead for Pipe {
     fn poll_read(
@@ -196,8 +204,7 @@ fn device_id(device: u8) -> licketysync_keys::DeviceId {
 }
 
 fn pipe() -> (Pipe, Pipe) {
-    let (one, two) = duplex(64 * 1024);
-    (Pipe(one), Pipe(two))
+    Pipe::pair(64 * 1024)
 }
 
 fn opened(device: u8, folder: u8, tier: Tier) -> Report {

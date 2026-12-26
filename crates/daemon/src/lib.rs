@@ -7,7 +7,8 @@
 //!
 //! Status: the device's store ([`store::SqliteStorage`]) and the local API's
 //! server ([`serve()`]) on Unix, which finds and connects the devices nearby
-//! that have the same folders ([`network`]). No files sync yet. The plan
+//! that have the same folders ([`network`]). No files sync yet: what runs the
+//! engine ([`runner`]) is not connected to either. The plan
 //! ("LicketySync: Project Plan") is the specification this crate implements;
 //! `spec/` in this repository carries the local API, the protocol and the
 //! threat model as they are written down.
@@ -41,6 +42,8 @@ pub mod registry;
 #[cfg(unix)]
 mod replace;
 pub mod run;
+#[cfg(unix)]
+pub mod runner;
 #[cfg(test)]
 mod samples;
 pub mod serve;
