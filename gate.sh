@@ -32,7 +32,14 @@ cd "$(dirname "$0")"
 # The crates whose tests the coverage loop at the end runs, and nextest not.
 covered=(keys protocol index engine fs)
 
-step() { echo "== $*"; "$@"; }
+# step <command...>: runs it and, when it passes, says how long it took, so that
+# a step that grew slow is seen.
+step() {
+  local start=$SECONDS
+  echo "== $*"
+  "$@"
+  echo "== took $((SECONDS - start)) s: $*"
+}
 
 # The pins first, so that a wrong version stops the gate before the long steps.
 # Every version is ci/pins.env's (the pinning rule in .github/workflows/ci.yml's
@@ -250,9 +257,8 @@ step ci/engine-seeds.sh
 # of one process as cargo test runs them (ci/repeat-races.sh names them and says
 # why): one passing run proves little, and three races reached main past one
 # (f427bca). The Windows and macOS CI step follows after a trial run there.
-# Measured on an 8-core machine: 0.9 s a run for the store's tests and 0.1 s
-# for the fs race, and 11 s to build both cold. Tested first on a stand-in
-# cargo.
+# Measured on a Raspberry Pi 500: 1.9 s a run for the store's tests. Tested
+# first on a stand-in cargo.
 step ci/test-repeat-races.sh
 step ci/repeat-races.sh 50
 step cargo test --workspace --doc

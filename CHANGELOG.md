@@ -5,6 +5,13 @@ changed and why.
 
 ## Unreleased
 
+- Gate: the tests that race are again the only ones it repeats 50 times, and every step says how long
+  it took. The filter for the daemon store's tests, `store::tests::`, matches anywhere in a name, so
+  since the key store came it had also repeated the 31 tests of `keystore::tests::`, whose Argon2id is
+  slow on purpose. They share no lock or file with the store's tests, and still run once in every gate.
+  `ci/repeat-races.sh` now skips them: one run of the store's tests takes 1.9 s instead of 7.1 s on a
+  Raspberry Pi 500. On a busier machine with slower disks, the 50 runs, the fs race's included, had
+  taken 434 s of a gate of 1 564 s.
 - Index, protocol, engine: what a device sends after a peer's `RECORDS` reply no longer takes memory
   for the whole folder (`protocol.md` 4.5, "Pushes"; TM-22). It pushes every record that the reply
   did not carry, and it copied them all into pages before it sent the first. A peer with any key to

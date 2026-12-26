@@ -12,12 +12,18 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/bin"
 cat > "$tmp/bin/cargo" << 'STUB'
 #!/usr/bin/env bash
-# FAKE_TESTS_DAEMON, FAKE_TESTS_FS: the test names each package's filter
-# selects, space-separated; FAKE_CRLF: list them with CRLF line ends;
+# FAKE_TESTS_DAEMON, FAKE_TESTS_FS: the tests each package has, space-separated,
+# from which the arguments select; FAKE_IGNORED_DAEMON, FAKE_IGNORED_FS: those
+# of them that are ignored; FAKE_CRLF: list them with CRLF line ends;
 # FAKE_BUILD_FAILS, FAKE_LIST_FAILS: the package whose build or list fails;
 # FAKE_FAIL_AT: the run (counted over every package) that fails; FAKE_RUNS:
 # the file each run is recorded in, as "<package> <filter>".
 args="$*"
+# libtest takes a filter and its --skip in one word for a name that no test has,
+# runs nothing and passes.
+for arg in "$@"; do
+  [[ $arg != *" "* ]] || { echo "stand-in cargo: an argument with a space: $arg" >&2; exit 99; }
+done
 pkg=$3
 case $pkg in
   licketysync-daemon) tests=${FAKE_TESTS_DAEMON:-} ;;
@@ -38,8 +44,22 @@ case $args in
         if [ "$pkg" = licketysync-daemon ]; then tests=${FAKE_IGNORED_DAEMON:-}; else tests=${FAKE_IGNORED_FS:-}; fi
         ;;
     esac
+    # libtest's own matching: a name holds the filter, and no --skip.
+    read -ra words <<< "${args##* -- }"
+    filter= skips=()
+    for ((i = 0; i < ${#words[@]}; i++)); do
+      case ${words[i]} in
+        --skip) i=$((i + 1)); skips+=("${words[i]}") ;;
+        --*) ;;
+        *) filter=${words[i]} ;;
+      esac
+    done
     n=0
     for t in $tests; do
+      [[ $t == *"$filter"* ]] || continue
+      for skip in ${skips[@]+"${skips[@]}"}; do
+        [[ $t != *"$skip"* ]] || continue 2
+      done
       printf '%s: test%s' "$t" "$end"
       n=$((n + 1))
     done
@@ -63,9 +83,10 @@ echo "${FAKE_UNAME:-Linux}"
 STUB
 chmod +x "$tmp/bin/cargo" "$tmp/bin/uname"
 PATH="$tmp/bin:$PATH"
-daemon='store::tests::'
+daemon='store::tests:: --skip keystore::'
 fs='resolver::tests::tm_4_symlink_then_directory_race'
-store_tests='store::tests::a store::tests::b store::tests::crash::c'
+# The key store's test holds the store's filter in its name, and is left out.
+store_tests='store::tests::a store::tests::b store::tests::crash::c keystore::tests::d'
 race_test=$fs
 n=0
 fails=0
@@ -123,7 +144,7 @@ case_ "a filter whose tests are all ignored fails" 1 "" \
   "licketysync-daemon: \`$daemon\` selects no test; ci/repeat-races.sh must name tests that exist" 5 -- \
   FAKE_IGNORED_DAEMON="$store_tests"
 case_ "ignored tests are not counted, the others are" 0 "$both" \
-  "== licketysync-daemon: \`$daemon\` selects 2" 1 -- FAKE_IGNORED_DAEMON=store::tests::c
+  "== licketysync-daemon: \`$daemon\` selects 2" 1 -- FAKE_IGNORED_DAEMON="store::tests::crash::c keystore::tests::d"
 case_ "on macOS, the Linux-only race is left out and the store's run" 0 "licketysync-daemon $daemon
 licketysync-daemon $daemon" "== licketysync-fs: \`$fs\` selects no test here (linux only)" 2 -- \
   FAKE_TESTS_FS= FAKE_UNAME=Darwin

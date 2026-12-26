@@ -7,10 +7,13 @@
 # (f427bca fixed both), after the gate had passed each change once.
 #
 # The tests, named here and nowhere else (one line each: the package, where the
-# filter must select at least one test, `any` or `linux`, and libtest's filter):
+# filter must select at least one test, `any` or `linux`, and libtest's filter,
+# which matches anywhere in a test's name, with any `--skip`):
 # - the daemon store's: every one opens a store and takes its open lock, and
 #   some open one from eight threads at once, or spawn processes that open it,
-#   hold it or are killed while writing;
+#   hold it or are killed while writing. Not the key store's
+#   (`keystore::tests::`, which the filter alone selects too): they share no
+#   lock or file, and their Argon2id took most of each run;
 # - the fs resolver's symlink swap race (TM-4), which only Linux and Android
 #   build.
 # A filter that selects no test where it must select one, or only ignored
@@ -31,7 +34,7 @@
 # fails or a filter selects no test where it must; 2 on a wrong argument.
 set -euo pipefail
 races=(
-  'licketysync-daemon any store::tests::'
+  'licketysync-daemon any store::tests:: --skip keystore::'
   'licketysync-fs linux resolver::tests::tm_4_symlink_then_directory_race'
 )
 if [ $# -lt 1 ] || [ $# -gt 2 ] || ! [[ $1 =~ ^[1-9][0-9]{0,3}$ ]]; then
@@ -52,11 +55,12 @@ selected=()
 total=0
 for entry in "${races[@]}"; do
   read -r package where filter <<< "$entry"
+  read -ra args <<< "$filter"
   cmd=(cargo test -p "$package" --lib --all-features)
   "${cmd[@]}" --no-run
   # libtest lists each selected test as `<name>: test`; a CR is dropped, for
   # Windows.
-  "${cmd[@]}" -- --list "$filter" > "$tmp/list" 2> "$tmp/list.err" || {
+  "${cmd[@]}" -- --list "${args[@]}" > "$tmp/list" 2> "$tmp/list.err" || {
     cat "$tmp/list.err" >&2
     echo "cannot list the tests of $package" >&2
     exit 1
@@ -65,7 +69,7 @@ for entry in "${races[@]}"; do
   # `--list` shows an ignored test too, but `cargo test` runs none of it, and
   # `--list --ignored` shows only those: a filter whose tests are all ignored
   # selects none.
-  "${cmd[@]}" -- --list --ignored "$filter" > "$tmp/ignored" 2> "$tmp/list.err" || {
+  "${cmd[@]}" -- --list --ignored "${args[@]}" > "$tmp/ignored" 2> "$tmp/list.err" || {
     cat "$tmp/list.err" >&2
     echo "cannot list the ignored tests of $package" >&2
     exit 1
@@ -86,7 +90,8 @@ start=$SECONDS
 for ((run = 1; run <= runs; run++)); do
   for entry in "${selected[@]}"; do
     read -r package filter <<< "$entry"
-    if ! cargo test -p "$package" --lib --all-features -q -- "$filter" > "$tmp/run" 2>&1; then
+    read -ra args <<< "$filter"
+    if ! cargo test -p "$package" --lib --all-features -q -- "${args[@]}" > "$tmp/run" 2>&1; then
       cat "$tmp/run"
       echo "run $run of $runs failed: $package, $filter" >&2
       exit 1

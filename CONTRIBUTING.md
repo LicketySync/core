@@ -102,11 +102,11 @@ agrees it is not one.
 fails, every CI check that can fail and fits on one machine (it needs the
 network for the advisory database and Semgrep's community rules), and prints
 `== <command>` before each check after the first group (the pins and the
-toolchains print no such line), so from there its output is the current list
-and its comments say why each is there. This section names only the groups, in
-`gate.sh`'s order, and not every command: when the two differ, `gate.sh` is
-right. A check is added to `gate.sh` and to CI, and here only when it starts a
-group. The groups:
+toolchains print no such line) and `== took N s: <command>` after it, so from
+there its output is the current list and its comments say why each is there.
+This section names only the groups, in `gate.sh`'s order, and not every
+command: when the two differ, `gate.sh` is right. A check is added to `gate.sh`
+and to CI, and here only when it starts a group. The groups:
 
 1. **The pins**, before anything is built: `ci/check-pins.sh` on
    `ci/pins.env`; every tool and toolchain at its pinned version, and every
