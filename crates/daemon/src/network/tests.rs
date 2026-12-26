@@ -33,7 +33,7 @@ use licketysync_protocol::lan::Dropped;
 use licketysync_protocol::limits::{
     CLOSE_FLUSH, HELLO_TIMEOUT, IDLE_TIMEOUT, PROOF_TIMEOUT, STATUS_INTERVAL,
 };
-use licketysync_protocol::messages::{IndexRequest, Message};
+use licketysync_protocol::messages::{CloseReason, IndexRequest, Message};
 use nix::sched::{CloneFlags, unshare};
 use nix::unistd::gettid;
 use tokio::io::{AsyncRead as _, AsyncWrite as _, DuplexStream, ReadBuf, duplex};
@@ -456,6 +456,57 @@ async fn a_device_that_asks_for_records_is_let_go() {
 }
 
 #[tokio::test]
+async fn a_peer_that_asks_for_an_update_is_believed_once_it_proved_its_device_key() {
+    let clock = ManualClock::new();
+    // The side that dialed has a folder to prove at once.
+    for (proved, prove) in [
+        (false, Vec::new()),
+        (true, Vec::new()),
+        (false, vec![id(1)]),
+        (true, vec![id(1)]),
+    ] {
+        let (here, there) = pipe();
+        let folders = vec![folder(1, Tier::Write)];
+        let mut one = End::talk(&clock, here, (1, 2), true, folders, prove);
+        let mut raw = Raw::start(there).await;
+        if proved {
+            let is_proved = |events: &[Event]| {
+                let mut events = events.iter();
+                events.any(|event| matches!(event, Event::Authenticated { .. }))
+            };
+            while !is_proved(&raw.next().await.unwrap()) {}
+        }
+        let tick = Tick::default();
+        let output = raw.connection.close(tick, CloseReason::UpdateNeeded);
+        raw.send(output).await;
+        if proved {
+            assert_eq!(one.report().await, Report::UpdateNeeded);
+        }
+        assert_eq!(one.report().await, Report::Ended);
+    }
+}
+
+#[tokio::test]
+async fn a_peer_that_opened_a_folder_and_asks_for_an_update_is_not_believed() {
+    let clock = ManualClock::new();
+    let (here, there) = pipe();
+    let folders = vec![folder(1, Tier::Write)];
+    let mut one = End::talk(&clock, here, (1, 2), true, folders, vec![id(1)]);
+    let mut raw = Raw::start(there).await;
+    let is_open = |events: &[Event]| {
+        let mut events = events.iter();
+        events.any(|event| matches!(event, Event::FolderOpened { .. }))
+    };
+    while !is_open(&raw.next().await.unwrap()) {}
+    assert_eq!(one.report().await, opened(2, 1, Tier::Write));
+    let output = raw
+        .connection
+        .close(Tick::default(), CloseReason::UpdateNeeded);
+    raw.send(output).await;
+    assert_eq!(one.report().await, Report::Ended);
+}
+
+#[tokio::test]
 async fn a_device_that_says_nothing_or_hangs_up_is_let_go() {
     let clock = ManualClock::new();
     let (here, _there) = pipe();
@@ -576,10 +627,69 @@ async fn an_unlinked_folder_takes_its_devices_along_and_the_page_is_told() {
     network.open(open(1, "", vec![paused(1), paused(2)]));
     let link = (ConnectionId::new_unchecked(1), Connection::Lan);
     let of = (number(1), Tier::Write);
-    network.0.devices().opened(device_id(2), link, of);
+    let peer = Libp2pIdentity::from_device_seed(&DeviceSeed::from_bytes([2; 32]));
+    let peer = licketysync_net::identity::peer_id(&peer).unwrap();
+    network.0.devices().opened(device_id(2), peer, link, of);
     let told = changes.during(|| network.open(open(1, "", vec![paused(2)])));
     assert_eq!(network.seen().len(), 0);
     assert_eq!(told, [(Changed::Peers, Some(number(1)))]);
+    network.stop().await;
+}
+
+/// The bug: the folder was looked up in what the node had last seen of the
+/// folders, so that one unlinked a moment before got an issue. That the latest
+/// list is read under the devices' lock, no test shows.
+#[tokio::test]
+async fn no_update_is_needed_for_a_folder_just_unlinked() {
+    let changes = Changes::new();
+    let network = Network::start(Parts {
+        changes: changes.clone(),
+        clock: Arc::new(ManualClock::new()),
+        random: Arc::new(CountingRandom::default()),
+        log: Box::new(|_| ()),
+    });
+    network.open(open(1, "", vec![paused(1), paused(2)]));
+    let there = Libp2pIdentity::from_device_seed(&DeviceSeed::from_bytes([2; 32]));
+    let there = licketysync_net::identity::peer_id(&there).unwrap();
+    let found = || network.0.update_needed(&there, [id(1)].iter());
+    let told = changes.during(found);
+    assert_eq!(
+        told,
+        [(Changed::Folder, Some(number(1))), (Changed::Issues, None)]
+    );
+    assert_eq!(network.updates_needed().len(), 1);
+    network.open(open(1, "", vec![paused(2)]));
+    assert_eq!(network.updates_needed().len(), 0);
+    assert_eq!(changes.during(found), []);
+    assert_eq!(network.updates_needed().len(), 0);
+    network.stop().await;
+}
+
+/// The bug: the folder the update was found through stays, but was not told
+/// that its issue went with the device, which another folder had made known.
+#[tokio::test]
+async fn a_folder_whose_issue_goes_with_a_forgotten_device_is_told() {
+    let changes = Changes::new();
+    let network = Network::start(Parts {
+        changes: changes.clone(),
+        clock: Arc::new(ManualClock::new()),
+        random: Arc::new(CountingRandom::default()),
+        log: Box::new(|_| ()),
+    });
+    network.open(open(1, "", vec![paused(1), paused(2)]));
+    let link = (ConnectionId::new_unchecked(1), Connection::Lan);
+    let there = Libp2pIdentity::from_device_seed(&DeviceSeed::from_bytes([2; 32]));
+    let there = licketysync_net::identity::peer_id(&there).unwrap();
+    let of = (number(1), Tier::Write);
+    network.0.devices().opened(device_id(2), there, link, of);
+    network.0.update_needed(&there, [id(2)].iter());
+    let told = changes.during(|| network.open(open(1, "", vec![paused(2)])));
+    let gone = [
+        (Changed::Folder, Some(number(2))),
+        (Changed::Peers, Some(number(1))),
+        (Changed::Issues, None),
+    ];
+    assert_eq!(told, gone);
     network.stop().await;
 }
 
@@ -986,6 +1096,62 @@ fn tm_25_what_is_announced_follows_the_folders_and_the_device() {
     on_a_cable(test, "192.0.2.2", here, there);
 }
 
+#[test]
+fn a_device_found_through_a_folder_that_speaks_another_version_needs_an_update() {
+    let changes = Changes::new();
+    let here = |changes: Changes| {
+        move |mut far: Other| async move {
+            let network = network("here", &changes, Failing::default());
+            network.open(open(1, "", vec![folder(1, Tier::Write)]));
+            while network.updates_needed().is_empty() {
+                SystemClock.wait(LOOK).await;
+            }
+            let needed = network.updates_needed();
+            assert_eq!((needed.len(), needed[0].folder), (1, number(1)));
+            assert_eq!(needed[0].device, None);
+            assert!(network.dismiss_update(needed[0].number));
+            assert_eq!(network.updates_needed().len(), 0);
+            far.go();
+            far.went().await;
+        }
+    };
+    // Announces folder 1, and refuses every protocol it is offered.
+    let there = |mut far: Other| async move {
+        let made = Wanted::new(open(2, "", Vec::new()), &Wanted::default()).unwrap();
+        let device = made.device.unwrap();
+        let limits = Limits {
+            max_inbound_sync_streams: 0,
+            ..Limits::default()
+        };
+        let mut swarm = node::build(&device.identity, &limits).unwrap();
+        for address in ["udp/PORT/quic-v1", "tcp/PORT"] {
+            let address = address.replace("PORT", &SYNC_PORT.to_string());
+            let address = format!("/ip4/0.0.0.0/{address}").parse().unwrap();
+            swarm.listen_on(address).unwrap();
+        }
+        let ports = Ports::new(SYNC_PORT, SYNC_PORT).unwrap();
+        let fill = Box::new(|out: &mut [u8]| SystemRandom.fill(out).unwrap());
+        let key = device.identity.public_key();
+        let mut lan = lan::Behaviour::new(key, ports, Vec::new(), lan::Parts::system(fill));
+        lan.set_folders([id(1)].into());
+        assert!(swarm.behaviour_mut().enable_lan(lan));
+        let mut done = false;
+        while !done {
+            tokio::select! {
+                _ = swarm.select_next_some() => {}
+                () = far.went() => done = true,
+            }
+        }
+        far.go();
+    };
+    let test = "a_device_found_through_a_folder_that_speaks_another_version_needs_an_update";
+    let mut ran = false;
+    let told = changes.during(|| {
+        ran = on_a_cable(test, "192.0.2.2", here(changes.clone()), there);
+    });
+    assert!(!ran || told.contains(&(Changed::Issues, None)), "{told:?}");
+}
+
 /// Waits for a connection with device `device`.
 async fn meet(swarm: &mut Swarm, device: u8) {
     loop {
@@ -1221,6 +1387,102 @@ fn tm_22_the_interfaces_are_read_while_discovery_is_off() {
         wants.send_replace(Arc::new(announced));
         node.follow();
         assert!(!node.announced().is_empty() && !node.finding);
+    });
+}
+
+/// A peer that this device dialed for folder 1 lets it go with
+/// `UPDATE_NEEDED`, and is updated.
+#[test]
+fn a_device_that_asks_for_an_update_is_an_issue_of_the_folder_until_it_opens_one() {
+    if !in_namespace(
+        "a_device_that_asks_for_an_update_is_an_issue_of_the_folder_until_it_opens_one",
+    ) {
+        return;
+    }
+    on_this_thread(async {
+        let changes = Changes::new();
+        let network = network("here", &changes, Failing::default());
+        // Not on, so that the network starts no node of its own.
+        network.open(open(1, "", vec![paused(1)]));
+        let wanted = open(1, "", vec![folder(1, Tier::Write)]);
+        let wanted = Wanted::new(wanted, &Wanted::default()).unwrap();
+        let device = wanted.device.clone().unwrap();
+        let (_kept, wanted) = watch::channel(Arc::new(wanted));
+        let node = Node::start(&network.0, device, wanted, true);
+        let mut node = node.await.unwrap();
+        let there = Libp2pIdentity::from_device_seed(&DeviceSeed::from_bytes([2; 32]));
+        let (prove, _folders) = mpsc::channel(PROVE);
+        let session = Talking {
+            on_link: true,
+            prove,
+            proved: [id(1)].into(),
+            open: BTreeSet::new(),
+        };
+        let link = Link {
+            peer: licketysync_net::identity::peer_id(&there).unwrap(),
+            on_link: true,
+            dialed: true,
+            prove: None,
+            session: Some(session),
+        };
+        let connection = ConnectionId::new_unchecked(1);
+        node.links.insert(connection, link);
+        let issue = [(Changed::Folder, Some(number(1))), (Changed::Issues, None)];
+
+        let told = changes.during(|| node.on_report(connection, Report::UpdateNeeded));
+        assert_eq!(told, issue);
+        let needed = network.updates_needed();
+        assert_eq!((needed.len(), needed[0].folder), (1, number(1)));
+
+        let told = changes.during(|| node.on_report(connection, opened(2, 1, Tier::Write)));
+        assert!(issue.iter().all(|change| told.contains(change)), "{told:?}");
+        assert_eq!(network.updates_needed().len(), 0);
+    });
+}
+
+#[test]
+fn the_page_is_told_when_an_update_was_not_needed_for_a_day() {
+    if !in_namespace("the_page_is_told_when_an_update_was_not_needed_for_a_day") {
+        return;
+    }
+    on_this_thread(async {
+        let (clock, changes) = (ManualClock::new(), Changes::new());
+        let network = Network::start(Parts {
+            changes: changes.clone(),
+            clock: Arc::new(clock.clone()),
+            random: Arc::new(CountingRandom::default()),
+            log: Box::new(|_| ()),
+        });
+        // Not on, so that the network starts no node of its own.
+        network.open(open(1, "", vec![paused(1)]));
+        let there = Libp2pIdentity::from_device_seed(&DeviceSeed::from_bytes([2; 32]));
+        let there = licketysync_net::identity::peer_id(&there).unwrap();
+        network.0.update_needed(&there, [id(1)].iter());
+
+        let wanted = open(1, "", vec![folder(1, Tier::Write)]);
+        let wanted = Wanted::new(wanted, &Wanted::default()).unwrap();
+        let device = wanted.device.clone().unwrap();
+        let (_kept, wanted) = watch::channel(Arc::new(wanted));
+        let node = Node::start(&network.0, device, wanted, true);
+        let mut node = node.await.unwrap();
+        let day = Duration::from_secs(24 * 60 * 60);
+        run_until(&mut node, clock.until_waited_for(day)).await;
+        assert_eq!(network.updates_needed().len(), 1);
+        clock.advance(day);
+        run_until(&mut node, async {
+            while network.0.devices().next_over().is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+
+        network.0.update_needed(&there, [id(1)].iter());
+        clock.advance(day);
+        let told = changes.during(|| network.0.forget_over());
+        assert_eq!(
+            told,
+            [(Changed::Folder, Some(number(1))), (Changed::Issues, None)]
+        );
     });
 }
 

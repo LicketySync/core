@@ -35,7 +35,7 @@ use crate::keystore::tests::FakePlatform;
 use crate::keystore::{NoPlatformKeys, PlatformKeys};
 use crate::prompt::Outcome;
 use crate::prompt::testing::FakePrompt;
-use crate::syncing::SharedFolder;
+use crate::syncing::{SeenDevice, SharedFolder, UpdateNeeded};
 
 /// What a sync part was told last: each folder's number, its key's tier,
 /// whether it has its verification key, whether it is paused, and its
@@ -52,11 +52,24 @@ struct Recorder {
     switches: Switches,
     /// What it answers when asked for the devices.
     seen: Arc<Mutex<Vec<SeenDevice>>>,
+    /// The same for the updates needed.
+    updates: Arc<Mutex<Vec<UpdateNeeded>>>,
 }
 
 impl Syncing for Recorder {
     fn seen(&self) -> Vec<SeenDevice> {
         self.seen.lock().unwrap().clone()
+    }
+
+    fn updates_needed(&self) -> Vec<UpdateNeeded> {
+        self.updates.lock().unwrap().clone()
+    }
+
+    fn dismiss_update(&self, number: u64) -> bool {
+        let mut updates = self.updates.lock().unwrap();
+        let before = updates.len();
+        updates.retain(|update| update.number != number);
+        updates.len() < before
     }
 
     fn open(&self, open: OpenFolders) {
@@ -1341,6 +1354,67 @@ fn a_folder_shows_the_devices_connected_for_it() {
     // A paused folder is not shown as connected.
     registry.pause(photos).unwrap();
     assert_eq!(shown(photos).0, FolderState::Paused);
+}
+
+#[test]
+fn a_device_that_needs_an_update_is_an_issue_until_it_is_dismissed() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    let photos = rig.add(&registry, &rig.ask("Photos", None)).unwrap();
+    let needed = |number, device| UpdateNeeded {
+        number,
+        device,
+        folder: photos,
+        count: 3,
+        last_seen: 7,
+    };
+    let laptop = Some(("device 1".to_owned(), Some("laptop".to_owned())));
+    *rig.sync.updates.lock().unwrap() = vec![needed(1, laptop), needed(2, None)];
+
+    assert_eq!(registry.folder(photos).unwrap().folder.issues, 2);
+    assert_eq!(registry.folders(None).unwrap().items[0].issues, 2);
+    let issues = || registry.issues(&Query::default()).unwrap().items;
+    let [known, nearby] = issues().try_into().unwrap();
+    assert_eq!(known.code, IssueCode::UpdateNeeded);
+    assert_eq!(
+        known.message,
+        "This device and \"laptop\" run versions of LicketySync that cannot talk to each other."
+    );
+    assert_eq!(
+        known.fix,
+        "Update LicketySync on both, the way you installed it."
+    );
+    assert_eq!(known.peer.unwrap().device, "device 1");
+    assert_eq!((known.r#ref, known.count), (Some(photos), 3));
+    assert_eq!(
+        nearby.message,
+        "This device and a device nearby run versions of LicketySync that cannot talk to each \
+         other."
+    );
+    assert_eq!(nearby.peer, None);
+
+    let run = |id, action| {
+        registry.run_action(
+            IssueId(id),
+            action,
+            &RunAction::default(),
+            &rig.confirming(None),
+        )
+    };
+    assert_eq!(
+        run(3, Action::Dismiss).unwrap_err().code,
+        ErrorCode::NotFound
+    );
+    assert_eq!(
+        run(1, Action::Retry).unwrap_err().code,
+        ErrorCode::NotOffered
+    );
+    let told = registry.parts.changes.during(|| {
+        run(1, Action::Dismiss).unwrap();
+    });
+    let folder = (Changed::Folder, Some(photos));
+    assert_eq!(told, [folder, (Changed::Issues, None)]);
+    assert_eq!(issues().len(), 1);
 }
 
 #[test]

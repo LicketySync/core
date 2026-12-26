@@ -19,9 +19,9 @@ use licketysync_api::folders::{
     FolderState, InspectedKey, KeyForm, KeyInput, ListDirectories, PausedBy, ShowKey, ShownKey,
     Tier,
 };
-use licketysync_api::issues::{Action, IssueId, Issues, RunAction};
+use licketysync_api::issues::{Action, Issue, IssueCode, IssueId, Issues, RunAction};
 use licketysync_api::limits::MAX_NUMBER;
-use licketysync_api::peers::{AskPath, FolderPeer, PathStatus, Peer, WaitingFiles};
+use licketysync_api::peers::{AskPath, FolderPeer, PathStatus, Peer, PeerName, WaitingFiles};
 use licketysync_api::route::Query;
 use licketysync_api::service::{
     Done, KeyStoreLock, KeyStoreState, ServiceInfo, SetPassphrase, SetSignInStart, SignInStart,
@@ -30,6 +30,7 @@ use licketysync_api::service::{
 use licketysync_api::settings::{
     ChangeSettings, PutBackSettings, SeenSettings, SettingId, Settings,
 };
+use licketysync_api::texts::update_needed;
 use licketysync_api::{Page, body};
 use licketysync_engine::runtime::{Storage, StorageError};
 use licketysync_keys::folder::KeyError;
@@ -54,7 +55,7 @@ use crate::settings::kept::{Kept, Looked, Save, Standing, Step, Trouble};
 use crate::settings::{Book, FolderBook, Has, turns_on, unlinks};
 use crate::sharing::{COUNTED, files_there, read_key, shown_tier, tier_from, tier_of, write_out};
 use crate::store::{OpenError, SqliteStorage};
-use crate::syncing::{OpenFolder, OpenFolders, SeenDevice, Syncing};
+use crate::syncing::{OpenFolder, OpenFolders, Syncing};
 
 /// How long the keyring is left alone between two looks at it.
 pub(crate) const LOOK_AGAIN: Duration = Duration::from_secs(5);
@@ -299,14 +300,13 @@ enum Held {
     Gone,
 }
 
-/// A folder as the list shows it, with this many devices connected. Nothing
-/// syncs yet, so no file is counted.
-fn summary(number: FolderRef, record: &Record, held: Held, connected: u64) -> Folder {
+/// A folder as the list shows it. Nothing syncs yet, so no file is counted.
+fn summary(number: FolderRef, record: &Record, held: Held, counts: Counts) -> Folder {
     let paused = record.book.paused;
     let state = match held {
         Held::Locked => FolderState::Locked,
         _ if paused => FolderState::Paused,
-        Held::Key(_) if connected > 0 => FolderState::Connected,
+        Held::Key(_) if counts.connected > 0 => FolderState::Connected,
         Held::Key(_) => FolderState::WaitingForPeers,
         Held::Gone => FolderState::Problem,
     };
@@ -323,20 +323,32 @@ fn summary(number: FolderRef, record: &Record, held: Held, connected: u64) -> Fo
         size: 0,
         files: 0,
         bytes_needed: 0,
-        peers_connected: connected,
+        peers_connected: counts.connected,
         waiting: 0,
-        issues: 0,
+        issues: counts.issues,
     }
 }
 
-/// How many of these devices are connected for each folder that has any.
-fn connected(seen: &[SeenDevice]) -> BTreeMap<FolderRef, u64> {
-    let mut connected = BTreeMap::new();
+/// What is counted of a folder.
+#[derive(Clone, Copy, Default)]
+struct Counts {
+    /// The devices connected for it.
+    connected: u64,
+    issues: u64,
+}
+
+/// The counts of each folder that has any.
+fn counts(syncing: &dyn Syncing) -> BTreeMap<FolderRef, Counts> {
+    let mut counts = BTreeMap::<_, Counts>::new();
+    let seen = syncing.seen();
     let shared = seen.iter().flat_map(|device| &device.folders);
     for shared in shared.filter(|shared| shared.via.is_some()) {
-        *connected.entry(shared.folder).or_default() += 1;
+        counts.entry(shared.folder).or_default().connected += 1;
     }
-    connected
+    for update in syncing.updates_needed() {
+        counts.entry(update.folder).or_default().issues += 1;
+    }
+    counts
 }
 
 /// A folder ID as [`Record`] keeps it.
@@ -935,14 +947,14 @@ impl Backend for Registry {
     fn folders(&self, after: Option<u64>) -> Answer<Page<Folder>> {
         self.look_at_keys();
         let state = self.state();
-        let connected = connected(&self.parts.syncing.seen());
+        let counts = counts(&*self.parts.syncing);
         let folders = state.folders.iter();
         Ok(page(
             folders.map(|(number, record)| {
-                let connected = connected.get(number).copied().unwrap_or_default();
+                let counts = counts.get(number).copied().unwrap_or_default();
                 (
                     number.get(),
-                    summary(*number, record, self.held(record), connected),
+                    summary(*number, record, self.held(record), counts),
                 )
             }),
             after,
@@ -989,10 +1001,10 @@ impl Backend for Registry {
     fn folder(&self, number: FolderRef) -> Answer<FolderDetail> {
         let state = self.state();
         let record = state.folder(number)?;
-        let connected = connected(&self.parts.syncing.seen());
-        let connected = connected.get(&number).copied().unwrap_or_default();
+        let counts = counts(&*self.parts.syncing);
+        let counts = counts.get(&number).copied().unwrap_or_default();
         Ok(record.book.detail(
-            summary(number, record, self.held(record), connected),
+            summary(number, record, self.held(record), counts),
             record.path.display().to_string(),
             record.folder_id.clone(),
             state.book(),
@@ -1216,11 +1228,52 @@ impl Backend for Registry {
     }
 
     fn issues(&self, query: &Query) -> Answer<Issues> {
-        Ok(issues(Vec::new(), query))
+        let needed = self.parts.syncing.updates_needed().into_iter();
+        let all = needed.map(|needed| {
+            let peer = needed
+                .device
+                .map(|(device, name)| PeerName { device, name });
+            let name = peer.as_ref().and_then(|peer| peer.name.as_deref());
+            let code = IssueCode::UpdateNeeded;
+            let issue = Issue {
+                id: IssueId(needed.number),
+                code,
+                message: update_needed(name),
+                fix: code.fix().to_owned(),
+                page: code.page().to_owned(),
+                count: needed.count,
+                last_seen: needed.last_seen,
+                r#ref: Some(needed.folder),
+                path: None,
+                peer,
+                actions: vec![Action::Dismiss],
+                versions: None,
+            };
+            (needed.number, issue)
+        });
+        Ok(issues(all.collect(), query))
     }
 
-    fn run_action(&self, _: IssueId, _: Action, _: &RunAction, _: &Confirming) -> Answer<Done> {
-        Err(ErrorCode::NotFound.into())
+    fn run_action(
+        &self,
+        issue: IssueId,
+        action: Action,
+        _: &RunAction,
+        _: &Confirming,
+    ) -> Answer<Done> {
+        let syncing = &self.parts.syncing;
+        let needed = syncing.updates_needed().into_iter();
+        let mut needed = needed.filter(|needed| needed.number == issue.0);
+        let folder = needed.next().ok_or(ErrorCode::NotFound)?.folder;
+        if action != Action::Dismiss {
+            return Err(ErrorCode::NotOffered.into());
+        }
+        if !syncing.dismiss_update(issue.0) {
+            return Err(ErrorCode::NotFound.into());
+        }
+        self.parts.changes.mark(Changed::Issues, None);
+        self.parts.changes.mark(Changed::Folder, Some(folder));
+        Ok(Done {})
     }
 
     fn run_checks(&self) -> Answer<Done> {

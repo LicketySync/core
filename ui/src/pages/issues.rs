@@ -14,7 +14,7 @@ use licketysync_api::issues::{
 use licketysync_api::limits::FIRST_ENTRIES;
 use licketysync_api::peers::PeerName;
 use licketysync_api::route::{GetFolder, Query, RunAction, RunChecks};
-use licketysync_api::texts::keep_note;
+use licketysync_api::texts::{in_quotes, keep_note};
 
 use crate::app::{App, Doing, Feed};
 use crate::browser;
@@ -202,10 +202,11 @@ fn IssueText(issue: Issue, doing: Doing, chosen: RwSignal<Vec<u64>>) -> impl Int
     let actions = actions.map(|(i, action)| {
         view! { <IssueAction id action first=i == 0 doing chosen/> }
     });
-    // Most messages name the file themselves.
-    let named = issue.path.as_ref();
-    let named = named.and_then(|path| quoted(&issue.message, path));
-    let path = issue.path.filter(|_| named.is_none());
+    // Most messages name the file themselves, or the device.
+    let path_named = issue.path.as_ref();
+    let path_named = path_named.and_then(|path| quoted(&issue.message, path));
+    let path = issue.path.filter(|_| path_named.is_none());
+    let named = path_named.or_else(|| device_named(&issue.message, issue.peer.as_ref()));
     let message = named.unwrap_or_else(|| vec![Piece::Ours(issue.message)]);
     view! {
         <div class="issue-head">
@@ -361,9 +362,42 @@ fn IssueAction(
     })
 }
 
+/// An issue's message with the name of the device that it quotes cut out.
+fn device_named(message: &str, peer: Option<&PeerName>) -> Option<Vec<Piece>> {
+    let name = in_quotes(peer?.name.as_deref()?);
+    // With its marks first: a device may be called "device", as in "This device".
+    let marked = message.split_once(&format!("\"{name}\""));
+    let marked = marked.filter(|_| !name.is_empty()).map(|(before, after)| {
+        vec![
+            Piece::Ours(format!("{before}\"")),
+            Piece::Theirs(name.clone()),
+            Piece::Ours(format!("\"{after}")),
+        ]
+    });
+    marked.or_else(|| quoted(message, &name))
+}
+
 #[cfg(test)]
 mod tests {
+    use licketysync_api::texts::update_needed;
+
     use super::*;
+
+    #[test]
+    fn a_devices_name_is_cut_out_as_the_message_quotes_it() {
+        for (name, shown) in [("tower\" is \"old", "tower' is 'old"), ("device", "device")] {
+            let peer = PeerName {
+                device: "d".to_owned(),
+                name: Some(name.to_owned()),
+            };
+            let pieces = device_named(&update_needed(Some(name)), Some(&peer));
+            let expected = [
+                Piece::Ours("This device and \"".to_owned()),
+                Piece::Theirs(shown.to_owned()),
+            ];
+            assert!(pieces.is_some_and(|pieces| pieces.starts_with(&expected)));
+        }
+    }
 
     #[test]
     fn a_question_names_the_action_and_is_not_answered_yes_or_no() {

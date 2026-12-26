@@ -56,7 +56,7 @@ use tokio::task::JoinHandle;
 
 use crate::api::Changes;
 use crate::clock::{Clock, Random};
-use crate::syncing::{OpenFolders, SeenDevice, Syncing};
+use crate::syncing::{OpenFolders, SeenDevice, Syncing, UpdateNeeded};
 use devices::Devices;
 use session::{Report, Start};
 use wanted::{Device, Wanted};
@@ -154,8 +154,21 @@ impl Syncing for Network {
             }
             !wanted.stopped
         });
-        let forgotten = devices.keep(&known, self.0.parts.clock.wall());
+        let (now, total) = (self.0.parts.clock.wall(), self.0.parts.clock.total());
+        let folders = |devices: &Devices| -> Vec<_> {
+            let updates = devices.updates_needed(total).into_iter();
+            updates.map(|update| update.folder).collect()
+        };
+        let before = folders(&devices);
+        let forgotten = devices.keep(&known, now);
+        let after = folders(&devices);
         drop(devices);
+        if before != after {
+            let mut both = before;
+            both.extend(after);
+            both.retain(|folder| known.contains(folder));
+            self.0.issues_changed(both);
+        }
         for folder in forgotten {
             self.0.parts.changes.mark(Changed::Peers, Some(folder));
         }
@@ -164,6 +177,16 @@ impl Syncing for Network {
     fn seen(&self) -> Vec<SeenDevice> {
         let now = self.0.parts.clock.wall();
         self.0.devices().seen(now)
+    }
+
+    fn updates_needed(&self) -> Vec<UpdateNeeded> {
+        let now = self.0.parts.clock.total();
+        self.0.devices().updates_needed(now)
+    }
+
+    fn dismiss_update(&self, number: u64) -> bool {
+        let now = self.0.parts.clock.total();
+        self.0.devices().dismiss_update(number, now)
     }
 }
 
@@ -174,6 +197,39 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Shared {
     fn devices(&self) -> MutexGuard<'_, Devices> {
         lock(&self.devices)
+    }
+
+    /// The versions of this device and `peer`, found through `folders`, cannot
+    /// talk to each other.
+    fn update_needed<'a>(&self, peer: &PeerId, folders: impl Iterator<Item = &'a FolderId>) {
+        let clock = &self.parts.clock;
+        let (now, wall) = (clock.total(), clock.wall());
+        // Held while the folders are looked up, so that none just unlinked gets
+        // an issue ([`Syncing::open`]).
+        let mut devices = self.devices();
+        let wanted = self.wanted.borrow().clone();
+        let folder = folders.filter_map(|id| wanted.folders.get(id)).min();
+        let told = devices.update_needed(peer, folder.copied(), now, wall);
+        drop(devices);
+        if told.is_some() {
+            self.issues_changed(told);
+        }
+    }
+
+    /// Forgets the updates that were not needed for a day.
+    fn forget_over(&self) {
+        let over = self.devices().forget_over(self.parts.clock.total());
+        if !over.is_empty() {
+            self.issues_changed(over);
+        }
+    }
+
+    /// Says that the issues changed, and those of these folders.
+    fn issues_changed(&self, folders: impl IntoIterator<Item = FolderRef>) {
+        self.parts.changes.mark(Changed::Issues, None);
+        for folder in folders {
+            self.parts.changes.mark(Changed::Folder, Some(folder));
+        }
     }
 
     /// Says that the devices of these folders changed.
@@ -386,8 +442,18 @@ impl<'a> Node<'a> {
                     None => std::future::pending().await,
                 }
             };
+            // While no node runs an open page keeps what is over until it asks
+            // again.
+            let next_over = self.shared.devices().next_over();
+            let over = async {
+                match next_over {
+                    Some(at) => clock.wait(at.saturating_sub(clock.total())).await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
                 () = next_reading => {}
+                () = over => self.shared.forget_over(),
                 event = self.swarm.select_next_some() => self.on_swarm(event)?,
                 Some((connection, report)) = self.told.recv() => {
                     self.on_report(connection, report);
@@ -632,7 +698,15 @@ impl<'a> Node<'a> {
                 }
                 self.talk(connection, stream, channel, Vec::new());
             }
-            sync::Event::OpenFailed { connection, .. } => self.close(connection),
+            sync::Event::OpenFailed {
+                connection, error, ..
+            } => {
+                // No protocol of this device's is one of the peer's.
+                if matches!(error, sync::OpenError::Unsupported) {
+                    self.update_needed(connection);
+                }
+                self.close(connection);
+            }
         }
     }
 
@@ -704,8 +778,11 @@ impl<'a> Node<'a> {
                 let mut devices = shared.devices();
                 let number = shared.wanted.borrow().folders.get(&folder).copied();
                 if let Some(number) = number {
-                    devices.opened(device, (connection, via), (number, tier));
+                    let updated = devices.opened(device, peer, (connection, via), (number, tier));
                     drop(devices);
+                    if !updated.is_empty() {
+                        shared.issues_changed(updated);
+                    }
                     shared.changed(&[number]);
                 }
                 let node = self.swarm.behaviour_mut();
@@ -720,11 +797,23 @@ impl<'a> Node<'a> {
                 let folders = shared.devices().named(&device, name);
                 shared.changed(&folders);
             }
+            Report::UpdateNeeded => self.update_needed(connection),
             Report::Ended => {
                 self.ended(connection);
                 self.close(connection);
             }
         }
+    }
+
+    /// The versions of this device and the one at the end of `connection`
+    /// cannot talk to each other, which the person is told (`protocol.md` §1).
+    fn update_needed(&mut self, connection: ConnectionId) {
+        let Some(link) = self.links.get(&connection) else {
+            return;
+        };
+        let asked = link.prove.iter().flatten();
+        let proved = link.session.iter().flat_map(|session| &session.proved);
+        self.shared.update_needed(&link.peer, asked.chain(proved));
     }
 
     /// The conversation on `connection` is over.

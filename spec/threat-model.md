@@ -190,7 +190,9 @@ dialer holds a folder the beacon named. What remains:
 A device that holds one of the folder's three keys. Holding a key is the access: there is no owner,
 no per-person key and no record of who changed what, so what a holder
 can do is exactly its tier's purpose, and every holder of one tier is indistinguishable from every
-other. This is the design, as in Resilio Sync, and it is stated plainly here.
+other. This is the design, as in Resilio Sync, and it is stated plainly here. Under new device keys,
+which cost nothing, a holder of any of them can also make up to 256 issues say that a device needs
+an update (`local-api.md` §7.5); they come after what is wrong on this device.
 
 **Write key.** Can: read and change files, names and structure; delete everything; give out any of
 the three keys, to anyone, any number of times; sign records under any device ID, its own or
@@ -1192,7 +1194,8 @@ public relay or a hole-punch coordinator, its per-requester counters, in tables 
 peer IDs and source addresses, sized above its caps in all, whose entries with a live circuit or
 reservation are never evicted (TM-25); a device's own punch counters, per coordinator in a table
 of a fixed size and in all (TM-25); the devices the service has seen, at most 256, each with its last
-name and the folders here it proved a key to on a bound path (`protocol.md` §3.3); and LAN
+name and the folders here it proved a key to on a bound path (`protocol.md` §3.3), and the updates
+needed, one entry for each of those devices and one for each folder (`local-api.md` §7.5); and LAN
 discovery's listener (`protocol.md` §3.7), whose tables
 hold token buckets for 512 source addresses, at most 21 184 beacons it has handled, each kept 11
 minutes with its salt and at most four addresses, 16 dial candidates of at most 4 beacons each and

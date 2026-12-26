@@ -30,6 +30,18 @@ changed and why.
   `ci/repeat-races.sh` now skips them: one run of the store's tests takes 1.9 s instead of 7.1 s on a
   Raspberry Pi 500. On a busier machine with slower disks, the 50 runs, the fs race's included, had
   taken 434 s of a gate of 1 564 s.
+- Two devices whose versions of LicketySync cannot talk to each other are now an issue that says so,
+  with the other device's name if it is known (`update-needed`, `local-api.md` 7.5). Before, the
+  connection closed and nothing was said.
+  - The side that opens the stream finds out (`protocol.md` 1). A device refused for its version with
+    the new Close reason `UPDATE_NEEDED` says the same, once the other has proved its device key;
+    nothing sends that reason yet.
+  - Only a device found through a shared folder, or known from one, counts. Those that are not known
+    are one issue for each folder, so that they cannot fill the list, and a device that opens a folder
+    and then asks for an update does not bring back what the person dismissed.
+  - `protocol.md` no longer promises to name the versions seen: libp2p does not tell them.
+  - It shows from 1.0 on: two test versions of different numbers do not find each other, since the
+    number is part of a folder's ID.
 - Test versions, all those before 1.0, now have names and numbers of their own (`suites.md` 1.1). They
   used 1.0's: a key saved from a test would have opened the same folder in 1.0, and records from the
   test could have been played into it.

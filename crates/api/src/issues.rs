@@ -59,6 +59,8 @@ words! {
         ChangeUnreadable = "change-unreadable",
         /// A device sent something that breaks the rules.
         DeviceMisbehaved = "device-misbehaved",
+        /// A device runs a version that cannot talk to this one.
+        UpdateNeeded = "update-needed",
         /// This device was restored from a backup, or runs twice.
         DeviceCopied = "device-copied",
         /// Too many folders are open with one device.
@@ -114,9 +116,10 @@ impl IssueCode {
             | Self::DeviceCopied
             | Self::TooManyFolders
             | Self::Other => Urgency::Here,
-            Self::FileDamaged | Self::ChangeUnreadable | Self::DeviceMisbehaved => {
-                Urgency::FromOthers
-            }
+            Self::FileDamaged
+            | Self::ChangeUnreadable
+            | Self::DeviceMisbehaved
+            | Self::UpdateNeeded => Urgency::FromOthers,
             Self::Conflict => Urgency::EachFile,
         }
     }

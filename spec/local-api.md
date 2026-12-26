@@ -598,8 +598,8 @@ person must see (TM-22, TM-35):
 1. those that make the folder's state `problem`: `many-changes-held`, `disk-full`,
    `records-not-saved`, `records-unreadable`, `records-wrong` and `folder-worn-out`;
 2. what else is wrong on this device;
-3. what other devices or their records cause: `file-damaged`, `change-unreadable` and
-   `device-misbehaved`;
+3. what other devices or their records cause: `file-damaged`, `change-unreadable`,
+   `device-misbehaved` and `update-needed`;
 4. conflicts.
 
 `POST /issues/{id}/actions/{action}` runs one:
@@ -620,6 +620,12 @@ makes every other a file of its own. `keep` puts the first chosen version at the
 way, then deletes, as the person's own deletion, each copy that was not chosen and the copy of the
 version now at the path; their contents go to the archive. Neither is offered without the write key,
 or while a version is not on this disk.
+
+`update-needed` names the device if it opened a folder since the service started, and else stands
+once for each folder. It goes away when the device opens a folder again, or after a day in which it
+did not happen. Dismissed, it stays away for a day at least; for a device that is known and opened
+no folder in between, for as long as it goes on. The name is another person's text: each run of
+quotation marks in it is shown as one `'`.
 
 Codes are lower-case words joined by hyphens, never reused, and each has a Troubleshooting page. The
 `api` crate holds the list; a code enters it with the change that detects the problem.

@@ -74,10 +74,9 @@ pub struct Close {
 
 /// The `CloseReason` enum of 4.2. Numbers this release does not define are
 /// kept as [`CloseReason::Other`] so that a newer peer's reason is reported,
-/// not refused; 12 was the drafts' `FEATURE_REQUIRED` and 13 the clock rule's
-/// `CLOCK_OUT_OF_RANGE`, both reserved, and read as `Other(12)` and
-/// `Other(13)`. [`CloseReason::ALL`] lists every defined reason in wire
-/// order.
+/// not refused; 13 was the clock rule's `CLOCK_OUT_OF_RANGE`, is reserved, and
+/// is read as `Other(13)`. [`CloseReason::ALL`] lists every defined reason in
+/// wire order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CloseReason {
     /// 0: no reason given.
@@ -106,13 +105,16 @@ pub enum CloseReason {
     /// 11: `HELLO_TIMEOUT`, `IDLE_TIMEOUT` or `REPLY_PAGE_TIMEOUT` elapsed, or
     /// no unsent byte was delivered for `IDLE_TIMEOUT`.
     Timeout,
+    /// 12: this device does not talk to the peer's version. It counts only
+    /// from a peer that has proved its device key.
+    UpdateNeeded,
     /// A number this release does not define.
     Other(u32),
 }
 
 impl CloseReason {
     /// Every reason this release defines, in wire order.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Unspecified,
         Self::Shutdown,
         Self::ProtocolError,
@@ -125,6 +127,7 @@ impl CloseReason {
         Self::VerificationFailed,
         Self::TooManyConnections,
         Self::Timeout,
+        Self::UpdateNeeded,
     ];
 
     /// The reason for a wire number.
@@ -143,6 +146,7 @@ impl CloseReason {
             9 => Self::VerificationFailed,
             10 => Self::TooManyConnections,
             11 => Self::Timeout,
+            12 => Self::UpdateNeeded,
             other => Self::Other(other),
         }
     }
@@ -163,6 +167,7 @@ impl CloseReason {
             Self::VerificationFailed => 9,
             Self::TooManyConnections => 10,
             Self::Timeout => 11,
+            Self::UpdateNeeded => 12,
             Self::Other(n) => n,
         }
     }
@@ -183,6 +188,7 @@ impl CloseReason {
             Self::VerificationFailed => "VERIFICATION_FAILED",
             Self::TooManyConnections => "TOO_MANY_CONNECTIONS",
             Self::Timeout => "TIMEOUT",
+            Self::UpdateNeeded => "UPDATE_NEEDED",
             Self::Other(_) => "UNKNOWN",
         }
     }
@@ -801,14 +807,10 @@ mod tests {
     #[test]
     fn close_reasons_round_trip_their_numbers() {
         for (i, r) in CloseReason::ALL.iter().enumerate() {
-            // 12 is reserved, so the defined reasons skip it.
-            let n = u32::try_from(i).unwrap();
-            assert_eq!(r.as_u32(), if n >= 12 { n + 1 } else { n });
+            assert_eq!(r.as_u32(), u32::try_from(i).unwrap());
             assert_eq!(CloseReason::from_u32(r.as_u32()), *r);
             assert_ne!(r.name(), "UNKNOWN");
         }
-        // 12 was FEATURE_REQUIRED in the drafts: reserved, reported as other.
-        assert_eq!(CloseReason::from_u32(12), CloseReason::Other(12));
         // 13 was CLOCK_OUT_OF_RANGE, with the clock rule: reserved, reported
         // as other.
         assert_eq!(CloseReason::from_u32(13), CloseReason::Other(13));

@@ -600,6 +600,51 @@ impl Action {
     }
 }
 
+/// `name` as a message quotes it: no quotation mark of its own, nor a few `'`
+/// in a row, which look like one, ends the quotation, after which the rest
+/// would read as the program's words. Every run of marks is one `'`, whatever
+/// invisible characters it holds.
+#[must_use]
+pub fn in_quotes(name: &str) -> String {
+    let is_mark = |c| {
+        matches!(c, '"' | '\'' | '`' | '\u{ab}' | '\u{b4}' | '\u{bb}' | '\u{2b9}'..='\u{2bc}'
+            | '\u{2ee}' | '\u{5f3}' | '\u{5f4}' | '\u{2018}'..='\u{201f}' | '\u{2032}'..='\u{2037}'
+            | '\u{301d}'..='\u{301f}' | '\u{ff02}' | '\u{ff07}')
+    };
+    // Unicode's Default_Ignorable_Code_Point, and the line separators.
+    let is_invisible = |c| {
+        matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}'
+            | '\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}'
+            | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
+    };
+    let mut quoted = String::with_capacity(name.len());
+    let mut in_run = false;
+    for c in name.chars() {
+        if !is_mark(c) {
+            quoted.push(c);
+            in_run &= is_invisible(c);
+        } else if !in_run {
+            quoted.push('\'');
+            in_run = true;
+        }
+    }
+    quoted
+}
+
+/// The message of [`IssueCode::UpdateNeeded`] about the device that calls
+/// itself `name`, or about one that is not known.
+#[must_use]
+pub fn update_needed(name: Option<&str>) -> String {
+    let name = name.map(in_quotes).filter(|name| !name.trim().is_empty());
+    let other = name.map_or_else(
+        || "a device nearby".to_owned(),
+        |name| format!("\"{name}\""),
+    );
+    format!("This device and {other} run versions of LicketySync that cannot talk to each other.")
+}
+
 impl IssueCode {
     /// What is wrong, in words.
     #[must_use]
@@ -628,6 +673,10 @@ impl IssueCode {
             Self::DeviceMisbehaved => {
                 "Another device sent something that makes no sense, so LicketySync closed the \
                  connection."
+            }
+            Self::UpdateNeeded => {
+                "This device and another one run versions of LicketySync that cannot talk to \
+                 each other."
             }
             Self::DeviceCopied => {
                 "This device seems to have been restored from a backup, or to be running twice."
@@ -678,6 +727,7 @@ impl IssueCode {
                 "Update LicketySync on both devices. If you do not know the device, you can \
                  ignore this."
             }
+            Self::UpdateNeeded => "Update LicketySync on both, the way you installed it.",
             Self::DeviceCopied => {
                 "If you restored a backup, all is well. If you copied this device's disk to \
                  another computer, stop LicketySync on one of them."

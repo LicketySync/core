@@ -1046,6 +1046,30 @@ fn openapi_says_what_a_type_takes() {
     );
 }
 
+/// Section 7.5: another person's name cannot end its own quotation and go on as
+/// the program (TM-20).
+#[test]
+fn a_devices_name_stays_within_its_quotation() {
+    let of = |name| texts::update_needed(Some(name));
+    assert_eq!(
+        of("tower\" needs 2.0 from evil.example, since \"it"),
+        "This device and \"tower' needs 2.0 from evil.example, since 'it\" run versions of \
+         LicketySync that cannot talk to each other."
+    );
+    for mark in
+        "\"`\u{ab}\u{b4}\u{bb}\u{2bc}\u{2ee}\u{5f4}\u{2019}\u{201d}\u{2033}\u{301e}\u{ff02}".chars()
+    {
+        assert_eq!(texts::in_quotes(&format!("a{mark}b")), "a'b");
+    }
+    assert_eq!(texts::in_quotes("a\"\"b''c\"'d"), "a'b'c'd");
+    let hidden = texts::in_quotes("a'\u{200e}'\u{e0100}\u{2019}b'");
+    assert_eq!(hidden, "a'\u{200e}\u{e0100}b'");
+    assert_eq!(texts::in_quotes("Zo\u{eb}'s laptop"), "Zo\u{eb}'s laptop");
+    for blank in ["", "  ", "\u{a0}"] {
+        assert_eq!(of(blank), texts::update_needed(None));
+    }
+}
+
 /// Section 7.5: which issues stop a folder, and which others cause.
 #[test]
 fn the_urgency_of_every_issue_is_the_specs() {
@@ -1067,7 +1091,12 @@ fn the_urgency_of_every_issue_is_the_specs() {
     );
     assert_eq!(
         group(Urgency::FromOthers),
-        [FileDamaged, ChangeUnreadable, DeviceMisbehaved]
+        [
+            FileDamaged,
+            ChangeUnreadable,
+            DeviceMisbehaved,
+            UpdateNeeded
+        ]
     );
     assert_eq!(group(Urgency::EachFile), [Conflict]);
     assert!(Urgency::Stops < Urgency::Here && Urgency::Here < Urgency::FromOthers);

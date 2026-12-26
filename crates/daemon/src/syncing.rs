@@ -68,6 +68,22 @@ pub struct SeenDevice {
     pub folders: Vec<SharedFolder>,
 }
 
+/// A device whose version of LicketySync cannot talk to this one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateNeeded {
+    /// A number of its own, as long as it stands.
+    pub number: u64,
+    /// The device ID and name of a device that proved a key to a folder here;
+    /// `None` for any other.
+    pub device: Option<(String, Option<String>)>,
+    /// A folder both have.
+    pub folder: FolderRef,
+    /// How often it was found.
+    pub count: u64,
+    /// When last, in milliseconds since 1970.
+    pub last_seen: u64,
+}
+
 /// What syncs the folders.
 pub trait Syncing: Send + Sync + 'static {
     /// These folders, with these keys, are open, and no others. Called with
@@ -77,6 +93,14 @@ pub trait Syncing: Send + Sync + 'static {
 
     /// The devices seen in the folders. It must neither wait nor call back.
     fn seen(&self) -> Vec<SeenDevice>;
+
+    /// The devices that this one cannot talk to until one is updated. It must
+    /// neither wait nor call back.
+    fn updates_needed(&self) -> Vec<UpdateNeeded>;
+
+    /// Takes the one of this number off that list; `false` if there is none.
+    /// It must neither wait nor call back.
+    fn dismiss_update(&self, number: u64) -> bool;
 }
 
 /// Folders are kept with their keys, and wait.
@@ -88,5 +112,13 @@ impl Syncing for NotSyncing {
 
     fn seen(&self) -> Vec<SeenDevice> {
         Vec::new()
+    }
+
+    fn updates_needed(&self) -> Vec<UpdateNeeded> {
+        Vec::new()
+    }
+
+    fn dismiss_update(&self, _: u64) -> bool {
+        false
     }
 }

@@ -120,6 +120,16 @@
       "body": "080b1207676f6f64627965",
       "detail": "goodbye",
       "reason": "TIMEOUT"
+    },
+    {
+      "body": "080c",
+      "detail": "",
+      "reason": "UPDATE_NEEDED"
+    },
+    {
+      "body": "080c1207676f6f64627965",
+      "detail": "goodbye",
+      "reason": "UPDATE_NEEDED"
     }
   ],
   "description": "protocol.md 8 items 10 and 11: Close for every reason with and without detail, one whose detail holds a control character (not shown; its reason kept), and Status: the first after the open with the device name and chunks_stored 0, fifty chunks stored within a second reported by one Status, extra_versions as decoded, and a name with a control character (PROTOCOL_ERROR).",

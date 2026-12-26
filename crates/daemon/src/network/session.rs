@@ -17,7 +17,7 @@ use libp2p_swarm::ConnectionId;
 use licketysync_keys::{DeviceId, FolderId, RandomFill, Tier};
 use licketysync_net::pieces::{Delivery, Pieces};
 use licketysync_protocol::channel::Channel;
-use licketysync_protocol::connection::{Config, Connection, Event, Keys, Output, Tick};
+use licketysync_protocol::connection::{Config, Connection, Event, Keys, Output, Side, Tick};
 use licketysync_protocol::limits::MIN_MESSAGE_SIZE;
 use licketysync_protocol::messages::CloseReason;
 use tokio::sync::{mpsc, watch};
@@ -45,6 +45,8 @@ pub(super) enum Report {
         /// The name.
         name: String,
     },
+    /// The peer, which proved its device key, does not talk to this version.
+    UpdateNeeded,
     /// The conversation is over; the connection is of no more use.
     Ended,
 }
@@ -91,6 +93,8 @@ struct Session {
     peer: Option<DeviceId>,
     /// The folders proven or open here, with the tier of the key used.
     used: BTreeMap<FolderId, Tier>,
+    /// Whether a folder ever opened.
+    has_opened: bool,
     /// What waits to be written, and how much of it is.
     out: Vec<u8>,
     written: usize,
@@ -132,6 +136,7 @@ impl Session {
             connection,
             peer: None,
             used: BTreeMap::new(),
+            has_opened: false,
             out: Vec::new(),
             written: 0,
             wake_at: None,
@@ -335,6 +340,7 @@ impl Session {
                     return Some(self.connection.close(self.tick(), CloseReason::Shutdown));
                 };
                 self.used.insert(folder, tier);
+                self.has_opened = true;
                 self.reports.push(Report::Opened {
                     device,
                     folder,
@@ -351,6 +357,16 @@ impl Session {
                     device,
                     name: device_name,
                 });
+            }
+            // Only from a peer that proved its device key (`protocol.md` §1),
+            // and with which no folder opened: one that opened speaks this
+            // version.
+            Event::Closed {
+                reason: CloseReason::UpdateNeeded,
+                by: Side::Peer,
+                ..
+            } if self.peer.is_some() && !self.has_opened => {
+                self.reports.push(Report::UpdateNeeded);
             }
             // Advisory, answered by nothing (no round of this side's starts
             // and no index store takes a folder's verification key), or the

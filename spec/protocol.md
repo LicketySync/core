@@ -30,13 +30,18 @@ of index records changes.
 - Identifier: `/licketysync/sync/1`. A device may list several majors (`/licketysync/sync/2`,
   `/licketysync/sync/1`); the dialer lists them newest first and multistream-select picks the first
   one the listener also supports.
-- Two devices with no major in common get a negotiation failure. The dialer reports it under Issues
-  naming the versions it offered and, when the listener's list is known, the versions it saw; the
-  site publishes which release speaks which major.
+- Two devices with no major in common get a negotiation failure, which only the side that opens the
+  stream sees. It says under Issues that the two run versions that cannot talk to each other
+  (`update-needed`, `local-api.md` §7.5), and so does a device that a peer with a proven device key
+  lets go with `UPDATE_NEEDED` (4.2). It says so only of a device found through a folder both have,
+  or that proved a key to one before: once for each device it knows, by its name, and once for each
+  folder for all others, which anyone who knows the folder's ID could be. Once a folder has opened on
+  the connection, the reason says nothing. It does not try again with less.
 - This document is major 1. Minor evolution is by feature flags in Hello (section 4.2) and by
   Protocol Buffers' own rule that unknown fields are skipped.
-- **Test versions**, all those before 1.0, use `/licketysync/sync/0.N` instead, and a folder suite of
-  their own (`suites.md` §1.1). Two of different N have no major in common.
+- **Test versions**, all those before 1.0, use `/licketysync/sync/0.N` instead, and a folder suite
+  of their own (`suites.md` §1.1). Two of different N have no major in common, nor a folder to find
+  each other by.
 - Phase 0: the simulator's transport hands each connection that string;
   nothing else is negotiated.
 
@@ -935,7 +940,7 @@ enum CloseReason {
   VERIFICATION_FAILED          = 9;   // this peer forwarded a record whose signature fails, a folder key whose hash fails or a chunk whose ciphertext hash fails: forged or corrupted in its hands
   TOO_MANY_CONNECTIONS         = 10;  // this device's connection limit is reached (libp2p limits, phase 1)
   TIMEOUT                      = 11;  // HELLO_TIMEOUT, IDLE_TIMEOUT or REPLY_PAGE_TIMEOUT (4.5) elapsed, or, while unsent bytes remained, none was delivered for IDLE_TIMEOUT (3.1); PROOF_TIMEOUT closes with NO_COMMON_FOLDER
-  reserved 12;                        // was FEATURE_REQUIRED, with the Folder record
+  UPDATE_NEEDED                = 12;  // this device does not talk to the peer's version, for a hole that cannot be closed otherwise; sent after its own DeviceProof, and heeded only from a peer whose DeviceProof verified (section 1)
   reserved 13;                        // was CLOCK_OUT_OF_RANGE, with the clock rule (4.4, "Expiry by the watermark")
 }
 
