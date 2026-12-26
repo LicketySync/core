@@ -99,7 +99,8 @@ fn after_a_power_cut_every_file_is_read_once() {
         let saved = net.nodes[1].cx.storage.commits;
         restart(&mut net, 1, true, false);
         assert_eq!(reads(&net), 0, "{case}: once");
-        assert!(net.nodes[1].cx.storage.commits <= saved + 2, "{case}");
+        // Two of them are its new tag's.
+        assert!(net.nodes[1].cx.storage.commits <= saved + 4, "{case}");
         joined(&mut net);
     }
 }
@@ -123,24 +124,15 @@ fn bytes_a_power_cut_left_under_an_old_stamp_are_not_replaced_unread() {
 fn a_folder_whose_drive_went_away_in_use_has_its_files_read_again() {
     let mut net = pair(1);
     send(&mut net, "a", b"one");
-    let says = |net: &mut Net, trouble| {
-        let folder = folder();
-        let event = DiskEvent::Folder {
-            folder,
-            trouble,
-            tag: None,
-        };
-        net.with(1, |e, cx| e.disk_event(cx, event));
-    };
+    let says = |net: &mut Net, trouble| net.stands(1, folder(), trouble);
     // Away before anything was seen of it says nothing.
-    files(&mut net).by_hand = true;
+    files(&mut net).quiet = true;
     restart(&mut net, 1, true, true);
     says(&mut net, Some(Trouble::Gone));
-    files(&mut net).asked.clear();
-    files(&mut net).by_hand = false;
     net.restart(1, config(1, vec![folder_key(1, 1)]));
     net.settle();
     assert_eq!(reads(&net), 0);
+    files(&mut net).quiet = false;
     says(&mut net, Some(Trouble::Gone));
     files(&mut net).tear(folder(), "a", b"new");
     says(&mut net, None);
@@ -400,12 +392,7 @@ fn what_was_seen_and_not_saved_is_read_again_after_the_drive_went() {
     overtakes(&mut net, "b");
     step(&mut net);
     assert!(of(&net).sights.contains_key("a"));
-    let event = DiskEvent::Folder {
-        folder: folder(),
-        trouble: Some(Trouble::Gone),
-        tag: None,
-    };
-    net.with(1, |e, cx| e.disk_event(cx, event));
+    net.stands(1, folder(), Some(Trouble::Gone));
     files(&mut net).asked.clear();
     files(&mut net).tear(folder(), "a", b"new");
     files(&mut net).by_hand = false;
@@ -544,7 +531,8 @@ fn what_was_seen_is_saved_with_the_bases_or_all_at_once() {
     let before = net.nodes[1].cx.storage.commits;
     restart(&mut net, 1, false, true);
     assert_eq!(reads(&net), 21);
-    assert_eq!(net.nodes[1].cx.storage.commits - before, 2);
+    let tags = 2;
+    assert_eq!(net.nodes[1].cx.storage.commits - before, 2 + tags);
     let before = net.nodes[1].cx.storage.commits;
     report(&mut net, "a");
     report(&mut net, "d/3");
@@ -590,29 +578,24 @@ fn a_drive_away_at_the_start_after_a_crash_has_its_files_read_again() {
     for (stops, shown) in [(true, false), (false, false), (true, true)] {
         let mut net = pair(1);
         send(&mut net, "a", b"one");
-        let says = |net: &mut Net, trouble| {
-            let folder = folder();
-            let event = DiskEvent::Folder {
-                folder,
-                trouble,
-                tag: None,
-            };
-            net.with(1, |e, cx| e.disk_event(cx, event));
-        };
-        files(&mut net).by_hand = true;
+        let says = |net: &mut Net, trouble| net.stands(1, folder(), trouble);
+        files(&mut net).quiet = true;
         restart(&mut net, 1, stops, false);
         if shown {
             // It was there, and may have been in use.
+            files(&mut net).by_hand = true;
             says(&mut net, None);
+            says(&mut net, Some(Trouble::Gone));
+            let (ticket, _) = files(&mut net).asked.pop_back().unwrap();
+            files(&mut net).asked.clear();
+            let outcome = Outcome::Later(Delay::Gone);
+            net.with(1, |e, cx| {
+                e.disk_event(cx, DiskEvent::Answer { ticket, outcome })
+            });
+            files(&mut net).by_hand = false;
+        } else {
+            says(&mut net, Some(Trouble::Gone));
         }
-        says(&mut net, Some(Trouble::Gone));
-        let (ticket, _) = files(&mut net).asked.pop_back().unwrap();
-        files(&mut net).asked.clear();
-        let outcome = Outcome::Later(Delay::Gone);
-        net.with(1, |e, cx| {
-            e.disk_event(cx, DiskEvent::Answer { ticket, outcome })
-        });
-        files(&mut net).by_hand = false;
         says(&mut net, None);
         net.advance(LOCAL_RETRY);
         let doubted = !stops || shown;
@@ -1300,7 +1283,8 @@ fn an_entry_the_store_cannot_read_is_written_over() {
     let mut net = pair(1);
     send(&mut net, "a", b"one");
     send(&mut net, "gone", b"one");
-    net.nodes[1].cx.storage.get_fail_prefix = Some(b"e/l/".to_vec());
+    let entries = ["a", "gone"].map(|path| entry_key(&folder(), path));
+    net.nodes[1].cx.storage.bad = entries.into();
     edit(&mut net, "a", file(b"mine"));
     report(&mut net, "a");
     edit(&mut net, "gone", None);
@@ -1309,6 +1293,7 @@ fn an_entry_the_store_cannot_read_is_written_over() {
         net.advance(LOCAL_RETRY);
     }
     assert!(!net.nodes[1].engine.folders[&folder()].held_paused());
+    assert!(net.nodes[1].cx.storage.bad.is_empty());
     assert_eq!(versions(&net, 0), [("a".to_owned(), 1)]);
     settled(&net);
 }

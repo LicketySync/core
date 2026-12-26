@@ -6,7 +6,9 @@
 //! is asked at once, and fails only as a test says ([`Upset`]). A write a test
 //! makes on the engine is a person's, whose files hold it already: they take up
 //! each base the engine made of its own at once ([`Files::follow`]), unless a
-//! person edits them ([`Files::edit`]).
+//! person edits them ([`Files::edit`]). Each folder has a marker, whose tag it
+//! tells the engine at the start and changes when asked, by hand or not
+//! ([`Files::marks`]).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -14,8 +16,8 @@ use licketysync_keys::{FolderId, RecordHash};
 use licketysync_protocol::record::Kind;
 
 use crate::disk::{
-    Action, Displaced, Found, MAX_READ, New, Old, Outcome, Refusal, Request, STAMP_LEN, Seen,
-    Stamp, Ticket, Walk,
+    Action, Delay, Displaced, Found, MAX_READ, New, Old, Outcome, Refusal, Request, STAMP_LEN,
+    Seen, Stamp, Tag, Ticket, Walk,
 };
 use crate::engine::Engine;
 use crate::runtime::Storage;
@@ -56,7 +58,15 @@ pub(crate) struct Files {
     pub(crate) upset: Option<(&'static str, Upset)>,
     /// The answer to every removal of a directory, which is not carried out.
     pub(crate) refuse_removals: Option<Outcome>,
-    /// The names of the requests answered.
+    /// It says nothing of a folder at the start.
+    pub(crate) quiet: bool,
+    /// The marker's tag of each folder; zeros if there is none here.
+    pub(crate) tags: BTreeMap<FolderId, Tag>,
+    /// The changes of a tag asked for and not yet answered.
+    pub(crate) marks: VecDeque<(Ticket, Request)>,
+    /// The test answers those.
+    pub(crate) marks_by_hand: bool,
+    /// The names of the requests answered, but for a change of a tag.
     pub(crate) log: Vec<&'static str>,
     /// The files archived, and where each was.
     pub(crate) archive: Vec<(String, Vec<u8>)>,
@@ -269,6 +279,15 @@ impl Files {
         Walk::new(found.collect(), hidden, Vec::new())
     }
 
+    /// The answer to the oldest change of a tag.
+    pub(crate) fn mark(&mut self) -> Option<(Ticket, Outcome)> {
+        if self.marks_by_hand {
+            return None;
+        }
+        let (ticket, request) = self.marks.pop_front()?;
+        Some((ticket, self.carry_out(request).unwrap_or_else(|o| o)))
+    }
+
     /// The answer to the oldest request.
     pub(crate) fn answer(&mut self) -> Option<(Ticket, Outcome)> {
         if self.by_hand || self.asked.is_empty() {
@@ -390,8 +409,14 @@ impl Files {
                 self.held.remove(&at);
                 Outcome::Done(None)
             }
-            // The engine asks for none.
-            Action::Mark { .. } => Outcome::Cannot(Refusal::NoWalk),
+            Action::Mark { old, new } => {
+                let tag = self.tags.entry(folder).or_default();
+                if ![old, new].contains(tag) {
+                    return Err(Outcome::Later(Delay::Gone));
+                }
+                *tag = new;
+                Outcome::Done(None)
+            }
             Action::List {
                 dir,
                 deep,

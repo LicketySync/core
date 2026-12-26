@@ -22,6 +22,13 @@
 //! there, with the [`Tag`] last told or given: with another, the directory is a copy or
 //! was put back from a backup, and the folder is gone, to be opened anew.
 //!
+//! **After a start** the engine hears that the folder is there, and the tag its
+//! marker has, before anything in it is touched: nothing is put in order, told or
+//! changed until a request to change that tag ([`Action::Mark`]) says that the
+//! engine knows it. Only the hidden directory is closed to other users before. So
+//! does a folder begin that comes back with a tag that is neither of the last two
+//! so named.
+//!
 //! **Whose.** A folder in use by another process stays closed, and so does one
 //! with an ignore file (`.syncignore`) anywhere in it, since nothing applies its
 //! rules yet and what they leave out would be sent to the others. The engine
@@ -205,7 +212,8 @@ struct Open {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Said {
     Nothing,
-    Stands(Option<Trouble>),
+    /// What is wrong with it; or its tag, while the engine has yet to name it.
+    Stands(Option<Trouble>, Option<Tag>),
 }
 
 /// Why a folder that is there stays closed, for the person to put right.
@@ -253,6 +261,11 @@ pub struct FolderDisk {
     /// last heard that it is gone.
     lapsed: bool,
     trouble: Option<Trouble>,
+    /// The tags with which the folder is opened: those of the last
+    /// [`Action::Mark`] that named the one there.
+    accepted: Option<[Tag; 2]>,
+    /// The tag the folder has, if it is closed only for not being one of those.
+    offered: Option<Tag>,
     /// Why it is closed, if the person can end that.
     barred: Option<Barred>,
     /// Nothing was in the folder ([`FolderDisk::is_bare`]).
@@ -277,14 +290,6 @@ impl Disk for FolderDisk {
     fn ask(&mut self, ticket: Ticket, request: Request) {
         self.requests.push_back((ticket, request));
     }
-}
-
-/// What asking for something in a folder that does not stand well is answered.
-const fn not_now(trouble: Option<Trouble>) -> Outcome {
-    Outcome::Later(match trouble {
-        Some(Trouble::Gone) => Delay::Gone,
-        _ => Delay::Io,
-    })
 }
 
 /// How a folder stands whose root cannot be opened.
@@ -404,6 +409,8 @@ impl FolderDisk {
             kept: Kept::default(),
             lapsed: false,
             trouble: None,
+            accepted: None,
+            offered: None,
             barred: None,
             bare: false,
             said: Said::Nothing,
@@ -468,16 +475,17 @@ impl FolderDisk {
         }
         loop {
             let now = self.stands();
-            if let Said::Stands(trouble) = now
+            if let Said::Stands(trouble, offered) = now
                 && now != self.said
             {
                 self.said = now;
-                self.lapsed &= trouble != Some(Trouble::Gone) && self.open.is_none();
                 let is_gone = trouble == Some(Trouble::Gone);
+                self.lapsed &= !is_gone && self.open.is_none() && offered.is_none();
+                let open = self.open.as_ref().filter(|_| !is_gone);
                 return Some(DiskEvent::Folder {
                     folder: self.folder,
                     trouble,
-                    tag: self.open.as_ref().filter(|_| !is_gone).map(|o| o.tag),
+                    tag: open.map(|o| o.tag).or(offered),
                 });
             }
             if self.report_first || self.requests.is_empty() {
@@ -500,12 +508,13 @@ impl FolderDisk {
     /// it hears that the folder was gone, however short that was: then it looks
     /// at every path anew, and what went meanwhile is found.
     fn stands(&self) -> Said {
-        let gone = Said::Stands(Some(Trouble::Gone));
+        let gone = Said::Stands(Some(Trouble::Gone), None);
         let heard = matches!(self.said, Said::Nothing) || self.said == gone;
-        if self.lapsed && self.open.is_some() && !heard {
+        let is_there = self.open.is_some() || self.offered.is_some();
+        if self.lapsed && is_there && !heard {
             gone
         } else {
-            Said::Stands(self.trouble)
+            Said::Stands(self.trouble, self.offered)
         }
     }
 
@@ -586,6 +595,7 @@ impl FolderDisk {
     /// report. Then it is scanned, before anything in it is told or changed for a
     /// request: with an ignore file in it, nothing may be.
     fn reopen(&mut self) {
+        self.offered = None;
         self.trouble = self.try_open().err();
         if self.open.is_some() {
             self.look_over(&Area::WHOLE);
@@ -595,6 +605,7 @@ impl FolderDisk {
         }
     }
 
+    /// Opens it, unless the engine has yet to name its tag, which is no trouble.
     fn try_open(&mut self) -> Result<(), Trouble> {
         let bar = self.barred.take();
         // An empty mount point stays empty.
@@ -617,6 +628,10 @@ impl FolderDisk {
             Ok(tag) => tag.ok_or(Trouble::Gone)?,
             Err(e) => return Err(trouble_in(&e.into()).unwrap_or(Trouble::Gone)),
         };
+        if self.accepted.is_none_or(|tags| !tags.contains(&tag)) {
+            self.offered = Some(tag);
+            return Ok(());
+        }
         let (writer, settled) = Writer::open(Arc::clone(&root), (self.clock)())
             .map_err(|e| trouble_in(&e).unwrap_or(Trouble::Gone))?;
         let mut kept = std::mem::take(&mut self.kept);
@@ -648,6 +663,7 @@ impl FolderDisk {
             self.lapsed = true;
         }
         self.bare = false;
+        self.offered = None;
         self.trouble = Some(trouble);
     }
 
@@ -729,28 +745,53 @@ impl FolderDisk {
         false
     }
 
-    /// Gives the marker the tag `to`, if it has `from` or that already.
+    /// The answer to a request when the folder does not stand well, or is closed.
+    const fn not_now(&self) -> Outcome {
+        Outcome::Later(match self.trouble {
+            Some(Trouble::Gone) => Delay::Gone,
+            // The engine has yet to name its tag.
+            None if self.open.is_none() => Delay::Gone,
+            _ => Delay::Io,
+        })
+    }
+
+    /// Gives the marker the tag `to`, if it has `from` or that already. A folder
+    /// closed only until the engine names its tag is opened first.
     fn change_tag(&mut self, from: Tag, to: Tag) -> Outcome {
-        if !self.is_own() {
-            return not_now(self.trouble);
+        let named = [from, to];
+        if self.offered.is_some_and(|tag| named.contains(&tag)) {
+            self.accepted = Some(named);
+            self.reopen();
+            if self.open.is_some() && self.said != Said::Nothing {
+                // It heard that the folder is there, and with which tag.
+                self.said = Said::Stands(None, None);
+            }
+        }
+        if !self.is_present() || !self.is_own() {
+            return match self.trouble {
+                Some(Trouble::ReadOnly) => Outcome::Cannot(Refusal::ReadOnly),
+                _ => self.not_now(),
+            };
         }
         let Some(open) = &mut self.open else {
-            return not_now(self.trouble);
+            return self.not_now();
         };
         // Asked of the folder that was here before.
-        if open.tag != from && open.tag != to {
+        if !named.contains(&open.tag) {
             return Outcome::Later(Delay::Gone);
         }
+        self.accepted = Some(named);
         open.next_tag = Some(to);
         match open.root.change_tag(from, to) {
             Ok(true) => {
                 open.tag = to;
                 open.next_tag = None;
+                self.accepted = Some([to; 2]);
                 Outcome::Done(None)
             }
             Ok(false) => {
                 self.close(Trouble::Gone);
-                not_now(self.trouble)
+                self.not_now()
             }
             Err(e) => {
                 let e = WriteError::from(e);
@@ -858,7 +899,7 @@ impl FolderDisk {
         let now = (self.clock)();
         // The files may have gone with the marker, before or meanwhile.
         if !self.is_own() {
-            return Err(not_now(self.trouble));
+            return Err(self.not_now());
         }
         let walked = self.open.as_mut().map(|open| {
             open.settle(now);
@@ -868,7 +909,7 @@ impl FolderDisk {
             if self.is_own() {
                 self.bar(barred);
             }
-            return Err(not_now(self.trouble));
+            return Err(self.not_now());
         }
         self.count_after(matches!(walked, Some(Ok(Ok((_, true))))));
         match walked {
@@ -880,9 +921,9 @@ impl FolderDisk {
             }
             Some(Err(ResolveError::RootChanged)) => {
                 self.close(Trouble::Gone);
-                Err(not_now(self.trouble))
+                Err(self.not_now())
             }
-            _ => Err(not_now(self.trouble)),
+            _ => Err(self.not_now()),
         }
     }
 
@@ -890,8 +931,11 @@ impl FolderDisk {
         if request.folder != self.folder {
             return Outcome::Later(Delay::Gone);
         }
+        if let Action::Mark { old, new } = request.action {
+            return self.change_tag(old, new);
+        }
         if !self.is_present() {
-            return not_now(self.trouble);
+            return self.not_now();
         }
         let action = match request.action {
             Action::List {
@@ -900,21 +944,20 @@ impl FolderDisk {
                 after,
                 max,
             } => return self.list(dir.as_deref(), deep, after.as_deref(), max),
-            Action::Mark { old, new } => return self.change_tag(old, new),
             action => action,
         };
         let about = about(&action).map(|(path, changing)| (path.to_owned(), changing));
         if about.as_ref().is_some_and(|(_, changing)| *changing) && !self.is_own() {
-            return not_now(self.trouble);
+            return self.not_now();
         }
         if let Some((path, false)) = &about
             && self.is_barred_by(path)
         {
-            return not_now(self.trouble);
+            return self.not_now();
         }
         let now = (self.clock)();
         let Some(open) = &mut self.open else {
-            return not_now(self.trouble);
+            return self.not_now();
         };
         if let Some((path, _)) = &about {
             open.news.asked(path);
@@ -941,10 +984,10 @@ impl FolderDisk {
         if let Ok(Outcome::Seen(_) | Outcome::Changed(_) | Outcome::Bytes(_)) = &done
             && !self.is_own()
         {
-            return not_now(self.trouble);
+            return self.not_now();
         }
         let Some(open) = &mut self.open else {
-            return not_now(self.trouble);
+            return self.not_now();
         };
         if let Some((path, changing)) = about {
             open.answered(&path, changing, done.as_ref(), now);

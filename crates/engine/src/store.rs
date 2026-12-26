@@ -26,6 +26,7 @@
 //! | `e/f/<f>/<cipher hash>` | empty: a chunk no held record named when its record went, freed at the end of the next round |
 //! | `e/l/<f>/<path>` | the entry of a file on this device's disk, by its path there in plain: 1 (the format), a byte for whether it is unseen and whether it has a stamp, the record hash of the version it held; with a stamp, then the generation (8 bytes) and the stamp (48 bytes) (`crate::entries`) |
 //! | `e/v/<f>` | which entries' stamps are believed: the generation (8 bytes), then a byte for stopped in order, running, or waited for its key (no entry is believed then) and, if running and where it can be told, the boot of the system it runs in (16 bytes) |
+//! | `e/u/<f>` | the tag of the folder's marker (16 bytes), then, while the marker is being given another, that one (16 bytes) (`crate::familiar`) |
 //! | `e/k/<f>` | at a read or sealed holder, the folder's verification key (1 952 bytes), checked against the folder ID when it is read (`crate::learn`) |
 //! | `e/probe` | the resume probe's last write (empty) |
 //! | `w/…` | the harness's, never the engine's |
@@ -74,6 +75,8 @@ const FREES: &[u8] = b"e/f/";
 const ENTRIES: &[u8] = b"e/l/";
 /// The prefix of every folder's trust in its stamps.
 const TRUST: &[u8] = b"e/v/";
+/// The prefix of every folder's tags.
+const TAGS: &[u8] = b"e/u/";
 /// The prefix of every folder's verification key.
 const VERIFYING: &[u8] = b"e/k/";
 /// The resume probe's key.
@@ -140,6 +143,13 @@ pub(crate) fn entry_key(folder: &FolderId, path: &str) -> Vec<u8> {
 /// `e/v/<f>`.
 pub(crate) fn trust_key(folder: &FolderId) -> Vec<u8> {
     let mut key = TRUST.to_vec();
+    key.extend_from_slice(folder.as_bytes());
+    key
+}
+
+/// `e/u/<f>`.
+pub(crate) fn tags_key(folder: &FolderId) -> Vec<u8> {
+    let mut key = TAGS.to_vec();
     key.extend_from_slice(folder.as_bytes());
     key
 }

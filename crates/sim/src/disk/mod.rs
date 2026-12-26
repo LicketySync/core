@@ -38,8 +38,9 @@
 //! being kept in the order they were made, as a journalling file system does,
 //! and may empty any file whose bytes were never synced. A person's saves are
 //! not synced until something syncs the disk. The next start puts right what
-//! it finds half done ([`SimDisk::recover`]): a file moved aside goes back if
-//! its path is free, else to the archive, and temporary files go.
+//! it finds half done, once the engine named the folder's tag
+//! ([`SimDisk::is_accepted`]): a file moved aside goes back if its path is free,
+//! else to the archive, and temporary files go.
 //!
 //! What the disk has to say unasked is [`SimDisk::news`]: the paths to report
 //! after an edit, a start or the end of a refusal, and how a folder
@@ -331,9 +332,6 @@ struct Walking {
 #[derive(Clone, Debug, Default)]
 struct Queue {
     requests: VecDeque<(Ticket, Request)>,
-    /// How many of them, the oldest, were asked of the folder that was here
-    /// before its tag was [replaced](SimDisk::replace_tag).
-    late: usize,
     stage: Option<Stage>,
     /// The walk that the oldest request asked for.
     walking: Option<Walking>,
@@ -356,6 +354,10 @@ pub struct SimDisk {
     case_blind: bool,
     /// The folders it was given.
     folders: BTreeSet<FolderId>,
+    /// The tags each folder's marker may have for the engine to go on with it:
+    /// those of the last [`Action::Mark`] since the start that named the one
+    /// there.
+    accepted: BTreeMap<FolderId, [Tag; 2]>,
     /// Every path touched or asked for since the start, there or gone.
     known: BTreeSet<At>,
     /// Where links were before the last edit.
@@ -403,9 +405,7 @@ fn shared(content: Rc<Vec<u8>>) -> Rc<Vec<u8>> {
 
 impl Disk for SimDisk {
     fn ask(&mut self, ticket: Ticket, request: Request) {
-        if self.folders.insert(request.folder) {
-            self.news.push(self.stands(request.folder));
-        }
+        self.open(request.folder);
         if let Some((at, _)) = about(&request) {
             self.known.insert(at);
         }
@@ -434,6 +434,21 @@ impl SimDisk {
         }
     }
 
+    /// Gives it `folder`: it says how that stands, now and after each start.
+    pub fn open(&mut self, folder: FolderId) {
+        if self.folders.insert(folder) {
+            self.news.push(self.stands(folder));
+        }
+    }
+
+    /// Whether the engine knows the tag in `folder`'s marker: until then nothing
+    /// in it is changed or told of.
+    #[must_use]
+    pub fn is_accepted(&self, folder: FolderId) -> bool {
+        let accepted = self.accepted.get(&folder);
+        accepted.is_some_and(|tags| tags.contains(&self.tag(folder)))
+    }
+
     /// Fails as `fault` says from now on; `None` works again.
     pub fn set_fault(&mut self, fault: Option<DiskFault>) {
         let (before, gone) = (self.trouble(), self.is_gone());
@@ -448,12 +463,16 @@ impl SimDisk {
             }
         }
         if gone && !self.is_gone() {
-            self.say_paths();
+            for folder in self.folders.clone() {
+                self.say_paths(folder);
+            }
         }
         if fault != Some(DiskFault::Denied) {
             for at in core::mem::take(&mut self.refused) {
                 self.told.remove(&at);
-                self.news.push(News::Path(at));
+                if self.is_accepted(at.0) {
+                    self.news.push(News::Path(at));
+                }
             }
         }
     }
@@ -497,8 +516,7 @@ impl SimDisk {
     }
 
     /// Something past this disk gives `folder`'s marker the tag `tag`, as
-    /// a backup put back does: the folder was gone, and is back with that. What
-    /// it was asked before and has not begun is answered so.
+    /// a backup put back does: the folder was gone, and is back with that.
     pub fn replace_tag(&mut self, folder: FolderId, tag: Tag) {
         self.live.tags.insert(folder, tag);
         self.changed();
@@ -509,24 +527,25 @@ impl SimDisk {
         self.walks.remove(&folder);
         if let Some(queue) = self.queues.get_mut(&folder) {
             queue.walking = None;
-            queue.late = queue.requests.len();
         }
         // What was seen before is said no more.
         self.news
             .retain(|news| !matches!(news, News::Path(at) if at.0 == folder));
         let gone = News::Folder(folder, Some(Trouble::Gone), None);
         self.news.extend([gone, self.stands(folder)]);
-        self.known.extend(self.live.files.keys().cloned());
-        self.told.retain(|at, _| at.0 != folder);
-        let paths = self.known.iter().filter(|at| at.0 == folder);
-        self.news.extend(paths.cloned().map(News::Path));
+        self.say_paths(folder);
     }
 
-    /// Reports every path, there or gone since the start.
-    fn say_paths(&mut self) {
-        self.known.extend(self.live.files.keys().cloned());
-        self.told.clear();
-        self.news.extend(self.known.iter().cloned().map(News::Path));
+    /// Reports every path of `folder`, there or gone since the start, if the
+    /// engine knows its tag.
+    fn say_paths(&mut self, folder: FolderId) {
+        let files = self.live.files.keys().filter(|at| at.0 == folder);
+        self.known.extend(files.cloned());
+        self.told.retain(|at, _| at.0 != folder);
+        if self.is_accepted(folder) {
+            let paths = self.known.iter().filter(|at| at.0 == folder);
+            self.news.extend(paths.cloned().map(News::Path));
+        }
     }
 
     /// Looks at a path of the [news](SimDisk::news): what to report, if it is
@@ -583,13 +602,14 @@ impl SimDisk {
             .collect()
     }
 
-    /// `at` changed: it is reported.
+    /// `at` changed: it is reported, or will be with all others once the engine
+    /// knows the folder's tag.
     fn say(&mut self, at: At) {
-        if self.folders.insert(at.0) {
-            self.news.push(self.stands(at.0));
-        }
+        self.open(at.0);
         self.known.insert(at.clone());
-        self.news.push(News::Path(at));
+        if self.is_accepted(at.0) {
+            self.news.push(News::Path(at));
+        }
     }
 
     /// The folders with a request that waits or is being carried out.
@@ -824,7 +844,8 @@ impl SimDisk {
             self.say(at.clone());
         }
         let now = self.foreign();
-        for link in links.iter().filter(|l| !now.contains(l)) {
+        let known = self.is_accepted(folder);
+        for link in links.iter().filter(|l| known && !now.contains(l)) {
             let known = self.known.iter();
             let hidden = known.filter(|k| k.0 == link.0 && beneath(&k.1, &link.1));
             self.news.extend(hidden.cloned().map(News::Path));
@@ -835,6 +856,7 @@ impl SimDisk {
     /// The process died, at whatever step it was.
     pub fn crash(&mut self) {
         self.queues.clear();
+        self.accepted.clear();
         self.news.clear();
         self.known.clear();
         self.told.clear();
@@ -883,26 +905,36 @@ impl SimDisk {
         self.durable = self.live.clone();
     }
 
-    /// What a start does first: puts right what the last instance left half
-    /// done, and then has every path to report.
-    pub fn recover(&mut self) {
-        let held: Vec<At> = match self.stuck() {
-            Some(_) => Vec::new(),
-            None => self.live.held.keys().cloned().collect(),
-        };
+    /// What a start does first: says how each folder stands.
+    pub fn start(&mut self) {
+        self.news.clear();
+        self.say_folders();
+    }
+
+    /// The engine knows the tag in `folder`'s marker, one of `tags`. If it did not
+    /// before, what the last instance left half done is put right, and then
+    /// there is every path to report.
+    fn accept(&mut self, folder: FolderId, tags: [Tag; 2]) {
+        let before = self.is_accepted(folder);
+        self.accepted.insert(folder, tags);
+        if before {
+            return;
+        }
+        let mut held: Vec<At> = Vec::new();
+        if self.stuck().is_none() {
+            let all = self.live.held.keys().filter(|at| at.0 == folder);
+            held.extend(all.cloned());
+        }
         for at in &held {
             self.live.put_back(at);
         }
-        if !held.is_empty() || !self.live.temps.is_empty() {
-            self.live.temps.clear();
+        let temps = self.live.temps.len();
+        self.live.temps.retain(|(of, _), _| *of != folder);
+        if !held.is_empty() || self.live.temps.len() < temps {
             self.changed();
             self.sync_names();
         }
-        self.news.clear();
-        self.say_folders();
-        if !self.is_gone() {
-            self.say_paths();
-        }
+        self.say_paths(folder);
     }
 
     /// Does one step of the oldest request for `folder` at `now_ns`; its
@@ -914,21 +946,20 @@ impl SimDisk {
         let mut stage = queue.stage;
         let about = about(&request);
         let outcome = match request.action {
-            _ if queue.late > 0 && stage.is_none() => Some(Outcome::Later(Delay::Gone)),
+            Action::Mark { old, new } => self.mark(folder, [old, new], &mut stage),
+            _ if stage.is_none() && !self.is_accepted(folder) => Some(Outcome::Later(Delay::Gone)),
             Action::List {
                 dir,
                 deep,
                 after,
                 max,
             } => self.list(folder, (dir, deep), after.as_deref(), max),
-            Action::Mark { old, new } => self.mark(folder, (old, new), &mut stage),
             _ => self.advance(request, &mut stage),
         };
         let queue = self.queues.entry(folder).or_default();
         queue.stage = stage;
         let outcome = outcome?;
         queue.requests.pop_front();
-        queue.late = queue.late.saturating_sub(1);
         queue.stage = None;
         queue.walking = None;
         if let Some((at, changing)) = about {
@@ -941,15 +972,20 @@ impl SimDisk {
     fn mark(
         &mut self,
         folder: FolderId,
-        (old, new): (Tag, Tag),
+        tags: [Tag; 2],
         stage: &mut Option<Stage>,
     ) -> Option<Outcome> {
-        if let Some(fault) = self.write_fault() {
-            return Some(fault);
+        if let Some(delay) = self.unreadable() {
+            return Some(Outcome::Later(delay));
         }
         let found = self.tag(folder);
-        if found != new && (found != old || stage.is_some()) {
+        let [_, new] = tags;
+        if !tags.contains(&found) || stage.is_some() && found != new {
             return Some(Outcome::Later(Delay::Gone));
+        }
+        self.accept(folder, tags);
+        if let Some(fault) = self.write_fault() {
+            return Some(fault);
         }
         if stage.is_none() {
             self.live.tags.insert(folder, new);
@@ -958,6 +994,7 @@ impl SimDisk {
             return None;
         }
         self.sync_names();
+        self.accepted.insert(folder, [new; 2]);
         Some(Outcome::Done(None))
     }
 
@@ -1454,7 +1491,7 @@ mod tests {
             for edit in meanwhile {
                 files.edit(F, edit, 5);
             }
-            files.recover();
+            files.start();
             files
         }
 
@@ -1477,6 +1514,27 @@ mod tests {
                 .map(|(_, b)| b.to_vec())
                 .collect()
         }
+    }
+
+    /// A disk whose folder the engine knows.
+    fn fresh() -> SimDisk {
+        let mut d = SimDisk::new();
+        d.open(F);
+        names(&mut d, F);
+        d.news();
+        d
+    }
+
+    /// The engine names the tag in `folder`'s marker.
+    fn names(d: &mut SimDisk, folder: FolderId) {
+        let tag = d.tag(folder);
+        d.accept(folder, [tag; 2]);
+    }
+
+    /// The next instance starts and names the tag that is there.
+    fn restarted(d: &mut SimDisk) {
+        d.start();
+        names(d, F);
     }
 
     fn at(path: &str) -> At {
@@ -1542,7 +1600,7 @@ mod tests {
     /// What `old` makes of `a`, synced, and the placement over it asked for:
     /// of `new`, or of a temporary file holding `new`.
     fn placing_over(old: Edit, new: Option<New>) -> SimDisk {
-        let mut d = SimDisk::new();
+        let mut d = fresh();
         d.edit(F, old, 1);
         d.edit(F, Edit::Sync, 1);
         ask(
@@ -1705,7 +1763,7 @@ mod tests {
                     } else {
                         d.cut_power(&mut SimRng::from_seed(seed));
                     }
-                    d.recover();
+                    restarted(&mut d);
                     let Seen::Here(now) = d.look(&at("a")) else {
                         panic!("nothing at the path after {before} steps");
                     };
@@ -1736,6 +1794,7 @@ mod tests {
             folder: other,
             action: look,
         };
+        names(&mut d, other);
         d.ask(Ticket(2), request);
         assert_eq!(d.busy().count(), 2);
         let absent = Outcome::Seen(Seen::Absent);
@@ -1748,7 +1807,7 @@ mod tests {
 
     #[test]
     fn a_folder_that_is_gone_says_so_and_nothing_of_its_paths() {
-        let mut d = SimDisk::new();
+        let mut d = fresh();
         d.edit(F, write("a", b"one"), 1);
         d.news();
         d.set_fault(Some(DiskFault::Gone));
@@ -1760,11 +1819,16 @@ mod tests {
         ask(&mut d, Action::Look { path: "a".into() });
         let gone = Outcome::Later(Delay::Gone);
         assert_eq!(answer(&mut d), Some((Ticket(1), gone)));
-        d.crash();
-        d.recover();
-        assert_eq!(d.news(), [stands(Some(Trouble::Gone))]);
         d.set_fault(None);
         assert_eq!(d.news(), [stands(None), News::Path(at("a"))]);
+        d.set_fault(Some(DiskFault::Gone));
+        d.crash();
+        d.start();
+        assert_eq!(d.news(), [stands(Some(Trouble::Gone))]);
+        d.set_fault(None);
+        assert_eq!(d.news(), [stands(None)]);
+        names(&mut d, F);
+        assert_eq!(d.news(), [News::Path(at("a"))]);
         d.set_fault(Some(DiskFault::ReadOnly));
         assert_eq!(d.news(), [stands(Some(Trouble::ReadOnly))]);
     }
@@ -1775,7 +1839,7 @@ mod tests {
     fn a_tag_not_yet_answered_for_can_be_there_or_not() {
         let new = Tag([0xa7; 16]);
         let marking = |steps| {
-            let mut d = SimDisk::new();
+            let mut d = fresh();
             let old = Tag::default();
             ask(&mut d, Action::Mark { old, new });
             let answers = (0..steps).filter_map(|_| d.step(F, 7)).count();
@@ -1835,7 +1899,7 @@ mod tests {
     fn a_save_between_any_two_steps_of_an_archive_or_a_removal_is_never_lost() {
         for discard in [false, true] {
             for before in 0..4 {
-                let mut d = SimDisk::new();
+                let mut d = fresh();
                 d.edit(F, write("a", b"old"), 1);
                 let old = stamp(&d, "a").unwrap_or(Stamp([0; STAMP_LEN]));
                 let path = "a".to_owned();
@@ -1885,7 +1949,7 @@ mod tests {
                 } else {
                     d.cut_power(&mut SimRng::from_seed(seed));
                 }
-                d.recover();
+                restarted(&mut d);
                 assert_eq!(d.busy().count(), 0);
                 let now = content(&d, "a");
                 let new = now == Some(b"new".to_vec());
@@ -1905,7 +1969,7 @@ mod tests {
     fn a_power_cut_loses_only_what_was_not_synced() {
         let mut outcomes = std::collections::BTreeSet::new();
         for seed in 0..60 {
-            let mut d = SimDisk::new();
+            let mut d = fresh();
             d.edit(F, write("a", b"one"), 1);
             d.edit(F, Edit::Sync, 1);
             d.edit(F, write("a", b"two"), 1);
@@ -1960,6 +2024,7 @@ mod tests {
                     let mut d = placing();
                     if !placing_it {
                         d.crash();
+                        restarted(&mut d);
                         ask(&mut d, archive.clone());
                     }
                     for _ in 0..before {
@@ -2017,7 +2082,7 @@ mod tests {
         // The bug: a save read and sent on before it was synced was lost with
         // the power, and the next start deleted it on every other device.
         for seed in 0..40 {
-            let mut d = SimDisk::new();
+            let mut d = fresh();
             for path in ["changed", "gone"] {
                 d.edit(F, write(path, b"old"), 1);
             }
@@ -2062,7 +2127,7 @@ mod tests {
     #[test]
     fn an_unsynced_save_that_was_archived_survives_a_power_cut() {
         for seed in 0..40 {
-            let mut d = SimDisk::new();
+            let mut d = fresh();
             d.edit(F, write("a", b"mine"), 1);
             let old = stamp(&d, "a").unwrap_or(Stamp([0; STAMP_LEN]));
             let path = "a".to_owned();
@@ -2075,7 +2140,7 @@ mod tests {
 
     #[test]
     fn an_edit_names_every_path_it_touched() {
-        let mut d = SimDisk::new();
+        let mut d = fresh();
         let paths = |touched: Vec<At>| {
             let mut p: Vec<String> = touched.into_iter().map(|a| a.1).collect();
             p.sort_unstable();
@@ -2143,7 +2208,7 @@ mod tests {
 
     #[test]
     fn a_walk_stays_in_its_folder() {
-        let mut d = SimDisk::new();
+        let mut d = fresh();
         d.edit(F, write("d/a", b"one"), 1);
         for other in [[0; 32], [0xff; 32]] {
             d.edit(FolderId(other), write("d/b", b"two"), 1);
@@ -2160,7 +2225,7 @@ mod tests {
         let mut times = std::collections::BTreeSet::new();
         for (from, to) in [("d/a", "e/a"), ("e/a", "d/a")] {
             for before in 0..4 {
-                let mut d = SimDisk::new();
+                let mut d = fresh();
                 d.edit(F, write(from, b"one"), 1);
                 for dir in ["d", "e"] {
                     d.edit(F, Edit::Mkdir { path: dir.into() }, 1);
@@ -2183,7 +2248,7 @@ mod tests {
     #[test]
     fn a_directory_a_link_takes_while_a_walk_runs_is_hidden_and_one_deleted_is_not() {
         for link in [false, true] {
-            let mut d = SimDisk::new();
+            let mut d = fresh();
             d.edit(F, write("d/a", b"one"), 1);
             list(&mut d, 9);
             assert_eq!(d.step(F, 1), None);
@@ -2203,7 +2268,7 @@ mod tests {
     #[test]
     fn a_walk_ends_with_the_folder_or_the_process() {
         for (fault, delay) in [(DiskFault::Io, Delay::Io), (DiskFault::Gone, Delay::Gone)] {
-            let mut d = SimDisk::new();
+            let mut d = fresh();
             d.edit(F, write("d/a", b"one"), 1);
             list(&mut d, 9);
             assert_eq!(d.step(F, 1), None);
@@ -2233,7 +2298,7 @@ mod tests {
 
     #[test]
     fn an_event_is_forgotten_at_a_crash() {
-        let mut d = SimDisk::new();
+        let mut d = fresh();
         d.edit(F, write("a", b"one"), 1);
         d.event(at("a"));
         d.crash();

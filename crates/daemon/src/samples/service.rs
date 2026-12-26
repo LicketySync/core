@@ -370,7 +370,8 @@ fn a_kept_marker_is_the_folders_own() {
 }
 
 /// A program that ended while it replaced a file left that in
-/// `.licketysync/held`, with a note of where it was. The next puts it back.
+/// `.licketysync/held`, with a note of where it was. The next puts it back once
+/// the marker's tag is named.
 #[test]
 fn a_kept_held_file_goes_back_where_it_was() {
     let what = "A held file and its note in .licketysync/held, by their names there";
@@ -390,6 +391,9 @@ fn a_kept_held_file_goes_back_where_it_was() {
         write(&at, text.as_str().unwrap().as_bytes());
     }
     let mut disk = FolderDisk::new(marker, dir.0.clone(), policy, system_clock());
+    let (old, new) = (Tag::default(), Tag::default());
+    let action = Action::Mark { old, new };
+    disk.ask(Ticket(1), Request { folder: id, action });
     while disk.poll().is_some() {}
     let back = dir.0.join(sample["h0.note"].as_str().unwrap());
     let text = std::fs::read_to_string(back).unwrap();

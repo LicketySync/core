@@ -80,6 +80,7 @@ mod conn;
 pub mod disk;
 mod engine;
 mod entries;
+mod familiar;
 mod folder;
 pub mod ignore;
 mod inflight;

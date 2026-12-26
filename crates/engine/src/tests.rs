@@ -243,7 +243,7 @@ pub(crate) fn engine_over(storage: FakeStorage) -> Net {
             ..crate::testkit::FakeCx::default()
         },
     };
-    n.engine.on_start(&mut n.cx);
+    n.start();
     net.nodes.push(n);
     net
 }
@@ -364,18 +364,21 @@ fn misconfigured_when_every_stored_record_and_base_is_another_folders() {
 }
 
 #[test]
-fn reopening_a_store_its_open_does_not_change_commits_nothing() {
+fn reopening_a_store_its_open_does_not_change_commits_the_folders_tag_alone() {
     // protocol.md 4.7 item 1 and the `work` module: what an open changed is
     // staged with the folder's first transaction; an open that changed
     // nothing has nothing to stage, and a handler whose change sets are all
     // empty makes no storage commit.
     let mut net = Net::new(vec![config(0, vec![folder_key(1, 1)])]);
     write(&mut net, 0, "a.txt", b"a").unwrap();
-    let commits = net.nodes[0].cx.storage.commits;
+    let commits = net.nodes[0].cx.storage.commit_log.len();
     net.restart(0, config(0, vec![folder_key(1, 1)]));
     let n = &net.nodes[0];
     assert_eq!(n.engine.folder(&folder()).unwrap().records.len(), 1);
-    assert_eq!(n.cx.storage.commits, commits, "no commit at the open");
+    let since = &n.cx.storage.commit_log[commits..];
+    let tags = std::collections::BTreeSet::from([crate::store::tags_key(&folder())]);
+    // Before the marker gets it, and after.
+    assert_eq!(since, [tags.clone(), tags]);
     assert!(n.cx.storage.staged.is_empty(), "nothing staged either");
 }
 

@@ -242,15 +242,8 @@ fn reports(net: &mut Net, path: &str) {
 }
 
 fn stands(net: &mut Net, trouble: Option<Trouble>) {
-    let folder = folder();
-    disk_says(
-        net,
-        DiskEvent::Folder {
-            folder,
-            trouble,
-            tag: None,
-        },
-    );
+    net.stands(1, folder(), trouble);
+    net.advance(Duration::from_secs(6));
 }
 
 /// The bug: what the disk reports of a folder while it waits for its key was
@@ -417,12 +410,12 @@ fn a_file_hidden_during_a_wait_that_a_restart_ended_was_deleted_everywhere() {
 }
 
 /// When the key comes, no stamp from before is believed, and the drive counts
-/// as in use unless it is gone.
+/// as in use once it is there.
 #[test]
 fn what_was_known_of_the_files_before_the_wait_is_not_believed() {
     let gone = Some(Trouble::Gone);
     let cases: [(&[Option<Trouble>], bool); 4] = [
-        (&[], true),
+        (&[], false),
         (&[None], true),
         (&[gone], false),
         (&[gone, None], true),
@@ -430,6 +423,7 @@ fn what_was_known_of_the_files_before_the_wait_is_not_believed() {
     for (says, used) in cases {
         let mut net = synced(2);
         net.nodes[1].cx.storage.flip(&verifying_key(&folder()));
+        net.nodes[1].cx.files.quiet = says.is_empty();
         let disk = |net: &Net| {
             let disk = &net.nodes[1].engine.folders[&folder()].disk;
             (disk.trust.generation, disk.used)

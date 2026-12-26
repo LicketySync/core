@@ -85,6 +85,7 @@ const CONSTANTS: &[(&str, &str, &str)] = &[
     ("engine chunks to free", "engine/src/store.rs", "FREES"),
     ("engine file entries", "engine/src/store.rs", "ENTRIES"),
     ("engine trust", "engine/src/store.rs", "TRUST"),
+    ("engine marker tags", "engine/src/store.rs", "TAGS"),
     (
         "engine verification keys",
         "engine/src/store.rs",
@@ -172,6 +173,7 @@ const LAYOUTS: &[(&str, &str, &str)] = &[
     ("engine peer", "engine/src/store.rs", "fn encode_peer("),
     ("engine slot", "engine/src/store.rs", "fn slot_key("),
     ("engine changes", "engine/src/store.rs", "fn stage_changes("),
+    ("engine marker tags", "engine/src/familiar.rs", "fn encode("),
     (
         "engine file entry, trust",
         "engine/src/entries.rs",

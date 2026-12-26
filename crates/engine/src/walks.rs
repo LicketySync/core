@@ -43,6 +43,7 @@ use licketysync_protocol::record::Kind;
 
 use crate::disk::{Action, Found, MAX_LISTED, Outcome, Page, Refusal, Seen};
 use crate::engine::Engine;
+use crate::familiar::Turn;
 use crate::local::{At, LOCAL_RETRY, MAX_WAITING};
 use crate::place::{above, parent};
 use crate::runtime::{Context, Instant};
@@ -139,8 +140,9 @@ where
 
 impl Walks {
     /// The whole folder is to be walked, once a walk under way has ended.
-    pub(crate) fn owe(&mut self) {
-        self.owed = true;
+    /// Whether it was not before.
+    pub(crate) fn owe(&mut self) -> bool {
+        !core::mem::replace(&mut self.owed, true)
     }
 
     /// Nothing known until now holds: the folder is walked afresh.
@@ -330,10 +332,13 @@ impl Round {
 
 impl Engine {
     /// Every file of `folder` that is not what it is to be is due a look, and
-    /// the others are looked for in a walk.
+    /// the others are looked for in a walk, once the marker has a new tag.
     pub(crate) fn walk_all(&mut self, folder: FolderId) {
         self.look_at_unsettled(folder);
-        self.local.pending(folder).walks.begin_again();
+        let pending = self.local.pending(folder);
+        pending.walks.begin_again();
+        pending.marker.turn = Turn::Now;
+        pending.marker.used = false;
     }
 
     /// Asks `folder`'s disk for the next page of `listing`; whether there was

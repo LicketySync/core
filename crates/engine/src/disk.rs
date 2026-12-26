@@ -15,12 +15,13 @@
 //!
 //! # What the engine uses today
 //!
-//! All of it but [`Page::misfits`] and the marker's [`Tag`]: a change a person
-//! makes on the disk becomes a record (`crate::local`), and the versions that
-//! arrive from peers are put in place (`crate::place`). It lists the folder after
-//! a start, and to prove that a file is gone (`crate::walks`). It keeps the
-//! stamps it saw over a restart (`crate::entries`), compares no [`FileId`] and
-//! always says [`Displaced::Archive`]. Nothing may run it on a person's folder
+//! All of it but [`Page::misfits`]: a change a person makes on the disk becomes
+//! a record (`crate::local`), and the versions that arrive from peers are put in
+//! place (`crate::place`). It lists the folder after a start, and to prove that a
+//! file is gone (`crate::walks`). It knows a folder by its marker's [`Tag`] and
+//! asks nothing of another (`crate::familiar`). It keeps the stamps it saw over a
+//! restart (`crate::entries`), compares no [`FileId`] and always says
+//! [`Displaced::Archive`]. Nothing may run it on a person's folder
 //! yet: a peer's deletions pass no brake (TM-35).
 //!
 //! # States of a path
@@ -117,7 +118,8 @@
 //!    moved aside cannot be put back, every request for its path is answered
 //!    `Later` and nothing is reported there, or it would read as a deletion.
 //! 9. **A crash** at any point can leave a change half made. The next start
-//!    first puts that right, before its first answer or report, and then the
+//!    puts that right once the engine has named the folder's tag (item 12),
+//!    before it says anything of a path, and then the
 //!    path holds the old state or the new one, whatever their kinds, and no
 //!    file a person made is lost. The engine commits a base after `Done`, so
 //!    a crash between the two leaves the new file with the old base, which
@@ -172,12 +174,25 @@
 //!     came from a backup, or the directory is a copy. [`Action::Mark`] changes
 //!     the tag, durably before `Done`; after any other answer, or a crash, the
 //!     marker has the old tag or the new, so the engine asks for the same change
-//!     again before it asks for another. The disk checks the tag wherever it
+//!     again before it asks for another.
+//!
+//!     **Nothing in the folder is touched before such a request named the tag that
+//!     is there**, as the old one or the new: the folder may be another than the
+//!     store knows, and only the engine can tell. (The disk may still close its
+//!     own hidden directory to other users.) Until then the disk puts nothing
+//!     right (item 9), reports nothing, and answers every other request `Later`
+//!     ([`Delay::Gone`]). While the process runs it remembers the two tags last
+//!     named, or the new one alone once `Done`, and a folder that comes back with
+//!     one of them needs no request. The disk checks the tag wherever it
 //!     checks the marker, before each report, and before it answers a look or a
 //!     read; once it finds one it did not
 //!     give and has not told of, the folder was gone and is back with that. A
 //!     tag that the request does not name stays, for it is what shows that
 //!     something is wrong: the folder that was meant is gone ([`Delay::Gone`]).
+//!
+//!     The engine hears that a folder is gone, or has another tag, only after the
+//!     answer to every change that the disk made before: one made in one folder
+//!     must not count as made in the next.
 //!
 //! 13. **List.** With no `after`, the disk walks what the request names, each
 //!     directory at its own moment, and answers with the first [`Page`]; with

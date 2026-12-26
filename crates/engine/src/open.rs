@@ -44,6 +44,7 @@ use licketysync_protocol::proof::FolderCredential;
 use crate::chunks::ChunkBook;
 use crate::engine::Engine;
 use crate::entries::{self, Kept};
+use crate::familiar::{self, Tags};
 use crate::folder::{Folder, FolderState, Health, OpenChanges, OpenCounts, Transitions};
 use crate::issues::{Issue, IssueKind, Subject, open_subject};
 use crate::runtime::Context;
@@ -95,15 +96,17 @@ impl Engine {
         let storage = cx.storage();
         let read = load(storage, &id).and_then(|l| {
             let chunks = load_stored_chunks(storage, &id)?;
-            Ok((l, chunks, entries::load(storage, &id)?))
+            let tags = familiar::load(storage, &id)?;
+            Ok((l, chunks, entries::load(storage, &id)?, tags))
         });
         let mut health = Health::Usable;
-        let (loaded, stored_chunks, kept) = read.unwrap_or_else(|_| {
+        let (loaded, stored_chunks, kept, tags) = read.unwrap_or_else(|_| {
             health = Health::Unreadable;
             (
                 Loaded::default(),
                 std::collections::BTreeSet::default(),
                 Kept::default(),
+                Tags::default(),
             )
         });
         let returned =
@@ -198,11 +201,11 @@ impl Engine {
         );
         self.walk_all(id);
         self.made_before(id);
-        let gone = self.local.pending(id).gone();
+        let familiar = self.opened(id, tags);
         if let Some(f) = self.folders.get_mut(&id) {
             if learned {
                 f.take_entries(kept.none_believed(), cx.boot(), generation);
-                f.disk.used = !gone;
+                f.disk.used = familiar;
             } else {
                 f.take_entries(kept, cx.boot(), generation);
             }

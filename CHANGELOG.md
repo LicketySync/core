@@ -27,6 +27,24 @@ changed and why.
 - Daemon: the start at sign-in works for an account that only a company's directory knows, also in the
   static program, whose C library knows only `/etc/passwd` and nscd. It then asks `/usr/bin/getent`,
   for five seconds at most.
+- Engine, fs, sim: a folder or a database put back from a backup, a copy of the folder, and another
+  directory in its place no longer read as deletions (`threat-model.md` TM-35). What such a folder
+  lacked was deleted on every other device, and its older files went out as a person's edits. The
+  tag in the folder's marker is now compared with the one in the store before anything syncs, and a
+  folder with another is left alone: nothing in it is read, changed or put there, the person is
+  told, and it goes on by itself once the right folder is back.
+  - The tag changes at each start, after the folder was gone, and before a walk made because changes
+    were lost. The store notes the new one before the marker gets it, so no crash pauses a folder.
+    Changing it before every round of second looks as well was the other choice: it would tell a
+    younger backup too, for two flushes of the disk every few minutes.
+  - The disk changes nothing in a folder, not even what a crash left half done, before the engine
+    has named the tag that is there. Comparing in the engine alone was the other choice, but by
+    then a file set aside in a restored folder would have been moved over what the backup put back.
+  - A full disk that refuses the new tag does not stop the folder, which goes on with the old one. A
+    marker just made has zeros, and with those nothing goes on, since one made by hand has them too.
+  - A folder of which the store has no file on the disk takes any tag: nothing can be deleted then.
+  - The store has a new row for each folder, `e/u/<folder>`: its marker's tags. The kept samples of the
+    engine's stores and the list of numbers are written anew.
 - Engine: a file saved in a directory that was a file for a while is sent. When a person replaced a
   directory that the engine had made for the files in it with a file, and later made it a directory
   again, the engine still took the new one for its own, as no report of the file corrected that. It

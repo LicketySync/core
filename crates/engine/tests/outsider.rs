@@ -107,7 +107,9 @@ fn outsiders_are_refused_and_see_nothing_of_a_folder_they_do_not_hold() {
             }
         }
     };
-    let scenario = Scenario::new(5, 5, factory).converged_when(support::honest_converged);
+    let scenario = Scenario::new(5, 5, factory)
+        .folders([a_id, b_id])
+        .converged_when(support::honest_converged);
     let mut sim = support::with_files(scenario, &ledger).build();
     let o = sim.run_until_quiescent(Instant::from_secs(600));
     assert!(o.converged && o.quiescent, "{o}");

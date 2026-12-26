@@ -394,11 +394,15 @@ fn a_failed_first_commit_pauses_the_folder_and_its_probe_handler_commits_once() 
     // The probe is due first; the watermark check, an hour on, waits.
     let probe = *n.cx.timers.iter().min_by_key(|(_, at)| **at).unwrap().0;
     n.cx.timers.remove(&probe);
-    let before = n.cx.storage.commits;
+    let before = n.cx.storage.commit_log.len();
     n.engine.on_timer(&mut n.cx, probe);
+    // Then one of the new tag for the folder that is walked again.
+    let since = &n.cx.storage.commit_log[before..];
+    let tags = crate::store::tags_key(&folder());
+    let of_tags = since.iter().filter(|keys| keys.contains(&tags)).count();
     assert_eq!(
-        n.cx.storage.commits - before,
-        1,
+        (since.len(), of_tags),
+        (2, 1),
         "one commit in the probe's handler"
     );
     net.advance(Duration::from_millis(10));
@@ -449,7 +453,7 @@ fn holding_a_tree_delete_reads_what_it_drops_not_the_twenty_thousand_files_left_
     };
     // Its files answer nothing, or a start would look at every one.
     n.cx.files.by_hand = true;
-    n.engine.on_start(&mut n.cx);
+    n.start();
     net.nodes.push(n);
     let f = folder();
     net.with(0, |e, cx| e.mkdir(cx, f, "w3", 0)).unwrap();

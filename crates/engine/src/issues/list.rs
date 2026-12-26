@@ -43,9 +43,10 @@ use crate::issues::bump;
 /// How many local kinds one folder can raise: a store failure for each of
 /// its two causes, Misconfigured, Unreadable, the open report, a local chunk
 /// corrupt, its own counter ahead, the open limit, its counter exhausted, a
-/// file the disk refuses, a file too large, a disk that does not answer and
-/// the four troubles of the folder on it.
-const LOCAL_KINDS: usize = 17;
+/// file the disk refuses, a file too large, a disk that does not answer, the
+/// four troubles of the folder on it, a folder that is another and a marker
+/// that could not be changed.
+const LOCAL_KINDS: usize = 19;
 
 /// The most local and folder-health entries the list holds: one per local
 /// kind for each of the most folders a config holds.
@@ -117,7 +118,9 @@ impl Issue {
             | IssueKind::FileTooLarge
             | IssueKind::DiskStalled
             | IssueKind::DiskFull
-            | IssueKind::DiskTrouble(_) => IssueClass::Local,
+            | IssueKind::DiskTrouble(_)
+            | IssueKind::Unfamiliar
+            | IssueKind::MarkerRefused => IssueClass::Local,
         }
     }
 
@@ -530,6 +533,8 @@ mod tests {
             IssueKind::DiskTrouble(Trouble::NotPrivate),
             IssueKind::DiskTrouble(Trouble::ReadOnly),
             IssueKind::DiskTrouble(Trouble::NoSafeMove),
+            IssueKind::Unfamiliar,
+            IssueKind::MarkerRefused,
         ];
         assert_eq!(kinds.len(), LOCAL_KINDS);
         let folders: Vec<FolderId> = core::iter::once(FolderId([1; 32]))

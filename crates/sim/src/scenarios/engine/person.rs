@@ -1172,6 +1172,7 @@ impl Script {
             IssueKind::DiskFull,
             IssueKind::DiskTrouble(Trouble::Gone),
             IssueKind::DiskTrouble(Trouble::ReadOnly),
+            IssueKind::MarkerRefused,
         ];
         let folder = plan.world.folder_id(MAIN).unwrap_or(FolderId([0; 32]));
         let mut run = plan.build(self.name, self.seed, |s| s.record_trace(self.traced));
@@ -1525,8 +1526,9 @@ mod tests {
             (2500, 0, delete("d")),
         ];
         let why = "hold different records";
-        is_gap_at(9, Gap::SealedKeepsNested, Tier::Sealed, &acts, why);
-        let run = seeded(9, Tier::Sealed, &acts[..4]);
+        let seed = seed_that_fails(Tier::Sealed, &acts, why);
+        is_gap_at(seed, Gap::SealedKeepsNested, Tier::Sealed, &acts, why);
+        let run = seeded(seed, Tier::Sealed, &acts[..4]);
         assert_eq!(failure(run), None, "a directory in no other");
     }
 
@@ -2068,14 +2070,19 @@ mod tests {
             (1000, 0, rename("d/f", "f")),
             (0, 1, rename("g", "f")),
         ];
-        let mut run = excusing(&[], 6, Tier::Write, &acts);
-        assert_eq!(run.check().outcome.failure, None);
-        // Had nobody taken it from there, it would be missed.
-        let person = run.person.as_mut().unwrap();
-        for places in person.wrote.0.values_mut() {
-            places.away.clear();
-        }
-        assert!(missed(&run).contains(ONLY_ARCHIVED), "{}", missed(&run));
+        // Had nobody taken it from there, it would be missed: with a seed that
+        // has both at once.
+        let is_missed = |seed: &u64| {
+            let mut run = seeded(*seed, Tier::Write, &acts);
+            assert_eq!(run.check().outcome.failure, None, "seed {seed}");
+            let person = run.person.as_mut().unwrap();
+            for places in person.wrote.0.values_mut() {
+                places.away.clear();
+            }
+            let missed = run.person.as_ref().unwrap().check(&run);
+            missed.is_err_and(|why| why.contains(ONLY_ARCHIVED))
+        };
+        assert!((0..SEEDS).any(|seed| is_missed(&seed)));
     }
 
     #[test]

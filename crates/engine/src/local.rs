@@ -44,8 +44,8 @@
 //! until it is written down or is no change. One whose write waits for
 //! something else is looked at once that has passed, and nothing is asked
 //! until then: the folder resumes after a store failure, is back on the disk
-//! ([`Trouble::Gone`]), or no longer has a version of this device's own that
-//! is not on its disk ([`WriteFailure::OwnVersionNotOnDisk`]; TM-22, TM-40),
+//! and no other (`crate::familiar`), or no longer has a version of this device's
+//! own that is not on its disk ([`WriteFailure::OwnVersionNotOnDisk`]; TM-22, TM-40),
 //! for which only the paths a commit touched, and the deleted directories
 //! above them, are checked. At most [`MAX_BLOCKED`] of these are kept by name;
 //! past that a path is looked at whenever a commit touches it, but no longer
@@ -77,9 +77,12 @@ use licketysync_keys::{FolderId, RecordHash};
 use licketysync_protocol::limits::{MAX_CHUNK_PLAINTEXT, MAX_CHUNKS};
 use licketysync_protocol::record::Kind;
 
-use crate::disk::{Action, DiskEvent, Found, MAX_READ, Outcome, Request, Seen, Ticket, Trouble};
+use crate::disk::{
+    Action, Delay, DiskEvent, Found, MAX_READ, Outcome, Request, Seen, Tag, Ticket, Trouble,
+};
 use crate::engine::Engine;
 use crate::entries::Overtaken;
+use crate::familiar::{Marker, Turn};
 use crate::folder::Folder;
 use crate::issues::{Issue, IssueKind, Subject, bump};
 use crate::place::made::Made;
@@ -127,7 +130,7 @@ pub(crate) struct Local {
     last: u64,
     /// The folder last asked for something.
     turn: Option<FolderId>,
-    folders: BTreeMap<FolderId, Pending>,
+    pub(crate) folders: BTreeMap<FolderId, Pending>,
 }
 
 /// One folder's.
@@ -179,6 +182,8 @@ pub(crate) struct Pending {
     pub(crate) named: BTreeSet<String>,
     /// What the disk says is wrong with the folder.
     pub(crate) trouble: Option<Trouble>,
+    /// What is known of its marker.
+    pub(crate) marker: Marker,
     /// What was found hidden while the request asked is out.
     overtaken: Option<Overtaken>,
 }
@@ -201,6 +206,8 @@ pub(crate) enum What {
     GivenUp(String),
     /// A page of a listing.
     List(Listing),
+    /// The folder's marker has this tag.
+    Mark(Tag),
     /// A chunk of a file to be put in place.
     Fill(Box<Filling>),
     /// A path changed.
@@ -217,16 +224,12 @@ impl What {
         match self {
             Self::Look(path) | Self::Read(path, ..) | Self::GivenUp(path) => Some(path),
             Self::Change(change) => Some(change.path()),
-            Self::Fill(_) | Self::Tidy(_) | Self::List(_) | Self::Drop(_) => None,
+            Self::Fill(_) | Self::Tidy(_) | Self::List(_) | Self::Mark(_) | Self::Drop(_) => None,
         }
     }
 }
 
 impl Pending {
-    pub(crate) fn gone(&self) -> bool {
-        self.trouble == Some(Trouble::Gone)
-    }
-
     /// What there is of the file being written may have lost bytes.
     pub(crate) fn doubt_temp(&mut self) {
         if let Some(temp) = &mut self.temp {
@@ -268,7 +271,7 @@ impl Pending {
             && let Some(last) = self.waiting.pop_last()
         {
             self.reported.remove(&last);
-            self.walks.owe();
+            self.owes_walk();
         }
     }
 
@@ -351,7 +354,14 @@ impl Pending {
     /// Once nothing kept by name is blocked, a walk finds what was not kept.
     fn unblocks_rest(&mut self) {
         if self.blocked.is_empty() && self.blocked_from.take().is_some() {
-            self.walks.owe();
+            self.owes_walk();
+        }
+    }
+
+    /// The whole folder is to be walked, with a new tag in its marker first.
+    pub(crate) fn owes_walk(&mut self) {
+        if self.walks.owe() && self.marker.turn == Turn::No {
+            self.marker.turn = Turn::Now;
         }
     }
 
@@ -409,7 +419,10 @@ impl Pending {
 
     /// Whether something waits for the retry timer.
     fn retries(&self) -> bool {
-        !self.for_room.is_empty() || !self.later.is_empty() || self.on_time()
+        !self.for_room.is_empty()
+            || !self.later.is_empty()
+            || self.marker.retries()
+            || self.on_time()
     }
 
     /// Whether a request is outstanding that is not overdue.
@@ -525,34 +538,11 @@ impl Engine {
                 change
             }
             DiskEvent::Folder {
-                folder, trouble, ..
+                folder,
+                trouble,
+                tag,
             } => {
-                if self.waiting.contains_key(&folder) {
-                    self.local.pending(folder).trouble = trouble;
-                    if let Some(trouble) = trouble {
-                        self.raise_local(folder, IssueKind::DiskTrouble(trouble));
-                    }
-                } else if let Some(f) = self.folders.get_mut(&folder) {
-                    if trouble != Some(Trouble::Gone) {
-                        // The drive is there, and may be in use.
-                        f.disk.used = true;
-                    } else if core::mem::take(&mut f.disk.used) {
-                        self.doubt_entries(cx, folder);
-                    }
-                    let pending = self.local.pending(folder);
-                    let was_gone = pending.gone();
-                    pending.trouble = trouble;
-                    pending.doubt_temp();
-                    if trouble.is_none() {
-                        pending.due.append(&mut pending.stuck);
-                    }
-                    if was_gone && !pending.gone() {
-                        self.walk_all(folder);
-                    }
-                    if let Some(trouble) = trouble {
-                        self.raise_local(folder, IssueKind::DiskTrouble(trouble));
-                    }
-                }
+                self.folder_stands(cx, folder, trouble, tag);
                 None
             }
         };
@@ -602,7 +592,8 @@ impl Engine {
             }
         }
         let pending = self.local.pending(at.0);
-        if paused || !room || pending.gone() || pending.asked.is_some() {
+        let marked = pending.marker.turn == Turn::No;
+        if paused || !room || pending.gone() || !marked || pending.asked.is_some() {
             pending.wait(at.1);
             return None;
         }
@@ -636,10 +627,14 @@ impl Engine {
     /// The retry timer fired: every path that waited for it is looked at, and
     /// what is overdue is given up.
     pub(crate) fn retry_local(&mut self, cx: &mut dyn Context) {
+        self.note_tags(cx);
         let now = cx.now();
         let mut stalled = Vec::new();
         for (folder, p) in &mut self.local.folders {
             p.waiting.append(&mut p.later);
+            if p.marker.turn == Turn::Later {
+                p.marker.turn = Turn::Now;
+            }
             if p.full
                 .is_none_or(|t| now.saturating_duration_since(t) >= FULL_RETRY)
             {
@@ -747,7 +742,11 @@ impl Engine {
         while self.local.has_room() {
             let ready = |(id, p): (&FolderId, &Pending)| {
                 let free = p.asked.is_none() && !p.gone();
-                let work = p.has_next() || p.lists(now).is_some() || p.spare_temp();
+                let work = match p.marker.turn {
+                    Turn::Now => true,
+                    Turn::Later => false,
+                    Turn::No => p.has_next() || p.lists(now).is_some() || p.spare_temp(),
+                };
                 let open = self.folders.get(id).is_some_and(|f| !f.held_paused());
                 (free && work && open).then_some(*id)
             };
@@ -761,6 +760,10 @@ impl Engine {
             };
             self.local.turn = Some(folder);
             let pending = self.local.pending(folder);
+            if pending.marker.turn != Turn::No {
+                self.mark(cx, folder);
+                continue;
+            }
             let listing = pending.lists(now);
             if let Some(listing) = listing.filter(|_| pending.list_next || !pending.has_next()) {
                 pending.list_next = false;
@@ -801,8 +804,14 @@ impl Engine {
                     len: u32::try_from(left).map_or(MAX_READ, |n| n.min(MAX_READ)),
                 }
             }
-            // Asked for with their actions (`crate::place`, `crate::walks`).
-            What::Fill(_) | What::Change(_) | What::Drop(_) | What::Tidy(_) | What::List(_) => {
+            // Asked for with their actions (`crate::place`, `crate::walks`,
+            // `crate::familiar`).
+            What::Fill(_)
+            | What::Change(_)
+            | What::Drop(_)
+            | What::Tidy(_)
+            | What::List(_)
+            | What::Mark(_) => {
                 self.counters.bug();
                 return;
             }
@@ -826,7 +835,9 @@ impl Engine {
             overdue: false,
             what,
         };
-        if self.local.pending(folder).asked.replace(asked).is_some() {
+        let pending = self.local.pending(folder);
+        pending.marker.used = true;
+        if pending.asked.replace(asked).is_some() {
             // One request at a time: the other's answer would find nothing.
             self.counters.bug();
         }
@@ -851,6 +862,15 @@ impl Engine {
         outcome: Outcome,
     ) -> Option<LocalChange> {
         let has_room = self.local.has_room();
+        if let What::Mark(new) = what {
+            self.marked(cx, folder, new, &outcome);
+            return None;
+        }
+        if outcome == Outcome::Later(Delay::Gone) {
+            // Whatever folder is there next, the disk is to be told its tag
+            // before anything else is asked.
+            self.local.pending(folder).marker.turn = Turn::Later;
+        }
         if let What::Look(path) | What::Read(path, ..) | What::GivenUp(path) = &what
             && let Outcome::Seen(seen) | Outcome::Changed(seen) = &outcome
         {
@@ -888,6 +908,8 @@ impl Engine {
                 self.listed(cx, folder, listing, outcome);
                 return None;
             }
+            // Taken above.
+            (What::Mark(_), _) => return None,
             (What::GivenUp(path), _) => {
                 self.local.pending(folder).wait(path);
                 return None;
@@ -1770,12 +1792,7 @@ mod tests {
         let mut net = one(1);
         assert!(save(&mut net, "a", b"one", 1).unwrap().result.is_ok());
         let stands = |net: &mut Net, trouble| {
-            let event = DiskEvent::Folder {
-                folder: folder(),
-                trouble,
-                tag: None,
-            };
-            assert_eq!(net.with(0, |e, cx| e.disk_event(cx, event)), None);
+            net.stands(0, folder(), trouble);
         };
         assert_eq!(report(&mut net, "a", file_of(b"two", 2)), None);
         stands(&mut net, Some(Trouble::Gone));

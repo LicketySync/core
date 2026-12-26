@@ -124,6 +124,15 @@ pub enum IssueKind {
     /// Something is wrong with the folder as a whole: it is gone, say, or its
     /// file system can place no file safely (TM-35).
     DiskTrouble(crate::disk::Trouble),
+    /// The folder on the disk is not in the state this device last left it in:
+    /// it, or this device's store, was put back from a backup, or it is a copy.
+    /// Nothing in it is read, changed or taken for deleted (TM-35;
+    /// `crate::familiar`). Cleared once the right one is there.
+    Unfamiliar,
+    /// The disk refuses to change the folder's marker, though it can be written
+    /// to: a folder put back from a backup made since the last change is not
+    /// noticed (TM-35). Cleared once the marker is changed.
+    MarkerRefused,
 }
 
 /// Why a store failed, without the runtime's text (which could carry

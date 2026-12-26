@@ -27,6 +27,7 @@ use crate::tests::{folder, write};
 use crate::walks::APART;
 
 mod entries;
+mod familiar;
 mod gone;
 
 /// The paths and bytes of some files.
@@ -132,6 +133,7 @@ fn issues(net: &Net) -> Vec<IssueKind> {
 fn settled(net: &Net) {
     let n = &net.nodes[1];
     assert!(n.cx.files.asked.is_empty(), "{:?}", n.cx.files.asked);
+    assert!(n.cx.files.marks.is_empty(), "a new tag is not answered");
     assert!(!n.engine.local_changes_pending());
     assert!(n.cx.files.temps.is_empty(), "a temporary file stays");
     assert_eq!(n.engine.counters().internal_errors, 0);
@@ -367,14 +369,7 @@ fn a_refused_write_beside_the_files_is_asked_for_again() {
 fn nothing_is_placed_in_a_folder_in_trouble_until_that_has_passed() {
     let mut net = pair(1);
     send(&mut net, "a", b"one");
-    let stands = |net: &mut Net, trouble| {
-        let event = DiskEvent::Folder {
-            folder: folder(),
-            trouble,
-            tag: None,
-        };
-        net.with(1, |e, cx| e.disk_event(cx, event));
-    };
+    let stands = |net: &mut Net, trouble| net.stands(1, folder(), trouble);
     stands(&mut net, Some(Trouble::ReadOnly));
     send(&mut net, "a", b"two");
     send(&mut net, "b", b"new");
@@ -1157,15 +1152,7 @@ fn a_file_half_written_when_its_drive_went_is_written_from_its_start() {
     // The bug: it went on where it was, though the drive had lost what was
     // written, and was put in place with a hole in it.
     let long = noise(9, 30_000);
-    let folder_says = |net: &mut Net, trouble| {
-        let folder = folder();
-        let event = DiskEvent::Folder {
-            folder,
-            trouble,
-            tag: None,
-        };
-        net.with(1, |e, cx| e.disk_event(cx, event));
-    };
+    let folder_says = |net: &mut Net, trouble| net.stands(1, folder(), trouble);
     // The answer to the request under way comes while the drive is away, or
     // once it is back; or a fill fails and nothing is said of the drive.
     for case in ["away", "back", "failed"] {
@@ -1493,14 +1480,8 @@ fn what_went_while_a_drive_was_away_is_found_without_a_report() {
     send(&mut net, "a", b"one");
     send(&mut net, "b", b"two");
     for trouble in [Some(Trouble::Gone), None] {
-        let folder = folder();
         edit(&mut net, "a", None);
-        let event = DiskEvent::Folder {
-            folder,
-            trouble,
-            tag: None,
-        };
-        net.with(1, |e, cx| e.disk_event(cx, event));
+        net.stands(1, folder(), trouble);
         net.advance(LOCAL_RETRY);
     }
     assert_eq!(versions(&net, 0), [("b".to_owned(), 1)]);

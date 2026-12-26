@@ -246,15 +246,7 @@ fn a_folder_that_is_back_is_walked_afresh() {
     send(&mut net, "b", b"two");
     edit(&mut net, "a", None);
     says_of(&mut net, "a", false);
-    let stands = |net: &mut Net, trouble| {
-        let folder = folder();
-        let event = DiskEvent::Folder {
-            folder,
-            trouble,
-            tag: None,
-        };
-        net.with(1, |e, cx| e.disk_event(cx, event));
-    };
+    let stands = |net: &mut Net, trouble| net.stands(1, folder(), trouble);
     stands(&mut net, Some(Trouble::Gone));
     net.advance(LOCAL_RETRY);
     edit(&mut net, "b", None);

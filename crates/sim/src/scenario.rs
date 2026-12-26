@@ -10,7 +10,7 @@ use core::fmt;
 use core::time::Duration;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 
-use licketysync_engine::disk::{DiskEvent, Request, Seen, Ticket};
+use licketysync_engine::disk::{DiskEvent, Request, Seen, Tag, Ticket};
 use licketysync_engine::runtime::{
     BOOT_LEN, BootId, Clock, Context, Disk, Entry, Instant, MAX_CHUNK, Peer, PeerChannel, PeerId,
     Randomness, SendError, Storage, StorageError, TimerId, Timers, Transport,
@@ -299,6 +299,7 @@ pub struct Scenario<P> {
     wall_epoch: u64,
     max_events: u64,
     hands: Hands,
+    folders: Vec<FolderId>,
 }
 
 /// What the peers' people did to their files since the last call.
@@ -325,6 +326,7 @@ impl<P: Peer> Scenario<P> {
             wall_epoch: DEFAULT_WALL_EPOCH,
             max_events: DEFAULT_MAX_EVENTS,
             hands: Box::new(Vec::new),
+            folders: Vec::new(),
         }
     }
 
@@ -419,6 +421,14 @@ impl<P: Peer> Scenario<P> {
         self
     }
 
+    /// The folders on every peer's disk, which says how each stands after a start
+    /// whether it was asked or not.
+    #[must_use]
+    pub fn folders(mut self, folders: impl IntoIterator<Item = FolderId>) -> Self {
+        self.folders = folders.into_iter().collect();
+        self
+    }
+
     /// Starts every peer at time zero, connects each pair, schedules the
     /// faults and returns the simulation ready to run.
     #[must_use]
@@ -455,6 +465,10 @@ impl<P: Peer> Scenario<P> {
             let id = PeerId::new(u64::from(i));
             let mut storage = SimStorage::new();
             storage.set_capacity(self.capacities.get(&id).copied());
+            let mut disk = SimDisk::new();
+            for folder in &self.folders {
+                disk.open(*folder);
+            }
             sim.nodes.insert(
                 id,
                 Node {
@@ -465,7 +479,7 @@ impl<P: Peer> Scenario<P> {
                     timers: BTreeMap::new(),
                     heard: BTreeSet::new(),
                     origin: Instant::ZERO,
-                    disk: SimDisk::new(),
+                    disk,
                     instance: 0,
                     boots: 0,
                     stepping: BTreeSet::new(),
@@ -2001,7 +2015,9 @@ impl<P: Peer> Sim<P> {
             return;
         }
         let Some((seen, named)) = seen else {
-            if let Some(seen) = node.disk.report(&at) {
+            if node.disk.is_accepted(at.0)
+                && let Some(seen) = node.disk.report(&at)
+            {
                 self.schedule_report(peer, instance, &at, Some(seen));
             }
             return;
@@ -2021,6 +2037,17 @@ impl<P: Peer> Sim<P> {
     /// for a script that decides by what is on the files at this moment.
     pub fn edit(&mut self, id: PeerId, folder: FolderId, edit: Edit) {
         self.edit_files(id, folder, edit);
+        self.settle();
+        self.watch_predicate();
+    }
+
+    /// Peer `id`'s `folder` is another from now on, whose marker has `tag`
+    /// ([`SimDisk::replace_tag`]).
+    pub fn replace_tag(&mut self, id: PeerId, folder: FolderId, tag: Tag) {
+        if let Some(node) = self.nodes.get_mut(&id) {
+            node.disk.replace_tag(folder, tag);
+        }
+        self.tell(id);
         self.settle();
         self.watch_predicate();
     }
@@ -2153,7 +2180,7 @@ impl<P: Peer> Sim<P> {
         node.origin = self.now;
         node.instance += 1;
         node.stepping.clear();
-        node.disk.recover();
+        node.disk.start();
         self.record(Some(id), EventKind::Start);
         self.invoke(id, Call::Start);
         self.tell(id);

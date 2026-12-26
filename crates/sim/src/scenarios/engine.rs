@@ -491,6 +491,7 @@ impl Plan {
         let edited = Rc::clone(&ledger);
         let scenario = Scenario::new(seed, peers, factory)
             .edited_by(move || core::mem::take(&mut edited.borrow_mut().hands))
+            .folders((0..world.folders()).filter_map(|f| world.folder_id(f)))
             .converged_when(if self.expect.stale {
                 oracle::converged_but_stale
             } else {
@@ -2044,7 +2045,59 @@ pub mod watermark;
 
 #[cfg(test)]
 mod tests {
+    use licketysync_engine::Issue;
+    use licketysync_engine::disk::Tag;
+
     use super::*;
+
+    /// TM-35, the bug: a backup put back over a folder in use, or a copy of it,
+    /// read as the person's edits, and what it lacked was deleted everywhere.
+    #[test]
+    fn a_folder_put_back_from_a_backup_deletes_and_changes_nothing_elsewhere() {
+        for restarts in [false, true] {
+            let mut run = clean(0);
+            run.sim.run_until_quiescent(LIMIT);
+            let folder = run.folder();
+            let want = held(&run, p(0)).unwrap_or_default();
+            let files: Vec<&String> = want
+                .iter()
+                .filter_map(|(p, c)| c.as_ref().map(|_| p))
+                .collect();
+            assert!(files.len() > 1);
+            let [first, last] =
+                [files.first(), files.last()].map(|p| p.map_or("", |p| p).to_owned());
+            if restarts {
+                let at = run.sim.now();
+                run.sim.inject(Fault::Stop { peer: p(1), at });
+                run.sim.run_until(at.saturating_add(Duration::from_secs(1)));
+            }
+            run.sim.replace_tag(p(1), folder, Tag([0xee; 16]));
+            run.sim.edit(p(1), folder, Edit::Delete { path: first });
+            let older = b"older".to_vec();
+            run.sim.edit(
+                p(1),
+                folder,
+                Edit::Write {
+                    path: last,
+                    content: older,
+                },
+            );
+            if restarts {
+                let at = run.sim.now();
+                run.sim.inject(Fault::Restart { peer: p(1), at });
+            }
+            let later = run.sim.now().saturating_add(Duration::from_secs(120));
+            run.sim.run_until(later);
+            for peer in run.world.ids() {
+                let same = held(&run, peer).and_then(|files| same_files(peer, &files, &want));
+                assert_eq!(same, Ok(()));
+            }
+            let issues = &run.ledger.borrow().issues;
+            let told =
+                |(peer, i): &(PeerId, Issue)| *peer == p(1) && i.kind == IssueKind::Unfamiliar;
+            assert!(issues.iter().any(told), "restarts {restarts}");
+        }
+    }
 
     /// Peer 0 holds the write key and 1 the read key; 1 writes one file,
     /// which the engine refuses (`NotWriteKey`), and the run expects
@@ -2108,7 +2161,7 @@ mod tests {
     /// them, early on.
     #[test]
     fn a_chunk_kept_for_a_waiting_connection_reaches_every_disk_by_35_s() {
-        for seed in [0, 1, 2, 5, 9] {
+        for seed in [1, 10, 14, 44, 45] {
             let mut run = partition(seed);
             run.sim.run_until(Instant::from_secs(35));
             assert_eq!(p_and_q_on_every_disk(&run), Ok(()), "seed {seed}");

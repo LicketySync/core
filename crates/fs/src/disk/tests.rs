@@ -56,7 +56,13 @@ fn disk_for(folder: FolderId, path: PathBuf) -> FolderDisk {
             ..now
         }
     });
-    FolderDisk::new(marker_of(folder), path, POLICY, clock)
+    // As after a request that named the tag there by now.
+    let marker = marker_of(folder);
+    let root = Root::open(&path, POLICY, &marker).ok();
+    let tag = root.and_then(|root| root.tag().ok().flatten());
+    let mut disk = FolderDisk::new(marker, path, POLICY, clock);
+    disk.accepted = Some([tag.unwrap_or_default(); 2]);
+    disk
 }
 
 impl Files {
@@ -223,7 +229,9 @@ impl Subject for Real {
     type Files = Files;
 
     fn fresh(&mut self) -> Files {
-        Files::new()
+        let mut files = Files::new();
+        files.disk.accepted = None;
+        files
     }
 
     fn answer(&mut self, files: &mut Files) -> Option<(Ticket, Outcome)> {
@@ -258,7 +266,9 @@ impl Subject for Real {
         for edit in meanwhile {
             make(&files.scratch, edit);
         }
-        files.again()
+        let mut files = files.again();
+        files.disk.accepted = None;
+        files
     }
 
     fn replace_tag(&mut self, files: &mut Files, tag: Tag) {
@@ -1748,8 +1758,50 @@ fn tm_35_a_folder_with_another_tag_is_neither_changed_nor_read_as_deleted() {
         assert!(Scratch::holds(&files.scratch.at("a"), b"one"));
         files.disk.scan(&Area::WHOLE);
         assert_eq!(files.disk.poll(), Some(said(None, Some(OTHER))));
+        assert_eq!(files.reports(), BTreeMap::new());
+        // Nor is anything there put in order before the engine knows it.
+        files.scratch.file(".licketysync/tmp/t9", b"new");
+        assert_eq!(files.get(action), LATER_GONE);
+        files.disk.scan(&Area::WHOLE);
+        assert!(files.scratch.read(".licketysync/tmp/t9").is_some());
+        let mark = Action::Mark {
+            old: OTHER,
+            new: MINE,
+        };
+        assert_eq!(files.get(mark), Outcome::Done(None));
         assert!(is_here(files.reports().get("a")));
+        assert!(files.scratch.read(".licketysync/tmp/t9").is_none());
+        assert_eq!(files.trouble(), []);
     }
+}
+
+/// A backup made before the last change of the tag, put back while the disk runs.
+#[test]
+fn tm_35_a_folder_with_the_tag_before_the_last_is_not_put_in_order() {
+    let mut files = tagged();
+    files.news();
+    put_tag(&files.scratch, Tag::default());
+    files.disk.scan(&Area::WHOLE);
+    files.scratch.file(".licketysync/tmp/t9", b"new");
+    files.disk.scan(&Area::WHOLE);
+    while files.disk.poll().is_some() {}
+    files.disk.scan(&Area::WHOLE);
+    assert!(files.scratch.read(".licketysync/tmp/t9").is_some());
+}
+
+#[test]
+fn a_new_tag_for_a_folder_that_cannot_have_it_is_answered_with_the_reason() {
+    let mark = || Action::Mark {
+        old: MINE,
+        new: Tag([0x77; 16]),
+    };
+    let mut files = tagged();
+    away_and_back(&mut files, "none", |files| {
+        assert_eq!(files.get(mark()), LATER_GONE);
+    });
+    let mut files = tagged();
+    files.disk.close(Trouble::ReadOnly);
+    assert_eq!(files.get(mark()), cannot(Refusal::ReadOnly));
 }
 
 /// Else what the backup holds would be reported as a person's changes to the
@@ -1770,6 +1822,28 @@ fn tm_35_a_scan_during_which_the_tag_changes_reports_nothing() {
     fault::while_read(hook, || files.disk.scan(&Area::WHOLE));
     assert_eq!(files.disk.poll(), Some(said(Some(Trouble::Gone), None)));
     assert_eq!(files.disk.poll(), None);
+}
+
+/// It would be walked, and its tag changed, once more than need be.
+#[test]
+fn a_folder_opened_once_its_tag_was_named_is_not_said_to_be_gone_again() {
+    let mut files = tagged();
+    put_tag(&files.scratch, OTHER);
+    files.disk.scan(&Area::WHOLE);
+    assert_eq!(files.disk.poll(), Some(said(Some(Trouble::Gone), None)));
+    // The right one is there for a moment.
+    put_tag(&files.scratch, MINE);
+    files.disk.scan(&Area::WHOLE);
+    put_tag(&files.scratch, OTHER);
+    files.disk.scan(&Area::WHOLE);
+    files.disk.scan(&Area::WHOLE);
+    assert_eq!(files.disk.poll(), Some(said(None, Some(OTHER))));
+    let mark = Action::Mark {
+        old: OTHER,
+        new: Tag([5; 16]),
+    };
+    assert_eq!(files.get(mark), Outcome::Done(None));
+    assert_eq!(files.trouble(), []);
 }
 
 /// Asked for before the backup was found, and answered after: it was not meant

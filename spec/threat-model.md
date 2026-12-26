@@ -2425,24 +2425,29 @@ no atomic fallback, so placement must not depend on one.
 The marker is the file `.licketysync/folder`. It holds the folder's ID and two random values that
 are otherwise only in this device's store: one for all its folders, and one for this folder. It also
 holds a tag, zeros in a new marker, which gets a new random value before the first scan after each
-start and before every whole scan; the store holds the same. Where the marker cannot be written, as
-on a full disk, the scan goes on with the old tag. A marker with another tag shows that the
-directory or the store came from a backup, or that the directory is a copy: the folder is then
-paused as one whose marker is gone, since what the store knows of its files says nothing about
-these, and the marker is left as it is. The store notes the new tag beside the old one before the
-marker changes, and either is right until the change is noted as done, so no crash pauses a folder
-on a file system with a journal; on FAT and exFAT a power cut can leave no marker. The tag does not
-show a backup taken since it last changed, nor one put back without `.licketysync`, in part, or in
-the moments before its marker is there: older files then read as the person's edits, and files that
-are missing as deleted. Anyone who can write in the folder can give another directory the name
-`.licketysync`, so nothing in one is changed, believed or narrowed to this user before its marker is
-found to be this device's for this folder. The one exception is when the person chooses the folder:
-a `.licketysync` that is empty, or holds only a marker cut short, is then narrowed and gets its
-marker. A directory under any other name with a marker of this device's, for whatever folder, is a
-`.licketysync` that was renamed or moved: its archive is never synced, and it is never changed.
-Whoever read a marker while the hidden directory was open to others, by the person's own change of
-its permissions or as (d) says, can make a directory that passes for it. One renamed after a crash
-in the instant before its marker got its name is not recognised.
+start, after the folder was gone and before a scan made because changes were lost; the store holds
+the same. Where the marker cannot be written, as on a full disk, the scan goes on with the old tag,
+unless that is the zeros. A marker with another tag, or with the zeros though the store has files
+for the folder, shows that the directory or the store came from a backup, or that the directory is a
+copy: the folder is then paused as one whose marker is gone, since what the store knows of its files
+says nothing about these, and nothing in it is changed, not even what a crash left half done, but
+that `.licketysync` is narrowed to this user if it is open to others. The person is told, and the
+folder goes on by itself once the right one is back. Where the store has no file of the folder on
+the disk, nothing can read as deleted, and any tag is taken. The store notes the new tag beside the
+old one before the marker changes, and either is right until the change is noted as done, so no
+crash pauses a folder on a file system with a journal; on FAT and exFAT a power cut can leave no
+marker. The tag does not show a backup taken since a change of it was last noted as done, nor one
+put back without `.licketysync`, in part, or in the moments before its marker is there: older files
+then read as the person's edits, and files that are missing as deleted. Anyone who can write in the
+folder can give another directory the name `.licketysync`, so nothing in one is changed, believed or
+narrowed to this user before its marker is found to be this device's for this folder. The one
+exception is when the person chooses the folder: a `.licketysync` that is empty, or holds only a
+marker cut short, is then narrowed and gets its marker. A directory under any other name with a
+marker of this device's, for whatever folder, is a `.licketysync` that was renamed or moved: its
+archive is never synced, and it is never changed. Whoever read a marker while the hidden directory
+was open to others, by the person's own change of its permissions or as (d) says, can make a
+directory that passes for it. One renamed after a crash in the instant before its marker got its
+name is not recognised.
 
 A folder has one user: `.licketysync` is locked while the folder is open, and a second process
 leaves the folder closed, since each would undo what the other holds or has half done. The system

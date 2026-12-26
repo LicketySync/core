@@ -27,14 +27,14 @@ use licketysync_index::{Change, Index, Put};
 use licketysync_keys::records::SignedRecord;
 use licketysync_keys::secret::{DeviceSeed, WriteSecret};
 use licketysync_keys::suite::sizes::ML_DSA_65_SIG;
-use licketysync_keys::{CipherHash, DeviceId, FolderKey, Signing, Suite, WriteKey};
+use licketysync_keys::{CipherHash, DeviceId, FolderId, FolderKey, Signing, Suite, WriteKey};
 use licketysync_protocol::Parse;
 use licketysync_protocol::frame::{Frame, FrameDecoder, FrameKind, MessageType};
 use licketysync_protocol::limits::MAX_MESSAGE_SIZE;
 use licketysync_protocol::messages::{ChunkReply, ChunkRequest};
 
 use crate::config::EngineConfig;
-use crate::disk::{Disk, DiskEvent, Request, Ticket};
+use crate::disk::{Action, Disk, DiskEvent, Request, Ticket, Trouble};
 use crate::engine::Engine;
 use crate::runtime::{
     BOOT_LEN, BootId, Clock, Context, Entry, Instant, Peer, PeerChannel, PeerId, Randomness,
@@ -190,6 +190,8 @@ pub(crate) struct FakeStorage {
     pub(crate) get_fails: bool,
     /// Gets under this prefix fail.
     pub(crate) get_fail_prefix: Option<Vec<u8>>,
+    /// Gets of these keys fail until they are written over.
+    pub(crate) bad: BTreeSet<Vec<u8>>,
     /// After a read that failed every put and commit fails until a rollback,
     /// as the trait allows.
     pub(crate) reads_spoil: bool,
@@ -210,6 +212,7 @@ impl FakeStorage {
 impl Storage for FakeStorage {
     fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
         if self.get_fails
+            || self.bad.contains(key)
             || self
                 .get_fail_prefix
                 .as_ref()
@@ -286,6 +289,7 @@ impl Storage for FakeStorage {
         }
         self.commit_log.push(self.staged.keys().cloned().collect());
         for (k, v) in std::mem::take(&mut self.staged) {
+            self.bad.remove(&k);
             match v {
                 Some(v) => self.committed.insert(k, v),
                 None => self.committed.remove(&k),
@@ -424,7 +428,11 @@ impl Randomness for FakeCx {
 
 impl Disk for FakeCx {
     fn ask(&mut self, ticket: Ticket, request: Request) {
-        self.files.asked.push_back((ticket, request));
+        let queue = match request.action {
+            Action::Mark { .. } => &mut self.files.marks,
+            _ => &mut self.files.asked,
+        };
+        queue.push_back((ticket, request));
     }
 }
 
@@ -448,12 +456,41 @@ impl Node {
     /// Its files answer all they are asked; whether they were asked.
     fn use_files(&mut self) -> bool {
         let mut any = false;
-        while let Some((ticket, outcome)) = self.cx.files.answer() {
+        while let Some((ticket, outcome)) = self.cx.files.mark().or_else(|| self.cx.files.answer())
+        {
             any = true;
             let answer = DiskEvent::Answer { ticket, outcome };
             self.engine.on_disk(&mut self.cx, answer);
         }
         any
+    }
+
+    /// The engine starts, and its disk says that every folder is there, each
+    /// with its tag ([`Files::quiet`]).
+    pub(crate) fn start(&mut self) {
+        self.engine.on_start(&mut self.cx);
+        if self.cx.files.quiet {
+            return;
+        }
+        let folders = self.engine.folders.keys().chain(self.engine.waiting.keys());
+        for folder in folders.copied().collect::<Vec<_>>() {
+            self.tells(folder, None);
+        }
+    }
+
+    /// The disk says how `folder` stands.
+    pub(crate) fn tells(&mut self, folder: FolderId, trouble: Option<Trouble>) {
+        let tag = self.cx.files.tags.get(&folder).copied().unwrap_or_default();
+        let stands = DiskEvent::Folder {
+            folder,
+            trouble,
+            tag: (trouble != Some(Trouble::Gone)).then_some(tag),
+        };
+        self.engine.on_disk(&mut self.cx, stands);
+        while let Some((ticket, outcome)) = self.cx.files.mark() {
+            let answer = DiskEvent::Answer { ticket, outcome };
+            self.engine.on_disk(&mut self.cx, answer);
+        }
     }
 }
 
@@ -592,7 +629,7 @@ impl Net {
                     ..FakeCx::default()
                 },
             };
-            node.engine.on_start(&mut node.cx);
+            node.start();
             nodes.push(node);
         }
         Self {
@@ -673,9 +710,10 @@ impl Net {
         n.cx.timers.clear();
         n.cx.outbox.clear();
         n.cx.files.asked.clear();
+        n.cx.files.marks.clear();
         n.cx.files.temps.clear();
         n.engine = Engine::new(config).unwrap();
-        n.engine.on_start(&mut n.cx);
+        n.start();
     }
 
     /// Connects `a` and `b`, both hearing `on_connected`.
@@ -812,6 +850,12 @@ impl Net {
             }
         }
         out
+    }
+
+    /// Node `i`'s disk says how `folder` stands, then settles.
+    pub(crate) fn stands(&mut self, i: usize, folder: FolderId, trouble: Option<Trouble>) {
+        self.nodes[i].tells(folder, trouble);
+        self.with(i, |_, _| ());
     }
 
     /// Runs `f` as a call of node `i` (a write, say), then settles.

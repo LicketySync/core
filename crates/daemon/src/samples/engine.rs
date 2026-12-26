@@ -162,17 +162,17 @@ fn database(dir: &Path, rows: &[(Vec<u8>, Vec<u8>)]) -> Vec<u8> {
     fs::read(path).unwrap()
 }
 
-/// Opens the kept store of `device` in the simulated run `scenario`, which has
-/// the folder at `tier`, and checks that it holds these `kinds` of keys and
+/// Opens the kept store of `device` in the simulated run `scenario` with `seed`,
+/// which has the folder at `tier`, and checks that it holds these `kinds` of keys and
 /// that the engine finds in it what it found when it was written.
-fn opens(name: &str, (scenario, device): (&str, u64), tier: Tier, held: &str) {
+fn opens(name: &str, (scenario, seed, device): (&str, u64, u64), tier: Tier, held: &str) {
     let dir = scratch(&format!("sample-{name}"));
     let device = PeerId::new(device);
     let run = std::cell::OnceCell::new();
     // Run only to write a sample.
     let ran = || {
         run.get_or_init(|| {
-            let mut run = build(scenario, 0).unwrap();
+            let mut run = build(scenario, seed).unwrap();
             assert!(run.check().ok());
             run
         })
@@ -255,31 +255,36 @@ fn opens(name: &str, (scenario, device): (&str, u64), tier: Tier, held: &str) {
 
 #[test]
 fn a_kept_store_with_a_write_key_opens_as_it_was() {
-    opens("write", ("engine-person", 0), Tier::Write, "abcfhlmprsv");
+    opens(
+        "write",
+        ("engine-person", 23, 0),
+        Tier::Write,
+        "abcfhlmprsuv",
+    );
 }
 
 #[test]
 fn a_kept_store_with_a_read_key_opens_as_it_was() {
     opens(
         "read",
-        ("engine-sealed-cleanup", 1),
+        ("engine-sealed-cleanup", 0, 1),
         Tier::Read,
-        "chklmprsv",
+        "chklmprsuv",
     );
 }
 
 #[test]
 fn a_kept_store_with_a_sealed_key_opens_as_it_was() {
-    opens(
-        "sealed",
-        ("engine-sealed-cleanup", 2),
-        Tier::Sealed,
-        "cfhkmpr",
-    );
+    opens("sealed", ("engine-person", 23, 2), Tier::Sealed, "cfhkmpru");
 }
 
 /// This device signed a cleanup, and its store says when it last signed.
 #[test]
 fn a_kept_store_of_a_device_that_signed_a_cleanup_opens_as_it_was() {
-    opens("signed", ("engine-watermark-late", 0), Tier::Write, "amprv");
+    opens(
+        "signed",
+        ("engine-watermark-late", 0, 0),
+        Tier::Write,
+        "ampruv",
+    );
 }
