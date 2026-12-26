@@ -22,10 +22,21 @@
 //! there, with the [`Tag`] last told or given: with another, the directory is a copy or
 //! was put back from a backup, and the folder is gone, to be opened anew.
 //!
+//! **Whose.** A folder in use by another process stays closed, and so does one
+//! with an ignore file (`.syncignore`) anywhere in it, since nothing applies its
+//! rules yet and what they leave out would be sent to the others. The engine
+//! hears that such a folder is gone, and [`FolderDisk::barred`] says why; each
+//! [`FolderDisk::scan`] tries it again.
+//!
+//! **An empty folder.** [`FolderDisk::is_bare`] says whether the folder held
+//! nothing at all when the disk last told of a path that is gone. Files that were
+//! there before may then be missing for another reason than that a person deleted
+//! them.
+//!
 //! **Reports.** The disk looks for changes when it is told to: whoever runs it
 //! calls [`FolderDisk::scan`] for each area a watcher names, on a timer for the
 //! whole folder, and again soon while [`FolderDisk::has_suspects`]. The first
-//! scan after a start and a rescan are the disk's own.
+//! scan, as the folder opens, and a rescan are the disk's own.
 //!
 //! **A listing** ([`Action::List`]) is a scan of its own whose pages are kept in
 //! memory until the last is asked for. It hides what a scan skips and every
@@ -69,8 +80,18 @@
 //!   size within the second of its own time reads as the one placed; so does one
 //!   saved so in the same tick as it is placed, by a program that puts its time back;
 //! - a folder whose marker is there but whose files are all gone reads as every
-//!   file deleted, where TM-35 has it pause until the person confirms. The
+//!   file deleted, where TM-35 has it pause until the person confirms: the engine
+//!   does not hear of [`FolderDisk::is_bare`] yet. The
 //!   change brake is no substitute, since it lets fewer than 10 files go;
+//! - an ignore file is found by the scans and listings of the directories it is
+//!   for and by what names it, not by each look and read: a file it leaves out may
+//!   be told first if an event names that alone, or if an editor that saves the
+//!   ignore file has removed the old one while a scan looks for it. In a
+//!   directory whose permissions forbid it none is found, but nothing beneath one
+//!   is told either;
+//! - one directory in which the look for an ignore file fails, as on a failing
+//!   disk, closes the whole folder ([`Barred::Unchecked`]);
+//! - a peer's ignore file is refused as a name that this device cannot store;
 //! - on FAT, a file placed at a name with a dot at the end gets the name without
 //!   it, which then reads as a file of its own;
 //! - some looks list the directory, the square of its size for all that is in a
@@ -95,13 +116,15 @@ use licketysync_keys::{FolderId, RecordHash};
 
 use crate::name::{IndexPath, NamePolicy};
 use crate::resolver::{
-    Entry, Kind, Marker, OpenError, ResolveError, Root, Time, read_at, sync_file,
+    Entry, Kind, Lock, Marker, OpenError, ResolveError, Root, Time, lies_in_folder, read_at,
+    sync_file,
 };
-use crate::scan::{Area, Depth, Scan, scan_area};
+use crate::scan::{Area, Depth, Scan, Skip, scan_area};
 use crate::writer::{Attributes, NotPlaced, Old, Origin, Placed, Settled, Versioning, Why};
 use crate::writer::{WriteError, Writer};
 
 mod news;
+mod rules;
 mod sight;
 mod temps;
 // `cfg(test)` alone, so that cargo-mutants knows the tests for test code.
@@ -109,6 +132,7 @@ mod temps;
 mod tests;
 
 use news::{Marks, News, Told};
+use rules::{is_rules, may_be_rules};
 use sight::{Here, Sight, sight, stamp};
 use temps::Temps;
 
@@ -173,6 +197,8 @@ struct Open {
     /// The marker's tag, and the one it is getting: it may have either.
     tag: Tag,
     next_tag: Option<Tag>,
+    /// Kept while the folder is open; last, so that it goes after all else.
+    _lock: Lock,
 }
 
 /// What the engine was told of the folder as a whole.
@@ -181,6 +207,36 @@ enum Said {
     Nothing,
     Stands(Option<Trouble>),
 }
+
+/// Why a folder that is there stays closed, for the person to put right.
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Barred {
+    /// Another process has it open.
+    InUse,
+    /// There is an ignore file at this path, whose rules nothing applies yet. Once
+    /// it is gone, what it leaves out goes to everyone. Where its own path is too
+    /// long, this is the directory it is in.
+    IgnoreFile(IndexPath),
+    /// Whether there is an ignore file at this path cannot be told: the disk may be
+    /// failing.
+    Unchecked(IndexPath),
+}
+
+/// Prints no path (TM-6).
+impl fmt::Debug for Barred {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::InUse => "InUse",
+            Self::IgnoreFile(_) => "IgnoreFile(..)",
+            Self::Unchecked(_) => "Unchecked(..)",
+        })
+    }
+}
+
+/// What [`Open::walk_of`] found, and whether that is nothing at all in the whole
+/// folder; or the ignore file that bars it.
+type Walked = Result<Result<(Walk<Entry>, bool), Barred>, ResolveError>;
 
 /// One folder's files on this device's disk (module documentation).
 pub struct FolderDisk {
@@ -197,6 +253,10 @@ pub struct FolderDisk {
     /// last heard that it is gone.
     lapsed: bool,
     trouble: Option<Trouble>,
+    /// Why it is closed, if the person can end that.
+    barred: Option<Barred>,
+    /// Nothing was in the folder ([`FolderDisk::is_bare`]).
+    bare: bool,
     /// How the folder stood when the engine was last told, if it was.
     said: Said,
     /// A report comes before the next request.
@@ -232,8 +292,38 @@ fn trouble_of(e: &OpenError) -> Trouble {
     match e {
         OpenError::HiddenNotOwned | OpenError::HiddenWritable => Trouble::NotPrivate,
         OpenError::Io(e) if e.kind() == ErrorKind::ReadOnlyFilesystem => Trouble::ReadOnly,
-        OpenError::Hidden | OpenError::Unmarked | OpenError::Io(_) => Trouble::Gone,
+        // The last three: only of a directory not marked yet.
+        OpenError::Hidden
+        | OpenError::Unmarked
+        | OpenError::Io(_)
+        | OpenError::InFolder
+        | OpenError::HoldsFolder
+        | OpenError::HoldsIgnoreFile => Trouble::Gone,
     }
+}
+
+/// All of a scan of `area`: nothing is ignored.
+fn scan_all(root: &Root, area: &Area) -> Result<Scan, ResolveError> {
+    scan_area(root, area, &|_: &IndexPath, _| false)
+}
+
+/// Why a directory not marked yet, in which `scan` found this, cannot be marked.
+fn unfit(scan: &Scan) -> Option<OpenError> {
+    scan.skipped()
+        .iter()
+        .find_map(|skipped| match &skipped.why {
+            Skip::NestedFolder => Some(OpenError::HoldsFolder),
+            // It may be readable another time; the person can choose again.
+            Skip::Unreadable(ResolveError::Io(e)) if e.kind() != ErrorKind::PermissionDenied => {
+                Some(OpenError::Io(e.kind().into()))
+            }
+            _ => None,
+        })
+}
+
+/// Whether `scan`, of `area`, says that nothing is in the folder.
+fn is_empty(area: &Area, scan: &Scan) -> bool {
+    area.dir.is_none() && scan.found().is_empty() && scan.skipped().is_empty()
 }
 
 /// What is wrong with the whole folder, if that is why something failed.
@@ -301,7 +391,8 @@ impl FolderDisk {
     /// [marked](FolderDisk::mark) with it.
     /// Nothing is done before the first [`FolderDisk::poll`].
     ///
-    /// Only one may exist for a folder at a time ([`Writer`]).
+    /// Only one may have a folder open at a time ([`Writer`]): another finds it
+    /// locked ([`Barred::InUse`]), but where [`Root::lock`] cannot lock.
     #[must_use]
     pub fn new(marker: Marker, path: PathBuf, policy: NamePolicy, clock: Clock) -> Self {
         Self {
@@ -315,6 +406,8 @@ impl FolderDisk {
             kept: Kept::default(),
             lapsed: false,
             trouble: None,
+            barred: None,
+            bare: false,
             said: Said::Nothing,
             report_first: false,
         }
@@ -323,11 +416,48 @@ impl FolderDisk {
     /// Marks the directory `path` as its folder's, since the person chose it:
     /// not for a folder that was there before and has lost its marker, whose
     /// files would read as deleted. One already marked so stays as it is.
+    /// All that is in the directory is looked at first, so this takes as long as
+    /// a scan.
     ///
     /// # Errors
-    /// See [`Root::mark`].
+    /// [`OpenError::InFolder`] and [`OpenError::HoldsFolder`]: one directory would
+    /// be in two folders. [`OpenError::HoldsIgnoreFile`]. Else as [`Root::mark`]'s.
+    /// Nothing is changed by any of the three.
     pub fn mark(marker: &Marker, path: &Path, policy: NamePolicy) -> Result<(), OpenError> {
+        if lies_in_folder(path).map_err(OpenError::Io)? {
+            return Err(OpenError::InFolder);
+        }
+        let root = Root::unmarked(path, policy, marker)?;
+        let refused = |e| OpenError::Io(std::io::Error::other(e));
+        let scan = scan_all(&root, &Area::WHOLE).map_err(refused)?;
+        if let Some(why) = unfit(&scan) {
+            return Err(why);
+        }
+        match rules::of_scan(&root, &Area::WHOLE, &scan) {
+            None => {}
+            Some(Barred::IgnoreFile(_)) => return Err(OpenError::HoldsIgnoreFile),
+            Some(_) => return Err(OpenError::Io(ErrorKind::Other.into())),
+        }
+        // The path may lead elsewhere since.
+        if root.is_at(path) != Some(true) {
+            return Err(OpenError::Io(ErrorKind::ResourceBusy.into()));
+        }
         Root::mark(path, policy, marker).map(drop)
+    }
+
+    /// Why the folder stays closed, if it is there and the person can put that
+    /// right; the engine hears that it is gone.
+    #[must_use]
+    pub const fn barred(&self) -> Option<&Barred> {
+        self.barred.as_ref()
+    }
+
+    /// Whether the folder held nothing but its hidden directory when this disk
+    /// last looked: before each report and answer that a path is absent, and in
+    /// each scan of the whole folder and each listing.
+    #[must_use]
+    pub const fn is_bare(&self) -> bool {
+        self.bare
     }
 
     /// Does the next thing there is to do, and returns what the engine is to
@@ -386,8 +516,13 @@ impl FolderDisk {
     pub fn scan(&mut self, area: &Area) {
         if self.open.is_none() {
             self.reopen();
-            return;
+        } else {
+            self.look_over(area);
         }
+    }
+
+    /// [`FolderDisk::scan`] of an open folder.
+    fn look_over(&mut self, area: &Area) {
         if !self.is_present() || !self.is_own() {
             return;
         }
@@ -397,14 +532,18 @@ impl FolderDisk {
         let now = (self.clock)();
         let Some(open) = &mut self.open else { return };
         open.settle(now);
-        let scanned = scan_area(&open.root, area, &|_: &IndexPath, _| false);
+        let root = &open.root;
+        let scanned = scan_all(root, area).map(|scan| (rules::of_scan(root, area, &scan), scan));
+        let bare = scanned.as_ref().is_ok_and(|(_, scan)| is_empty(area, scan));
+        self.count_after(bare);
         // The files may be another state's by now.
         if !self.is_own() {
             return;
         }
         let Some(open) = &mut self.open else { return };
         match scanned {
-            Ok(scan) => {
+            Ok((Some(barred), _)) => self.bar(barred),
+            Ok((None, scan)) => {
                 let whole = *area == Area::WHOLE;
                 open.scan_due &= !whole;
                 open.news.scanned(area, &scan);
@@ -446,15 +585,36 @@ impl FolderDisk {
     }
 
     /// Opens the folder, puts right what a crash left, and has everything to
-    /// report.
+    /// report. Then it is scanned, before anything in it is told or changed for a
+    /// request: with an ignore file in it, nothing may be.
     fn reopen(&mut self) {
         self.trouble = self.try_open().err();
+        if self.open.is_some() {
+            self.look_over(&Area::WHOLE);
+        }
+        if self.open.as_ref().is_some_and(|open| open.scan_due) {
+            self.close(Trouble::Gone);
+        }
     }
 
     fn try_open(&mut self) -> Result<(), Trouble> {
+        let bar = self.barred.take();
         // An empty mount point stays empty.
         let root = Root::open(&self.path, self.policy, &self.marker);
         let root = Arc::new(root.map_err(|e| trouble_of(&e))?);
+        // The ignore file that barred it, before a scan of all looks for others.
+        if let Some(Barred::IgnoreFile(path) | Barred::Unchecked(path)) = bar
+            && let Some(bar) = rules::at(&root, &path)
+        {
+            self.barred = Some(bar);
+            return Err(Trouble::Gone);
+        }
+        let lock = root.lock();
+        let lock = lock.map_err(|e| trouble_in(&e.into()).unwrap_or(Trouble::Gone))?;
+        let Some(lock) = lock else {
+            self.barred = Some(Barred::InUse);
+            return Err(Trouble::Gone);
+        };
         let tag = match root.tag() {
             Ok(tag) => tag.ok_or(Trouble::Gone)?,
             Err(e) => return Err(trouble_in(&e.into()).unwrap_or(Trouble::Gone)),
@@ -476,6 +636,7 @@ impl FolderDisk {
             evidence: None,
             tag,
             next_tag: None,
+            _lock: lock,
         };
         open.settled(settled);
         self.open = Some(open);
@@ -488,7 +649,55 @@ impl FolderDisk {
             self.kept.marks = open.news.into_marks();
             self.lapsed = true;
         }
+        self.bare = false;
         self.trouble = Some(trouble);
+    }
+
+    /// Closes the folder, and says why.
+    fn bar(&mut self, barred: Barred) {
+        self.close(Trouble::Gone);
+        self.barred = Some(barred);
+    }
+
+    /// Whether there is an ignore file at `path`, for which the folder is then
+    /// closed. A directory of that name is like any other.
+    fn is_barred_by(&mut self, path: &str) -> bool {
+        let Some(open) = self.open.as_ref().filter(|_| is_rules(path)) else {
+            return false;
+        };
+        let Ok(path) = open.root.policy().index_path(path) else {
+            return false;
+        };
+        let Some(barred) = rules::at(&open.root, &path) else {
+            return false;
+        };
+        self.bar(barred);
+        true
+    }
+
+    /// Sees whether the folder holds anything, for [`FolderDisk::is_bare`]. A
+    /// folder that cannot be listed may hold something.
+    fn count_all(&mut self) {
+        if let Some(open) = &self.open {
+            self.bare = open.root.is_bare().unwrap_or(false);
+        }
+    }
+
+    /// [`FolderDisk::count_all`] after a scan, which may have found nothing though
+    /// there is something by now: what is told is what the scan found.
+    fn count_after(&mut self, found_nothing: bool) {
+        self.count_all();
+        self.bare |= found_nothing && self.open.is_some();
+    }
+
+    /// Takes in, for [`FolderDisk::is_bare`], what the engine is about to be told
+    /// of a path.
+    fn count(&mut self, seen: &Seen) {
+        match seen {
+            Seen::Absent => self.count_all(),
+            Seen::Here(_) => self.bare = false,
+            Seen::Foreign | Seen::Unseen => {}
+        }
     }
 
     /// Whether the folder's path still leads to the root held open: not once
@@ -595,8 +804,11 @@ impl FolderDisk {
             return None;
         }
         loop {
+            let (path, candidate) = self.open.as_mut()?.news.next()?;
+            if self.is_barred_by(&path) {
+                return None;
+            }
             let open = self.open.as_mut()?;
-            let (path, candidate) = open.news.next()?;
             if open.is_stuck(&path) {
                 continue;
             }
@@ -612,6 +824,7 @@ impl FolderDisk {
             // Until something is seen there, the event's report is still due.
             let named = matches!(seen, Seen::Here(f) if open.news.was_named(&path)
                     && f.kind == licketysync_protocol::record::Kind::File);
+            self.count(&seen);
             // It may be another state's by now, or gone with the marker.
             if !self.is_own() {
                 return None;
@@ -657,8 +870,15 @@ impl FolderDisk {
             open.settle(now);
             open.walk_of(&Area { dir, depth })
         });
+        if let Some(Ok(Err(barred))) = walked {
+            if self.is_own() {
+                self.bar(barred);
+            }
+            return Err(not_now(self.trouble));
+        }
+        self.count_after(matches!(walked, Some(Ok(Ok((_, true))))));
         match walked {
-            Some(Ok(walk)) if self.is_present() && self.is_own() => {
+            Some(Ok(Ok((walk, _)))) if self.is_present() && self.is_own() => {
                 if let Some(open) = &mut self.open {
                     open.walk = Some(walk);
                 }
@@ -693,6 +913,11 @@ impl FolderDisk {
         if about.as_ref().is_some_and(|(_, changing)| *changing) && !self.is_own() {
             return not_now(self.trouble);
         }
+        if let Some((path, false)) = &about
+            && self.is_barred_by(path)
+        {
+            return not_now(self.trouble);
+        }
         let now = (self.clock)();
         let Some(open) = &mut self.open else {
             return not_now(self.trouble);
@@ -715,6 +940,9 @@ impl FolderDisk {
             _ => false,
         };
         let done = open.carry_out(action, &self.clock);
+        if let Ok(Outcome::Seen(seen) | Outcome::Changed(seen)) = &done {
+            self.count(seen);
+        }
         // The files may have gone with the marker, or be another state's.
         if let Ok(Outcome::Seen(_) | Outcome::Changed(_) | Outcome::Bytes(_)) = &done
             && !self.is_own()
@@ -801,17 +1029,22 @@ impl Open {
     }
 
     /// Walks `area`. A name that leads to a directory of another name, as where
-    /// case is ignored, is not that directory's.
-    fn walk_of(&mut self, area: &Area) -> Result<Walk<Entry>, ResolveError> {
+    /// case is ignored, is not that directory's. `Err` within: the ignore file
+    /// there is.
+    fn walk_of(&mut self, area: &Area) -> Walked {
         if let Some(dir) = &area.dir
             && !matches!(sight::sight(&self.root, dir)?, Sight::Here(here)
                 if here.entry.kind == Kind::Directory)
         {
             let hidden = vec![dir.as_str().to_owned()];
-            return Ok(Walk::new(Vec::new(), hidden, Vec::new()));
+            return Ok(Ok((Walk::new(Vec::new(), hidden, Vec::new()), false)));
         }
-        let scan = scan_area(&self.root, area, &|_: &IndexPath, _| false)?;
-        Ok(self.walked(scan))
+        let scan = scan_all(&self.root, area)?;
+        if let Some(barred) = rules::of_scan(&self.root, area, &scan) {
+            return Ok(Err(barred));
+        }
+        let found_nothing = is_empty(area, &scan);
+        Ok(Ok((self.walked(scan), found_nothing)))
     }
 
     /// What `scan` found, for the engine. A path whose file is out of place, or
@@ -1089,7 +1322,9 @@ impl Open {
             Ok(there) => there,
             Err(outcome) => return Ok(outcome),
         };
-        if index_path.names().count() > MAX_LEVELS {
+        // A peer's ignore file would close the folder.
+        let rules = may_be_rules(path) && matches!(new, New::File { .. });
+        if rules || index_path.names().count() > MAX_LEVELS {
             return Ok(Outcome::Cannot(Refusal::Name));
         }
         let placed = match new {

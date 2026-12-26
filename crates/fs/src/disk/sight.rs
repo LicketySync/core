@@ -259,7 +259,7 @@ pub(super) const fn is_foreign(e: &ResolveError) -> bool {
 
 /// A path that something hides, by the refusal it met on the way; or that
 /// refusal, if it says nothing of the path.
-fn hidden(e: ResolveError) -> Result<Sight, ResolveError> {
+pub(super) fn hidden(e: ResolveError) -> Result<Sight, ResolveError> {
     Ok(Sight::Unseen(match e {
         ResolveError::Unstorable(_) => Refusal::Name,
         ResolveError::Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Refusal::Denied,
@@ -290,7 +290,7 @@ pub(super) fn evidence(root: &Root, path: &IndexPath) -> u64 {
 /// Whether `name` reaches `entry` in `dir`, though the directory lists it
 /// under another name. Only a directory that may take two spellings for one
 /// name is listed, so one that does not costs a few more looks.
-fn is_alias(dir: &Dir, name: &Name, entry: &Entry) -> Result<bool, ResolveError> {
+pub(super) fn is_alias(dir: &Dir, name: &Name, entry: &Entry) -> Result<bool, ResolveError> {
     #[cfg(test)]
     if crate::resolver::fault::is_alias(name.as_str()) {
         return Ok(true);

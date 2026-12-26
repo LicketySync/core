@@ -24,6 +24,20 @@ changed and why.
 - Net tests: the test that a QUIC peer's small frames do not keep whole reads in memory no longer
   fails on a busy machine. Its peer opens no sync stream, so the node closed the connection after
   10 s; the test's node now waits longer. The program's limit is unchanged.
+- Fs: a folder's disk stays closed where using it could do harm (TM-35).
+  - It is locked while it is open, so that two processes never put back or tidy each other's
+    half-made changes. The lock is on the hidden directory itself: a lock file could be removed and
+    made anew while it is held, and could not be made on a full disk. Not on Windows yet, where a file
+    held open would keep the person from renaming the folder.
+  - A directory inside another folder, or with one inside it, cannot be made a folder.
+  - A directory with a `.syncignore` anywhere in it cannot be made a folder either, and one that
+    appears later closes the folder until it is gone: nothing follows its rules yet, and what they
+    leave out would be sent to the others. So a folder is now scanned as it opens, before anything in
+    it is told or a peer's change is made in it. A `.syncignore` that a peer sends is not
+    placed. A look for one that fails closes the folder too.
+  - `FolderDisk::barred` says why such a folder is closed, for the person; the engine hears that the
+    folder is gone. `FolderDisk::is_bare` says that nothing at all is left in a folder, before a path
+    is said to be gone. The engine does not pause such a folder yet.
 - Protocol, engine: a device that joined a folder with a read or sealed key string now syncs. The
   string holds the folder's ID but not the 1 952-byte key that verifies its records, and the engine
   refused a folder without it.

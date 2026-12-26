@@ -148,6 +148,8 @@ thread_local! {
     #[cfg(unix)]
     static RUN_OUT: Cell<bool> = const { Cell::new(false) };
     static LOOKED: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+    #[cfg(unix)]
+    static RULES: RefCell<Option<Box<dyn FnMut() -> bool>>> = const { RefCell::new(None) };
     static LATE: Cell<Option<Late>> = const { Cell::new(None) };
     static BLIND: Cell<bool> = const { Cell::new(false) };
     #[cfg(unix)]
@@ -197,6 +199,22 @@ pub(crate) fn while_read<T>(hook: impl FnMut() + 'static, body: impl FnOnce() ->
     let done = body();
     LOOKED.set(None);
     done
+}
+
+/// Runs `body` with `hook` called before each look for an ignore file, which
+/// fails if the hook says so.
+#[cfg(unix)]
+pub(crate) fn at_rules<T>(hook: impl FnMut() -> bool + 'static, body: impl FnOnce() -> T) -> T {
+    RULES.set(Some(Box::new(hook)));
+    let done = body();
+    RULES.set(None);
+    done
+}
+
+/// An ignore file is looked for; whether that fails.
+#[cfg(unix)]
+pub(crate) fn hides_rules() -> bool {
+    RULES.with_borrow_mut(|hook| hook.as_mut().is_some_and(|hook| hook()))
 }
 
 /// Such a file was looked at.

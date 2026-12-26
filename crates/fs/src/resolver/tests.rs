@@ -61,8 +61,8 @@ pub(crate) fn roots(dir: &Path) -> [Root; 2] {
 /// As [`roots`], for a system directory where no hidden directory may be
 /// made (`/`, `/dev`).
 pub(crate) fn unmarked_roots(dir: &Path) -> [Root; 2] {
-    let first = Root::open_unmarked(dir, POLICY).unwrap();
-    let mut walking = Root::open_unmarked(dir, POLICY).unwrap();
+    let first = Root::unmarked(dir, POLICY, &scratch::marker()).unwrap();
+    let mut walking = Root::unmarked(dir, POLICY, &scratch::marker()).unwrap();
     force_walk(&mut walking);
     [first, walking]
 }
@@ -119,6 +119,24 @@ fn output(command: &mut Command) -> std::io::Result<Output> {
         command.spawn()?
     };
     child.wait_with_output()
+}
+
+/// Starts the test `test` (its full name) once more, in a process of its own
+/// with the variable `var` set to `value`; it ends when its input does, if it
+/// waits for that.
+pub(crate) fn start_again(test: &str, var: &str, value: &Path) -> std::process::Child {
+    // As in `in_namespace_marked`.
+    // nosemgrep: rust.lang.security.current-exe.current-exe
+    let exe = std::env::current_exe().unwrap();
+    let _alone = FORK.write().unwrap_or_else(PoisonError::into_inner);
+    Command::new(exe)
+        .args(["--exact", test, "--nocapture", "--test-threads=1"])
+        .env(var, value)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
 }
 
 /// The variable that marks the child [`in_namespace`] starts.

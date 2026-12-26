@@ -293,7 +293,13 @@ impl Scan {
         self.found.push(Found { path, entry });
     }
 
-    fn skip(&mut self, dir: Option<&IndexPath>, raw: Vec<u8>, path: Option<IndexPath>, why: Skip) {
+    pub(crate) fn skip(
+        &mut self,
+        dir: Option<&IndexPath>,
+        raw: Vec<u8>,
+        path: Option<IndexPath>,
+        why: Skip,
+    ) {
         // A name no index path can hold, in any Unicode form, hides no path.
         if let Some(p) = &path {
             self.unknown.insert(p.as_str().to_owned());

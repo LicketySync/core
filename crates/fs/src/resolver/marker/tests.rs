@@ -54,6 +54,32 @@ fn is_found(scan: &Scan, path: &str) -> bool {
     scan.found().iter().any(|f| f.path.as_str() == path)
 }
 
+#[test]
+fn a_root_is_bare_with_nothing_but_the_hidden_directory() {
+    let s = Scratch::new();
+    let root = make(&s).unwrap();
+    assert!(root.is_bare().unwrap());
+    // What is in the hidden directory counts for nothing.
+    s.file(".licketysync/a", b"x");
+    assert!(root.is_bare().unwrap());
+    // Nor does one that a file system could take for it.
+    #[cfg(unix)]
+    {
+        s.dir(".licketysync.");
+        assert!(root.is_bare().unwrap());
+        s.rename(".licketysync.", "../outside/other");
+    }
+    for name in ["a", ".a", ".licketysync2"] {
+        s.file(name, b"");
+        assert!(!root.is_bare().unwrap(), "{name}");
+        s.remove(name);
+        s.dir(name);
+        assert!(!root.is_bare().unwrap(), "{name}/");
+        s.rename(name, &format!("../outside/{name}"));
+        assert!(root.is_bare().unwrap());
+    }
+}
+
 /// A directory of the person's that someone gave the name, whose content and
 /// modes must stay as they are.
 #[test]

@@ -49,8 +49,10 @@ pub mod watch;
 pub mod writer;
 
 #[cfg(unix)]
-pub use disk::{Clock, FolderDisk, system_clock};
+pub use disk::{Barred, Clock, FolderDisk, system_clock};
 pub use name::{HIDDEN_DIR, IndexPath, Name, NameError, NamePolicy};
+#[cfg(unix)]
+pub use resolver::Lock;
 pub use resolver::{
     CROSSES_MOUNTS, Create, Dir, Entries, Entry, FileId, Kind, Marker, OpenError, ResolveError,
     Root, Time,

@@ -5,7 +5,7 @@
 //! What the resolver does alike on every system, on its own calls there.
 
 use super::{CROSSES_MOUNTS, Create, Dir, FileId, Onto, OpenError, ResolveError, Root};
-use crate::name::{IndexPath, Name, NamePolicy};
+use crate::name::{IndexPath, Name, NamePolicy, is_hidden};
 
 #[cfg(test)]
 use super::fault;
@@ -59,6 +59,20 @@ impl Root {
     #[must_use]
     pub const fn policy(&self) -> NamePolicy {
         self.policy
+    }
+
+    /// Whether the folder holds nothing at all but its hidden directory. A name
+    /// that could be taken for that one is no file.
+    ///
+    /// # Errors
+    /// As [`Root::top`]'s, and the system's refusal to list it.
+    pub fn is_bare(&self) -> Result<bool, ResolveError> {
+        for raw in self.top()?.entries()? {
+            if !std::str::from_utf8(&raw?).is_ok_and(is_hidden) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// The directory that holds `path`'s last component, and that component.

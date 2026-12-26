@@ -115,6 +115,9 @@
 //!   Windows could give; and a file being removed, which whoever holds it could
 //!   still keep.
 //!
+//! There is no lock against a second process there yet: a file held open in the
+//! hidden directory would keep the person from renaming the root.
+//!
 //! Windows 10 before version 1607 lacks a flag every open needs: no folder opens.
 
 use std::fmt;
@@ -145,6 +148,10 @@ mod unix;
 pub(crate) mod windows;
 
 pub use marker::Marker;
+#[cfg(unix)]
+pub(crate) use unix::lies_in_folder;
+#[cfg(unix)]
+pub use unix::lock::Lock;
 #[cfg(unix)]
 pub(crate) use unix::write::{Group, Kept, describe, read_at, sync_file, without_group, write_at};
 #[cfg(unix)]
@@ -370,6 +377,13 @@ pub enum OpenError {
     /// The root's `.licketysync` does not hold this device's [`Marker`]. It is
     /// left as it is.
     Unmarked,
+    /// The directory lies in another folder: one above it holds `.licketysync`.
+    InFolder,
+    /// Another folder lies in the directory.
+    HoldsFolder,
+    /// The directory holds a `.syncignore`, whose rules nothing here applies yet:
+    /// what they leave out would be sent to the others.
+    HoldsIgnoreFile,
     /// The root could not be opened or examined.
     Io(io::Error),
 }
@@ -387,6 +401,11 @@ impl fmt::Display for OpenError {
             Self::Unmarked => {
                 f.write_str("the folder's .licketysync is not the one this device made for it")
             }
+            Self::InFolder => f.write_str("the directory is inside another folder"),
+            Self::HoldsFolder => f.write_str("another folder is inside the directory"),
+            Self::HoldsIgnoreFile => f.write_str(
+                "the directory holds a .syncignore file, which this version cannot follow yet",
+            ),
             Self::Io(e) => write!(f, "{e}"),
         }
     }

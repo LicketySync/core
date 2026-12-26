@@ -145,7 +145,8 @@
 //!   known for one: one given by hand, or by a network's server.
 //!
 //! One writer at a time may be open on a folder: a second would settle and
-//! remove what the first is working on. Nothing here enforces it.
+//! remove what the first is working on. Who opens one holds the folder's lock
+//! ([`Root::lock`]) on Unix; nothing here enforces it.
 
 use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};

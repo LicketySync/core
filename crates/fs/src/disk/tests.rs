@@ -32,6 +32,7 @@ const POLICY: NamePolicy = NamePolicy::native();
 /// How far the disk's clock is ahead of the files' times.
 const AHEAD: i64 = 3_600;
 
+mod closed;
 mod sync;
 
 /// A disk on a directory of its own, and what it said that no test asked for

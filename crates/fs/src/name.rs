@@ -175,22 +175,26 @@ impl NamePolicy {
 }
 
 /// Whether a file system that folds names could take `name` for
-/// [`HIDDEN_DIR`]: without its default-ignorable characters and its trailing
-/// dots and spaces, it is [`HIDDEN_DIR`] in some case, upper or lower case
-/// taken character by character as Unicode defines them, or Windows' short
-/// name for it.
+/// [`HIDDEN_DIR`]: [as any](could_be), or as Windows' short name for it.
 pub(crate) fn is_hidden(name: &str) -> bool {
-    let visible: String = name.chars().filter(|c| !is_default_ignorable(*c)).collect();
-    let folded = visible.trim_end_matches(['.', ' ']);
-    folded
-        .chars()
-        .flat_map(char::to_uppercase)
-        .eq(".LICKETYSYNC".chars())
-        || folded
-            .chars()
-            .flat_map(char::to_lowercase)
-            .eq(HIDDEN_DIR.chars())
-        || is_short_name(folded)
+    could_be(name, HIDDEN_DIR) || is_short_name(visible(name).trim_end_matches(['.', ' ']))
+}
+
+/// Whether a file system that folds names could take `name` for `other`, which
+/// is in lower case: without its default-ignorable characters and its trailing
+/// dots and spaces, it is `other` in some case, upper or lower case taken
+/// character by character as Unicode defines them.
+pub(crate) fn could_be(name: &str, other: &str) -> bool {
+    let visible = visible(name);
+    let folded = visible.trim_end_matches(['.', ' ']).chars();
+    let upper = other.chars().flat_map(char::to_uppercase);
+    folded.clone().flat_map(char::to_uppercase).eq(upper)
+        || folded.flat_map(char::to_lowercase).eq(other.chars())
+}
+
+/// `name` without its default-ignorable characters.
+fn visible(name: &str) -> String {
+    name.chars().filter(|c| !is_default_ignorable(*c)).collect()
 }
 
 /// Whether `name` is Windows' 8.3 short name for [`HIDDEN_DIR`]: `LICKET~`

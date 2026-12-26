@@ -530,15 +530,16 @@ byte values of the files it cuts (section 5). In a folder whose directories anot
 write, as a group's shared folder may be, that account can change, rename and delete what is in
 them, as it could without this program, and use a file whose record, which a write holder signs,
 opens it to every account (mode `0o777`, say). There it can also give `.licketysync` another name,
-which pauses the folder. On Windows, for as long as it likes, an account can keep a file that it may
-open, if only to look at, from being replaced, moved or removed; in a directory that it may list
-keep everything from being added, replaced or deleted, or all beneath it from being scanned; and,
-when that directory is the folder's own, keep the folder from opening; each attempt ends within
-seconds, and the changes elsewhere in the folder go on. If it holds an old or a new file in the
-instant of the change, nothing is at the path until it lets go: the old file is then in
-`.licketysync/held/`, and goes back or to the archive. Where the person's own permissions once let
-it into `.licketysync` there, a file that it holds in it keeps the folder from opening too, and one
-in the archive can stay open to it (TM-35 (f)).
+which pauses the folder, or put a `.syncignore` there, which closes it (TM-35). On Windows, for as
+long as it likes, an account can keep a file that it may open, if only to look at, from being
+replaced, moved or removed; in a directory that it may list keep everything from being added,
+replaced or deleted, or all beneath it from being scanned; and, when that directory is the folder's
+own, keep the folder from opening; each attempt ends within seconds, and the changes elsewhere in
+the folder go on. If it holds an old or a new file in the instant of the change, nothing is at the
+path until it lets go: the old file is then in `.licketysync/held/`, and goes back or to the
+archive. Where the person's own permissions once let it into `.licketysync` there, a file that it
+holds in it keeps the folder from opening too, and one in the archive can stay open to it (TM-35
+(f)).
 
 Cannot: by swapping names or links in such a folder, have the service follow a link out of it,
 change the permissions of a file or directory other than the one it is placing, or replace a file
@@ -2356,7 +2357,7 @@ until a version the device reads covers theirs, a head that does not cover it le
 (`protocol.md` §4.4, "A path with no heads"), and so, to come, does the file whose replacement was
 given up as lost, on a device that cannot write it again (§4.4, "Giving up a version"); a scan that
 finds the folder's marker (below) gone or
-another's, the path unmounted or the folder empty pauses the folder; nothing from a peer is placed
+another's, the path unmounted or, to come, the folder empty pauses it; nothing from a peer is placed
 at a path of more than 128 levels, which scans could not bear (TM-22); a scan that finds more than
 the threshold of the folder's files deleted, or files unchanged for an hour rewritten, within an
 hour puts those changes on the folder's brake list: it announces none of them, and places nothing at
@@ -2415,6 +2416,20 @@ marker. A directory under any other name with a marker of this device's, for wha
 Whoever read a marker while the hidden directory was open to others, by the person's own change of
 its permissions or as (d) says, can make a directory that passes for it. One renamed after a crash
 in the instant before its marker got its name is not recognised.
+
+A folder has one user: `.licketysync` is locked while the folder is open, and a second process
+leaves the folder closed, since each would undo what the other holds or has half done. The system
+ends the lock with the process. Where a file system keeps no locks, and for another computer that
+has the folder on a network disk, only the tag shows a second user; on Windows there is no lock yet,
+because the open file that it needs would keep the person from renaming the folder. Another user of
+the computer who opened the hidden directory while it was open to them can keep the folder locked,
+and so closed. When the person chooses a directory, one that lies in another folder or holds one is
+refused, and nothing in it is changed: its files would be in two folders, each taking the other's
+changes for a person's. So whoever may write in a directory above can keep it from being chosen. A
+bind mount hides the other folder, and so does a directory that cannot be listed. Until the rules of
+`.syncignore` files are followed, a directory that holds one is refused too, and a folder in which
+one appears is closed until it is gone: what its rules leave out, often secrets, would otherwise be
+sent to everyone. A `.syncignore` that a peer sends is not placed.
 
 A file or directory gets its permissions before it appears at its path. From a record come the nine
 permission bits only: never set-user-ID, set-group-ID or sticky, and never an owner. A record

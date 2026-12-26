@@ -9,7 +9,7 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use rustix::fs::{FileType, Mode, OFlags, Stat};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat};
 use rustix::io::Errno;
 
 use super::common::{Bounds, unusable};
@@ -23,6 +23,7 @@ use super::walk::{Opener, meta_at, meta_of};
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod list;
+pub(super) mod lock;
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 mod no_list;
 pub(super) mod write;
@@ -54,6 +55,34 @@ const FILE: OFlags = OFlags::RDONLY
 const ROOT: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::CLOEXEC);
+
+/// Whether the directory `path`, links followed, lies in a folder: a directory
+/// above it holds `.licketysync`, whoever's that is. One reached through a bind
+/// mount of a folder's directory, or beneath a directory mounted on its own child,
+/// does not show it.
+///
+/// # Errors
+/// The system's refusal to say.
+pub(crate) fn lies_in_folder(path: &Path) -> std::io::Result<bool> {
+    let chosen = rustix::fs::open(path, ROOT, Mode::empty())?;
+    let look = |at: &str| rustix::fs::statat(&chosen, at, AtFlags::SYMLINK_NOFOLLOW);
+    // Where it really is, whatever links lead to it: `..` is no link. The topmost
+    // directory is its own `..`.
+    let (mut at, mut above) = (String::from("."), String::from(".."));
+    loop {
+        let (this, next) = (look(&at)?, look(&above)?);
+        if (this.st_dev, this.st_ino) == (next.st_dev, next.st_ino) {
+            return Ok(false);
+        }
+        match look(&format!("{above}/{HIDDEN_DIR}")) {
+            Ok(found) if FileType::from_raw_mode(found.st_mode).is_dir() => return Ok(true),
+            Ok(_) | Err(Errno::NOENT) => {}
+            Err(e) => return Err(e.into()),
+        }
+        at.clone_from(&above);
+        above.push_str("/..");
+    }
+}
 
 /// The mode of a directory made on the way: `0o777`, less the umask.
 const DIRECTORY_MODE: Mode = Mode::RWXU.union(Mode::RWXG).union(Mode::RWXO);
@@ -323,8 +352,8 @@ pub(super) fn still_held(
 #[derive(Debug)]
 pub struct Root {
     fd: OwnedFd,
-    /// The hidden directory, held open (`None` only for a test's root at a
-    /// system directory, where nothing may be made).
+    /// The hidden directory, held open; `None` for a root that is
+    /// [not marked](Root::unmarked).
     hidden: Option<OwnedFd>,
     /// Whether the hidden directory's file system counted its links when the
     /// root opened (some FUSE and network file systems report none).
@@ -443,6 +472,31 @@ impl Root {
         }
     }
 
+    /// The directory `path` before it is [marked](Root::mark) as the folder's,
+    /// to see what it holds: nothing is made or changed, and its hidden directory,
+    /// if it has one, is not looked at. `marker` is the one it is to get.
+    ///
+    /// # Errors
+    /// [`OpenError::Io`] when it cannot be opened as a directory or examined.
+    pub(crate) fn unmarked(
+        path: &Path,
+        policy: NamePolicy,
+        marker: &Marker,
+    ) -> Result<Self, OpenError> {
+        let fd = Self::open_root(path)?;
+        let bounds = Self::bounds_of(&fd)?;
+        Ok(Self {
+            opener: Opener::new(fd.as_fd()).map_err(|e| OpenError::Io(e.into()))?,
+            fd,
+            hidden: None,
+            links_counted: false,
+            bounds,
+            changed: AtomicBool::new(false),
+            policy,
+            marker: marker.clone(),
+        })
+    }
+
     fn open_root(path: &Path) -> Result<OwnedFd, OpenError> {
         rustix::fs::open(path, ROOT, Mode::empty()).map_err(|e| OpenError::Io(e.into()))
     }
@@ -541,27 +595,6 @@ impl Root {
         let dir = self.wrap(fd);
         self.marker.refuse_hidden(&dir)?;
         Ok(dir)
-    }
-}
-
-/// A root that neither makes nor checks a hidden directory, for the tests of
-/// mounts and devices at system directories (`/`, `/dev`), where nothing may
-/// be made. Compiled only in this crate's own test build.
-#[cfg(test)]
-impl Root {
-    pub(super) fn open_unmarked(path: &Path, policy: NamePolicy) -> Result<Self, OpenError> {
-        let fd = Self::open_root(path)?;
-        let bounds = Self::bounds_of(&fd)?;
-        Ok(Self {
-            opener: Opener::new(fd.as_fd()).map_err(|e| OpenError::Io(e.into()))?,
-            fd,
-            hidden: None,
-            links_counted: false,
-            bounds,
-            changed: AtomicBool::new(false),
-            policy,
-            marker: super::scratch::marker(),
-        })
     }
 }
 
