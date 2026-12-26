@@ -257,12 +257,7 @@ folder_id = H("licketysync/v1/hash/id/folder", be16(suite) || folder_vk)    # 32
 ```
 
 Every protocol message after a folder has opened names it by this ID (`protocol.md` §3.5). The ID is
-known to every key holder at every tier; a relay never learns it, since a reservation and a circuit
-name peers, never a folder, and the end-to-end channel inside the circuit carries the rest (TLS 1.3
-with X25519MLKEM768 between native ends, Noise only where a browser client is one end, `suites.md`
-§2.6; `threat-model.md` TM-25), though a relay that records a circuit with a browser client at one
-end, whose Noise is classical, could read the ID in it with a future quantum computer
-(`threat-model.md` section 5, the quantum entry). It grants no access,
+known to every key holder at every tier. It grants no access,
 but it lets its holder confirm the folder's presence on a LAN and compute its DHT announcements
 (§2.2), and so track it; logs therefore redact it by default (`threat-model.md` TM-6), and error
 values may carry it because they are not logs (`suites.md` §4.1).
@@ -347,18 +342,13 @@ announces under `dht_id(today)` and looks up `dht_id(today - 1)`, `dht_id(today)
 is a BEP 44 mutable item signed by the device's DHT key (§8.1) and carries addresses only, never the
 libp2p peer ID, so the separate DHT key buys real unlinkability: a crawler ties announcements to a
 DHT key, not to the identity the transport will authenticate; how the item is placed under `dht_id`
-is phase 2's design. It never carries, in a version that has them, the list of hole-punch
-coordinators the device keeps reservations with, nor the public relays, since an address through a
-coordinator or a relay names the device's peer ID and the coordinator's or relay's: those go only to
-the peers of the device's folders and in invites (§6.3; `threat-model.md` TM-25). Still to design
-with them: a rotating alias that coordinators accept in place of the device's peer ID, so that the
-address record can carry the list without the peer ID. Announcements cannot be linked across days
+is phase 2's design. Announcements cannot be linked across days
 without the folder ID, except through the stable DHT key itself (§8.1).
 
 ## 3. Data encryption
 
 Contents, names and folder structure are encrypted under keys derived from the folder's data key
-before they leave a device, so sealed peers, relays and the network see ciphertext only (plan,
+before they leave a device, so sealed peers and the network see ciphertext only (plan,
 Encrypted connections: "Second layer"). The data key is the folder's for its whole life.
 
 ### 3.1 Keys derived from the data key
@@ -417,7 +407,7 @@ cut fixed-size chunks instead would show a sealed peer no more, but would share 
 devices' copies of the same files: every copy and every edit it made or received would travel whole,
 and a file another device wrote, read again there, would not cut into the chunks its record names.
 
-Chunk lengths show a sealed peer, a relay or an observer nothing of where content lies but what
+Chunk lengths show a sealed peer or an observer nothing of where content lies but what
 identical windows show (`threat-model.md` TM-14, §5). By the paper's Theorem 4.5, a party that asks
 for the cuts of `q` windows of its choice tells them from coins of bias 2^-20 (one per window, a
 repeated window repeating its coin) with an advantage (its chance of guessing which it is shown,
@@ -615,8 +605,8 @@ proof_key   = BLAKE3_keyed(payload_key, folder_id || th)                  # 32 b
   nothing else in the protocol gives a peer more for a higher tier: records and chunks are verified
   by signature and hash whoever sends them, and only a key holder can open what it receives.
 - Every tier holds `ak` (write and read holders derive it from `dk`), so every holder computes the
-  hints and proof keys of its folders, and nobody without a key can: a relay, or anyone who knows
-  only the folder ID, can neither open a proof nor tell which folder one is for. The drafts keyed
+  hints and proof keys of its folders, and nobody without a key can: anyone who knows only the
+  folder ID can neither open a proof nor tell which folder one is for. The drafts keyed
   both with the folder ID, which every person who ever saw a key string knew.
 - `ak` itself keys nothing: it is only the parent of `hint_key` and `payload_key`, so no key is used
   raw for two purposes (§0).
@@ -821,15 +811,10 @@ certificate and one of those addresses hold, but that is no expiry: its key stri
 key, and a leaked browser invite gives the folder away like any other key (`threat-model.md` §3.5).
 The app or the CLI says, as it makes a browser invite, that the link carries the device's addresses
 (`threat-model.md` TM-37). The browser client that opens a browser invite dials only that invite's
-addresses, and relays only as its own settings allow; its own setup is still to be designed.
+addresses; its own setup is still to be designed.
 
 The folder is the one the key string names: its ID derives from the key, and `a` is a hint for
-dialling, never an identity. In a version with hole-punch coordinators an `a` may be an address
-through one, which names the sender's libp2p peer ID and the coordinator's, and only one that the
-folder's own settings allow a punch through, never one that is a peer of one of the sender's
-folders, which travels only in the peer exchange of the folders open between the two, whatever its
-mode; an invite and the peer exchange of a folder's peers are the only places the sender's
-coordinators travel (`threat-model.md` TM-25). The drafts' `g=` (a grant chain) is gone with grants.
+dialling, never an identity. The drafts' `g=` (a grant chain) is gone with grants.
 
 ### 6.4 File form
 

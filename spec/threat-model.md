@@ -9,14 +9,15 @@ the plan decides, and where they disagree the disagreement is raised, never quie
 **Not in version 1.0: public relays, hole-punch coordinators, selective sync with "Free up space",
 and the browser client** with what serves it alone (its static host and signed bundle, vault mode,
 browser invites, the WebTransport and WebRTC transports). No release up to and including 1.0 offers
-them or a setting for them. This file, `keys.md`, `suites.md` and `protocol.md` keep what was worked
-out about them; it binds a later version that adds them, which reviews it anew first, and nothing
-before. So in 1.0 no connection runs through a third device: a 1.0 device offers, asks for and
-accepts no circuit (`protocol.md` 3.1), and folders sync only over direct connections, secure
-WebSocket among them. Hole punching in 1.0 has no third device either: two devices that know each
-other's public addresses dial at times that each works out for itself, a **meeting**, which phase 2
-specifies. Two things bind 1.0 all the same: TM-25's rules for meetings, and what is said of the
-plain page that licketysync.app serves behind join links (TM-18, section 3.8). The page that the
+them or a setting for them. Of relays, coordinators and selective sync, this file, `keys.md`,
+`suites.md` and `protocol.md` say only what 1.0 needs so that a later version can add them. Of the
+browser client they keep what was worked out; it binds a later version that adds it, which reviews
+it anew first, and nothing before. So in 1.0 no connection runs through a third device: a 1.0 device
+offers, asks for and accepts no circuit (`protocol.md` 3.1), and folders sync only over direct
+connections, secure WebSocket among them. Hole punching in 1.0 has no third device either: two
+devices that know each other's public addresses dial at times that each works out for itself, a
+**meeting**, which phase 2 specifies (TM-25). What is said of the plain page that licketysync.app
+serves behind join links (TM-18, section 3.8) binds 1.0 too. The page that the
 service serves on the same computer (TM-21) is not the browser client.
 
 Every requirement below has a number, TM-1 to TM-43. Five of them, TM-16, TM-19, TM-34, TM-36 and
@@ -47,15 +48,14 @@ marks a deleted file, one **tree delete** a deleted directory with everything be
 write holder's signed **cleanup** tells sealed peers which records to forget; a **chunk** is a piece
 of a file, cut where a chunker keyed from the data key says; a **sealed peer** holds ciphertext it
 cannot open; a browser in **vault mode** (not in 1.0) is a sealed peer that stores ciphertext in the
-browser's own storage; a **relay** (not in 1.0) forwards the encrypted bytes of a connection between
-peers that cannot reach each other, and is always public: anyone's device whose person turned
-relaying on, used only for the folders whose public-relays switch is on (TM-25); **peer exchange**
-is peers telling each other the addresses of peers they share a folder with; the **archive** keeps
-replaced and deleted files (Trash can, 30 days by default, a setting); a **large change** is
-more than a threshold of files deleted or rewritten within an hour, here or by peers: it is applied
-like any other, but every device whose archive is on keeps for 30 days what it took, and offers to
-put it back (TM-35); **unlinking** a folder removes it from a device and keeps its files and its
-archive; **sharing again** makes a new folder over existing files (`keys.md` §7).
+browser's own storage; a **relay** and a **hole-punch coordinator** (neither in 1.0) are third
+devices that would carry two others' encrypted traffic, or only the first messages of a hole punch;
+**peer exchange** is peers telling each other the addresses of peers they share a folder with; the
+**archive** keeps replaced and deleted files (Trash can, 30 days by default, a setting); a **large
+change** is more than a threshold of files deleted or rewritten within an hour, here or by peers: it
+is applied like any other, but every device whose archive is on keeps for 30 days what it took, and
+offers to put it back (TM-35); **unlinking** a folder removes it from a device and keeps its files
+and its archive; **sharing again** makes a new folder over existing files (`keys.md` §7).
 
 ## 1. What we protect (assets)
 
@@ -68,14 +68,14 @@ design and are listed as leaks in section 5 rather than promised away.
 | --- | --- | --- | --- |
 | File contents | The bytes of every file in a folder | Write and read key holders | All three; availability is what sync is for |
 | Names and structure | Paths, tree shape, true sizes, modification times, modes, symlink targets | Write and read key holders | All three |
-| The index | Per folder: each path's latest versions with size, time, mode, the versions they replace (version vectors), chunk list and deletion marker, and the tree deletes, as records signed by the folder key | Write and read key holders decrypt it; sealed peers carry it opaque | Integrity against everyone without the write key; confidentiality against sealed peers and relays. Write holders are trusted with it |
+| The index | Per folder: each path's latest versions with size, time, mode, the versions they replace (version vectors), chunk list and deletion marker, and the tree deletes, as records signed by the folder key | Write and read key holders decrypt it; sealed peers carry it opaque | Integrity against everyone without the write key; confidentiality against sealed peers. Write holders are trusted with it |
 | Write key | The write secret, and so the signing key and every other key of the folder | Write key holders | Disclosure is full control of the folder for as long as it exists: nothing revokes it, and the remedy is sharing again (TM-42) |
 | Read key | The folder ID and the data key | Write and read key holders | Disclosure is permanent reading of the folder, past and future |
 | Sealed key | The folder ID and the access key | Holders of every tier | Disclosure lets a party join as a sealed peer: hold, verify and serve ciphertext, and see what section 5 lists for sealed peers |
 | Device identity | Device key pair; device ID = hash of its public key | Public to anyone who completes a connection: the DeviceProof proves the key and ID before any folder is named, and the Hello carries the lists (section 5); the name is sent only after a folder has opened on the connection, so only a peer that has opened a folder with the device learns its name | Integrity: a device cannot claim another's ID at the handshake |
 | Local key store | The device seed, one key per folder the device holds and, for a read or sealed key, a second copy of the folder's verification key, which is public | That device | Confidentiality: its theft is the theft of every key in it (section 3.4) |
 | Local API token, sign-in codes and browser sessions | Authenticate the CLI and web UI to the service | The local user | Confidentiality against other local users and web pages |
-| Metadata that leaks | Padded sizes, chunk counts, record counts and rates, timing, the salted folder and announcer hashes on the LAN with each beacon's ports and the bucket of its number of folders, the daily discovery hash, the lookups for it and the stable identifiers a device publishes with it on the DHT, that two addresses talk, device IDs and names, and to whoever completes a connection the libp2p peer ID, the protocols it offers in multistream-select, the device key, the suite, compression, hash and feature lists and limits, and a coarse count of the folders it holds (proof-result timing) | Sealed peers, relays, network observers, as section 5 states | Not protected; documented |
+| Metadata that leaks | Padded sizes, chunk counts, record counts and rates, timing, the salted folder and announcer hashes on the LAN with each beacon's ports and the bucket of its number of folders, the daily discovery hash, the lookups for it and the stable identifiers a device publishes with it on the DHT, that two addresses talk, device IDs and names, and to whoever completes a connection the libp2p peer ID, the protocols it offers in multistream-select, the device key, the suite, compression, hash and feature lists and limits, and a coarse count of the folders it holds (proof-result timing) | Sealed peers, network observers, as section 5 states | Not protected; documented |
 
 ## 2. Parties and trust boundaries
 
@@ -89,8 +89,6 @@ holder of one key is trusted alike.
 | Write key holders (the person's own devices and the people they share with) | The write secret, every derived key, plaintext | Everything in the folder: to change and delete honestly, and to hand keys only to people who should have them. Nothing detects or undoes a write holder acting in bad faith beyond the archive (section 3.6) | The operating system's user account and the key store |
 | Read key holders | Verification key, data key, index, plaintext | To read; their changes are rejected by every peer | Same |
 | Sealed key holders (sealed peers) | Verification key, access key, ciphertext, signed records, chunk ciphertext hashes | To store and serve ciphertext faithfully; nothing else, and faithfulness is verified rather than assumed | Same; a NAS, a friend's machine, a browser in vault mode |
-| Relays (public only; not in 1.0) | Both endpoints' addresses and libp2p peer IDs, timing, volume and the sizes of the encrypted frames it forwards; no folder ID, since a reservation and a circuit name peers, never a folder | Nothing; forwards end-to-end ciphertext only, within the limits its person set (TM-25) | Any computer whose person turned relaying on, theirs or a stranger's, never a phone; no relay is used, and none is served, unless turned on: using per folder, serving per device (the guided setup's recommended set turns using on, never serving). There are no own-device, private or protected relays, since a device cannot tell its person's machines from a friend's when both share the same folders |
-| Hole-punch coordinators (not in 1.0) | That two devices are connecting, when, their public addresses and libp2p peer IDs, which devices keep reservations with it, and at most 64 KiB of their encrypted set-up a circuit; no folder, key or file | Nothing; forwards only a punch's set-up, never file data, since neither side runs the sync protocol through it, within its limits (TM-25) | Any computer whose person turned coordinating on, theirs or a stranger's, for anyone or only for the devices of its own folders (the guided setup's recommended set, and only for two devices that have the same one of its folders open with it), and, in a version that has them, any public relay; never a phone; needing no key to any folder; used only as each folder's settings allow, and reaching a device only for a requester that device knows from a shared folder or that proves a key to one of its folders (TM-25) |
 | The LAN | Beacons (salted folder hashes padded to a bucket, salted announcer hash, ports), multicast, every unencrypted byte | Nothing: a café network is the model | The network interface |
 | The internet | Addresses, timing, volume, QUIC and TLS handshakes | Nothing | Same |
 | The Mainline DHT | Daily discovery hashes with the addresses announcing them; signed address records (BEP 44) under a stable per-device key | Nothing; off until its person turns it on (the guided setup's recommended set turns it on, in client mode), and seeing a peer grants no access | UDP to strangers; client mode unless its person turns server mode on, which the recommended set never does |
@@ -237,17 +235,14 @@ structure; see plaintext chunk hashes; test whether the folder holds a known fil
 what its approximate size, its number of chunks and identical 64-byte windows show (section 5,
 `keys.md` §3.2); sign; do anything in 3.3.
 
-### 3.3 A sealed peer or a relay
+### 3.3 A sealed peer
 
-A storage or forwarding party that handles ciphertext only. Every cloud break the plan's hardening
+A storage party that handles ciphertext only. Every cloud break the plan's hardening
 review cites (Nextcloud 2024, MEGA 2022, pCloud, Icedrive and Seafile 2024) relied on a storage
-party that the client trusted too much. Here the storage party is untrusted by construction. A
-relay forwards the encrypted bytes of a connection whose channel runs end to end between the two
-peers (TM-25), so it sees no record at all, only what section 5 lists for a relay: it can drop,
-delay or cut a connection, at a moment it chooses, midway through a reconciliation say, which can
-bring about the arrival order that a reconciliation's own order can by chance, and with it the tree
-delete of "Why it is safe" 8a below (`protocol.md` §4.4); the rest of this subsection, the sealed
-peer's, is not in its reach.
+party that the client trusted too much. Here the storage party is untrusted by construction. Anyone
+on the path between two peers can also drop, delay or cut their connection, at a moment they choose,
+midway through a reconciliation say, which can bring about the arrival order that a reconciliation's
+own order can by chance, and with it the tree delete of "Why it is safe" 8a (`protocol.md` §4.4).
 
 Can: see the little that the design leaves visible to a sealed peer, stated here in full (section 5
 lists it): of every record, its file ID (the keyed path tag), so how
@@ -355,8 +350,7 @@ guessed path (TM-33, TM-14); learn from hashes whether a known file is in the fo
 chunk hashes are keyed per folder, and the ciphertext hash of a guessed file needs the data key to
 compute, so a sealed peer cannot even name the chunk it would ask about, and its requests for hashes
 it took from the signed records confirm nothing it did not know (TM-14); its chunk lengths allow
-only the test above, by size, number of chunks and repeated windows. A relay that holds no key to
-the folder also cannot open a folder proof or tell which folder a connection proves (TM-32).
+only the test above, by size, number of chunks and repeated windows.
 
 ### 3.4 A stolen or lost device
 
@@ -614,12 +608,11 @@ announcements, or use the DHT as an amplifier.
 Can: see which addresses announce a given day's discovery hash, if they know the folder ID, and,
 at the nodes they run that a lookup reaches, which addresses look it up; and the stable identifiers
 each announcing device publishes (the BEP 44 key its address record is signed with, its DHT node ID;
-the record carries no libp2p peer ID, the DeviceProof binds identity at the handshake instead, and
-no list of the hole-punch coordinators the device uses, which travels only to its folders' peers and
-in invites, TM-25); serve an old signed address record to a
-reader that holds no newer one, which is harmless because the address is only a dial hint and the
-handshake decides the rest; eclipse a device so that its lookups return only the attacker's nodes,
-denying discovery through the DHT; enumerate announcing addresses by crawling.
+the record carries no libp2p peer ID, the DeviceProof binds identity at the handshake instead);
+serve an old signed address record to a reader that holds no newer one, which is harmless because
+the address is only a dial hint and the handshake decides the rest; eclipse a device so that its
+lookups return only the attacker's nodes, denying discovery through the DHT; enumerate announcing
+addresses by crawling.
 
 Cannot: turn a discovery hash back into the folder ID or any key; gain access to a folder by seeing
 or impersonating its peers, since access needs a key (TM-32); link a folder's announcements across
@@ -635,11 +628,11 @@ denies one discovery method; LAN, direct addresses and peer exchange remain.
 
 ### 3.10 A resource-exhaustion attacker
 
-Someone who opens connections, streams, reservations or registrations faster than a device can serve
+Someone who opens connections or streams faster than a device can serve
 them, or sends messages whose declared lengths would make the device allocate unbounded memory.
 
-Can: send any number of connection attempts, handshakes, Hello messages, folder proofs, chunk
-requests and relay reservations; declare absurd lengths; send malformed input to every decoder.
+Can: send any number of connection attempts, handshakes, Hello messages, folder proofs and chunk
+requests; declare absurd lengths; send malformed input to every decoder.
 
 Cannot: make the device allocate before a length limit is checked (TM-2); grow any per-peer table
 without bound, because every table is bounded, none grows with the number of writers in a folder,
@@ -649,17 +642,10 @@ a key to the folder (TM-22); make it verify a record's signature except to store
 drop records it replaces, note a stale copy it will name, or close the connection (TM-22); make its
 LAN discovery listener hash more than its budget, hold more than its fixed tables or dial more than
 its caps (TM-22), though a flood of beacons from many forged sources drops honest ones while it
-lasts; hold unlimited relay circuits or reservations, reserve a relay or a coordinator, or ask a
-coordinator for
-a punch, through a relayed connection, make a hole-punch coordinator carry more than a punch's
-set-up or more punches than its limits allow, aim a punch at more than a few public addresses or at
-any private one, or have a device take a punch without being a peer of one of its folders whose
-settings allow that punch or proving a key to one (TM-25), though one with many addresses can hold a
-relay's or a coordinator's places from others, a requester that a device refuses but that has its
-coordinators can use up the device's caps through them, and a punch can reach a private address
-through a translator on its network whose prefix or mapping the side cannot learn, or through a
-non-default route to a publicly numbered network (TM-25's stated residuals);
-amplify through QUIC, whose three-to-one anti-amplification
+lasts; aim a hole punch at more than a few public addresses or at any private one (TM-25), though a
+punch can reach a private address through a translator on its network whose prefix or mapping the
+side cannot learn, or through a non-default route to a publicly numbered network (TM-25's stated
+residuals); amplify through QUIC, whose three-to-one anti-amplification
 limit stays at its default (TM-22), or through the DHT (TM-24). A panic on malformed input is made
 unlikely and caught before merge rather than made impossible: every decoder is fuzzed, `unwrap`,
 `expect` and `panic` are denied, and indexing on untrusted data warns and the gate treats warnings
@@ -763,34 +749,29 @@ change cites every number that applies.
 **TM-1. The protocol has no plaintext mode.** A peer that cannot complete the encrypted handshake is
 dropped, on a LAN exactly as over the internet, and no setting turns this off; and each transport
 offers exactly one security protocol (TLS on QUIC and TCP; Noise only inside WebSocket, WebTransport
-and WebRTC), so nothing weaker can be negotiated before authentication either. A relay's or a
-coordinator's circuit (TM-25) carries an end-to-end channel of its own: TLS 1.3 between two native
-ends, with X25519MLKEM768 as its only key exchange, as on every QUIC and TCP connection, and no
-classical fallback (`suites.md` §2.6), and Noise only where a browser client is one end, since
-libp2p TLS does not build there; a native dialer offers exactly one of them, so a device in the
-middle that rewrites the negotiation gets a failed handshake, never a weaker one between two native
-ends, and a native listener accepts Noise on a circuit only in a version with the browser client,
-for browser clients (`suites.md` §2.6). What this does not stop is stated: an attacker who blocks
-UDP and raw TCP steers a dialer onto the WebSocket path, which is classical end to end as
-`libp2p-websocket` ships it (its outer TLS is rustls on `ring`; a recorded deviation that is closed
-before 1.0, or WebSocket left out of 1.0, `suites.md`, transport); that path is still encrypted and
-authenticated, and the cost is what section 5's quantum entry lists. Every WebSocket runs inside
-TLS: a plain WebSocket (`/ws`) is never dialed, listened on, accepted or advertised, and a listener
-with neither its own certificate nor Let's Encrypt's serves a self-signed one. With the
-`libp2p-websocket` change required before 1.0, a native dialer does not check that certificate
-against the web PKI, since the Noise handshake inside checks the peer ID every WebSocket dial names;
-instead the listener reports the hashes of the certificates a dialer may see in front of it inside
-the Noise handshake, and a native dialer drops the connection before it opens or accepts any stream
-when the certificate it saw is not among them. So the attacker who forces WebSocket cannot end the
-outer TLS unseen either, and once that TLS is post-quantum it can record only the handshake of the
-classical Noise inside, whose last message carries the dialer's identity; a corporate proxy that
-re-signs TLS fails for a native dialer, though not for a browser that trusts its root, and behind a
-reverse proxy whoever can end the unbound leg from the proxy to the listener sees the Noise as the
-proxy does (section 5; `suites.md`, transport). Stops passive reading and active downgrade of the
-transport; the lesson of every protocol that kept a fallback. Enforced by `net` (no unencrypted
-listener or dialer exists, no plain WebSocket, every WebSocket dial naming its peer ID and every
-native one checking the certificate binding, one security protocol per transport, one key-exchange
-group in TLS) and `protocol` (no message type is defined outside a session).
+and WebRTC), so nothing weaker can be negotiated before authentication either. A version with relays
+or coordinators holds the channel inside a circuit to the same rule (`suites.md` §2.6). What this
+does not stop is stated: an attacker who blocks UDP and raw TCP steers a dialer onto the WebSocket
+path, which is classical end to end as `libp2p-websocket` ships it (its outer TLS is rustls on
+`ring`; a recorded deviation that is closed before 1.0, or WebSocket left out of 1.0, `suites.md`,
+transport); that path is still encrypted and authenticated, and the cost is what section 5's quantum
+entry lists. Every WebSocket runs inside TLS: a plain WebSocket (`/ws`) is never dialed, listened
+on, accepted or advertised, and a listener with neither its own certificate nor Let's Encrypt's
+serves a self-signed one. With the `libp2p-websocket` change required before 1.0, a native dialer
+does not check that certificate against the web PKI, since the Noise handshake inside checks the
+peer ID every WebSocket dial names; instead the listener reports the hashes of the certificates a
+dialer may see in front of it inside the Noise handshake, and a native dialer drops the connection
+before it opens or accepts any stream when the certificate it saw is not among them. So the attacker
+who forces WebSocket cannot end the outer TLS unseen either, and once that TLS is post-quantum it
+can record only the handshake of the classical Noise inside, whose last message carries the dialer's
+identity; a corporate proxy that re-signs TLS fails for a native dialer, though not for a browser
+that trusts its root, and behind a reverse proxy whoever can end the unbound leg from the proxy to
+the listener sees the Noise as the proxy does (section 5; `suites.md`, transport). Stops passive
+reading and active downgrade of the transport; the lesson of every protocol that kept a fallback.
+Enforced by `net` (no unencrypted listener or dialer exists, no plain WebSocket, every WebSocket
+dial naming its peer ID and every native one checking the certificate binding, one security protocol
+per transport, one key-exchange group in TLS) and `protocol` (no message type is defined outside a
+session).
 
 **TM-2. Every byte from a peer is untrusted, and length limits are checked before allocation.** Every
 length field is compared against the limit the Hello agreed or the protocol fixes before any buffer
@@ -1096,7 +1077,7 @@ each chunk against the verified record before it writes.
 
 **TM-14. Keyed BLAKE3 per folder for chunk hashes; have-queries answered only inside the folder.**
 Plaintext chunk hashes use BLAKE3 in keyed mode with a key derived from the folder's data key, so a
-chunk hash is a fingerprint only to read and write holders; sealed peers (not relays) see hashes of
+chunk hash is a fingerprint only to read and write holders; sealed peers see hashes of
 ciphertext only; a path appears in a record's clear fields only as a path tag, a keyed hash under a
 key derived from the data key, so a sealed peer cannot test whether a guessed path is in the folder
 either (`keys.md` §3.5); chunk boundaries come, from phase 1, from a keyed chunker whose cuts are
@@ -1221,7 +1202,7 @@ local API (Dorsey 2018; Syncthing's host check). Enforced by `daemon`, and by th
 does when its connection breaks.
 
 **TM-22. Bounded per-peer tables tied to the connection.** Every table keyed by peer or request
-(pending chunks, reservations, registrations, in-flight requests, have-query state, proof hints, the
+(pending chunks, in-flight requests, have-query state, proof hints, the
 reconciliation's work list, at most 1 921 prefixes per folder, each at most 65 bytes with two
 nibbles packed per byte, so about 125 KB per folder and 8 MB per connection at 64 open folders,
 which a peer that lies about its digests can keep filled while its pass lasts, until
@@ -1229,47 +1210,42 @@ which a peer that lies about its digests can keep filled while its pass lasts, u
 the Hello's agreed limits, and is dropped with its connection; no table grows with the number of
 writers or records in a folder, since an index request carries one cursor and a reconcile request
 one prefix, and the tables that outlive a connection are of a fixed size: per-peer state, at most
-`MAX_PEER_STATES` entries per folder (`protocol.md` §4.5), with, in a version with coordinators, its
-lookup by libp2p peer ID, one entry per state, by which hole punching tells a peer of a shared
-folder (TM-25); at a public relay or a hole-punch coordinator,
-its per-requester counters, in tables of a fixed number of peer IDs and source addresses, sized
-above its caps in all, whose entries with a live circuit or reservation are never evicted (TM-25); a
-device's own punch counters, per coordinator in a table of a fixed size and in all (TM-25); the
-devices the service has seen, at most 256, each with its last name and the folders here it proved a
-key to on a bound path (`protocol.md` §3.3), and the updates needed, one entry for each of those
-devices and one for each folder (`local-api.md` §7.5); and LAN discovery's listener (`protocol.md`
-§3.7), whose tables hold token buckets for 512 source addresses, at most 21 184 beacons it has
-handled, each kept 11 minutes with its salt and at most four addresses, 16 dial candidates of at
-most 4 beacons each and backoffs for 256 addresses, about 2 MiB of entries in all. Before its
-buckets it spends on each datagram, at whatever rate datagrams arrive, as the kernel's own receive
-path does, a decode of at most 9 000 bytes, 64 records, 256 compression pointers and 4 096 bytes of
-names written out (a pointer of two bytes stands for a name of 255), and a lookup per beacon. After
-them it handles at most 32 beacons a second, after a burst of 64, each costing at most `C + 1` peer
-tags and `11 × F` folder hashes for `C` peers connected and `F` folders with LAN discovery on, about
-0.2 µs a hash on a desktop (an estimate the flood test checks; more on slow hardware), so under 1 %
-of one core at 100 folders and about 7 % at 1 000 however fast beacons come; and it starts at most 4
-discovery dials at once and 16 a minute, only to on-link addresses. Stated residuals: a flood of
-beacons from many forged sources spends that budget, so honest beacons are dropped while it lasts, a
-denial of LAN discovery, which an attacker on the LAN has by other means; the same budget drops
-honest beacons on a LAN of more than about 900 announcing devices; and the broadcast carrier's
-socket, bound to every address, and on Windows those of the mDNS carrier, which it cannot bind to a
-group, stop being read for 10 ms after 64 datagrams within 10 ms, so whoever can reach UDP
-`BEACON_PORT`, or on Windows 5353, from off the link and by unicast too, can fill their queues with
-junk (about 6 400 datagrams a second), before any check of the source, and beacons are lost while it
-lasts: again LAN discovery alone. libp2p's connection, stream and transient connection limits are
-set, and tested under a flood on TCP and QUIC (`net`'s flood tests; (a) below); QUIC's three-to-one
-anti-amplification limit stays at its default; no connection is taken or dialed while the process's
-resident memory is above 1 GiB, and since that limit takes a reading that fails for none in use, no
-node is built where the memory cannot be read as it starts, as on Linux without `/proc` (tested; a
-later reading that fails leaves the last one standing, or none if it is the limit's own first, until
-the next, tried 100 ms later at the earliest); and the advisory feed in CI (cargo-audit, daily)
-catches the next such advisory in a dependency. The transport as built (`net` on quinn 0.11, yamux
-0.14 and `libp2p-memory-connection-limits` 0.6) bounds what an attempt costs, (a), and leaves the
-residuals lettered below, of which these are required before 1.0: (h) and what is left of (i), phase
-1 items; and (d), a phase 4 item. The letters (e) to (g) are retired; the secure WebSocket
-listener, when it lands, records here which key exchange its outer TLS agreed on. The stream counts
-below (4 a connection, of which QUIC lets the peer have 2, and 4 negotiating) are those of the one
-protocol `net` runs, and are derived again when phase 2
+`MAX_PEER_STATES` entries per folder (`protocol.md` §4.5); a device's own punch counters (TM-25);
+the devices the service has seen, at most 256, each with its last name and the folders here it
+proved a key to on a bound path (`protocol.md` §3.3), and the updates needed, one entry for each of
+those devices and one for each folder (`local-api.md` §7.5); and LAN discovery's listener
+(`protocol.md` §3.7), whose tables hold token buckets for 512 source addresses, at most 21 184
+beacons it has handled, each kept 11 minutes with its salt and at most four addresses, 16 dial
+candidates of at most 4 beacons each and backoffs for 256 addresses, about 2 MiB of entries in all.
+Before its buckets it spends on each datagram, at whatever rate datagrams arrive, as the kernel's
+own receive path does, a decode of at most 9 000 bytes, 64 records, 256 compression pointers and 4
+096 bytes of names written out (a pointer of two bytes stands for a name of 255), and a lookup per
+beacon. After them it handles at most 32 beacons a second, after a burst of 64, each costing at most
+`C + 1` peer tags and `11 × F` folder hashes for `C` peers connected and `F` folders with LAN
+discovery on, about 0.2 µs a hash on a desktop (an estimate the flood test checks; more on slow
+hardware), so under 1 % of one core at 100 folders and about 7 % at 1 000 however fast beacons come;
+and it starts at most 4 discovery dials at once and 16 a minute, only to on-link addresses. Stated
+residuals: a flood of beacons from many forged sources spends that budget, so honest beacons are
+dropped while it lasts, a denial of LAN discovery, which an attacker on the LAN has by other means;
+the same budget drops honest beacons on a LAN of more than about 900 announcing devices; and the
+broadcast carrier's socket, bound to every address, and on Windows those of the mDNS carrier, which
+it cannot bind to a group, stop being read for 10 ms after 64 datagrams within 10 ms, so whoever can
+reach UDP `BEACON_PORT`, or on Windows 5353, from off the link and by unicast too, can fill their
+queues with junk (about 6 400 datagrams a second), before any check of the source, and beacons are
+lost while it lasts: again LAN discovery alone. libp2p's connection, stream and transient connection
+limits are set, and tested under a flood on TCP and QUIC (`net`'s flood tests; (a) below); QUIC's
+three-to-one anti-amplification limit stays at its default; no connection is taken or dialed while
+the process's resident memory is above 1 GiB, and since that limit takes a reading that fails for
+none in use, no node is built where the memory cannot be read as it starts, as on Linux without
+`/proc` (tested; a later reading that fails leaves the last one standing, or none if it is the
+limit's own first, until the next, tried 100 ms later at the earliest); and the advisory feed in CI
+(cargo-audit, daily) catches the next such advisory in a dependency. The transport as built (`net`
+on quinn 0.11, yamux 0.14 and `libp2p-memory-connection-limits` 0.6) bounds what an attempt costs,
+(a), and leaves the residuals lettered below, of which these are required before 1.0: (h) and what
+is left of (i), phase 1 items; and (d), a phase 4 item. The letters (e) to (g) are retired; the
+secure WebSocket listener, when it lands, records here which key exchange its outer TLS agreed on.
+The stream counts below (4 a connection, of which QUIC lets the peer have 2, and 4 negotiating) are
+those of the one protocol `net` runs, and are derived again when phase 2
 adds protocols of its own, and when a later version adds circuits, each of which needs streams of
 its own (on yamux the limit counts both directions, and a stream past it ends the connection). (a)
 **A QUIC attempt is checked before it costs anything.** `net`'s own QUIC transport answers an
@@ -1637,51 +1613,47 @@ mode is a setting of the device. Stops
 Sybil and eclipse attacks learning more than one day's peers, announcement enumeration by crawlers,
 and `get_peers` amplification (Wang and Kangasharju; BEP 42; Adamsky 2015). Enforced by `net`.
 
-**TM-25. Relays and hole-punch coordinators serve only where their persons turned them on; relays
-are used only where turned on, and punches only as each folder's settings allow; a relay is public,
-carries ciphertext only and enforces its person's limits with bounded state; a coordinator carries
-only a punch's set-up; and a device takes a punch only from a requester it knows or that proves a
-key.** No device relays or coordinates hole punches for others, no device uses a relay, and no
-device asks for a punch or is reached through one, unless its person turned that on (for hole
-punches, below). Every one of these settings starts unconfirmed, which acts as off, and the guided
-setup asks once (below). Version 1.0 has neither relays nor coordinators (this file's start): what
-follows about them binds a later version. In 1.0 hole punching is a switch, on or off, in place of
-the four levels below, off as *never* is, and no setting offers coordinating; on, which the
-recommended set turns on, it allows meetings only, between two devices of one folder whose settings
-both allow it (**A meeting**, below). The version that adds coordinators puts the levels in place of
-the switch, with **on** kept as one of them, between *never* and the first that allows a
-coordinator: meetings only, no third device. "Off" is *never*. A setting that was on, or at a
-default that was on, stays at **on** until its person picks a level; the app asks once whether to
-allow more, and nothing that worked stops meanwhile. A setting that was unconfirmed stays so.
-Serving as a relay is a setting of each device, off until turned on, which the guided setup never
-does, and offered on computers only, never on a phone (the plan's "Role in a folder": a phone is a
-leaf, never a relay); using relays is each folder's public-relays switch, off until turned on, which
-the recommended set turns on; section 5's list of what that set shows then gains what a relay sees.
-Every relay serves whoever reaches it and is a stranger to the peers it carries: there are no
-own-device, private or protected relays, since a device cannot tell its person's machines from a
-friend's when both share the same folders.
+**TM-25. Every way of connecting is off until its person turns it on; a folder syncs only over
+connections its settings allow; no connection runs through a third device; and a hole punch goes
+only to public addresses, within fixed counts.** Every one of these settings starts unconfirmed,
+which acts as off, and the guided setup asks once (below). Version 1.0 has neither public relays nor
+hole-punch coordinators. Hole punching is a switch, on or off; on, which the recommended set turns
+on, it allows meetings only, between two devices of one folder whose settings both allow it (**A
+meeting**, below).
 
-**A meeting** obeys "What a punch may be aimed at" (below) with these changes. Its addresses are
-those a folder's devices published for it, at most 8 a device, filtered alike. It counts from its
-first packet or dial until it ends, at most 30 s, toward the 4 at once and 20 in any minute in all;
-the counts through a coordinator do not apply. A device meets only for a folder whose
-direct-connections, DHT and hole-punching switches are on. It expects one peer ID, and `net` checks
-it before the dialer's certificate is sent (section 3.1). On the connection a meeting brings, every
-folder whose own settings do not allow it is treated as paused (`protocol.md` §3.5), and nothing of
-a folder crosses it before both sides' folder proofs (TM-32). Stated residual: whoever holds or held
-a key to the folder can publish false addresses, and so make each of its devices send a meeting's
-few packets to public addresses of their choosing, several devices at about the same time; the
-counts above and a limit for each place, which phase 2 sets, bound it.
+**Room for coordinators and relays.** The version that adds coordinators puts levels in place of the
+hole-punching switch, with **on** kept as one of them, between *never*, which is "off", and the
+first that allows a coordinator: meetings only, no third device. A setting that was on, or at a
+default that was on, stays at **on** until its person picks a level; the app asks once whether to
+allow more, and nothing that worked stops meanwhile. A setting that was unconfirmed stays so. The
+levels that allow a coordinator, each allowing what those before it allow, are peers of a shared
+folder, devices connected to directly, and any device it knows, the recommended default.
+Coordinating is a setting of each computer: off, for the devices of its own folders, the recommended
+default, or for anyone. Using public relays is a fifth folder switch, which the recommended set
+turns on; being one is a setting of each computer. The recommended set never turns on being a relay
+or coordinating for anyone. No phone relays or coordinates. Coordinating, using
+relays and being one each start unconfirmed ("Settings a later release adds", below).
+
+**A meeting.** Its addresses are those a folder's devices published for it, at most 8 a device,
+filtered as "What a punch may be aimed at" (below) says. A device takes part in at most 4 meetings
+at once and 20 in any minute, in all; each counts from its first packet or dial until it ends, at
+most 30 s. A device meets only for a folder whose direct-connections, DHT and hole-punching switches
+are on. It expects one peer ID, and `net` checks it before the dialer's certificate is sent (section
+3.1). On the connection a meeting brings, every folder whose own settings do not allow it is treated
+as paused (`protocol.md` §3.5), and nothing of a folder crosses it before both sides' folder proofs
+(TM-32). Stated residual: whoever holds or held a key to the folder can publish false addresses, and
+so make each of its devices send a meeting's few packets to public addresses of their choosing,
+several devices at about the same time; the counts above and a limit for each place, which phase 2
+sets, bound it.
 
 **Connectivity settings.** Every
 connectivity switch has a device-wide default that each folder may override: LAN discovery, direct
-connections, the DHT and the hole-punch level (below); the plan's "Connectivity per folder" lists
+connections, the DHT and hole punching; the plan's "Connectivity per folder" lists
 all four, with their device-wide defaults under Settings → Connectivity, and a new folder starts
 from the device-wide settings; each switch, a folder's included, has the four states below, and a
-folder's at default follows the device's. Offering to coordinate stays device-wide, and so do port
-mapping (TM-26) and the DHT's server mode (TM-24), which concern the device's one port and its one
-DHT node, and the secure WebSocket listener. A version with public relays adds a fifth such switch,
-using them, and a device-wide setting, being one. A version with the browser client adds another
+folder's at default follows the device's. Port mapping (TM-26) and the DHT's server mode (TM-24),
+which concern the device's one port and its one DHT node, are device-wide, and so is the secure
+WebSocket listener. A version with the browser client adds another
 device-wide setting, the WebTransport listener, which starts unconfirmed and which the recommended
 set leaves off. A connection serves a folder only as that folder's own settings, or the defaults it
 keeps, allow, and on a connection they do not allow the folder is treated as paused (`protocol.md`
@@ -1701,18 +1673,15 @@ keeps, allow, and on a connection they do not allow the folder is treated as pau
   later or raised default among it. A new folder's switches start at
   default, following the device's, unless the person changes them as they make or join the folder;
   confirming the make or join confirms them, so a folder's switch is never unconfirmed itself,
-  though at default it follows a device setting that may be. The hole-punch level, which has four
-  levels rather than on and off, is likewise at a level the person chose, at default (the fourth
-  level, or the device's), or unconfirmed (acting as never); and so is coordinating (below).
+  though at default it follows a device setting that may be.
 - **Before the answer.** Until the person answers the guided setup, every connectivity setting of
-  the device is unconfirmed, and so acts as off: the four device-wide defaults above, the hole-punch
-  level among them, which acts as never; port mapping (TM-26); the DHT's server mode; coordinating;
-  and the secure WebSocket (HTTPS) listener with its certificate, the person's own, Let's Encrypt's
-  or a self-signed one (`suites.md`, transport). The device then contacts no host (TM-31): it sends
-  no beacon, asks the DHT nothing, maps no port, reserves with no coordinator and dials no peer; and
-  it opens no listening socket but the local API's (TM-21) and joins no multicast group. The same
-  holds while the settings are unconfirmed after "No", and, once they are confirmed, until a setting
-  that needs one of them is on and a folder that uses it starts to sync (below).
+  the device is unconfirmed, and so acts as off: the four device-wide defaults above; port mapping
+  (TM-26); the DHT's server mode; and the secure WebSocket (HTTPS) listener with its certificate,
+  the person's own, Let's Encrypt's or a self-signed one (`suites.md`, transport). The device then
+  contacts no host (TM-31): it sends no beacon, asks the DHT nothing, maps no port and dials no
+  peer; and it opens no listening socket but the local API's (TM-21) and joins no multicast group.
+  The same holds while the settings are unconfirmed after "No", and, once they are confirmed, until
+  a setting that needs one of them is on and a folder that uses it starts to sync (below).
 - **The answer is a setting of the device, and is never assumed.** The guided setup asks once,
   before the device's first folder is made or joined; closing it, or closing the graphical settings
   screen without confirming it, is no answer, and the setup asks again; no folder is made or joined
@@ -1729,34 +1698,30 @@ keeps, allow, and on a connection they do not allow the folder is treated as pau
   command that sets it.
 - **What it suggests.** It explains each setting, what it gives and what it shows (section 5), and
   suggests the **recommended set**: LAN discovery; port mapping (TM-26); the DHT in client mode (the
-  spec's one internet-wide discovery, TM-24); direct connections, hole punching among them; and, in
-  a version with coordinators, on computers, coordinating punches for the devices of this device's
-  own folders only (below), and each folder's hole-punch level at the fourth, through any device it
-  knows. The DHT's server mode, coordinating for anyone and the secure WebSocket listener stay off,
-  and so would serving as a relay.
+  spec's one internet-wide discovery, TM-24); and direct connections, hole punching among them. The
+  DHT's server mode and the secure WebSocket listener stay off.
 - **"Yes" and "No".** "Yes" sets every setting the setup showed to default, so each follows its
   recommended default, and every new folder starts from them. "No" opens the settings screen with
   every setting at what the settings file says, or else at default, each showing whether its default
   is on or off; nothing is active until the person confirms the screen, every setting staying
   unconfirmed until then. Either way, one rule holds, however a setting was turned on: a service
-  that contacts a host or listens (LAN discovery, port mapping, the DHT and coordinating, and the
-  listeners they need) starts only when the first folder that uses it starts to sync, and stops when
+  that contacts a host or listens (LAN discovery, port mapping and the DHT, and the listeners they
+  need) starts only when the first folder that uses it starts to sync, and stops when
   the last such folder is paused or unlinked; and no folder starts to sync until the setup has
   closed and the person has confirmed making or joining it. Before a folder starts to sync, the
   person can turn any of them off: the four switches above for the device or for one folder, and
-  port mapping, coordinating, the DHT's server mode and the secure WebSocket listener for the
-  device, the only place they are set.
+  port mapping, the DHT's server mode and the secure WebSocket listener for the device, the only
+  place they are set.
 - **Settings a later release adds.** The setup shows only the settings its release has, and its
   answer covers only those. A setting that a later release adds starts unconfirmed, acting as off,
   on a device that has already answered. With a graphical app, the app asks once about it, explains
   it and suggests its recommended value; if the person picks that, the setting is at default,
   otherwise on or off as they chose. The command
   line reports it as unconfirmed and suggests the flags that set it. A later release that changes a
-  recommended default so that it allows more (off to on, a more open hole-punch level, a wider
-  coordinating value) makes that setting unconfirmed, acting as off, on every device that keeps it
-  at default, and the app asks once about it, as for a new setting; a change that allows less
-  applies at once, and the release says so. The one exception is the hole-punch level when
-  coordinators come: it stays at on, above.
+  recommended default so that it allows more (off to on, or a more open level) makes that setting
+  unconfirmed, acting as off, on every device that keeps it at default, and the app asks once about
+  it, as for a new setting; a change that allows less applies at once, and the release says so. The
+  one exception is hole punching when coordinators come: it stays at on, above.
 - **The settings file** (`settings-file.md`). A person may change the settings in `settings.ini`.
   One that is there before the setup is answered, or is new to a data directory, may come from
   another computer and answers nothing: the setup shows what it says, "No" starts from it, and only
@@ -1777,343 +1742,57 @@ keeps, allow, and on a connection they do not allow the folder is treated as pau
   suggest a misleading name, which never replaces one that is there, and to fill the archive up to
   its limit on size, with files kept for up to 365 days; the second is built only once the archive
   has such a limit.
-- **What it never does, and what it shows.** The recommended set never makes the device a relay, a
-  DHT server, or a coordinator for anyone but the devices of its own folders, and on a phone it
-  turns no coordinating on. What it shows is section 5's ("What the recommended set shows"); in a
-  version with coordinators, at the fourth level, every coordinator a punch uses, a stranger's among
-  them, learns that two devices are connecting, when, and their addresses; the up to three
-  coordinators a device keeps standing reservations with, strangers' among them, learn its peer ID,
-  its public address as it changes, and when it is online; and coordinating for the devices of its
-  own folders keeps one residual: it serves no stranger only while its folders' keys stay secret.
+- **What it never does, and what it shows.** The recommended set never makes the device a DHT
+  server. What it shows is section 5's ("What the recommended set shows").
 
-A relay, in a version that has them:
+**What a punch may be aimed at.** Each side of a punch takes at most 8 addresses from what the other
+published for the folder, and only global unicast ones with a non-zero port. Global unicast is
+judged by the IANA IPv4 and IPv6 Special-Purpose Address Registries: an address is refused when the
+most specific block of those registries that holds it is not marked globally reachable, and when it
+is multicast (224/4, ff00::/8). Three blocks are refused whole, whatever a more specific entry says:
+192.0.0.0/24, 192.88.99.0/24 and 2001::/23, whose anycast addresses (PCP's and TURN's among them)
+reach a service near the sender, its own router say. An IPv6 address must also lie in global unicast
+space, 2000::/3, unless it is under the NAT64 prefix 64:ff9b::/96 (below), so that addresses that no
+block of the registry holds are refused too: site-local (fec0::/10, deprecated), IPv4-compatible
+(::/96, ::192.168.1.1 say) and the rest of ::/8. So never this network (0/8), loopback (127/8, ::1),
+private (10/8, 172.16/12, 192.168/16), shared (100.64/10), link-local (169.254/16, fe80::/10),
+unique local (fc00::/7), reserved (240/4), limited broadcast, unspecified (0.0.0.0, ::),
+documentation or benchmarking addresses. An IPv6 address that carries an IPv4 address is refused, or
+judged by that IPv4 address too, so that a dual-stack socket cannot be steered into a private
+network: an IPv4-mapped address (::ffff:0:0/96) is refused whatever it maps, since a side that means
+an IPv4 address sends it as one; one under 64:ff9b::/96, which the registry marks globally
+reachable, passes only if the IPv4 address in its last 32 bits passes; 64:ff9b:1::/48, 6to4
+(2002::/16) and Teredo (2001::/32), which the registry does not mark globally reachable, are refused
+whatever they carry; and one under a NAT64 prefix of the side's own network that the side knows,
+from its network's announcement (PREF64, RFC 8781) or its system, never by a DNS lookup (RFC
+7050's), which would contact a host `spec/allowed-hosts.txt` does not list (TM-31), passes only if
+the IPv4 address that RFC 6052 §2.2 places in it passes, its last 32 bits under a /96 prefix. A side
+also refuses its own addresses, so that a punch cannot be aimed at itself or its link: any global
+IPv6 or public IPv4 address of its own interfaces, and in each of its own IPv6 /64s the
+subnet-router anycast address (interface identifier 0, RFC 4291 §2.6.1) and the reserved anycast
+identifiers (the last 128 of the /64, RFC 2526), the subnet-wide ones that reach a router. `net`
+never sets SO_BROADCAST on a socket a punch uses, so that no packet goes to a directed broadcast
+address. Stated residuals: behind a translator on its network whose prefix or mapping the side
+cannot learn, since its network announces none or the mapping is not a prefix, an address passes as
+global unicast, and a punch's packets to it reach what the translator maps it to, a private IPv4
+address included; and an address in a publicly numbered network that the side reaches only by a
+route other than its default, a split-tunnel VPN's say, passes, so the punch's packets reach that
+network; and the public address that its NAT maps it to, which is not one of its own addresses, so a
+punch can be aimed back at its own router through it (all three stated, not refused); all within the
+counts above. `net` tests one address in each refused block and in each range that carries an IPv4
+address, with an embedded address that passes and one that does not, the side's own addresses and
+anycast addresses, and that no punch socket has SO_BROADCAST. The stated residual of the addresses:
+whoever holds or held a key to the folder can still make a device send a punch's few packets to up
+to 8 public addresses of its choosing, its own network's among them (the global IPv6 address of a
+device on its link, or its router's public IPv4 address, which the router may pass on to a port it
+forwards), at most 20 punches a minute, so at most 160 short bursts a minute toward third parties.
 
-- accepts a reservation only on a direct connection, never on a relayed one, so relays do not chain;
-- never receives Hello as a relay: devices run `/licketysync/sync/1` end to end through it, never
-  to it over the circuit or with it as their relay (`protocol.md` §3.1; a relay that is also a peer
-  of a shared folder runs the protocol with them as any peer does, over a connection of its own),
-  and relay control, the plan's Reserve, Granted, Busy, Pause, Resume and Load
-  messages, is the relay protocol's own and versioned with it (the plan's "Volunteer relay
-  scheduling"): a libp2p protocol of its own beside circuit relay v2, designed with the relays, and
-  no part of the sync protocol;
-- is told no folder: a reservation and a circuit name the two peers only, so it learns their libp2p
-  peer IDs and addresses, the timing and volume and the sizes of the encrypted frames, and never a
-  folder ID (section 5: a folder ID would let a stranger compute the folder's DHT announcements
-  and confirm its LAN beacons, `keys.md` §2.1);
-- never terminates the end-to-end channel: the peers' encrypted channel (TLS 1.3 with X25519MLKEM768
-  between native ends, Noise only where a browser client is one end, TM-1, `suites.md`
-  §2.6) and the protocol's handshake (`protocol.md` §3) run inside the circuit, so the relay carries
-  ciphertext only, and can drop, delay or cut a circuit, at a moment it chooses (§3.3), and nothing
-  else;
-- enforces, as requirements, the limits its person sets: (1) a
-  **rate schedule**, a byte rate each way for each period of the week by time of day and day of
-  week, which all its circuits together never pass, the periods read in the relay's own local
-  time; (2) a **cap on open connections**, past which
-  it answers a new request busy, with a time to retry and its place in a queue, as the plan's
-  "Volunteer relay scheduling" has it, the queue of a fixed length past which a request is answered
-  busy with a time to retry only (the cap counts the circuits it holds at once, reservations having
-  a cap of their own, below, since idle reservations counted there could hold every place); (3) a
-  **minimum transfer rate**: a circuit whose rate, averaged over a fixed window, stays below it is
-  closed when another requester is waiting for room, and in any case once it has stayed below it for
-  a longer idle time, so that idle circuits make room for others (the lengths of the window and of
-  the idle time are set with the relay messages); (4) **per requester**, a cap on its reservations,
-  circuits and bytes per period,
-  counted both by the libp2p peer ID the transport authenticated and by its source address, since
-  peer IDs cost nothing to make (a source address counted as an IPv4 address or an IPv6 /64); and
-  (5) a fair share among active circuits, by deficit round-robin on bytes, a circuit that has used
-  its turn yielding when others wait (the plan's "Volunteer relay scheduling": by default after 64
-  MB or two minutes, then Pause, the front of the queue and Resume);
-- caps **reservations** apart from circuits: besides (4)'s cap for each requester, by default 2 by
-  peer ID and 8 by source address, at most 256 in all; when that is reached and others wait, it
-  drops the reservation that has gone longest without a circuit; and reservations expire unless
-  renewed;
-- keeps **bounded state per requester**: a fixed set of counters for each (its reservations,
-  circuits, bytes in the current period and window, and its place in the queue), in tables of a
-  fixed number of peer IDs and of source addresses (by default 4 096 each) that outlive its
-  connections, sized above the caps in all, so that an entry with a live circuit or reservation,
-  which is never evicted, always leaves room: of the other entries the least recently active is
-  evicted to admit another; and everything a
-  circuit holds is freed when it closes (TM-22). The stated residual, of eviction and of denial of
-  service: a requester with many source addresses, which IPv6 makes cheap, can push its own idle
-  entries out and start again with fresh per-requester caps, and can hold every reservation and
-  circuit place, active enough not to be the first dropped, so that others wait or are refused; the
-  rate schedule, the caps in all and the minimum rate still bound what the relay carries, so what it
-  costs is the relay's service to others, not the limits its person set, and its person can turn
-  relaying off;
-- announces itself only through methods its person turned on (the DHT under the relay hash, a list
-  the person adds), and a client learns of relays only from those and from peer exchange, so no
-  relay is contacted that the person did not turn on (TM-31).
-  The load a relay announces (the plan's Load) is its own claim, which a client cannot check, so one
-  that announces a low load draws circuits and sees more traffic; how a client weighs the claim is
-  designed with the relays.
-**Hole-punch coordinators.** Hole punching, by which two devices behind ordinary home routers reach
-each other directly, needs a third device that both can reach, the **coordinator**, to carry their
-first messages over a short relayed connection, by which each learns the other's public address and
-the two time a simultaneous open (libp2p's DCUtR over circuit relay v2). Without one, a meeting can
-take a quarter of an hour or more, and fails where a router gives each connection another port. In a
-version that has coordinators:
+The time and count bounds are starting values, fixed with the code that applies them.
 
-- **Who coordinates.** A device coordinates punches only if its person turned coordinating on: a
-  setting of each device, offered on computers only, desktops, laptops and NAS boxes, never on a
-  phone, which can be helped but never helps, with three values: **off**; **for the devices of its
-  own folders**, which the guided setup's recommended set turns on (below); and **for anyone**,
-  "allow acting as a hole-punch coordinator", off unless turned on, which the recommended set never
-  turns on. In the four states above it is at a value the person chose (off,
-  for the devices of its own folders, or for anyone); at default, which is for the devices of its
-  own folders on a computer, and is not offered on a phone; or unconfirmed, acting as off, as it
-  starts. In a version with public relays, one also coordinates, for anyone, with no setting of its
-  own (below). A coordinator announces itself by registering the punch's relay protocol with libp2p,
-  whose identify lists it to every device it connects to, and a device uses as a coordinator only a
-  device that lists it; one for the devices of its own folders offers and lists it only on some
-  connections (below).
-- **For the devices of its own folders.** In this mode a device offers the punch's relay protocol,
-  in identify and in
-  multistream-select, only on a direct connection where one of its folders is open (`protocol.md`
-  §3.5), which a folder never is on a connection its own settings do not allow (above), and accepts
-  a reservation, and a request for a punch (circuit relay v2's CONNECT), only there, from a device
-  that has so proven a key to a folder this device holds. It joins two devices only when both have
-  the same one of its folders open with it, on the connection that holds the reservation and on the
-  one that carries the request: unless one of its folders is open on both, a request for a punch is
-  answered as one for a device that holds no reservation with it (NO_RESERVATION). That check comes
-  before any cap; a request it refuses then counts only toward the requester's own caps, never
-  toward the reserved device's or the caps in all, so that the answer is NO_RESERVATION however
-  often it comes, never busy, and the reserved device's punches are unaffected. A request on any
-  other connection, if one comes, is answered first, without regard to any table or cap, a
-  reservation refused (RESERVATION_REFUSED) and a request for a punch NO_RESERVATION, however often
-  it comes; only then is it counted, at most toward its requester's cap by peer ID, never toward a
-  source address's nor toward any other cap that the peers of its folders share (TM-22 bounds the
-  streams that carry such requests), so that the answer tells the requester nothing of who reserves
-  there and uses up nothing a peer of its folders needs. It drops a reservation once no such folder
-  is open on the connection that holds it. A device that wants a reservation there asks on a
-  connection once two things have happened, in either order: its folders' proofs there are answered
-  (`protocol.md` §3.5), and identify lists the punch's relay protocol there; when a folder opens
-  there later and the listing follows, it asks again, once, if it holds no reservation there; a
-  requester refused tries the next coordinator it read. A device cannot tell a coordinator's mode,
-  which identify does not carry, so it lists any coordinator that is a peer of one of its folders,
-  whatever its mode, only in the peer exchange of the folders open between the two, and never in an
-  invite (below). The version that adds them checks that circuit relay v2's server, as rust-libp2p
-  builds it, can be offered and refused per connection. Everything else is as for any coordinator
-  below: punch-only circuits of at most 64 KiB and 60 s, direct connections only, the same rate
-  limits, caps and tables; each side of a punch it joins still filters the addresses it receives,
-  and the device to be reached still admits the requester itself ("Known peers or key holders",
-  below). So the two devices of every punch it joins are peers of one folder it holds, and a device
-  that is not, a stranger among them, gets neither a reservation nor a punch; a removed person
-  (TM-42) who still holds the old folder's key can still open that folder with it until this device
-  unlinks it (`keys.md` §7.4), and is served until then.
-  - **What it learns, and what remains.** It joins only peers of a folder it
-    holds, whose addresses and peer IDs it has already from that folder, and learns of them only
-    that they connect to each other, and when; its listing reaches only peers of that folder, who
-    learn from it nothing that the folder's peer exchange does not show them; and a peer of its
-    folders that asks for a punch to a device learns whether the device reserves there only when the
-    device is a peer of the same folder, whose peer exchange shows its coordinators anyway. One
-    residual remains: "never strangers" holds only while its folders' keys stay secret, since
-    anyone who holds a key to one of its folders, a widely shared read or sealed key among them, is
-    a peer of that folder. Section 5 and `protocol.md` §9 state the same.
-- **Each folder's hole-punch level.** A folder's level, its own or the device-wide default, says
-  which coordinators a punch for it may use, at one of four levels, besides **on** (above), which is
-  not counted in their numbers: **never**, as which an unconfirmed level acts (above); **through
-  peers of a shared folder**; **through devices it is connected to directly**; or **through any
-  device it knows**, the recommended default, which a device's level at default follows. The levels
-  mean:
-  - the levels are cumulative: each allows the coordinators of the levels before it;
-  - a **peer of a shared folder** is a device that has opened a folder with this device, any folder
-    this device still holds, as that folder's per-peer state shows by the libp2p peer ID the
-    device's DeviceProof bound on a bound path (`protocol.md` §3.3, §4.5; TM-33): a lookup by peer
-    ID over the per-peer states,
-    one entry per state, so at most `MAX_PEER_STATES` entries per folder, each going with its state
-    (90 days without a round, eviction, or the folder unlinked; TM-22);
-  - a device this device is **connected to directly** is one with which it has a direct, not
-    relayed, connection open on a bound path (`protocol.md` §3.3) now that this device dialed, or
-    on which a folder is open; a device
-    that dialed in and opened nothing does not count, and at this level a device does not dial a
-    coordinator only to punch through it;
-  - a device this device **knows** is one whose peer ID and addresses it learned from a source its
-    settings allow: the peer exchange of a peer of a shared folder (a device's coordinators among
-    it), an invite, or a list its person added;
-  - in a version with public relays, one is a coordinator only for a folder at the fourth level
-    whose public-relays switch is on, and its reservation counts among the device's coordinators (no
-    second switch).
-- **Both must allow.** A punch serves a folder only when that
-  folder's direct-connections switch is on and its level allows the coordinator that timed the
-  punch, on each side: each side applies its own folders' settings when a folder opens on the
-  connection the punch brought, and treats a folder whose settings do not allow it as paused there
-  (`protocol.md` §3.1). A device asks for a punch, and keeps a reservation, only through a
-  coordinator that some folder's settings allow. At admission (below) only the folders whose own
-  settings allow a punch through the coordinator in the middle count, for the lookup of a known peer
-  as for a key proof: every other folder is treated as paused in the admission handshake, and the
-  public-relays switches play no part on a punch-only circuit. A coordinator for the devices of its
-  own folders adds its own
-  condition (above): it joins only two devices that have the same one of its folders open with it.
-- **The device to be reached chooses its coordinators in advance; nothing is picked at random.** A
-  device whose settings allow punches and that cannot be reached directly keeps a reservation, a
-  small standing connection, with up to three coordinators its settings allow and that accept it:
-  devices it is connected to that announce themselves as coordinators and, in a version with public
-  relays, after them those its person turned on. It lists them as an address through each ("reach me
-  through X"), and the list, which names its own libp2p peer ID, goes only to known peers, each
-  coordinator only for a folder whose own settings allow a punch through it: by peer exchange, over
-  connections on which such a folder is open, and in the addresses of an invite to such a folder,
-  where the sender adds them (`keys.md` §6.3); but a coordinator that is a peer of one of the
-  device's folders, whatever its mode, only in the peer exchange of the folders open between the
-  two, and never in an invite (above). Its address record in the DHT carries neither its peer ID nor
-  the list (`keys.md` §2.2), so a device found only through the DHT, and reachable only through
-  punches, is not reached that way. Still to design: a rotating alias that coordinators accept in
-  place of the device's peer ID, so that the DHT can carry the list without the peer ID. A device
-  that wants to reach it reads at most three coordinators of its list, connects to those its own
-  folders' settings allow, at most two at once, and the coordinator joins the two over a set-up
-  circuit (below) to time the punch; if that fails, it tries the next. A device prefers coordinators
-  it is already connected to and, in a version with public relays, falls back to those its person
-  turned on, acting as coordinators. A device renews each reservation before it expires and replaces
-  one whose coordinator goes away.
-- **Known peers or key holders.** The device to be reached takes a punch only from a requester that
-  is a peer of a folder whose settings allow the punch (above), or one that first proves, over the
-  coordinator's circuit between two native ends (a bound path, `protocol.md` §3.3), that it holds
-  a key to such a folder: the sync protocol's handshake up to
-  the folder
-  proof, on a stream that only the device to be reached opens, and only for a requester it does not
-  know, at most about 16 KB of Hellos and DeviceProofs, the folder proofs and no record, within the
-  circuit's bounds and the punch attempt's 10 s
-  (`protocol.md` §3.1). It knows the requester by the circuit relay v2 STOP message, which names the
-  initiator's peer ID, and by the end-to-end channel inside the circuit, which authenticates it; a
-  requester whose authenticated peer ID differs from the STOP's is refused. Until the requester is
-  admitted, the device sends it no address on the circuit and does not start DCUtR, which, as the
-  side the circuit reached, it starts. A coordinator answers a requester whose punch the device
-  refused as it answers one asking for a device that holds no reservation with it (circuit relay
-  v2's NO_RESERVATION), so its answer tells nothing. A requester that is neither learns at most that
-  the device is online, and what any connection to it shows before a folder opens (its device ID and
-  Hello, section 5), from the set-up and handshake inside the circuit, and only if it already had
-  the device's peer ID and coordinators, which travel only to its folders' peers and in invites; a
-  removed person (TM-42), once no peer of a folder the device still holds and holding no key to one,
-  learns nothing more through a punch: no address, no folder, no punch.
-- **No proof for the coordinator, and nothing more to learn.** Coordinating needs no key to any
-  folder. The coordinator learns that the two devices are connecting, when, both their public
-  addresses and libp2p peer IDs, and which devices keep reservations with it, which both devices'
-  settings let it learn; a punch exposes nothing else: no folder, no key, no file, and nothing to
-  the internet beyond each side's address to the other, toward which each side's router opens a
-  mapping.
-- **Set-up only, never file data.** A circuit through a device a side reserved with, or dialed
-  through, only for a punch, and any circuit whose stated circuit relay v2 limit is at most 60 s or
-  64 KiB, is punch-only, whatever its folders' public-relays switches say and whatever the device in
-  the middle says it is, since what that device says can turn sync off, never on (`protocol.md`
-  §3.1), so that no device is used as a relay without its person's consent.
-  After its security and muxer set-up, a punch-only circuit accepts only identify and DCUtR streams
-  and, at the requester, the `/licketysync/sync/1` stream on which the device to be reached asks for
-  the admission handshake above, and refuses every other stream.
-  The coordinator, which cannot read what passes, states 60 s and 64 KiB as the circuit's limit and
-  closes the circuit once it has carried 64 KiB in all or lasted 60 s, whichever comes first.
-- **Direct connections only.** A coordinator accepts a reservation, and a request for a punch
-  (circuit relay v2's CONNECT), only on a direct connection, never on a relayed one, so coordinators
-  do not chain and a punch's 64 KiB bound is not multiplied.
-- **Rate limits whose state outlives a connection.** At most 4 punch circuits at once and 10 in any
-  minute for each requester, counted both by libp2p peer ID and by source address (an IPv4 address
-  or an IPv6 /64); at most 4 at once and 10 in any minute to one reserved device, however many
-  requesters ask; and at most 64 at once and 120 in any minute in all; past any of them it answers
-  busy. It accepts at most 2 reservations for each requester by peer ID and 8 by source address, and
-  128 in all; when the cap in all is reached and others wait, it drops the reservation that has gone
-  longest without a circuit, and it keeps a device that is a peer of one of its folders before one
-  that is not. The counters are kept in tables of a fixed number of peer IDs and of source addresses
-  (by default 4 096 each) that outlive the requester's connections, sized above the caps in all: an
-  entry with a live circuit or reservation is never evicted, and of the others the least recently
-  active is evicted to admit another, with the relay's residual of that eviction and of denial of
-  service (above), which the limits in all still bound. So a coordinator carries at most 64 circuits
-  of at most 64 KiB at once, and opens at most 120 in any minute: about 7.5 MiB a minute over a long
-  run, and at most about 11.5 MiB in any one minute (the 120 opened in it and up to 64 still open
-  from before it), against the some 20 KB a punch needs with its Hellos, DeviceProofs and
-  TLS handshake (an estimate): much less than a relay, which
-  carries whole transfers.
-- **What a punch may be aimed at.** Each side of a punch, the device to be reached and the requester
-  alike, takes at most 8 addresses from the other side's DCUtR messages (for a meeting, from what it
-  published for the folder), and only global unicast ones with a non-zero port. Global unicast is
-  judged by the IANA IPv4 and IPv6 Special-Purpose Address Registries: an address is refused when
-  the most specific block of those registries that holds it is not marked globally reachable, and
-  when it is multicast (224/4, ff00::/8). Three blocks are refused whole, whatever a more specific
-  entry says: 192.0.0.0/24, 192.88.99.0/24 and 2001::/23, whose anycast addresses (PCP's and TURN's
-  among them) reach a service near the sender, its own router say. An IPv6 address must also lie in
-  global unicast space, 2000::/3, unless it is under the NAT64 prefix 64:ff9b::/96 (below), so that
-  addresses that no block of the registry holds are refused too: site-local (fec0::/10, deprecated),
-  IPv4-compatible (::/96, ::192.168.1.1 say) and the rest of ::/8. So never this network (0/8),
-  loopback (127/8, ::1), private (10/8, 172.16/12, 192.168/16), shared (100.64/10), link-local
-  (169.254/16, fe80::/10), unique local (fc00::/7), reserved (240/4), limited broadcast, unspecified
-  (0.0.0.0, ::), documentation or benchmarking addresses. An IPv6 address that carries an IPv4
-  address is refused, or judged by that IPv4 address too, so that a dual-stack socket cannot be
-  steered into a private network: an IPv4-mapped address (::ffff:0:0/96) is refused whatever it
-  maps, since a side that means an IPv4 address sends it as one; one under 64:ff9b::/96, which the
-  registry marks globally reachable, passes only
-  if the IPv4 address in its last 32 bits passes; 64:ff9b:1::/48, 6to4 (2002::/16) and Teredo
-  (2001::/32), which the registry does not mark globally reachable, are refused whatever they carry;
-  and one under a NAT64 prefix of the side's own network that the side knows, from its network's
-  announcement (PREF64, RFC 8781) or its system, never by a DNS lookup (RFC 7050's), which would
-  contact a host `spec/allowed-hosts.txt` does not list (TM-31), passes only if the IPv4 address
-  that RFC 6052 §2.2 places in it passes, its last 32 bits under a /96 prefix. A side also refuses
-  its own addresses, so that a punch cannot be
-  aimed at itself or its link: any global IPv6 or public IPv4 address of its own interfaces, and in
-  each of its own IPv6 /64s the subnet-router anycast address (interface identifier 0, RFC 4291
-  §2.6.1) and the reserved anycast identifiers (the last 128 of the /64, RFC 2526), the subnet-wide
-  ones that reach a router. `net` never sets SO_BROADCAST on a socket a punch uses, so that no
-  packet goes to a directed broadcast address. Stated residuals: behind a translator on its network
-  whose prefix or mapping the side cannot learn, since its network announces none or the mapping is
-  not a prefix, an address passes as global unicast, and a punch's packets to it reach what the
-  translator maps it to, a private IPv4 address included; and an address in a publicly numbered
-  network that the side reaches only by a route other than its default, a split-tunnel VPN's say,
-  passes, so the punch's packets reach that network; and the public address that its NAT maps it to,
-  which is not one of its own addresses, so a punch can be aimed back at its own router through it
-  (all three stated, not refused); all within the caps below. `net` tests
-  one address in each refused block and in each range that carries an IPv4 address, with an embedded
-  address that passes and one that does not, the side's own addresses and anycast addresses, and
-  that no punch socket has SO_BROADCAST. A device takes part in at most 2 punches at once
-  and 6 in any minute through one coordinator, and in at most 4 at once and 20 in any minute in all,
-  the caps in all checked at the moment of admission and counting the attempts already admitted, so
-  a requester whose admission would bring them above is refused with `Close(NO_COMMON_FOLDER)` (when
-  the handshake's stream is open), and that refusal counts toward the caps through its coordinator
-  only; an attempt
-  runs from the circuit's opening, admission included, to the punch's end or the requester's
-  refusal, and ends within 10 s; its counters per coordinator are kept in a table of at most 64
-  coordinators, the least recently used evicted, which the counts in all still bound (TM-22). A
-  circuit still in admission is not counted in the caps in all, so circuits in admission are bounded
-  only by the per-coordinator caps times the table's 64 entries, up to 128 handshakes at once (a
-  stated residual). These numbers are starting values. At the device to be reached, an attempt
-  counts toward its caps through the coordinator from the circuit's opening, and toward its caps in
-  all only once it admits the requester, so a circuit that it refuses at admission counts toward its
-  caps through that coordinator and never toward those in all; and it takes a circuit (circuit relay
-  v2's STOP) only from a device in the middle that it holds a reservation with, answering any other
-  circuit relay v2's NO_RESERVATION and counting it toward no cap. So a coordinator that ignores its
-  own caps can make the device run at most 6 admission handshakes a
-  minute through it, and at most 18 through its three. The cost, stated: a requester the device
-  refuses that has its peer ID and coordinators, a former peer or anyone an invite reached, can keep
-  the device from being reached by punches through each coordinator for as long as it keeps asking,
-  as the coordinator's cap for each reserved device already lets it; the device's own punches
-  through other coordinators, and its direct and LAN connections, are unaffected. The other answer,
-  refused circuits outside the caps, would bound the handshakes a device runs only by the caps its
-  coordinators keep. The stated residual of the addresses: a requester that the device to be reached
-  admits, a peer of a shared folder or a key holder, can still make it send a punch attempt's few
-  packets to up to 8 public addresses of its choosing, its own network's among them (the global IPv6
-  address of a device on its link, or its router's public IPv4 address, which the router may pass on
-  to a port it forwards), at most 20 attempts a minute, so at most 160 short bursts a minute toward
-  third parties, and the device to be reached can do the same to a requester; a coordinator that
-  lies about an address adds nothing beyond that, since each side filters what it receives.
-- **Abuse, and its bounds.** A coordinator flooded with requests answers busy past the limits above,
-  and its tables do not grow. A requester cannot aim a punch at a device that did not ask for one:
-  the coordinator opens a circuit only to a device that holds a reservation with it, which a device
-  makes only as its own settings allow, and that device takes the punch only from a requester it
-  knows or that proves a key. A coordinator that lies about an address, or withholds or delays the
-  set-up, costs a failed punch and nothing else: the connection a punch makes is authenticated by
-  the transport's peer ID, and nothing of a folder crosses it before both sides' folder proofs
-  (TM-32); the device then tries another coordinator, or stays unconnected.
-
-The byte, time and count bounds, the coordinators' included, are starting values, fixed with the
-code that applies them. In a version with public relays, one, when its person turns relaying on,
-also coordinates punches, within its own limits above, with no second switch, and the device to be
-reached admits a requester through it as through any coordinator.
-
-The defaults of a relay's limits are fixed with the relay protocol. Stops a relay or a coordinator
-being used as free bandwidth beyond what its person allows, one requester, or many identities from
-one address, taking a relay's capacity, a relay or a coordinator learning contents or which folder a
-connection is for, a punch aimed at a third party or into a private network beyond the residuals
-stated, a stranger or a removed person reaching a device through a punch, a coordinator for the
-devices of its own folders joining anyone else, and a device relaying or coordinating, a folder
-taking a punch its settings do not allow, a folder's traffic leaving through a relay, or anything
-turned on before the guided setup's answer, without its person's consent (Syncthing relay spec;
-libp2p circuit relay v2 and DCUtR). Enforced by `net`: a meeting's addresses and counts from phase
-2, coordinators and relays in the version that adds them, with `protocol.md` §8 item 15's vectors;
+Stops a punch aimed at a third party or into a private network beyond the residuals stated, a
+removed person reaching a device through a punch, a folder taking a punch its settings do not allow,
+and anything turned on before the guided setup's answer, without its person's consent. Enforced by
+`net`: a meeting's addresses and counts from phase 2, with `protocol.md` §8 item 15's vectors;
 the settings' starting values and the guided setup by `daemon` and `cli` from phase 1 and by `app`,
 with these tests: `tm_25_nothing_before_the_answer` (a fresh device has every setting unconfirmed,
 opens no listening socket but the local API's, joins no multicast group and sends no packet, until
@@ -2124,12 +1803,11 @@ starts with the first folder that uses it and stops with the last, however it wa
 `tm_25_a_change_overrides_the_default`, `tm_25_reset_sets_every_setting_to_default`,
 `tm_25_a_folder_at_default_follows_the_device`, `tm_25_a_new_folder_starts_at_the_device_default`
 (its switches at default unless changed as it is made or joined, and never unconfirmed),
-`tm_25_a_phone_coordinates_for_no_one` (in a version with coordinators),
 `tm_25_no_answer_makes_no_folder` (closing the setup or the settings screen unconfirmed, a
 command-line "no" that leaves settings unconfirmed, or a command without a terminal, makes or joins
 nothing), `tm_25_a_later_setting_is_unconfirmed_until_asked`,
 `tm_25_a_default_that_allows_more_is_unconfirmed_until_asked` (a recommended default changed to
-allow more, off to on, a more open hole-punch level or a wider coordinating value, leaves a setting
+allow more, off to on or to a more open level, leaves a setting
 at default unconfirmed; one changed to allow less applies at once) and
 `tm_25_the_command_line_reports_unconfirmed_settings` (its "no" sets nothing and prints each
 setting's default and command; a reset sets the shown settings to default, `settings confirm` to
@@ -2295,31 +1973,29 @@ BEP 44 fixes Ed25519, so it can take a device's libp2p identity, and from phase 
 peer ID contains the public key, so the private key can be computed once, offline, at any time
 before the connection, from a peer ID recorded years earlier; after that the forger needs no quantum
 computer until the device has a new seed. With one forged identity it is a stranger that peers know
-by a stolen peer ID: it can hold that ID's relay and coordinator reservations and connection slots
-and have a punch admitted as a known peer's (TM-25), but it fails the DeviceProof and opens no
-folder. With both ends' identities it can try to **sit between two honest devices**, steering them
-to itself with a forged DHT record or a replayed beacon: it ends the transport on each side and
+by a stolen peer ID: it can hold that ID's connection slots, but it fails the DeviceProof and opens
+no folder. With both ends' identities it can try to **sit between two honest devices**, steering
+them to itself with a forged DHT record or a replayed beacon: it ends the transport on each side and
 passes their Hellos, DeviceProofs and FolderProofs through unchanged.
 
-- **On TCP, QUIC and, once there are any, native circuits** the channel is bound (`protocol.md`
-  §3.3) and this fails: the transcript covers a TLS exporter value, the forger's two sessions have
+- **On TCP and QUIC** the channel is bound (`protocol.md` §3.3) and this fails: the transcript
+  covers a TLS exporter value, the forger's two sessions have
   two values, and neither DeviceProof verifies on the other side.
-- **On the Noise paths** (WebSocket, WebTransport, WebRTC and circuits with a browser client at one
-  end) no session value is reachable or used. The transcript covers the kind of path and the
-  dialer's libp2p identity, as each side's own transport reports them, so this fails when the
-  forger dialled both devices, when both dialled it, or when the two paths differ in kind. It works,
-  and is a stated residual, when one device dials the forger and the forger dials the other over the
-  same kind of path. Between two native devices that takes one dialing over WebSocket, which someone
-  who blocks UDP and raw TCP can force (TM-1), and the other with its WebSocket listener on. The
-  forger then reads that session as a sealed peer reads the folder (section 5), and can delay, drop
-  or inject frames; it cannot read contents or names, or forge a record, a cleanup or a chunk.
-  Two more things follow, shown by the formal model (`formal/README.md`, finding 3). Such a forger,
-  with or without a key, can answer ACCEPTED, and the rounds after it, for a peer that never opened
-  a folder, so that the folder looks open, and even up to date, with a peer that has nothing; and
-  one that also holds any key to a folder, a sealed one included, can send its own FolderProof as
-  the other device's, at any tier, so that a device takes the other honest device for a holder of
-  that folder. So a connection on a Noise path is from an unattributed peer, whose folders sync but
-  which names no device (`protocol.md` §3.3).
+- **On the Noise paths** (WebSocket, WebTransport and WebRTC) no session value is reachable or used.
+  The transcript covers the kind of path and the dialer's libp2p identity, as each side's own
+  transport reports them, so this fails when the forger dialled both devices, when both dialled it,
+  or when the two paths differ in kind. It works, and is a stated residual, when one device dials
+  the forger and the forger dials the other over the same kind of path. Between two native devices
+  that takes one dialing over WebSocket, which someone who blocks UDP and raw TCP can force (TM-1),
+  and the other with its WebSocket listener on. The forger then reads that session as a sealed peer
+  reads the folder (section 5), and can delay, drop or inject frames; it cannot read contents or
+  names, or forge a record, a cleanup or a chunk. Two more things follow, shown by the formal model
+  (`formal/README.md`, finding 3). Such a forger, with or without a key, can answer ACCEPTED, and
+  the rounds after it, for a peer that never opened a folder, so that the folder looks open, and
+  even up to date, with a peer that has nothing; and one that also holds any key to a folder, a
+  sealed one included, can send its own FolderProof as the other device's, at any tier, so that a
+  device takes the other honest device for a holder of that folder. So a connection on a Noise path
+  is from an unattributed peer, whose folders sync but which names no device (`protocol.md` §3.3).
 
 It must be active on the connection: forging an identity opens no recorded session.
 
@@ -2751,15 +2427,13 @@ unlinking keeps the archive as ordinary files, so this can still be done afterwa
 §7.3). It also states that the removed person keeps the old folder, its key and every copy they had;
 that a device still on the old key keeps syncing with them; and that sealed peers store the new
 folder afresh. A removed person learns nothing through hole punches once the old folder is unlinked,
-unless they still share another folder with the device: a device takes a punch only from a peer of a
-folder it still holds whose settings allow the punch, or a requester that proves a key to such a
-folder (TM-25), and the removed person is neither, so it gets no punch and no address, and learns at
-most that the
-device is online, with its device ID, which it knew, as a dial to an address it kept would tell it.
-Nothing in the protocol moves a key or a folder's history between folders. Stops the false belief
-that removing someone took something away, the over-promise the plan's hardening review found more
-harmful than an honest leak, and the loss of what they destroyed on the way out. Enforced by `app`
-and `cli` (what they say and offer); `keys.md` §7 defines the actions.
+unless they still share another folder with the device, since a device meets only for a folder it
+holds (TM-25). A dial to an address they kept still tells them at most that the device is online,
+with its device ID, which they knew. Nothing in the protocol moves a key or a folder's history
+between folders. Stops the false belief that removing someone took something away, the over-promise
+the plan's hardening review found more harmful than an honest leak, and the loss of what they
+destroyed on the way out. Enforced by `app` and `cli` (what they say and offer); `keys.md` §7
+defines the actions.
 
 **TM-43. Pruning and expiry may cost spurious conflicts or reappearance, never silent loss.**
 Bounding the index has two costs, both visible, neither a loss. Pruning a vector to
@@ -2853,47 +2527,17 @@ ID and changes daily, but anyone who ever held the folder ID (any key holder, an
 string) can compute every day's hash and watch who announces it, and a device is linkable across
 days by a stable address alone or by any stable identifier it publishes with the announcement: the
 BEP 44 signing key its address record is signed with, or a persisted DHT node ID. The record carries
-no libp2p peer ID, and no list of the hole-punch coordinators the device keeps reservations with,
-whose addresses would name that peer ID (TM-25); the DeviceProof binds identity at the handshake.
+no libp2p peer ID; the DeviceProof binds identity at the handshake.
 The libp2p identity key still gives
 every device a stable peer ID, which is a cross-folder tracking handle for anyone the device
 connects to: they can tell it is the same device whatever folder, day or address is involved;
 `suites.md` (the libp2p identity key) records the per-folder or rotating identity that would remove
 the handle as a considered alternative.
 
-**To a relay** (public only, and not in 1.0, TM-25). Both endpoints' addresses and libp2p peer IDs,
-timing and volume, and the sizes and number of encrypted frames, which approximate padded chunk
-sizes and counts. Not the folder, since a reservation and a circuit name peers, never a folder; not
-contents, names, keys or any record: the end-to-end channel runs inside the relayed connection. A
-relay is anyone's device whose person turned relaying on, so whatever it sees, a stranger may see.
-
-**To a hole-punch coordinator** (not in 1.0; any computer whose person turned coordinating on,
-theirs or a stranger's, for anyone or for the devices of its own folders; never a phone; TM-25; in a
-version with public relays, any of those too). What both devices' settings let it learn: that the
-two are connecting, when, both their public addresses and libp2p peer IDs, and at most 64 KiB of
-their encrypted set-up a circuit; and, of a device that keeps a standing reservation with it, its
-peer ID, that it does, its public address as it changes, and when it is online. Not the folder, not
-a key, not a file: neither runs the sync protocol through it beyond the admission handshake, whose
-folder proof it cannot open (TM-32), and it needs no key to any folder. One that coordinates for the
-devices of its own folders joins only two peers of the same folder it holds, whose addresses and
-peer IDs it has already, and learns of them only that they connect to each other, and when; it is
-listed only to peers of that folder, and answers a request for a punch to a device of another folder
-as if that device held no reservation, so it shows no one a share they do not already see in the
-folder's own peer exchange. One residual remains: it serves no stranger only while its folders' keys
-stay secret, since anyone who holds a key to one, a widely shared read or sealed key among them, is
-a peer of that folder (TM-25). A folder at the second level, through peers of a shared folder, gives
-this only to such peers; one at the fourth, which the guided setup's recommended set picks, to every
-coordinator a punch for it uses, a stranger's among them (below).
-
 **To the peers of a device's folders, and an invite's recipient.** Beyond what a key holder sees
 (below), by peer exchange over connections on which a folder is open, and in an invite that carries
-addresses: the device's addresses, its libp2p peer ID, and, in a version that has them, the
-coordinators it keeps reservations with, by their peer IDs, each only to the peers of a folder whose
-settings allow a punch through it and in an invite to such a folder, but a coordinator that is a
-peer of one of its folders, whatever its mode, only to the peers of the folders open between the
-two, and in no invite (TM-25). Not the DHT: a crawler learns none of these from it. A requester that
-is no peer of the device's folders and proves no key learns from a punch at most that the device is
-online, and what any connection to it shows before a folder opens (TM-25).
+addresses: the device's addresses and its libp2p peer ID. Not the DHT: a crawler learns none of
+these from it.
 
 **What the recommended set shows** (the guided setup's, TM-25).
 Before the person answers, and while its settings are unconfirmed, the device contacts no one and
@@ -2905,23 +2549,19 @@ peer ID (above); with port mapping, a port the router maps at random, to anyone 
 can then complete a connection and learn what the network-observer entry lists, its peer ID, device
 ID, protocols, Hello and a coarse count of its folders, never a folder or a file without a key, and
 its asking, to the router and anyone watching on every network it joins (TM-26); with the DHT in
-client mode, what the DHT entry lists; with hole punching, its public address, and roughly when it
-is online, to anyone who holds or ever held a key to one of its folders, whether or not they meet,
-since devices find each other's addresses for a meeting through the DHT, and a few packets, which
-show its address, at the public addresses such a person publishes (TM-25); in a version with
-coordinators, at the fourth hole-punch level, to every coordinator a punch uses, a stranger's among
-them, that two devices are connecting, when, and their addresses and peer IDs, and, to the up to
-three coordinators the device keeps standing reservations with, strangers' among them, its peer ID,
-its public address as it changes, and when it is online; and, as a coordinator for the devices of
-its own folders, only that two peers of one of its folders connect to each other, and when, with the
-one residual above. It never shows contents, names or keys, and sends no folder ID to anyone who has
-not proven a key to the folder; and it never makes the device a relay, a DHT server or a coordinator
-for strangers, so the device carries no one else's file data.
+client mode, what the DHT entry lists; and, with hole punching, its public address, and roughly when
+it is online, to anyone who holds or ever held a key to one of its folders, whether or not they
+meet, since devices find each other's addresses for a meeting through the DHT, and a few packets,
+which show its address, at the public addresses such a person publishes (TM-25). It never shows
+contents, names or keys, and sends no folder ID to anyone who has
+not proven a key to the folder; and it never makes the device a DHT server
+or a carrier of strangers' files.
 
-**To a sealed peer** (stated in full). Everything a relay sees, and: the folder ID and verification
-key (its key carries both); device IDs from the handshake and self-chosen device names from the
-first Status once the folder opens; the tier each peer it connects to reports; and, of the index,
-only what is in the clear (`protocol.md` §4.4):
+**To a sealed peer** (stated in full). Both endpoints' addresses and libp2p peer IDs, the timing and
+volume of what is exchanged, and the sizes and number of encrypted frames; the folder ID and
+verification key (its key carries both); device IDs from the handshake and self-chosen device names
+from the first Status once the folder opens; the tier each peer it connects to reports; and, of the
+index, only what is in the clear (`protocol.md` §4.4):
 
 - each record's **file ID** (its keyed path tag), so the number of files and how often each changes;
 - the **fingerprints** of the versions each record replaces, so each file's branch and merge shape:
@@ -3032,11 +2672,8 @@ required before 1.0 that gives the outer TLS the post-quantum group, or leaves W
 the Noise inside stays classical, but a device in the middle that ends the outer TLS is refused,
 since the certificate is bound to the Noise handshake (TM-1), so after that change what is open to
 it is what the person's own reverse proxy, whoever can end the unbound leg from it to the listener,
-or a re-signing proxy a browser trusts records, and, of any other native session, the handshake). It
-also includes a relay's or a coordinator's circuit with a browser client at one end, whose
-end-to-end channel is Noise, classical, so a relay that records one could later read in it the
-folder ID that TM-25 keeps from it today; between two native ends a circuit runs TLS 1.3 with
-X25519MLKEM768 alone, as every QUIC and TCP connection does (TM-1, `suites.md`, transport), whose
+or a re-signing proxy a browser trusts records, and, of any other native session, the handshake). A
+QUIC or TCP connection runs TLS 1.3 with X25519MLKEM768 alone (TM-1, `suites.md`, transport), whose
 recording a quantum computer does not open. Content, names and structure
 are encrypted under the folder's symmetric keys before transport, and no secret folder key crosses a
 transport session in the protocol, so the recovered session reveals what a sealed peer sees, the
@@ -3108,8 +2745,7 @@ Read on 2026-10-14 for the plan's hardening review; the plan's Sources section h
 - Syncthing advisories (CVE-2017-1000420 versioning traversal; CVE-2022-46165 HTML in device names;
   0.12.23 update handling; 1.28.0 untrusted regression):
   https://github.com/syncthing/syncthing/security/advisories; untrusted-device spec:
-  https://docs.syncthing.net/specs/untrusted.html; relay spec:
-  https://docs.syncthing.net/users/strelaysrv.html
+  https://docs.syncthing.net/specs/untrusted.html
 - BitTorrent Sync analysis 2014 (Hackito Ergo Sum):
   https://2014.hackitoergosum.org/bittorrentsync-security-privacy-analysis-hackito-session-results/
 - Dorsey 2018, DNS rebinding against local services (Google Home, Sonos, Roku, Radio Thermostat):

@@ -194,10 +194,10 @@ and file content are sent encrypted, so Q1 catches a change that exposes a key.
 
 ## Not modelled
 
-- **Privacy.** That someone without a key, a relay, or anyone knowing only a
+- **Privacy.** That someone without a key, or anyone knowing only a
   folder ID cannot tell which folder a proof is for or which tier it reports
   (§3.5, `keys.md` §4), cannot probe whether a device holds a folder (TM-32,
-  TM-10), and that a relay learns no folder ID: equivalence properties, which
+  TM-10): equivalence properties, which
   need a separate diff-equivalence model. All folder IDs are public here.
 - **The Noise residual's limits.** TM-33 says the relay needs one device to
   dial the attacker and the attacker to dial the other over the same kind of

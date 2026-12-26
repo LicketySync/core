@@ -148,9 +148,8 @@ Limits:
 
 Seven steps, as the plan draws them. Steps 1 and 2 belong to libp2p: the encrypted channel, with
 exactly one security protocol per transport so that nothing is chosen before either side is
-authenticated (TLS 1.3 on QUIC and on TCP, and inside a circuit between native ends; Noise inside
-WebSocket, WebRTC and WebTransport, where TLS is not offered, and inside a circuit with a browser
-client at one end; `suites.md` §2.6), then protocol negotiation; phase 0 simulates them. Steps 3 to
+authenticated (TLS 1.3 on QUIC and on TCP; Noise inside WebSocket, WebRTC and WebTransport, where
+TLS is not offered; `suites.md` §2.6), then protocol negotiation; phase 0 simulates them. Steps 3 to
 7 are this protocol; on the local network, beacons say whom to dial (3.7). The folder proof in step
 4 is the heart of it: each side shows it holds a key to the folder (any of the three, since each
 holds the folder's access key) without sending the key, in a way that only a holder of a key to that
@@ -161,7 +160,6 @@ answered with the same result whether the folder is unknown here or the proof wa
 ```
 A (role 0x01)                                            B (role 0x02)
  1. encrypted channel  ──────────────── (libp2p: TLS on QUIC or TCP; Noise inside WebSocket, WebRTC, WebTransport)
-                       (inside a circuit, 3.1: TLS between native ends; Noise with a browser end)
  2. identify           ─── /licketysync/sync/1 ──────▶ newest common major
  3. Hello ───────────────────────────────────────────▶
     ◀──────────────────────────────────────────── Hello     roles are now known (3.2)
@@ -205,121 +203,20 @@ have not grown for `IDLE_TIMEOUT` is closed with `TIMEOUT`, and the next connect
 fetches what was waiting; that bounds what waits without cutting a long transfer whose paced queue
 never empties.
 
-**Relayed connections and hole punches** (`threat-model.md` TM-25). A **relayed connection** is one
-the transport reports as passing through a circuit (libp2p's circuit relay v2). Version 1.0 has
-neither public relays nor hole-punch coordinators (`threat-model.md`, its start), so it has no
-circuits: a 1.0 device registers no protocol of circuit relay v2 or DCUtR, so that a peer which asks
+**No circuits.** No connection runs through a third device: version 1.0 has neither public relays
+nor hole-punch coordinators (`threat-model.md`, its start). A 1.0 device registers no protocol of
+circuit relay v2 (libp2p's) or DCUtR, so that a peer which asks
 for one is answered `na` and nothing else changes; it dials no address that runs through another
 device (one with `/p2p-circuit` anywhere in it) and skips such an address whole, never dialing the
-part before it. What is said here of circuits, relays and coordinators binds a later version that
-adds them. The device in the middle, a public relay or a hole-punch coordinator, is never a party to
-this protocol in that role: a side runs `/licketysync/sync/1` only end to end through a circuit,
-never to the device in the middle, over the circuit or with it as relay or coordinator, so that in
-that role it receives no Hello and learns no device key from one (relay control is the relay
-protocol's own, TM-25); a device in the middle that is also a peer of a shared folder runs this
-protocol with each side as any peer does, over a connection of its own. A side runs this protocol
-over a relayed connection to sync only when all of these hold, each judged by the side itself:
+part before it. A later version may add both; the device in the middle is then no party to this
+protocol in that role, and relay control is a protocol of its own.
 
-1. It reserved with, or dialed through, the device in the middle as a public relay its person turned
-   on, and the protocol serves only the folders whose public-relays switch is on (the folder's own
-   setting, or the device-wide default, TM-25): there it treats every other folder as paused (3.5,
-   step 2) and sends no FolderProof for one, and with no such folder it does not run the protocol
-   over that connection at all.
-2. The circuit is not **punch-only**. A circuit through a device it reserved with, or dialed
-   through, only for a hole punch is punch-only, whatever the switches say, so that no device is
-   used as a relay without its person's consent; so is any circuit whose stated limit (circuit relay
-   v2's `Limit`, in the reservation or in the status that opens the circuit) is a duration of at
-   most 60 s or data of at most 64 KiB, a coordinator's bounds (TM-25), whatever the device in the
-   middle says it is.
-3. Nothing the device in the middle says of itself marks the circuit punch-only: what it says can
-   turn sync off, never on.
-
-So a coordinator never carries file data, even when both sides would take it for a public relay. On
-every circuit, whatever either side takes it for, only the side the circuit reached, the one that
-holds the reservation and to which circuit relay v2's STOP came, opens a stream of this protocol,
-and it refuses one that the side that dialed through the device in the middle opens: on a circuit it
-takes for a public relay's, it opens one when it has a folder whose public-relays switch is on (the
-first condition above), and on a punch-only one only for the admission handshake (below). On a
-circuit that the side that dialed through the device in the middle takes for a public relay's, it
-closes the circuit, with no Close, when no stream of this protocol has come within `HELLO_TIMEOUT`
-of the channel's set-up, and counts the session as refused for the backoff below: the side the
-circuit reached may take it for punch-only or have no folder to prove, and the dialing side opens
-none. On a punch-only circuit a side runs this protocol only for the admission handshake (below),
-whatever its folders' public-relays switches say; the circuit carries nothing else but the two
-sides' channel set-up, libp2p's identify and the punch's own messages (DCUtR), within the
-coordinator's bounds of
-64 KiB and 60 s, and the two sync once the direct connection the punch brings exists. While a
-relayed connection lasts:
-
-- a side whose person turns a folder's public-relays switch off while that folder is open on the
-  connection closes the connection with `Close(SHUTDOWN)`, as for a paused folder, and may connect
-  again through the relay for the folders whose switch is still on;
-- a side whose relayed session to a peer is refused (no folder opened) or cut (the connection ended
-  before a round with the peer completed) opens no new relayed session to that peer for a backoff:
-  1 minute, doubled after each refused or cut session up to 1 hour, and back to 1 minute after a
-  session that completed a round;
-- once a direct connection to the same peer is open on a bound path (3.3), brought by a punch or
-  found otherwise, and the relayed connection's folders are open on it, the side closes the
-  relayed connection with `Close(SHUTDOWN)`.
-
-**Admitting a punch's requester**, in a version with coordinators. A device coordinates punches for
-others only if its person turned that on, for anyone, or only for the devices of its own folders:
-those with one of its folders open on the connection that carries the reservation or the request, a
-bound one (3.3), the only connections where it offers the punch's relay protocol, and only two
-devices that have the same one of its folders open with it; and it takes part in one only as its
-folders' settings allow (TM-25). At admission only the folders whose own settings allow a punch
-through the coordinator in the middle count, on each side: the folder's direct-connections switch on
-and its hole-punch level allowing that coordinator (both must allow). The device to be reached takes
-a punch only from a requester that is a **peer of** such a folder (a device that has opened that
-folder with it, as the folder's per-peer state shows by the requester's libp2p peer ID, 4.5), or
-from one that first proves, over the coordinator's circuit between two native ends (a bound path,
-3.3), that it holds a key to such a folder; in that proof every other folder is treated as paused
-(3.5, step 2), and the public-relays switches play no part in it. The proof is this protocol's
-handshake up to the folder proof, as 3.2 to 3.5 define it, on a stream that only the device to be
-reached opens, and only for a requester it does not know: Hello and DeviceProof each way, then the
-requester's FolderProofs, of which the device to be reached, on a circuit it takes for punch-only,
-looks at 4 and answers each one past the fourth REJECTED, unexamined and up to
-`MAX_PROOFS_PER_CONNECTION` as on any connection, so that a requester that takes the circuit for a
-public relay's and proves more folders is not closed for it, and the answering ProofResults. One
-ACCEPTED admits the requester. No folder opens on the circuit: the device to be reached sends no
-FolderProof of its own there (3.5, step 6); the requester answers any FolderProof there REJECTED, up
-to `MAX_PROOFS_PER_CONNECTION` as on any connection, treating every folder as paused for the other
-side's proofs (3.5, step 2); any message that names a folder is `Close(PROTOCOL_ERROR)` (3.5); and
-`PROOF_TIMEOUT` does not apply there, the punch attempt's 10 s bounding the admission and the punch
-together (TM-25), so that a requester not admitted within them is refused. These are at most about
-16 KB of Hellos and DeviceProofs, both sides together, about 130 bytes a proof with its answer, and
-no record: within the circuit's 64 KiB unless the requester takes the circuit for a public relay's
-and proves some 200 folders or more (the channel's own set-up, identify and the transport's framing
-take their share), when the circuit may close first and the punch fails. The
-requester, which dialed through the device
-in the middle, opens no stream of this protocol on the circuit (above), so it runs Hello there,
-before the punch, only when the device to be reached opens that stream, and it proves only folders
-whose own settings allow the punch through that coordinator; a requester the device to be reached
-knows runs no handshake, the punch starting at once. The device to be reached knows who asks: the
-circuit relay v2 STOP message by which the coordinator opens the circuit names the initiator's peer
-ID, and the channel inside the circuit authenticates it; a requester whose authenticated peer ID
-differs from the one the STOP named is refused. Until the requester is admitted, the device to be
-reached sends it no address (its identify on the circuit lists none) and does not start the punch,
-which, as the side the circuit reached, it starts (DCUtR). A requester that it refuses once it has
-opened the stream for the handshake gets `Close(NO_COMMON_FOLDER)`, as on a connection where nothing
-opened, before the circuit is closed; one refused before that (its peer ID not the STOP's, or past
-the caps of TM-25) gets no Close, its circuit closed. The caps in all (TM-25) are checked at the
-moment of admission, counting the attempts already admitted: a requester whose admission, by an
-ACCEPTED proof or as a known peer, would bring them above 4 at once or 20 in the minute is refused,
-so that attempts that began below the caps cannot all finish above them, and it gets
-`Close(NO_COMMON_FOLDER)` if the stream is open and no Close if not; that refusal counts toward the
-caps through its coordinator only. It takes a STOP only from a device in the middle that it holds a
-reservation with, and answers any other circuit relay v2's NO_RESERVATION (TM-25). On the direct
-connection a punch brings, this protocol starts afresh from Hello, and each side treats as paused
+**Hole punches.** On the direct connection that a punch brings (in 1.0 a meeting, `threat-model.md`
+TM-25), this protocol starts from Hello, and each side treats as paused
 (3.5, step 2), sending no FolderProof for it, every folder whose own settings do not allow that
-punch: its direct-connections switch off, or its hole-punch level not allowing the coordinator that
-timed it
-(both must allow, TM-25). Coordinating needs no proof of a key
-to any folder, and the direct connection a punch brings is like any other: nothing of a folder
-crosses it before both sides' folder proofs (3.5). `threat-model.md` TM-25 has the details (the
-levels' names and meanings, how a coordinator announces itself,
-how a coordinator for the devices of its own folders admits, how many reservations a device keeps,
-which addresses a punch accepts, and the bounds).
+punch: its direct-connections, DHT or hole-punching switch off. The connection is like any other:
+nothing of a folder crosses it before both sides' folder proofs (3.5). `threat-model.md` TM-25 has
+which addresses a punch accepts, and the bounds.
 
 **Identity.** The transport authenticates each side's **libp2p identity**, the separate Ed25519 key
 of `keys.md` §8.1. Each Hello carries that key (`libp2p_identity`), and the transcript (3.3) covers
@@ -415,16 +312,12 @@ who dialled, which stops less.
   (`threat-model.md` TM-33). So a connection on such a path is from an **unattributed peer**. Its
   folders open and sync as usual, since every record is signed and every chunk checked, but it is
   never taken as the device's, which means exactly this: its per-peer state (4.5) is kept apart from
-  that of the device's bound connections and holds no libp2p peer ID; it keeps no address for later
-  dials (3.7); it counts as no direct connection to the device (3.1, relayed connections; 3.7, which
-  folders a discovery dial proves); a coordinator counts no folder open on it (3.1); it proves no
-  key for a punch (3.1: on a `noise-circuit` the device to be reached opens no admission stream, and
-  the requester is not admitted); the device's name, when it was first and last seen, what it keeps
-  and which folders it holds are not recorded from it; nothing it reports counts in a status shown
-  about the device or about where a file is kept; and, in a version with "Free up space", no hold
-  message (asking whether it keeps a file, or asking for, answering or releasing a promise to keep a
-  copy) is sent or honoured on it, so it carries no promise to keep one, on which "Free up space"
-  deletes.
+  that of the device's bound connections; it keeps no address for later dials (3.7); it counts as no
+  direct connection to the device (3.7, which folders a discovery dial proves); the device's name,
+  when it was first and last seen, what it keeps and which folders it holds are not recorded from
+  it; nothing it reports counts in a status shown about the device or about where a file is kept;
+  and nothing that a later version rests on which device is at the other end, such as a punch
+  through a coordinator or a promise to keep a copy, counts from it.
 - Each side derives `channel_kind` and `binding` from its own transport and never from anything the
   peer says; no message carries either. Two sides that differ compute different `th`, and the
   DeviceProof fails (`Close(PROOF_REJECTED)`).
@@ -458,8 +351,8 @@ folder on an open connection, 3.7); `PROOF_TIMEOUT` bounds only the wait for the
 open. There is one proof
 for every tier: the payload is sealed under a key that only a holder of the folder's
 access key can derive, and every tier holds that key, and its hint is computed under the same access
-key (`keys.md` §4). What that hides, and from whom: a peer that holds no key to the folder, a relay,
-and anyone who knows only the folder ID learn neither which folder was meant nor the tier the prover
+key (`keys.md` §4). What that hides, and from whom: a peer that holds no key to the folder and
+anyone who knows only the folder ID learn neither which folder was meant nor the tier the prover
 reports; they see only that a proof was attempted. The timing of the answer differs between a hint
 miss and a hit that then fails, which tells only a prover that already holds a key to the folder
 that this device holds it too, which an honest proof would have told it anyway.
@@ -493,17 +386,14 @@ Verification by the receiver, for each FolderProof, in order:
    `Close(PROTOCOL_ERROR)` (malformed, the sender's doing). Every failure from step 2 on is answered
    REJECTED.
 2. For every folder this device holds and has not paused, nor treats as paused on this connection
-   (3.1: on a relayed connection through a public relay, each folder whose public-relays switch is
-   off; on a punch-only circuit, at the device to be reached each folder whose own settings do not
-   allow a punch through the coordinator in the middle, and at the requester every folder; on a
-   direct connection a punch brought, each folder whose own settings do not allow that punch; on any
-   other direct connection whose peer's address is on-link (3.7), as on every connection LAN
-   discovery makes, each folder whose LAN discovery switch and direct-connections switch are both
-   off; on any other direct connection (an off-link peer, or one over an interface that carries no
-   beacons), each folder whose direct-connections switch is off; each switch the folder's own
-   setting or the device default, `threat-model.md` TM-25), compute `hint` with the peer's role; no
-   match → `ProofResult { hint, REJECTED }` and stop. (A device with many folders caches the
-   per-folder hints once per connection.)
+   (3.1: on a direct connection a punch brought, each folder whose own settings do not allow that
+   punch; on any other direct connection whose peer's address is on-link (3.7), as on every
+   connection LAN discovery makes, each folder whose LAN discovery switch and direct-connections
+   switch are both off; on any other direct connection (an off-link peer, or one over an interface
+   that carries no beacons), each folder whose direct-connections switch is off; each switch the
+   folder's own setting or the device default, `threat-model.md` TM-25), compute `hint` with the
+   peer's role; no match → `ProofResult { hint, REJECTED }` and stop. (A device with many folders
+   caches the per-folder hints once per connection.)
 3. Derive `proof_key`, open `sealed` with the message's `nonce` and `aad = hint`; failure →
    REJECTED.
 4. Parse `ProofPayload`: `tier` is 1, 2 or 3 and `folder_key` 1 or 2; failure → REJECTED. Nothing
@@ -515,16 +405,14 @@ Verification by the receiver, for each FolderProof, in order:
    connection is answered REJECTED (the prover opens the rest on another connection). Otherwise
    `ProofResult { hint, ACCEPTED }`. Record the peer's device ID and reported tier for this folder
    on this connection; the tier is shown marked "reported", like a device name. If this side has not
-   yet sent its own FolderProof for the folder, send it now, except on a punch-only circuit, where
-   the device to be reached sends none (3.1).
+   yet sent its own FolderProof for the folder, send it now.
 
 A folder is **open** on a connection when both sides have sent ACCEPTED for each other's proof. Only
 then do any of the folder's records, chunks or status cross the connection; a message that names a
 folder not open on the connection is `Close(PROTOCOL_ERROR)`. A
 connection on which no folder is open within `PROOF_TIMEOUT` (30 s) of the DeviceProofs is closed
-with `NO_COMMON_FOLDER` (on a punch-only circuit, where no folder opens, the punch attempt's bound
-applies instead, 3.1). A ProofResult that answers no FolderProof this side sent and has not yet had
-answered (a stray one), a second ProofResult for one proof, or a `status` other than 1 or 2, is
+with `NO_COMMON_FOLDER`. A ProofResult that answers no FolderProof this side sent and has not yet
+had answered (a stray one), a second ProofResult for one proof, or a `status` other than 1 or 2, is
 `Close(PROTOCOL_ERROR)`.
 
 **The folder's verification key.** A read or sealed key carries the folder ID, not the 1 952-byte
@@ -899,7 +787,7 @@ devices cannot connect to each other on a LAN, and the page says so.
 | 0x0002 | no | Unsupported | both | "I do not know that non-critical type" |
 | 0x0003–0x000F, 0x800D–0x800F | | reserved | | Major 1 additions (0x800D carried a `Covered` message in an earlier draft) |
 | 0x8010–0x801F | | reserved | | Unassigned |
-| 0x0010–0x001F | | reserved | | Questions and promises about copies, for selective sync in a later version; relay control is not here: it is the relay protocol's own (`threat-model.md` TM-25) |
+| 0x0010–0x001F | | reserved | | Questions and promises about copies, for selective sync in a later version; relay control will not be here but in a protocol of its own (3.1) |
 
 Types 0x0000 and 0x8000 are never used. Every v1 message a v1 peer must understand is critical except
 Status and Unsupported, which a peer may lack without harm.
@@ -938,7 +826,7 @@ enum CloseReason {
   NO_COMMON_SUITE              = 5;
   LIMIT_TOO_SMALL              = 6;
   PROOF_REJECTED               = 7;   // the DeviceProof did not verify
-  NO_COMMON_FOLDER             = 8;   // nothing opened within PROOF_TIMEOUT, or a punch's requester refused after the admission handshake started (3.1)
+  NO_COMMON_FOLDER             = 8;   // nothing opened within PROOF_TIMEOUT
   VERIFICATION_FAILED          = 9;   // this peer forwarded a record whose signature fails, a folder key whose hash fails or a chunk whose ciphertext hash fails: forged or corrupted in its hands
   TOO_MANY_CONNECTIONS         = 10;  // this device's connection limit is reached (libp2p limits, phase 1)
   TIMEOUT                      = 11;  // HELLO_TIMEOUT, IDLE_TIMEOUT or REPLY_PAGE_TIMEOUT (4.5) elapsed, or, while unsent bytes remained, none was delivered for IDLE_TIMEOUT (3.1); PROOF_TIMEOUT closes with NO_COMMON_FOLDER
@@ -1007,8 +895,7 @@ that nothing it holds replaces (**latest only**). The two kinds of holder see a 
   conflict, apply deletions and forget them by the watermark (below).
 - **Sealed peers** read only four things: the path's opaque **file ID** (its keyed path tag), the
   **fingerprints** (record hashes) of the versions the record names as replaced, the chunk IDs with
-  their padded sizes, and the signature. (A relay forwards a connection's encrypted bytes and reads
-  no record at all, `threat-model.md` TM-25, §5.) A sealed peer replaces a version only when
+  their padded sizes, and the signature. A sealed peer replaces a version only when
   a signed record or a signed cleanup (below) names it; otherwise it keeps both. The index is
   read-only to it: it resolves no conflict and changes nothing.
 
@@ -2364,16 +2251,15 @@ holder can do anyway by writing over it.
   can fetch, verify and deduplicate by it, and `plain_hash` under the seal, so that only key holders
   can tell which plaintext a chunk is. A key holder maps between them by computing both when it
   writes (encryption is deterministic) and by decrypting when it reads; a sealed peer never can.
-- **What a sealed peer sees** (stated here in full; `threat-model.md` §5, TM-15; a relay sees no
-  record, only what `threat-model.md` §5 lists for it): of a record, its file ID, so that it
-  can group the versions of a file and count how often each file changes; the fingerprints it names,
-  which show where a file's history forked into concurrent versions and joined again; its chunk IDs
-  with their padded sizes, so that it can tell which chunks are identical across files and versions
-  (and so a copy or a rename, a new file ID with the chunks of a file just deleted) and the
-  approximate size of each version, and from the sequence of chunk sizes only what identical
-  64-byte windows show, since the chunker's cuts are otherwise pseudorandom to it: a window decides
-  alike wherever it recurs, so repeated content cuts predictably and a lightly edited copy of a
-  known file can show by its chunk lengths (`keys.md` §3.2);
+- **What a sealed peer sees** (stated here in full; `threat-model.md` §5, TM-15): of a record, its
+  file ID, so that it can group the versions of a file and count how often each file changes; the
+  fingerprints it names, which show where a file's history forked into concurrent versions and
+  joined again; its chunk IDs with their padded sizes, so that it can tell which chunks are
+  identical across files and versions (and so a copy or a rename, a new file ID with the chunks of a
+  file just deleted) and the approximate size of each version, and from the sequence of chunk sizes
+  only what identical 64-byte windows show, since the chunker's cuts are otherwise pseudorandom to
+  it: a window decides alike wherever it recurs, so repeated content cuts predictably and a lightly
+  edited copy of a known file can show by its chunk lengths (`keys.md` §3.2);
   that a record with no chunks is a deletion, a tree delete, a directory or an empty file, without
   telling which; the size class of the sealed part, a power of two from 256 bytes, which grows with
   the path's length, the number of chunks and the number of devices in the vector, coarsely; and of
@@ -2388,11 +2274,11 @@ holder can do anyway by writing over it.
   year before, which the sealed peer may have seen arrive itself (the cost of case (d)). Of the
   exchange: when each record arrives and from which
   peer, which usually shows which device wrote it, since a new record reaches a sealed peer first
-  from its writer or from a peer close to it; and everything a relay sees. It does not see a path, a
-  directory's contents, a kind, a true size, a time, a mode, plaintext hashes, `written_at`, a
-  writer ID, a counter, a vector, or whether a record is a tombstone, short of the
-  old deletions a cleanup group with an empty `because` names and the tree deletes that cleanup
-  groups are issued `because` of.
+  from its writer or from a peer close to it; and what `threat-model.md` §5 lists of the connection
+  itself. It does not see a path, a directory's contents, a kind, a true size, a time, a mode,
+  plaintext hashes, `written_at`, a writer ID, a counter, a vector, or whether a record is a
+  tombstone, short of the old deletions a cleanup group with an empty `because` names and the tree
+  deletes that cleanup groups are issued `because` of.
 - **What a read or write holder sees**, besides contents and names: every record's dot, so which
   writer ID wrote each version and, from the counter, when to about the microsecond, offline edits
   included (a counter follows its writer's clock unless carried forward past it, and `written_at`
@@ -2709,17 +2595,12 @@ message FolderStatus {
   a device keeps the peer's epoch, its **cursor** (the peer's local sequence through which this
   device holds what the peer held, or a record covering it), when the two last ended a round, caught
   up or not, and, at a write holder, how many of the peer's records it has named in the current
-  window of `MAX_PEER_NAMES` (Stale copies, below); and, in a version with coordinators, the libp2p
-  peer ID that the peer's DeviceProof bound to that device ID (3.3, 3.4), the latest seen, by which
-  hole punching tells a peer of a shared folder from a stranger (3.1; `threat-model.md` TM-25: a
-  lookup by peer ID across the folders' per-peer states, one entry per state); persisted. It drops a
+  window of `MAX_PEER_NAMES` (Stale copies, below); persisted. It drops a
   peer's state after `PEER_STATE_HORIZON` (90 days) without a round that ended, and, when the folder
   already holds `MAX_PEER_STATES` (4 096) of them, the one longest without a round, to admit
-  another. Without state for a peer a round starts by reconciling, and, in a version with
-  coordinators, a punch through one no longer knows the peer by its peer ID, so it is admitted only
-  once it proves a key (3.1); that is the whole cost of dropping it. An unattributed peer's state
-  (3.3) is kept apart from that of the device's bound connections, by device ID, holds no peer ID,
-  and counts toward the same limits.
+  another. Without state for a peer a round starts by reconciling; that is the whole cost of
+  dropping it. An unattributed peer's state (3.3) is kept apart from that of the device's bound
+  connections, by device ID, and counts toward the same limits.
 - **Rounds.** A side that holds the folder's verification key sends a round when the folder opens on
   the connection and when it owes one (below); one that lacks the key starts none until it arrives
   (3.5); no round of a folder paused for a store failure starts, and resuming owes one on every
@@ -3575,8 +3456,7 @@ not the only way to build it.
   per folder, resync timers, reply-page deadlines, rate-limit state) is bounded by the constants in
   this file and is freed when the connection closes. What outlives a connection is bounded too,
   though not by a constant: the per-peer state of 4.5 holds at most `MAX_PEER_STATES` entries per
-  folder, each with its count of names against `MAX_PEER_NAMES` and, in a version with coordinators,
-  its peer ID, looked up by peer ID with one entry per state (3.1), and a write holder's notes of
+  folder, each with its count of names against `MAX_PEER_NAMES`, and a write holder's notes of
   stale copies at most `MAX_STALE_KNOWN`; a read or write holder's index of held records by device
   and path, one entry per record held, through which judging an arriving tree delete costs at most
   two queries per entry of its vector whatever lies beneath its directory, and holding it `O(log n)`
@@ -3627,10 +3507,10 @@ not the only way to build it.
 | Unknown non-critical type | `Unsupported`, at most once per type per connection (later frames of that type ignored with a log line); continue |
 | No common suite; `max_message_size` below the floor | `Close(NO_COMMON_SUITE)`; `Close(LIMIT_TOO_SMALL)` |
 | DeviceProof does not verify | `Close(PROOF_REJECTED)` |
-| `HELLO_TIMEOUT`, `IDLE_TIMEOUT` or `REPLY_PAGE_TIMEOUT` (an outstanding reply brought nothing, 4.5) elapsed; `PROOF_TIMEOUT` elapsed with nothing opened, or, on a punch-only circuit, a requester refused after the admission handshake started (3.1) | `Close(TIMEOUT)`; `Close(NO_COMMON_FOLDER)` |
+| `HELLO_TIMEOUT`, `IDLE_TIMEOUT` or `REPLY_PAGE_TIMEOUT` (an outstanding reply brought nothing, 4.5) elapsed; `PROOF_TIMEOUT` elapsed with nothing opened | `Close(TIMEOUT)`; `Close(NO_COMMON_FOLDER)` |
 | **Forged**: an index record or cleanup that is neither a duplicate, nor expired, nor obsolete, or that a write holder verifies before noting it as a stale copy or forgotten record, and whose signature does not verify under the folder key with its record type's label (4.4 steps 3 to 5); a `FolderKey` whose key does not hash to the folder ID (3.5), after which the folder still needs the key; a chunk whose ciphertext hash fails | `Close(VERIFICATION_FAILED)`; issue naming the peer |
 | **Sender violation**: a record in a `RECORDS` reply whose key in the set digests (its path tag and record hash, or a cleanup's record hash twice) does not begin with the request's prefix; a `CHILDREN` reply for a 128-nibble prefix or to a request whose digest was 32 zero bytes; a `RECORDS` reply carrying more than `RECONCILE_LEAF_MAX` records for a prefix shorter than 128 nibbles to a request whose digest was not zero (4.5, "Serving a `ReconcileRequest`") | `Close(PROTOCOL_ERROR)`, before and whatever the signature |
-| FolderProof fails for any reason (hint, seal, payload, the folder's suite missing from the peer's Hello, the open-folder bound; at a device to be reached that takes the circuit for punch-only, any proof past the fourth, unexamined, 3.1) | `ProofResult(REJECTED)`, keep; nothing of any folder is sent before it is open |
+| FolderProof fails for any reason (hint, seal, payload, the folder's suite missing from the peer's Hello, the open-folder bound) | `ProofResult(REJECTED)`, keep; nothing of any folder is sent before it is open |
 | **Duplicate** (an index record whose `record_hash` is already held) | Ignore without verifying, keep |
 | **Expired** (at a read or write holder, a tombstone, tree delete or cleanup whose counter is at most the greatest watermark it holds, 4.4 "Expiry by the watermark") | Ignore without verifying, keep; a log line; a write holder that would note it as a forgotten record (no note of it, nothing it holds names it, the peer within `MAX_PEER_NAMES`, the connection within `MAX_NOTE_VERIFICATIONS`) verifies it first, notes it if it verifies, and names it in its cleanup at the round's end (4.5, "Stale copies") |
 | **Obsolete** (a record that something held replaces, by a name or a cleanup group that applies on every tier, by coverage or a tree delete above it at a read or write holder, and that replaces nothing held, 4.4 step 3) | Ignore without verifying, keep; a write holder that would note it as a stale copy (no note of it, nothing it holds names it, the peer within `MAX_PEER_NAMES`, the connection within `MAX_NOTE_VERIFICATIONS`) verifies it first, notes it if it verifies, and names it in its next write of the path or its cleanup at the round's end (4.5, "Stale copies") |
@@ -3666,7 +3546,7 @@ not the only way to build it.
 | Constant | Default |
 | --- | --- |
 | `HELLO_TIMEOUT` (channel up → peer's Hello and DeviceProof) | 10 s |
-| `PROOF_TIMEOUT` (DeviceProofs → first open folder; not on a punch-only circuit, where the punch attempt's 10 s bounds the admission handshake, 3.1) | 30 s |
+| `PROOF_TIMEOUT` (DeviceProofs → first open folder) | 30 s |
 | `IDLE_TIMEOUT` (no frame in either direction, Status counting; also, while unsent bytes remain, the longest a connection may go without delivering one, 3.1) | 5 min |
 | `STATUS_INTERVAL` | 30 s |
 | `REPLY_PAGE_TIMEOUT` (the longest a requester waits for the next part of the reply to its outstanding request, counted from when the request left its send queue and restarted by every part of a reply to its own requests, every `CHUNK_OK` reply to its own chunk requests and every push that brings a record it holds; past it, `Close(TIMEOUT)`, 4.5) | 10 min |
@@ -3817,7 +3697,7 @@ owed, pushes, pages, per-peer state, intervals and timeouts), 9 (busy answers, t
 serving and attribution), 11 (`chunks_stored` and how often it is sent), 12 (when a cleanup is
 written and sent) and 13 (when a write holder checks, and when a watermark is signed and sent); the
 cases of item 7 marked for it (the archive's copies and the warning, phase 1); and, with `net` from
-phase 2, item 15 (relayed connections); item 14 runs in the integration suite's compatibility
+phase 2, item 15 (circuits and meetings); item 14 runs in the integration suite's compatibility
 matrix. `net` checks item 16's carriers and dials, and the engine its folder rule. The **keys**
 crate checks what `keys.md` §9 lists, the shared inputs included.
 
@@ -3857,8 +3737,7 @@ interval in section 5's constants is a vector.
    A and then B as the dialer; refused: each kind with a binding of the wrong length (0, 31 and 33
    bytes).
    `net` tests that the two ends of a TCP and of a QUIC connection export equal bindings, that two
-   connections export different ones, and that a peer on rustls or quinn alone exports the same; a
-   native circuit gets the same tests when circuits exist.
+   connections export different ones, and that a peer on rustls or quinn alone exports the same.
 4. **DeviceProof** (protocol) for both roles, one that fails (`Close(PROOF_REJECTED)`), a signature
    of 3 308, of 3 310 and of 64 bytes (malformed), one by the right key for the other role (fails),
    one between two sides whose bindings differ and one whose kinds differ (both fail), and, on a
@@ -4450,97 +4329,24 @@ interval in section 5's constants is a vector.
     directories); a shared writer fault at a path, met by both binaries (each binary's next
     write at the path names it, and both drop it); and every check of step 7 but the one on `kind`,
     run on the same fixed records by both binaries (the same verdicts).
-15. **Relayed connections** (engine with `net`'s transport; connection vectors; 3.1). In 1.0: a peer
+15. **Circuits and meetings** (engine with `net`'s transport; connection vectors; 3.1): a peer
     that asks for circuit relay v2's HOP or STOP or for DCUtR (each answered `na`, the connection
     and its folders unaffected), and an address through another device in peer exchange, a DHT entry
     or an invite (skipped whole, the device in the middle not dialed, the others used); and, on the
     connection a meeting brought, a folder whose direct-connections, DHT or hole-punching switch is
-    off, treated as paused (not proven; the peer's proof REJECTED), while the others open. In a
-    version with coordinators or relays, those of relays only where it has them: on a circuit
-    through a public relay, a folder whose public-relays switch is on opens and syncs, on the stream
-    the side the circuit reached opens, and one whose switch is off is not proven (no FolderProof
-    sent) and its proof is answered REJECTED; with no folder's switch on, no Hello is sent; a stream
-    of this protocol opened by the side that dialed through the device in the middle, on a circuit
-    either side takes for a public relay's or for punch-only (refused); a circuit through a device
-    reserved with only for a punch, and one whose stated limit is 60 s or 64 KiB though the device
-    in the middle presents itself as a public relay, are punch-only (the admission handshake only);
-    the two sides judging one circuit differently, the device to be reached taking it for punch-only
-    and the requester for a public relay's (the requester opening no stream, the admission handshake
-    on the stream the device to be reached opens, no folder open on the circuit, then the punch),
-    and the other way round (the requester opens no stream and answers the other side's FolderProofs
-    REJECTED, so no folder opens on the circuit, and an ACCEPTED proof of its own admits it to the
-    punch); on a punch-only circuit, with every public-relays switch off: a requester that is a peer
-    of a folder whose settings allow a punch through that coordinator (no handshake: the punch
-    starts at once), one that is a peer only of folders whose settings do not (at never, or at a
-    level that does not allow that coordinator: not known, so the handshake, in which those folders
-    are paused and its proofs for them REJECTED), an unknown one whose FolderProof is ACCEPTED
-    (admitted: no FolderProof sent back, no folder open, and an `IndexRequest` after it
-    `Close(PROTOCOL_ERROR)`), one whose proofs are all REJECTED (not admitted, no address sent,
-    `Close(NO_COMMON_FOLDER)`, the circuit closed), one still not admitted when the attempt's 10 s
-    run out (refused alike), a fifth and a sixth FolderProof from the requester (each answered
-    REJECTED, the connection kept, the 257th `Close(PROTOCOL_ERROR)`), a requester that takes the
-    circuit for a public relay's and proves five folders at a device to be reached that takes it for
-    punch-only (the first four examined, the fifth REJECTED), more than four from a device to be
-    reached that takes the circuit for a public relay's, at a requester that takes it for punch-only
-    (each answered REJECTED, the connection kept), six requesters admitted at once against a cap of
-    4 in all (the first four admitted, the fifth and sixth refused with `Close(NO_COMMON_FOLDER)`,
-    counted toward the caps through their coordinators only), the 21st admission in a minute
-    likewise, and, on a circuit the side that dialed takes for a public relay's, no stream within
-    `HELLO_TIMEOUT` of the channel's set-up (the circuit closed with no Close, the session counted
-    as refused: no new one for 1 minute), a requester whose channel's peer ID differs from the one
-    the STOP named (refused, no Close), and a STOP from a device in the middle that the device holds
-    no reservation with (answered NO_RESERVATION, counted toward no cap); the requester's side (it
-    opens no stream of this protocol, runs the handshake only on the one the device to be reached
-    opens, proves only folders whose settings allow the punch, and answers a FolderProof sent to it
-    REJECTED); six circuits refused at admission within a minute through one coordinator (a seventh
-    through it closed with no handshake, and one through another coordinator admitted); the peer
-    exchange of a device's coordinators (one listed on a connection where a folder whose settings
-    allow a punch through it is open, and not on one where only folders that do not allow it are
-    open); a folder's public-relays switch turned off while it is open on a relayed connection
-    (`Close(SHUTDOWN)`); a relayed session cut before a round completed, twice (no new one for 1
-    minute, then 2), then a session that completes a round and one cut after it (back to 1 minute);
-    a direct connection to the same peer opening with the same folders (the relayed one closed with
-    `Close(SHUTDOWN)`); and, on the direct connection a punch brought, a folder whose
-    direct-connections switch is off, and one whose hole-punch level does not allow the coordinator
-    that timed it, treated as paused (not proven; the peer's proof REJECTED). `net`'s own tests
-    carry the rest of `threat-model.md` TM-25, those of addresses, SO_BROADCAST and the counts in
-    all (a fifth meeting at once and a 21st in a minute not started) from phase 2, for meetings, and
-    the others with coordinators: the addresses a punch accepts, one test for each block it refuses
-    and for each range that carries an IPv4 address, with an embedded address that passes and one
-    that does not, among them fec0::1, ::192.168.1.1, ::808:808 and 1::1 (outside 2000::/3:
-    refused), ::ffff:8.8.8.8 and ::ffff:192.168.1.1 (mapped: both refused), 64:ff9b::808:808
-    (passes) and 64:ff9b::c0a8:101 (refused), 192.0.0.9, 192.0.0.10, 192.88.99.2, 2001:1::1,
-    2001:1::2 and 2001:3::1 (refused whole with their blocks), an address under a NAT64 prefix of
-    the device's own network that it knows, a /96 and a /64 one, carrying 8.8.8.8 (passes) and
-    192.168.1.1 (refused), and the same two with no prefix known (both pass: the stated residual);
-    an address of the side's own, global IPv6 or public IPv4, and the subnet-router anycast
-    (interface identifier 0) and RFC 2526 anycast addresses in each of its own /64s (refused); no
-    SO_BROADCAST on any socket a punch uses; the caps, an attempt counted toward the caps in all
-    only once its requester is admitted (four circuits in admission at once through two
-    coordinators, and a known peer's punch through a third still starts); a coordinator's bounds and
-    answers; and a coordinator for the devices of its own folders: its relay protocol listed in
-    identify and accepted in multistream-select only on a connection where one of its folders is
-    open, and listed there once one opens; a reservation and a request accepted on such a
-    connection; on one where none is open, where the only such folder is paused, or where the folder
-    is open only on another connection to the same device, a reservation refused and a request
-    answered NO_RESERVATION, alike for every target, before any table or cap, so that a stranger's
-    eleventh request in a minute is still NO_RESERVATION, never busy, and a stranger's flood of
-    requests leaves a peer's punch through it unaffected, a peer behind the stranger's own source
-    address included (counted by peer ID at most); a reservation dropped once the last such folder
-    closes on its connection; a device that wants a reservation there asking only once its folders'
-    proofs on the connection are answered and identify lists the protocol there, in either order
-    (the listing before the proof results, and after them), not asking while no folder is open (the
-    protocol unlisted), and asking again, once, when one opens and the listing follows, and
-    accepted; two devices that each share a folder with it, but not the same one, refused (the
-    request answered NO_RESERVATION, as for a device with no reservation, before any cap, then
-    counted only toward the requester's own caps, so that the eleventh such request in a minute is
-    still NO_RESERVATION, never busy, and the reserved device's punches through it are unaffected),
-    and two that share one joined; a device listing any coordinator that is a peer of one of its
-    folders, whatever its mode, only in the peer exchange of the folders open between the two (not
-    in that of another folder, nor in an invite), when identify lists the coordinator's relay
-    protocol before that folder opens between them (listed nowhere until it opens, then only there)
-    and after (listed there at once); and a requester refused there trying the next coordinator it
-    read.
+    off, treated as paused (not proven; the peer's proof REJECTED), while the others open. `net`'s
+    own tests carry the rest of `threat-model.md` TM-25 from phase 2: the counts in all (a fifth
+    meeting at once and a 21st in a minute not started); the addresses a punch accepts, one test for
+    each block it refuses and for each range that carries an IPv4 address, with an embedded address
+    that passes and one that does not, among them fec0::1, ::192.168.1.1, ::808:808 and 1::1
+    (outside 2000::/3: refused), ::ffff:8.8.8.8 and ::ffff:192.168.1.1 (mapped: both refused),
+    64:ff9b::808:808 (passes) and 64:ff9b::c0a8:101 (refused), 192.0.0.9, 192.0.0.10, 192.88.99.2,
+    2001:1::1, 2001:1::2 and 2001:3::1 (refused whole with their blocks), an address under a NAT64
+    prefix of the device's own network that it knows, a /96 and a /64 one, carrying 8.8.8.8 (passes)
+    and 192.168.1.1 (refused), and the same two with no prefix known (both pass: the stated
+    residual); an address of the side's own, global IPv6 or public IPv4, and the subnet-router
+    anycast (interface identifier 0) and RFC 2526 anycast addresses in each of its own /64s
+    (refused); no SO_BROADCAST on any socket a punch uses.
 16. **LAN discovery** (3.7, `keys.md` §2.2; protocol for the codec, the announcer and the listener,
     as decoder vectors and as scenarios on a fake clock and a seeded randomness; `net` for the
     carriers and the dials, on a fake LAN and on two network namespaces; the engine for which
@@ -4588,14 +4394,12 @@ interval in section 5's constants is a vector.
     (dialed); the fourth beacon from one source within 5 s dropped, and the 513th source evicting
     the least recently seen; the 65th beacon of a burst dropped; the listener's own beacon replayed
     (dropped); a beacon from a peer connected on-link (no dial for a folder open there, nor for one
-    open on a second on-link connection to the same peer, but a dial for one open only over a relay;
-    a folder no FolderProof has crossed there proven on that connection; more than
-    `MAX_OPEN_FOLDERS_PER_CONNECTION` shared folders, the one past it REJECTED there and then dialed
-    on a second connection, as is a folder when the connection is at its proof cap; a folder paused,
-    so REJECTED, then resumed: dialed on a second connection, where it opens); a peer first reached
-    over a punched or off-link connection that then joins the LAN (dialed); a peer with a folder
-    open over a public relay that joins the LAN (dialed, the folder opens on the direct connection,
-    and the relayed connection is closed, 3.1); a beacon made at the listener's minute ± 5 (found)
+    open on a second on-link connection to the same peer; a folder no FolderProof has crossed there
+    proven on that connection; more than `MAX_OPEN_FOLDERS_PER_CONNECTION` shared folders, the one
+    past it REJECTED there and then dialed on a second connection, as is a folder when the
+    connection is at its proof cap; a folder paused, so REJECTED, then resumed: dialed on a second
+    connection, where it opens); a peer first reached over a punched or off-link connection that
+    then joins the LAN (dialed); a beacon made at the listener's minute ± 5 (found)
     and ± 6 (not). **Dials**: a match, dialed after 0 to 1 s by QUIC, then by TCP when QUIC fails
     within 10 s, and by TCP alone when the QUIC port is 0; the caps (a fifth dial at once, a 17th in
     a minute and a second to one IP address at another port wait; a 17th candidate drops the oldest,
@@ -4621,21 +4425,16 @@ interval in section 5's constants is a vector.
     opens.
 17. **Unattributed peers** (3.3; engine with `net`'s transport, for each Noise kind against
     `tls-exporter`): a folder opened on a Noise path syncs both ways; it leaves the per-peer state
-    of the device's bound connections and its libp2p peer ID as they were, and a recorded peer ID is
-    kept when the same device later opens the folder on a Noise path, then dropped when the bound
-    state ages out; it adds no address for later dials, no device name, first or last time seen,
-    what the device keeps, or folder it holds; it closes no relayed connection and a discovery dial
-    still proves the folders open on it; a coordinator for its own folders refuses a reservation or
-    a request on it; a requester known only from it is not admitted for a punch, and a key proof on
-    a `noise-circuit` admits nobody; its state and bound states share one pool of `MAX_PEER_STATES`,
+    of the device's bound connections as it was; it adds no address for later dials, no device name,
+    first or last time seen, what the device keeps, or folder it holds; a discovery dial still
+    proves the folders open on it; its state and bound states share one pool of `MAX_PEER_STATES`,
     the one longest without a round evicted first; nothing it reports counts in a status shown about
-    the device or about where a file is kept; in a version with "Free up space", no hold message on
-    it is sent or honoured. The simulator's channel counts as bound.
+    the device or about where a file is kept. The simulator's channel counts as bound.
 
 ## 9. The index in plain words
 
-This section explains 4.4 and 4.5 with examples, and relays and hole punching (`threat-model.md`
-TM-25), and decides nothing. Counters are shown as small numbers; real ones are clock readings in
+This section explains 4.4 and 4.5 with examples, and hole punching (`threat-model.md` TM-25), and
+decides nothing. Counters are shown as small numbers; real ones are clock readings in
 microseconds, or just above the greatest counter the device has seen.
 
 **What a device keeps.** For each file, only its latest version, as one signed record. Each record
@@ -4966,32 +4765,19 @@ And these lose nothing but limit the folder:
   deleted files back wherever a copy
   survives, and loses nothing.
 
-**Relays and hole punching** (`threat-model.md` TM-25). A relay passes the encrypted traffic of two
-devices that cannot reach each other. Version 1.0 has none, and no helpers for hole punching either:
-two devices behind home routers look each other up in the DHT and try to connect at moments both
-work out for themselves. The first time can take a quarter of an hour or more, and with some routers
-it never works. Two devices that cannot be joined so sync through a device of the folder that both
-can reach; without one, they do not sync with each other until a direct connection is possible. A
-later version may add public relays, anyone's computer whose person turned that on, and helpers, or
-coordinators; what follows about helpers is that version's.
-
-Hole punching carries no files. With helpers, two devices behind home routers ask a third device, a
-coordinator, to pass their first few messages, so that each learns the other's public address and
-both try to connect at the same moment, which most home routers then let through. Any computer can
-be a coordinator, a friend's or a stranger's, once its person turns "allow acting as a hole-punch
-coordinator" on, which helps anyone; a computer can instead help only two devices that share the
-same one of its folders, which the recommended settings (below) turn on. Each of these starts
-unconfirmed, acting as off, and a phone never coordinates, though it can be helped. A coordinator
-needs no key to the folder.
+**Hole punching** (`threat-model.md` TM-25). Version 1.0 has no relays, which would pass the
+encrypted traffic of two devices that cannot reach each other, and no helpers for hole punching
+either; a later version may add both. Two devices behind home routers look each other up in the DHT
+and try to connect at moments both work out for themselves. The first time can take a quarter of an
+hour or more, and with some routers it never works. Two devices that cannot be joined so sync
+through a device of the folder that both can reach; without one, they do not sync with each other
+until a direct connection is possible.
 
 Every way of connecting has a setting for the whole device that each folder may override: finding
-devices on the local network, direct connections, the internet-wide DHT, and hole punching, on or
-off, which with helpers becomes whom a folder may use to coordinate a punch: never; only devices it
-shares a folder with; also devices it is directly connected to; or also any device it knows. Asking
-the home router to open a port, with helpers coordinating, serving others in the DHT and the secure
+devices on the local network, direct connections, the internet-wide DHT, and hole punching. Asking
+the home router to open a port, serving others in the DHT and the secure
 WebSocket listener are settings of the whole device only. A punch serves a folder only if, on both
-devices, that folder's direct connections are on and its hole punching allows it (in 1.0, on, with
-the DHT on too; with coordinators, a setting that allows the one used); a folder whose settings do
+devices, that folder's direct connections, DHT and hole punching are on; a folder whose settings do
 not allow it does not sync over that connection, and the others do.
 
 **The guided setup.** Every setting is in one of four states: on or off, which the person chose;
@@ -5018,24 +4804,21 @@ Until the setup is answered, a command that would make or join a folder makes or
 terminal it asks again, and without one it says which command answers. The command line lists the
 settings still unconfirmed, with the command that sets each. The setup suggests the
 recommended settings: finding devices on the local network; asking the home router to open a port;
-the DHT, only to look up and announce, never serving others; direct connections and hole punching;
-and, with helpers, on a computer, helping with punches, but only for two devices that share the same
-one of its folders, and, for every folder, the most open helper setting, any device it knows. "Yes"
-puts every setting it showed at default. "No" opens the settings with every setting at what the
-settings file says, or else at default, each showing whether that is on or off, and nothing works
-until the person confirms the screen. Either way, each setting, once on, starts working only when
-the first folder that uses it starts to sync, and stops when the last one is paused or unlinked, and
-no folder syncs before the setup is closed and its person has confirmed making or joining it. Before
-a folder starts to sync, any of them can be turned off: the four above for the whole device or for
-one folder, and the router's port, with helpers helping with punches, serving in the DHT and the
+the DHT, only to look up and announce, never serving others; and direct connections and hole
+punching. "Yes" puts every setting it showed at default. "No" opens the settings with every setting
+at what the settings file says, or else at default, each showing whether that is on or off, and
+nothing works until the person confirms the screen. Either way, each setting, once on, starts
+working only when the first folder that uses it starts to sync, and stops when the last one is
+paused or unlinked, and no folder syncs before the setup is closed and its person has confirmed
+making or joining it. Before a folder starts to sync, any of them can be turned off: the four above
+for the whole device or for one folder, and the router's port, serving in the DHT and the
 secure WebSocket listener for the whole device. A setting that a later release adds starts
 unconfirmed; an app with a window asks about it once, explaining it and suggesting its recommended
 value, which, if chosen, puts it at default, and the command line lists it as unconfirmed. A later
-release that changes a recommended default so that it allows more (off to on, a more open helper
-setting, helping more devices with punches) makes that setting unconfirmed on every device that
-keeps it at default, and asks about it the same way (but hole punching that was on stays on, without
-helpers, until its person allows more); one that allows less applies at once, and says so. The
-recommended settings never make a device a server in the DHT or a helper for strangers.
+release that changes a recommended default so that it allows more makes that setting unconfirmed on
+every device that keeps it at default, and asks about it the same way (but hole punching that was on
+stays on when helpers come); one that allows less applies at once, and says so. The recommended
+settings never make a device a server in the DHT.
 
 What they show (`threat-model.md` §5, "What the recommended set shows"; `keys.md` §2.2): anyone on
 the same network sees that the device runs LicketySync, its ports and how many folders it announces
@@ -5046,57 +4829,19 @@ folder without knowing which folder it is; while the port is open, anyone on the
 it and learn that it runs LicketySync, which device it is and roughly how many folders it holds, and
 every router it asks for a port, a café's included, sees the request; anyone who knows a folder's ID
 can see which addresses announce it in the DHT, and the DHT computers a device asks see its address
-and what it looks up; with hole punching, anyone who has or ever had a key to a folder can learn the
-device's internet address and roughly when it is online, and can make it send a few packets to
-addresses they choose; and, in a version with helpers, at the most open helper setting, every helper
-a punch uses, a stranger's among them, learns that two devices are connecting, when, and their
-addresses, and the one to three helpers a device keeps a standing connection with, strangers' among
-them, learn which device it is, its public address as it changes, and when it is online; and a
-computer that helps only two devices that share the same one of its folders learns only that two
-devices of that folder connect, and when, and it shows no one a share they could not already see in
-that folder. What remains is that "never strangers" holds only while its folders' keys stay secret.
-None of them learns a file, a name or a key, or, without already knowing a folder's ID, which folder
-is involved.
+and what it looks up; and, with hole punching, anyone who has or ever had a key to a folder can
+learn the device's internet address and roughly when it is online, and can make it send a few
+packets to addresses they choose. None of them learns a file, a name or a key, or, without already
+knowing a folder's ID, which folder is involved.
 
-How the two find the same coordinator: the device that wants to be reachable chooses in advance, and
-nothing is picked at random. It keeps a small standing connection with one to three coordinators its
-settings allow (devices it is connected to that offer to help) and lists them as "reach me through
-X", each only for the devices it shares a folder with whose settings allow that coordinator, and in
-invites to such a folder that carry addresses; but a helper that shares one of its folders, whatever
-kind of helper it is, it lists only to the devices of the folders it shares with that helper, and in
-no invite, since it cannot tell which kind a helper is. It never puts them, or its own network ID,
-in the public DHT (still to design is a changing alias that coordinators accept, so that the DHT can
-carry them without the network ID). A device that wants to reach it picks one of those coordinators
-that its own settings allow, at most three of them and two at a time, and connects to it, and the
-coordinator joins the two just long enough to time the punch; if that one fails, it tries the next.
-
-Who may punch through to a device: only a device that has shared with it a folder whose settings
-allow a punch through that coordinator, or a new one that first proves, through the coordinator,
-that it holds a key to such a folder, with a few small messages and no files. Anyone else gets no
-punch and no address: a stranger, or a person removed from a folder, learns at most that the device
-is online and which device it is, as trying an old address would tell them. In 1.0 too, a punch
-tries only a few addresses, all public internet ones, so it cannot be aimed at a home network's
-private addresses, short of a translator on its network whose prefix or mapping the device cannot
-learn, or a public-looking network behind a non-default route, a split-tunnel VPN's
-(`threat-model.md` TM-25), and each device limits how many punches it takes part in; a device it
-admitted, or that admitted it, can still make it send a few short bursts of packets to public
+A punch tries only a few addresses, all public internet ones, so it cannot be aimed at a home
+network's private addresses, short of a translator on its network whose prefix or mapping the device
+cannot learn, or a public-looking network behind a non-default route, a split-tunnel VPN's
+(`threat-model.md` TM-25), and each device limits how many punches it takes part in. Whoever has or
+ever had a key to the folder can still make it send a few short bursts of packets to public
 addresses of its choosing, its own network's public ones among them, at most 160 a minute, which is
-all a punch can be used to send at someone else.
-
-What a coordinator learns: that the two are connecting, when, their public addresses and their
-network IDs (libp2p peer IDs), which both devices' settings let it learn. It learns no folder, no
-key and no file, and a punch opens nothing to the internet beyond each side's address to the other.
-A computer that helps only the devices it shares folders with learns this only of those devices,
-and so which of them connect to each other. The devices a device shares folders with, and whoever
-gets an invite with its addresses, also learn which coordinators it uses. A coordinator passes at
-most 64 KiB and 60 seconds of set-up for each
-punch, limits how often each device may ask and how many punches reach one device, and accepts
-requests only over direct connections; the two devices never sync through it, whatever their
-settings, so it never becomes a relay, and a connection that states a
-coordinator's limits is treated as one, whatever the device in the middle claims to be. A
-coordinator that lies or stays silent only makes the punch fail: before anything is synced, the
-connection the punch brings still proves which device is at the other end and that it holds a key to
-the folder.
+all a punch can be used to send at someone else. Before anything is synced, the connection the punch
+brings still proves which device is at the other end and that it holds a key to the folder.
 
 **Why this design, and what was rejected.** Each choice above, with the alternatives weighed against
 it (sources read on 2026-10-25, listed in `threat-model.md`'s appendix):

@@ -23,9 +23,13 @@ changed and why.
   TM-37; `protocol.md` 3.1 and 9; `keys.md` 6.3; `suites.md` 2.6). None is needed to sync a person's
   own devices or a shared folder, and all are large to build and to keep safe: a relay needs limits
   and fair queues for strangers, a coordinator much the same, a browser client a second build of the
-  cryptography and a host that every visitor must trust. What was worked out stays in the specs for
-  a later version. Taking it out was the other choice, but whoever adds one of these would have to
-  work it all out again.
+  cryptography and a host that every visitor must trust.
+  - Of relays, coordinators and selective sync, the specs keep only what 1.0 needs so that they can be
+    added later: no circuits, an address through another device skipped whole, reserved message types,
+    and hole punching that stays on when a choice of helpers comes. The rest, over 600 lines that no
+    1.0 device follows, made the rules that do bind it hard to find. It is in the history before this
+    change; whoever adds one of these reviews it anew. What was worked out about the browser client
+    stays in the specs.
   - Two devices behind home routers meet by dialing at times that each works out for itself, with no
     third device. A first meeting can take a quarter of an hour or more, and some routers never
     allow it. Such devices sync through a device of the folder that both can reach, or not at all
