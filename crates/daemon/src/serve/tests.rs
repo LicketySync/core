@@ -25,7 +25,7 @@ use nix::sys::signal::{SigSet, Signal};
 use nix::unistd::execv;
 use rustix::process::{DumpableBehavior, Pid, Uid, getpid, kill_process, set_dumpable_behavior};
 
-use super::unix::refuse_root;
+use super::unix::{refuse_root, refuse_shared_record};
 use super::{RUNNING, ServeError, ServeOptions, serve};
 use crate::api::tests::{TestDir, small_page};
 use crate::network::tests::run_in_namespace;
@@ -38,6 +38,10 @@ const SERVICE: &str = "LICKETYSYNC_TEST_SERVICE";
 /// Set for that process to the directory below which its program has to be
 /// safe: a test's own directory is in one that everybody can write to.
 const TOP: &str = "LICKETYSYNC_TEST_TOP";
+
+/// Set for a service that the system started: its data directory comes from
+/// the record.
+const RECORDED: &str = "LICKETYSYNC_TEST_RECORDED";
 
 /// The program of a service that a test runs.
 pub(super) fn program() -> io::Result<Installed> {
@@ -99,7 +103,11 @@ fn start(test: &str, data: &Path) -> Service {
 
 /// The same binary at another place, below `top`.
 fn start_from(program: &Path, top: &Path, test: &str, data: &Path) -> Service {
-    let mut child = Command::new(program)
+    start_with(Command::new(program), top, test, data)
+}
+
+fn start_with(mut program: Command, top: &Path, test: &str, data: &Path) -> Service {
+    let mut child = program
         .args(["--exact", test])
         .env(SERVICE, data)
         .env(TOP, top)
@@ -122,7 +130,9 @@ fn be_the_service() -> bool {
     set_dumpable_behavior(DumpableBehavior::NotDumpable).unwrap();
     let file = std::fs::metadata("/proc/self/exe").unwrap().ino();
     say(&format!("{FILE}{file}"));
-    serve(&options(Path::new(&data))).unwrap();
+    let mut options = options(Path::new(&data));
+    options.recorded = std::env::var_os(RECORDED).is_some();
+    serve(&options).unwrap();
     true
 }
 
@@ -319,6 +329,52 @@ fn tm_29_a_restart_runs_the_program_that_is_there_now() {
     let third = install();
     assert_eq!(restart(&mut service), third);
     ends_by(rustix::process::Signal::TERM, service, &data);
+}
+
+/// The record may lead elsewhere by then, or be gone.
+#[test]
+fn a_restart_goes_on_with_the_data_directory_of_the_record() {
+    if be_the_service() {
+        return;
+    }
+    let dir = TestDir::new();
+    let data = dir.0.join("data");
+    // nosemgrep: rust.lang.security.current-exe.current-exe
+    let mut this = Command::new(std::env::current_exe().unwrap());
+    this.env(RECORDED, "");
+    let test = "serve::tests::a_restart_goes_on_with_the_data_directory_of_the_record";
+    let mut service = start_with(this, Path::new("/"), test, &data);
+    service.runs();
+    let answer = post(&data, "service/restart");
+    assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+    // The test's own binary knows no such argument, and says so.
+    // Without it, it is the service again, which never ends by itself.
+    let ends = |line: &String| line != RUNNING;
+    let said: Vec<_> = service
+        .said
+        .by_ref()
+        .map(Result::unwrap)
+        .take_while(ends)
+        .collect();
+    assert!(
+        said.iter().any(|line| line.contains("data-dir")),
+        "{said:?}"
+    );
+    assert!(!service.child.wait().unwrap().success());
+}
+
+#[test]
+fn tm_29_a_record_in_a_folder_stops_a_start_by_the_system() {
+    let dir = TestDir::new();
+    let files = crate::autostart::Files::at(dir.0.clone());
+    let mut options = options(&dir.0);
+    // One that the person started does not read it.
+    refuse_shared_record(&options, &files, |_| true).unwrap();
+    options.recorded = true;
+    refuse_shared_record(&options, &files, |_| false).unwrap();
+    let is_it = |at: &Path| at == files.record_dir();
+    let refused = refuse_shared_record(&options, &files, is_it);
+    assert!(matches!(refused, Err(ServeError::SharedRecord(at)) if at == files.record_dir()));
 }
 
 #[test]

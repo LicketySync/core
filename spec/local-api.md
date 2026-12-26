@@ -236,7 +236,7 @@ nothing fetches; `details` holds what a code adds, such as `confirm-needed`'s `c
 | 403 | `wrong-origin` (Host, Origin or Sec-Fetch-Site), `not-allowed-here` (the other listener's), `needs-command-line`, `needs-protection`, `wrong-passphrase`, `prompt-refused` (refused or timed out) |
 | 404, 405 | `not-found`, `wrong-method` (`OPTIONS` included) |
 | 408, 413, 431 | `too-slow`, `too-large` |
-| 409 | `confirm-needed`, `changed-elsewhere`, `settings-file`, `settings-managed` (§7.2), `setup-unanswered`, `path-in-use`, `folder-exists`, `key-not-held` (a tier above this device's), `key-not-higher` (`raise` with another folder's key or no higher one), `key-store-missing`, `key-store-locked`, `keyring-entry-left` (the passphrase is set, but the platform may still have the old store key), `sealed-folder`, `not-offered` (an issue's action), `cannot-restart` (§7.1), `prompt-open` |
+| 409 | `confirm-needed`, `changed-elsewhere`, `settings-file`, `settings-managed` (§7.2), `setup-unanswered`, `path-in-use`, `folder-exists`, `key-not-held` (a tier above this device's), `key-not-higher` (`raise` with another folder's key or no higher one), `key-store-missing`, `key-store-locked`, `keyring-entry-left` (the passphrase is set, but the platform may still have the old store key), `sealed-folder`, `not-offered` (an issue's action), `cannot-restart` (§7.1), `cannot-start-at-sign-in` (§7.1.1), `prompt-open` |
 | 429 | `too-many`: any limit of §9, the engine's limit on folders, or a prompt too soon after a refusal |
 | 500, 501, 503 | `internal`, `store-failed`; `not-supported`, `no-page` (§8); `stopping` |
 
@@ -366,6 +366,65 @@ program where it was. On Linux nothing is then noticed and a restart starts the 
 elsewhere it shows if the program was started by the link that moved on. Either way the person stops
 LicketySync and opens it again.
 
+#### 7.1.1 Starting at sign-in
+
+`GET /service/sign-in-start` and `POST /service/sign-in-start` with `{on}`, on both listeners. Both
+answer `{state, other}`, read from the system each time:
+
+| `state` | |
+| --- | --- |
+| `on` | The system starts this program with this data directory at sign-in |
+| `off` | Nobody turned it on |
+| `off-in-system` | It was turned off, or masked, in the system's own settings, or is off although LicketySync turned it on. LicketySync never undoes that by itself |
+| `another-copy` | What starts is another program, data directory or entry; `other` is its path |
+| `unavailable` | This system has nothing that would start it |
+
+It is not one of §7.2's settings: it acts at once, and no settings file carries it to another
+computer. It is the last question of the first-run setup, with yes chosen, and nothing is registered
+before the answer: `licketysync setup --recommended` only names the command that turns it on,
+`licketysync start-at-sign-in on`. It is asked only while the state is `off`. The page then says that
+LicketySync goes on when the page closes, and what "no" means after a restart of the computer.
+
+A refusal is 409 `cannot-start-at-sign-in`, in words that name what is in the way. The start is then
+as it was, or off. When systemd stops answering halfway it may be on, and then with this program and
+this data directory: the unit is never left on without the record that goes with it.
+
+**What starts** (TM-29) is the running program with its data directory; a request names neither. It is
+turned on only while the program passes §7.1's check for a restart, no folder holds the program, the
+record below or the file that starts it, and the program's path has nothing that a unit reads
+specially. Once it was turned on, no folder may be added that would undo that (§7.3), which also
+counts for another copy that is still registered. The program is checked when it is turned on, not at
+each sign-in.
+
+**On Linux** it is a systemd user unit, `licketysync.service`: the package's own for the program in
+`/usr/lib/licketysync`, and for any other copy the same text in the person's own directory of units
+(`$XDG_CONFIG_HOME/systemd/user` or `~/.config/systemd/user`, whichever systemd reads). The service
+speaks to systemd over the session bus and runs no program for it. Turning it on or off starts and
+stops nothing: it counts from the next sign-in. A unit or entry of that name that LicketySync did not
+write is never changed; what the person adds to the unit in files of their own (`systemctl edit`) is
+not judged. Where systemd does not run the computer it is
+`$XDG_CONFIG_HOME/autostart/app.licketysync.desktop`, for a desktop. A systemd that cannot be reached
+or does not answer in time is an error, not a missing one.
+
+The unit takes what limits it can without a user namespace, in which the service could not tell
+whose a connection to the browser listener is (§3.2). They make a flaw harder to use and are no wall:
+code that runs as the person reaches whatever the person can.
+
+**The record.** A start by the system sees neither the person's shell nor its variables, so turning
+it on records the data directory in `~/.local/state/licketysync/data-dir`, below the home directory
+that the system names for the account and never where a variable points. Turning it off adds the
+line `off` and keeps the path, which a service that runs in the unit needs after a crash. Only a
+start by the system (`serve --by-system`) reads it. Without a record, such a start uses
+`~/.local/share/licketysync`. A record that is a link or no file, that others can change, in itself
+or in a directory from the home directory on down, that holds no full path, or that a folder holds,
+stops the start with the reason. The folders are those of the data directory that the record names,
+so this stops a mistake, not somebody who can already change the record. A restart keeps the data
+directory that the service has, whatever the record says by then.
+
+**`licketysync open`** starts the unit, switched on or not, if it would start this program with this
+data directory, and no copy beside it; otherwise it starts the service itself. "Already running" ends
+the service with status 4, which the unit does not answer with another try.
+
 ### 7.2 Settings and first-run setup
 
 `GET /settings` returns `revision`, `setup: {answered, ask: [id]}` and the settings. A connectivity
@@ -466,11 +525,13 @@ say the same.
   links before it are followed (`/home` is one on some systems). Directories are compared by file
   ID, not by name. Another folder's root is `path-in-use`; a folder may lie inside another, which
   then skips it. A directory that is the service's data directory, holds it or lies in it is
-  `bad-path`, or the key store would sync. So is one that touches the settings file's directory
-  in that way, and one that is or holds a directory its links lead on to: others could change the
-  settings there. So is one that is or holds the running program's directory, since a restart starts
-  what is there (TM-29); a folder inside that directory is fine. A bind mount hides from this which
-  folder the program is in; only root makes one.
+  `bad-path`, or the key store would sync. So is one that touches the settings file's directory in
+  that way, and one that is or holds a directory its links lead on to: others could change the
+  settings there. So is one that touches the directory of §7.1.1's record in that way, or one of the
+  person's own that systemd reads units from, or that of the autostart entry, once LicketySync has
+  used them. So is one that is or holds the directory of the running program, since a restart starts
+  what is there, or of the one that starts at sign-in (TM-29); a folder inside that directory is
+  fine. A bind mount hides from this which folder the program is in; only root makes one.
 - **From the browser**, `needs-command-line` answers a `path` that is the home directory or holds
   it, or that lies in a hidden directory (a component starting with `.`) or is one, or that is,
   holds or lies in one where programs keep the person's settings: `$XDG_CONFIG_HOME`, `~/.config`,
@@ -586,6 +647,8 @@ under §3.3's referrer policy, which §3.2 refuses.
 | `licketysync stop` and `licketysync restart` waiting for the service | 30 s |
 | Taking a service that left its token for gone | 12 s for `licketysync stop`, 1 s for `licketysync open` |
 | Looking for an update | every 15 s; the service restarts by itself once it has been still for 30 s |
+| Looking whether a keyring is open by now (`keys.md` §8.2) | every 12 s while one keeps the key store locked |
+| systemd answering (§7.1.1) | 20 s in all; 5 s for `licketysync open` |
 | Trying again for a proof | 10 tries, 1 s apart |
 | Connections | 64 for each listener; more are closed at once; 60 s idle |
 | Request headers, body | 16 KiB, 256 KiB, checked before allocation |
@@ -644,6 +707,13 @@ Named after the rule they show, with a fake clock and randomness:
   `tm_29_a_restart_runs_the_program_that_is_there_now`, with none, a new one, and one that cannot run;
   `tm_29_a_program_in_a_folder_that_syncs_is_not_started`, nor can such a folder be added;
   `tm_21_a_browser_restarts_the_service_and_cannot_stop_it`.
+- `tm_29_a_program_that_others_can_change_is_not_started_at_sign_in`,
+  `tm_29_nothing_that_decides_on_the_start_is_in_a_folder_that_syncs`,
+  `tm_29_no_folder_is_added_that_would_decide_on_the_start`,
+  `tm_29_only_the_persons_own_record_is_used` and
+  `tm_21_a_page_turns_the_start_at_sign_in_on_and_names_no_program`; a unit that somebody else wrote,
+  one masked or turned off in the system, and a systemd that fails, also halfway, or does not
+  answer, against one made up in the test; and the setup asks last and registers nothing without a yes.
 - An update that nobody would notice restarts the service, and one that somebody would does not.
 - `tm_25_no_answer_makes_no_folder` and the rest of TM-25's, through this API.
 - `confirm` used for another folder, body or route; a brake list that grows before it is confirmed;
@@ -671,20 +741,7 @@ with its routes, codes, limits and tests.
   directory only, passes on no handle and gives the new process a fresh environment. The service
   then checks its own token. Client commands never do this.
 
-### 11.2 Starting at sign-in
-
-- A setting of this computer with three answers: on, off, and turned off in the system's own
-  settings, which LicketySync shows and never undoes by itself. It is the last question of the
-  guided setup, with yes chosen; nothing is registered before the answer.
-- Turning it on records the data directory in use, and the `--config` file if there is one, because a
-  start by the system sees neither the person's shell nor its variables. On Linux the record is the
-  file `~/.local/state/licketysync/data-dir`, below the home directory that the system names for the
-  account and never where a variable points. Only a start by the system reads it. One that is there
-  and cannot be used stops the start, with the reason. It may not lie in a synced folder.
-- Where the system has a unit for the service, `open` starts that unit and no copy beside it.
-  "Already running" has an exit status of its own, which the system does not answer with a restart.
-
-### 11.3 Starting with the computer
+### 11.2 Starting with the computer
 
 - An administrator turns it on for a named person, outside this API. The service then has the
   start-up key of `keys.md` §8.5 at hand. It takes one only from the place of the system's unit,
@@ -695,21 +752,22 @@ with its routes, codes, limits and tests.
   state says whether a start-up key is there.
 - Such a service has no desktop session, so §5's passphrase stands in for the prompt.
 
-### 11.4 Nobody to ask
+### 11.3 Nobody to ask
 
 Where polkit says that it would ask, but the real request ends because no agent is there to ask with,
 that counts as no prompt (§5), and the passphrase stands in. A request that the person refused, that
 timed out or that failed otherwise does not.
 
-### 11.5 Settings for everyone in a folder
+### 11.4 Settings for everyone in a folder
 
 `GET /folders/{ref}` shows what the folder's `.syncsettings` says (`settings-file.md` §6), apart from
 this device's own choices, and which of the two counts here. Only a device with the write key can
 change it, as it changes any file of the folder.
 
-### 11.6 Other places for settings and data
+### 11.5 Other places for settings and data
 
-- `GET /service` names the data directory and the settings file in use.
+- `GET /service` names the data directory and the settings file in use, and the record for a start at
+  sign-in (§7.1.1) also the `--config` file, if there is one.
 - A **portable copy** keeps everything beside the program. A disk without permissions cannot protect
   a socket or a token, so the socket, the pipe's name and the token go to the person's own private
   place on the computer: `$XDG_RUNTIME_DIR`, or on Windows their local application data. §2's checks
@@ -732,7 +790,7 @@ change it, as it changes any file of the folder.
   used before the answer, also when the change is found while the service runs; without one the last
   right ones stay.
 
-### 11.7 Leaving and coming back
+### 11.6 Leaving and coming back
 
 - **`forget-this-computer`** erases this person's keys and settings here and turns the start at
   sign-in off. Private listener only, and the page shows the command: a browser session must not be
@@ -750,7 +808,7 @@ change it, as it changes any file of the folder.
 - **After a long absence** (`protocol.md` §4.4, "Back after a long time") a folder opens paused, with
   an issue whose actions are to fetch a fresh copy beside the files, or to open it as it is.
 
-### 11.8 Problems that get a code
+### 11.7 Problems that get a code
 
 A start with the computer that will stay locked; a start-up key that no longer opens; a folder back
 after a long absence; an unfamiliar computer or place; a public network, a firewall or a blocked

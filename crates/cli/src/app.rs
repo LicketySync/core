@@ -71,6 +71,15 @@ impl<D: Dial, C: Console> App<D, C> {
         Ok(matches!(answer.as_str(), "y" | "yes"))
     }
 
+    /// Asks a question with yes chosen: Enter is yes too, and an end of the
+    /// input is no.
+    pub(crate) fn agrees_by_default(&mut self, question: &str) -> Result<bool, Failure> {
+        let answer = self
+            .console
+            .ask(&format!("{question} [Enter for yes, or no]"))?;
+        Ok(answer.is_some_and(|answer| matches!(answer.to_lowercase().as_str(), "" | "y" | "yes")))
+    }
+
     /// Sends a request that may need confirming (†): shows what it will do and
     /// asks, unless `--yes` said so already. `make` builds the request with
     /// the value that confirms it.

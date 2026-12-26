@@ -106,19 +106,16 @@ pub enum CannotStart {
 }
 
 impl CannotStart {
-    fn words(&self) -> (String, &'static str) {
+    /// What is wrong, as a sentence, and what to do.
+    pub(crate) fn words(&self) -> (String, &'static str) {
         match self {
             Self::Missing(path) => (
-                format!(
-                    "There is no program at {} to start, so LicketySync was not stopped.",
-                    path.display()
-                ),
+                format!("There is no program at {} to start.", path.display()),
                 "Stop LicketySync and open it again, or install it again first.",
             ),
             Self::NotAProgram(path) => (
                 format!(
-                    "What is at {} now is not a program that LicketySync can start, so it was \
-                     not stopped.",
+                    "What is at {} now is not a program that LicketySync can start.",
                     path.display()
                 ),
                 "Install LicketySync again, then try again.",
@@ -126,7 +123,7 @@ impl CannotStart {
             Self::NotOwned(path) => (
                 format!(
                     "{} belongs to another user, so LicketySync does not start the program there \
-                     by itself and was not stopped.",
+                     by itself.",
                     path.display()
                 ),
                 "Install LicketySync again, as yourself or from its package.",
@@ -134,30 +131,26 @@ impl CannotStart {
             Self::Exposed(path) => (
                 format!(
                     "Other users, or a group of them, can change {}, so LicketySync does not \
-                     start the program there by itself and was not stopped.",
+                     start the program there by itself.",
                     path.display()
                 ),
                 "Allow only yourself to change it (chmod go-w), then try again.",
             ),
             Self::Unreadable(path, why) => (
-                format!(
-                    "{} cannot be looked at ({why}), so LicketySync was not stopped.",
-                    path.display()
-                ),
+                format!("{} cannot be looked at ({why}).", path.display()),
                 "Install LicketySync again, then try again.",
             ),
             Self::Synced(path) => (
                 format!(
                     "{} is in a folder that syncs, where others may change it, so LicketySync \
-                     does not start it by itself and was not stopped.",
+                     does not start it by itself.",
                     path.display()
                 ),
                 "Move the program out of the folder and open it there.",
             ),
             #[cfg(not(target_os = "linux"))]
             Self::Unsupported => (
-                "LicketySync cannot restart itself on this system yet, so it was not stopped."
-                    .to_owned(),
+                "LicketySync cannot restart itself on this system yet.".to_owned(),
                 "Run \"licketysync stop\", then open LicketySync again.",
             ),
         }
@@ -175,6 +168,7 @@ impl std::error::Error for CannotStart {}
 impl From<CannotStart> for ApiError {
     fn from(why: CannotStart) -> Self {
         let (message, fix) = why.words();
+        let message = format!("{message} LicketySync was not stopped.");
         Self::in_words(ErrorCode::CannotRestart, &message, fix)
     }
 }
@@ -283,25 +277,28 @@ impl Installed {
     /// and environment; the running one if there is no other, or if that one
     /// cannot be started. Answers only if neither can.
     ///
+    /// With `data_dir` the program is told to use that one: the arguments leave
+    /// it to a record, which may say something else by now.
+    ///
     /// The signals held back stay so, and one that comes meanwhile waits for
     /// the program that starts.
     #[cfg(target_os = "linux")]
     #[must_use]
-    pub fn start_again(&self) -> io::Error {
+    pub fn start_again(&self, data_dir: Option<&Path>) -> io::Error {
         let next = self.next.lock().ok().and_then(|mut next| next.take());
         let mut failed = self.failed;
         if let Some(next) = next {
             failed = next.metadata().ok().map(|meta| FileId::of(&meta));
             // Whatever is wrong with it, the running one still works.
-            let _ = become_program(&next, None);
+            let _ = become_program(&next, data_dir, None);
         }
-        become_program(&self.own, failed)
+        become_program(&self.own, data_dir, failed)
     }
 
     /// [`Program::prepare`] refuses, so nobody asks for this.
     #[cfg(not(target_os = "linux"))]
     #[must_use]
-    pub fn start_again(&self) -> io::Error {
+    pub fn start_again(&self, _: Option<&Path>) -> io::Error {
         io::ErrorKind::Unsupported.into()
     }
 }
@@ -371,7 +368,7 @@ fn there(path: &Path) -> io::Result<std::fs::Metadata> {
 /// program. From the top down, so that what was checked first keeps what is
 /// checked next in its place.
 #[cfg(target_os = "linux")]
-fn check(path: &Path, top: &Path, user: u32) -> Result<(), CannotStart> {
+pub(crate) fn check(path: &Path, top: &Path, user: u32) -> Result<(), CannotStart> {
     let mut all: Vec<&Path> = path.ancestors().filter(|at| at.starts_with(top)).collect();
     all.reverse();
     for at in all {
@@ -435,17 +432,21 @@ fn open(path: impl rustix::path::Arg, more: OFlags) -> io::Result<std::os::fd::O
     Ok(rustix::fs::open(path, flags, Mode::empty())?)
 }
 
-/// Runs `program` in place of this one, and tells it which file `failed`.
-/// Answers only if that failed.
+/// Runs `program` in place of this one, and tells it which file `failed` and
+/// which data directory to use. Answers only if that failed.
 #[cfg(target_os = "linux")]
-fn become_program(program: &impl std::os::fd::AsFd, failed: Option<FileId>) -> io::Error {
+fn become_program(
+    program: &impl std::os::fd::AsFd,
+    data_dir: Option<&Path>,
+    failed: Option<FileId>,
+) -> io::Error {
     use std::ffi::CString;
     use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 
     // The arguments and variables go on as they came, and came as such
     // strings, so none has a zero byte in it.
     // nosemgrep: rust.lang.security.args-os.args-os
-    let args: Vec<_> = std::env::args_os()
+    let args: Vec<_> = with_data_dir(std::env::args_os(), data_dir)
         .filter_map(|arg| CString::new(arg.into_vec()).ok())
         .collect();
     let set: Vec<_> = std::env::vars_os()
@@ -459,6 +460,19 @@ fn become_program(program: &impl std::os::fd::AsFd, failed: Option<FileId>) -> i
         Ok(never) => match never {},
         Err(why) => why.into(),
     }
+}
+
+/// The arguments, the program's own name first, with `--data-dir` after that.
+#[cfg(target_os = "linux")]
+fn with_data_dir(
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+    data_dir: Option<&Path>,
+) -> impl Iterator<Item = std::ffi::OsString> {
+    let name = args.next();
+    let given = data_dir.map(|dir| ["--data-dir".into(), dir.into()]);
+    name.into_iter()
+        .chain(given.into_iter().flatten())
+        .chain(args)
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -502,6 +516,17 @@ mod tests {
             path,
             ..Installed::below(dir.0.clone()).unwrap()
         }
+    }
+
+    /// Regression: a service that the system started would have come back with
+    /// another data directory if the record of it had changed meanwhile.
+    #[test]
+    fn a_restart_keeps_the_data_directory_of_the_record() {
+        let args = || ["ls", "serve", "--by-system"].map(Into::into).into_iter();
+        let again: Vec<_> = with_data_dir(args(), Some(Path::new("/d"))).collect();
+        assert_eq!(again, ["ls", "--data-dir", "/d", "serve", "--by-system"]);
+        let again: Vec<_> = with_data_dir(args(), None).collect();
+        assert_eq!(again, ["ls", "serve", "--by-system"]);
     }
 
     #[test]

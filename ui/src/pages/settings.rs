@@ -22,6 +22,7 @@ use crate::parts::{
 use crate::view::View;
 
 use super::settings_file::{FileNotes, is_shut};
+use super::sign_in_start::{SignInCard, next_step};
 
 #[component]
 pub fn SettingsView() -> impl IntoView {
@@ -84,6 +85,7 @@ pub fn SettingsView() -> impl IntoView {
                 </fieldset>
             </section>
             <Connections ids shut/>
+            <SignInCard/>
             <Leaving/>
         </Show>
         <ApplyBar
@@ -141,6 +143,10 @@ fn apply(doing: Doing) {
         // What was changed meanwhile stays.
         draft.try_update(|d| d.settle(&sent, &applied));
         let left = !applied.setup.ask.is_empty();
+        if done {
+            let step = next_step(app.link).await;
+            app.finishing.try_set(Some(step));
+        }
         app.settings.put(applied);
         app.service.refresh();
         app.say(if left {

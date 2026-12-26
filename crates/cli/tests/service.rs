@@ -136,6 +136,9 @@ fn the_commands_reach_the_service_and_exit_codes_tell_scripts() {
     let second = service.run(&["serve"]);
     assert_eq!(code(&second), 1);
     assert!(text(&second.stderr).contains("already running"));
+    // The system does not try again on this one.
+    let by_system = service.run(&["serve", "--by-system"]);
+    assert_eq!(code(&by_system), 4);
 
     // Nobody there to ask, so nothing is answered.
     let setup = service.run(&["setup"]);

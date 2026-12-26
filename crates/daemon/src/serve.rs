@@ -29,9 +29,14 @@ pub struct ServeOptions {
     /// The web page's files.
     pub page: Page,
     /// Whether the system's own store of passwords may keep the key to the
-    /// folder keys, and its prompt ask before a write key is shown. Tests
-    /// turn it off, so that none touches the person's or asks them.
+    /// folder keys, its prompt ask before a write key is shown, and its
+    /// start at sign-in be turned on or off. Tests turn it off, so that none
+    /// touches the person's or asks them.
     pub system_keys: bool,
+    /// Whether the data directory comes from the record of a start by the
+    /// system, and not from the command line: a restart then goes on with it,
+    /// whatever the record says by then.
+    pub recorded: bool,
     /// The line it says on standard error once it takes connections.
     pub running: String,
     /// Whether a made-up service stands behind the API instead of the real
@@ -55,6 +60,7 @@ impl ServeOptions {
             data_dir,
             page: Page::default(),
             system_keys: true,
+            recorded: false,
             running: RUNNING.to_owned(),
             #[cfg(feature = "stand-in")]
             stand_in: false,
@@ -92,6 +98,9 @@ pub enum ServeError {
     /// The key store in this data directory cannot be used: what happened and
     /// what to do.
     Keys(PathBuf, String),
+    /// The record of the data directory, in this directory, is in a folder
+    /// that syncs.
+    SharedRecord(PathBuf),
     /// It was started as root.
     Root,
     /// Anything else.
@@ -137,6 +146,13 @@ impl fmt::Display for ServeError {
             }
             Self::Store(why) => write!(f, "LicketySync could not open its own data: {why}."),
             Self::Keys(dir, why) => write!(f, "{why} The data folder is {}.", dir.display()),
+            Self::SharedRecord(dir) => write!(
+                f,
+                "LicketySync keeps a note of where its data is in {}, and a folder that syncs holds \
+                 that place, so others could change the note. Start LicketySync yourself with \
+                 \"licketysync open\", and unlink that folder.",
+                dir.display()
+            ),
             Self::Root => f.write_str(
                 "LicketySync does not run as root, where one mistake could change every file on \
                  this computer. Start it as yourself, without sudo.",
@@ -170,6 +186,8 @@ pub fn serve(_: &ServeOptions) -> Result<(), ServeError> {
 
 #[cfg(unix)]
 pub use unix::serve;
+#[cfg(target_os = "linux")]
+pub(crate) use unix::{session_bus, user_bus};
 
 #[cfg(unix)]
 mod unix {
@@ -181,6 +199,7 @@ mod unix {
 
     use super::{ServeError, ServeOptions};
     use crate::api::{Changes, Ending, Log, LogLine, Parts, Server};
+    use crate::autostart::{Autostart, NoAutostart};
     use crate::clock::{SystemClock, SystemRandom};
     use crate::keystore::{KeyStore, NoPlatformKeys, PlatformKeys};
     use crate::network::{self, Network};
@@ -235,7 +254,10 @@ mod unix {
         runtime.shutdown_background();
         match ending? {
             // A signal that came during the restart asks for a stop.
-            Ending::Restart if !asked.close() => Err(program.start_again().into()),
+            Ending::Restart if !asked.close() => {
+                let data_dir = options.recorded.then_some(options.data_dir.as_path());
+                Err(program.start_again(data_dir).into())
+            }
             Ending::Stop | Ending::Restart => Ok(()),
         }
     }
@@ -245,6 +267,22 @@ mod unix {
     pub(super) fn refuse_root(real: Uid, effective: Uid) -> Result<(), ServeError> {
         if real.is_root() || effective.is_root() {
             Err(ServeError::Root)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Whoever a folder is shared with could change a record that lies in it,
+    /// and so the data directory that the system starts the service with.
+    #[cfg(target_os = "linux")]
+    pub(super) fn refuse_shared_record(
+        options: &ServeOptions,
+        files: &crate::autostart::Files,
+        is_shared: impl FnOnce(&Path) -> bool,
+    ) -> Result<(), ServeError> {
+        let dir = files.record_dir();
+        if options.recorded && is_shared(&dir) {
+            Err(ServeError::SharedRecord(dir))
         } else {
             Ok(())
         }
@@ -323,6 +361,12 @@ mod unix {
             set("XDG_CONFIG_HOME"),
         );
         places.set_program(program.to_owned());
+        #[cfg(target_os = "linux")]
+        let start = crate::autostart::Files::own();
+        #[cfg(target_os = "linux")]
+        if let Ok(files) = &start {
+            places.set_start(files.clone());
+        }
         // Before the folders, which say whether their keys can be used.
         let platform = platform_keys(options);
         let keys = KeyStore::open(&options.data_dir, platform, Arc::new(SystemRandom))
@@ -339,6 +383,7 @@ mod unix {
             computer: computer(),
             places,
             settings_file: settings::file::place(&options.data_dir),
+            autostart: autostart(options, program),
             keys,
             clock: Arc::new(SystemClock),
             random: Arc::new(SystemRandom),
@@ -347,6 +392,10 @@ mod unix {
         };
         let registry = Registry::open(&options.data_dir, parts)
             .map_err(|e| ServeError::Store(e.to_string()))?;
+        #[cfg(target_os = "linux")]
+        if let Ok(files) = &start {
+            refuse_shared_record(options, files, |dir| registry.shares(dir))?;
+        }
         if let Some(trouble) = registry.settings_trouble() {
             say(format_args!("settings: {trouble}"));
         }
@@ -367,6 +416,21 @@ mod unix {
         Box::new(NoPlatformKeys)
     }
 
+    /// What starts the service when the person signs in, which this crate's
+    /// tests never change either.
+    fn autostart(options: &ServeOptions, program: &Path) -> Box<dyn Autostart> {
+        #[cfg(target_os = "linux")]
+        if options.system_keys
+            && !cfg!(test)
+            && let Ok(data_dir) = std::path::absolute(&options.data_dir)
+            && let Some(start) = crate::autostart::SystemStart::here(program.to_owned(), data_dir)
+        {
+            return Box::new(start);
+        }
+        let _ = (options.system_keys, program);
+        Box::new(NoAutostart)
+    }
+
     /// The system's prompt, which this crate's tests never open either.
     fn prompt(options: &ServeOptions) -> Box<dyn Prompt> {
         #[cfg(target_os = "linux")]
@@ -379,12 +443,19 @@ mod unix {
 
     /// Where the person's session bus is.
     #[cfg(target_os = "linux")]
-    fn session_bus() -> Option<String> {
+    pub(crate) fn session_bus() -> Option<String> {
         if let Ok(address) = std::env::var("DBUS_SESSION_BUS_ADDRESS")
             && !address.is_empty()
         {
             return Some(address);
         }
+        user_bus()
+    }
+
+    /// Where the bus is that systemd has for the person, which all their
+    /// sessions share.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn user_bus() -> Option<String> {
         let run = std::env::var("XDG_RUNTIME_DIR").ok()?;
         let kind = "unix:path";
         Some(format!("{kind}={run}/bus"))

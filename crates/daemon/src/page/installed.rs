@@ -181,7 +181,7 @@ fn read(dir: &Path) -> io::Result<Page> {
 
 /// A regular file's bytes, at most `limit` of them; a link is not one, and a
 /// FIFO does not hold the service up.
-fn read_file(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+pub(crate) fn read_file(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let file = File::from(rustix::fs::open(path, flags, Mode::empty())?);
     if !file.metadata()?.is_file() {

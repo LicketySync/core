@@ -14,6 +14,8 @@
 
 #[cfg(unix)]
 pub mod api;
+#[cfg(unix)]
+pub mod autostart;
 pub mod clock;
 #[cfg(target_os = "linux")]
 mod dbus;

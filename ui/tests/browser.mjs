@@ -113,6 +113,85 @@ test("a duplicated tab takes the session over", async (t) => {
   assert.equal(await page.run(`return sessionStorage.length`), 0);
 });
 
+// The setup's last question, if there is one, and its last screen.
+async function endSetup(page) {
+  await page.until(`document.title.startsWith("Setup") && /One more thing|All set/
+    .test(document.querySelector("#heading")?.innerText)`, "the setup's end");
+  if (await page.run(`return document.body.innerText.includes("One more thing")`)) {
+    await page.click("No, I open it myself");
+  }
+  await page.says("LicketySync keeps working when you close this page.");
+  await page.click("Go to your folders");
+  await page.says("No folders yet");
+}
+
+test("the setup's last question decides whether it starts at sign-in", async (t) => {
+  const { service, page } = await signedIn(t, "--fresh");
+  const sent = () => page.requests.filter((r) =>
+    r.method === "POST" && r.url.endsWith("/service/sign-in-start"));
+  await page.click("Yes, use the recommended settings");
+  await page.says("Start LicketySync when you sign in?");
+  assert.equal(sent().length, 0, "nothing before the answer");
+  // Yes is the chosen one.
+  const chosen = await page.run(`return document.querySelector(".button-primary").innerText`);
+  assert.equal(chosen, "Yes, start it for me");
+  await page.click(chosen);
+  await page.says("LicketySync keeps working when you close this page.");
+  assert.deepEqual(sent().map((r) => JSON.parse(r.postData)), [{ on: true }]);
+  assert.ok(!(await page.run(`return document.body.innerText`)).includes("only when you open it"));
+  await page.click("Go to your folders");
+  await page.says("No folders yet");
+
+  // The settings have the switch, which acts at once.
+  await page.click("Settings");
+  await page.click("Do not start it when I sign in");
+  await page.until(`document.querySelector("#settings-start + p")?.innerText === "Off"`, "off");
+  assert.deepEqual(JSON.parse(sent()[1].postData), { on: false });
+  // And hear of a change made elsewhere.
+  const other = await browser.tab(await service.newLink());
+  await other.until(`document.querySelector(".empty")`, "the folders");
+  await other.click("Settings");
+  await other.click("Start LicketySync when I sign in");
+  await page.until(`document.querySelector("#settings-start + p")?.innerText === "On"`, "on");
+  assert.deepEqual(page.problems, []);
+});
+
+// Regression: the page said that the setup was answered, and led away from its
+// last question, until the system had said how the start is.
+test("the setup's question stays until the last one takes its place", async (t) => {
+  const { page } = await signedIn(t, "--fresh");
+  await page.until(`document.querySelector("#heading")?.innerText === "Welcome to LicketySync"`);
+  await page.run(`
+    const send = window.fetch;
+    window.fetch = async (...request) => {
+      const answer = await send(...request);
+      if (answer.url.endsWith("/service/sign-in-start")) await new Promise((r) => window.go = r);
+      return answer;
+    };`);
+  await page.click("Yes, use the recommended settings");
+  await page.until(`window.go`, "the look at the start");
+  // News of the answer comes meanwhile.
+  await page.until(`performance.getEntriesByType("resource")
+    .filter((r) => r.name.endsWith("/settings")).length > 2`, "the settings again");
+  await page.call("Runtime.evaluate", {
+    expression: "new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))",
+    awaitPromise: true,
+  });
+  assert.equal(await page.run(`return document.querySelector("#heading").innerText`),
+    "Welcome to LicketySync");
+  await page.run(`window.go()`);
+  await page.says("Start LicketySync when you sign in?");
+});
+
+test("without a start at sign-in the setup says what that means", async (t) => {
+  const { page } = await signedIn(t, "--fresh");
+  await page.click("Yes, use the recommended settings");
+  await page.click("No, I open it myself");
+  await page.says("it starts again only when you open it");
+  assert.ok(page.requests.every((r) =>
+    !(r.method === "POST" && r.url.endsWith("/service/sign-in-start"))));
+});
+
 test("the setup is answered with one click, and nothing before it", async (t) => {
   const { service, page } = await signedIn(t, "--fresh");
   // A new device starts with it, once.
@@ -127,7 +206,7 @@ test("the setup is answered with one click, and nothing before it", async (t) =>
   await page.says("Welcome to LicketySync");
   assert.ok(page.requests.every((r) => r.method !== "PATCH"));
   await page.click("Yes, use the recommended settings");
-  await page.says("No folders yet");
+  await endSetup(page);
   const answer = page.requests.find((r) => r.method === "PATCH");
   const { connectivity } = JSON.parse(answer.postData);
   assert.ok(connectivity.length > 0);
@@ -530,7 +609,7 @@ test("the setup says what strangers see, and leaves other changes staged", async
   await page.run(`location.hash = "#/setup"`);
   await page.says("strangers’ computers on the internet see this device’s internet address");
   await page.click("Yes, use the recommended settings");
-  await page.says("No folders yet");
+  await endSetup(page);
   await page.click("Settings");
   await page.says("1 change not applied yet.");
 });
@@ -696,7 +775,7 @@ test("a real folder is made, shared, unlinked and joined with its key", async (t
   mkdirSync(photos);
   writeFileSync(join(photos, "a.txt"), "a");
   await page.click("Yes, use the recommended settings");
-  await page.says("No folders yet");
+  await endSetup(page);
   const add = async (view, path) => {
     await page.run(`location.hash = "${view}"`);
     if (view === "#/join") {
@@ -750,6 +829,7 @@ test("the setup stands where a folder would be added, and then makes way", async
     await page.until(`document.title.startsWith("Setup")`, "the title");
   }
   await page.click("Yes, use the recommended settings");
+  await page.click("Go on to your folder");
   await page.until(`document.querySelector("form")`, "the form");
   await page.says("Which folder?");
   await page.until(`document.activeElement.id === "heading"`, "the keyboard at the form");
@@ -766,7 +846,7 @@ test("the real service keeps what is chosen, and shows no setting that does noth
   await page.run(`document.querySelectorAll(".setting")[1].querySelectorAll("input")[1].click()`);
   await page.fill("This device's name", "Attic");
   await page.click("Apply");
-  await page.says("No folders yet");
+  await endSetup(page);
   const other = await browser.tab(await service.newLink());
   await other.until(`document.querySelector(".empty")`, "the folders");
   await other.click("Settings");
@@ -796,7 +876,7 @@ const settingsFile = (service) => join(service.data, "settings.ini");
 async function answered(t) {
   const { service, page } = await signedIn(t, "--real");
   await page.click("Yes, use the recommended settings");
-  await page.says("No folders yet");
+  await endSetup(page);
   return { service, page, file: settingsFile(service) };
 }
 async function changeName(page, name) {
@@ -893,7 +973,7 @@ test("the setup waits for a wrong settings file, and confirms a right one", asyn
   await page.click("Yes, use the recommended settings");
   await page.says("Your settings file says");
   await page.click("Use these settings");
-  await page.says("No folders yet");
+  await endSetup(page);
   await page.click("Settings");
   await page.until(`document.querySelector(".setting")`, "the settings");
   assert.deepEqual(await chosen(page), [2, 1], "on, and off");
@@ -913,7 +993,7 @@ test("the setup confirms a settings file that another program keeps only as it i
   writeFileSync(kept, text);
   await page.click("Check again");
   await page.click("Use these settings");
-  await page.says("No folders yet");
+  await endSetup(page);
   assert.equal(readFileSync(kept, "utf8"), text);
   await page.click("Settings");
   await page.until(`document.querySelector(".setting")`, "the settings");

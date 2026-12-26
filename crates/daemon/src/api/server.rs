@@ -26,7 +26,7 @@ use super::events::Changes;
 use super::owner::OwnerLookup;
 use super::request::Door;
 use super::sessions::Sessions;
-use super::update;
+use super::{keyring, update};
 use crate::clock::{Clock, Random};
 use crate::page::Page;
 use crate::program::{CannotStart, Program};
@@ -159,7 +159,8 @@ const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 pub struct Server {
     pub(super) app: Arc<App>,
     private: Listening,
-    updates: JoinHandle<()>,
+    /// What looks after the program and the keyring in the background.
+    looks: [JoinHandle<()>; 2],
 }
 
 /// A listener at work.
@@ -214,12 +215,15 @@ impl Server {
             asked: watch::Sender::new(None),
         });
         let door = Arc::new(Door::private(app.clone()));
-        let updates = tokio::spawn(update::watch(app.clone()));
+        let looks = [
+            tokio::spawn(update::watch(app.clone())),
+            tokio::spawn(keyring::watch(app.clone())),
+        ];
         let private = Listening::start(Port::Private(socket), door);
         Ok(Self {
             app,
             private,
-            updates,
+            looks,
         })
     }
 
@@ -241,7 +245,7 @@ impl Server {
     /// stopping, so a client knows how long to wait.
     pub async fn stop(self, others: impl Future<Output = ()>) {
         self.app.stopping.store(true, Ordering::Release);
-        self.updates.abort();
+        self.looks.iter().for_each(JoinHandle::abort);
         // Before the sessions end, or their end closes the port at once.
         let browser = self.app.browser.open.lock().await.take();
         self.app.sessions.stop();

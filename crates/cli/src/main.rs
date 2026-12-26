@@ -9,7 +9,7 @@
 //! - [`private`] and [`client`]: the way to the service, and its requests.
 //! - [`console`], [`hidden`] and [`text`]: the terminal, typing unseen, and
 //!   what may reach it (TM-20).
-//! - [`app`]: what the commands share; [`setup`], [`folders`], [`look`] and
+//! - [`app`]: what the commands share; [`setup`], [`sign_in`], [`folders`], [`look`] and
 //!   [`open`] are the commands.
 //!
 //! A key or passphrase is never an argument: other users can read a command
@@ -31,12 +31,13 @@ mod open;
 mod private;
 mod restart;
 mod setup;
+mod sign_in;
 #[cfg(test)]
 mod tests;
 mod text;
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 #[cfg(unix)]
@@ -130,7 +131,19 @@ fn no_core_dumps() -> std::io::Result<()> {
     Ok(())
 }
 
-fn run(options: Options) -> Result<(), Failure> {
+fn run(mut options: Options) -> Result<(), Failure> {
+    let by_system = matches!(
+        options.command,
+        Task::Serve {
+            by_system: true,
+            ..
+        }
+    );
+    // One that is given wins, as after a restart.
+    let recorded = by_system && options.data_dir.is_none();
+    if recorded {
+        options.data_dir = Some(recorded_data_dir()?);
+    }
     let data = options.data_dir.or_else(default_data_dir).ok_or_else(|| {
         Failure::said("Your home directory is not known. Say where to keep data with --data-dir.")
     })?;
@@ -145,9 +158,15 @@ fn run(options: Options) -> Result<(), Failure> {
     match options.command {
         Task::Serve {
             background,
+            by_system,
             stand_in,
             fresh,
-        } => serve(&data, background, stand_in, fresh),
+        } => {
+            let mut options = ServeOptions::new(data);
+            options.recorded = recorded;
+            stand_in_for(&mut options, stand_in, fresh);
+            serve(options, background, by_system)
+        }
         command => tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
@@ -203,6 +222,8 @@ async fn command_with<D: Dial, C: Console, S: open::Desktop>(
         } => app.issues_run(id, action, &request).await,
         Task::Doctor => app.doctor().await,
         Task::Setup { recommended } => app.setup(recommended).await,
+        Task::StartAtSignIn(None) => app.show_sign_in_start().await,
+        Task::StartAtSignIn(Some(on)) => app.set_sign_in_start(on).await,
         Task::SettingsList => app.settings_list().await,
         Task::SettingsSet(change) => app.settings_set(change).await,
         Task::SettingsReset { last_good } => app.settings_reset(last_good).await,
@@ -223,8 +244,42 @@ fn page_to_show(console: &mut impl Console, installed: Result<Page, NoPage>) -> 
     })
 }
 
+/// The data directory for a start by the system, which has none of the
+/// person's variables. A record of it that cannot be used stops the start:
+/// another directory would look like an empty LicketySync.
+#[cfg(target_os = "linux")]
+fn recorded_data_dir() -> Result<PathBuf, Failure> {
+    use licketysync_daemon::autostart::Account;
+    let recorded = Account::own().and_then(|account| account.data_dir());
+    recorded.map_err(|why| {
+        Failure::said(format!(
+            "LicketySync does not know where its data is, so it did not start. {why} Open \
+             LicketySync yourself, turn \"Start when you sign in\" off and on again, or run \
+             \"licketysync start-at-sign-in on\"."
+        ))
+    })
+}
+
+/// Nothing starts it on the other systems yet.
+#[cfg(not(target_os = "linux"))]
+fn recorded_data_dir() -> Result<PathBuf, Failure> {
+    Err(Failure::said(
+        "This system cannot start LicketySync by itself yet.",
+    ))
+}
+
+#[cfg(feature = "stand-in")]
+fn stand_in_for(options: &mut ServeOptions, stand_in: bool, fresh: bool) {
+    options.stand_in = stand_in;
+    options.fresh = fresh;
+}
+
+/// There are no such flags without the feature.
+#[cfg(not(feature = "stand-in"))]
+fn stand_in_for(_: &mut ServeOptions, _: bool, _: bool) {}
+
 /// Runs the service until it is told to stop.
-fn serve(data: &Path, background: bool, stand_in: bool, fresh: bool) -> Result<(), Failure> {
+fn serve(mut options: ServeOptions, background: bool, by_system: bool) -> Result<(), Failure> {
     // Before any thread starts, or a signal would end the process at once.
     // Here alone: a client command does end with Ctrl-C.
     #[cfg(unix)]
@@ -236,28 +291,16 @@ fn serve(data: &Path, background: bool, stand_in: bool, fresh: bool) -> Result<(
         #[cfg(unix)]
         let _ = rustix::process::setsid();
     }
-    #[cfg(feature = "stand-in")]
-    let mut options = {
-        let mut options = ServeOptions::new(data.to_owned());
-        options.stand_in = stand_in;
-        options.fresh = fresh;
-        options
-    };
-    #[cfg(not(feature = "stand-in"))]
-    let mut options = {
-        // There are no such flags without the feature.
-        let _ = (stand_in, fresh);
-        ServeOptions::new(data.to_owned())
-    };
     #[cfg(unix)]
     {
         options.page = page_to_show(&mut Terminal, Page::installed());
     }
-    if !background {
+    let is_unseen = background || by_system;
+    if !is_unseen {
         "LicketySync is running. Press Ctrl-C to stop it.".clone_into(&mut options.running);
     }
     licketysync_daemon::serve(&options).map_err(|error| match error {
-        ServeError::AlreadyRunning if background => Failure::OtherRuns,
+        ServeError::AlreadyRunning if is_unseen => Failure::OtherRuns,
         error => Failure::said(error.to_string()),
     })
 }

@@ -172,7 +172,7 @@ alone, unless the file has a line of its own for where the rest goes:
   is refused.
 - A start by hand refuses a file that is missing or has a mistake, and names the line: a misspelled
   `data-directory` would otherwise open the person's usual data. A start by the system uses the
-  directory that was recorded (`local-api.md` §11.2), treats a wrong or missing file as section 3
+  directory that was recorded (`local-api.md` §7.1.1), treats a wrong or missing file as section 3
   does, and refuses only a file that names another directory. A changed `data-directory` counts after
   a restart.
 - Another file is new to the data, by section 3: what it says about connections answers nothing, and

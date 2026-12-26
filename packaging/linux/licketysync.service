@@ -1,0 +1,32 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
+# The user unit that the packages install in /usr/lib/systemd/user, switched
+# off. The program writes the same for a copy that no package installed.
+[Unit]
+Description=LicketySync keeps your folders the same on all your devices
+Documentation=https://licketysync.com
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=exec
+ExecStart="/usr/lib/licketysync/licketysync" serve --by-system
+Restart=on-failure
+RestartSec=5
+# Another LicketySync has the data already.
+RestartPreventExitStatus=4
+SuccessExitStatus=4
+LimitCORE=0
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=default.target

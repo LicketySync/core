@@ -23,6 +23,9 @@ const LOOK_AGAIN: Duration = Duration::from_millis(50);
 pub(crate) struct ThisComputer {
     data: PathBuf,
     service: Option<Child>,
+    /// The system's unit, if that was started.
+    #[cfg(target_os = "linux")]
+    unit: Option<licketysync_daemon::autostart::SystemStart>,
 }
 
 impl ThisComputer {
@@ -31,6 +34,8 @@ impl ThisComputer {
         Self {
             data,
             service: None,
+            #[cfg(target_os = "linux")]
+            unit: None,
         }
     }
 }
@@ -53,6 +58,17 @@ impl Desktop for ThisComputer {
         // a service of their own either way.
         // nosemgrep: rust.lang.security.current-exe.current-exe
         let program = std::env::current_exe()?;
+        // With a copy beside it, the system would show the unit as stopped,
+        // and its next start would find the data taken.
+        #[cfg(target_os = "linux")]
+        {
+            use licketysync_daemon::autostart::SystemStart;
+            let unit = SystemStart::here(program.clone(), self.data.clone());
+            self.unit = unit.filter(SystemStart::start_unit);
+            if self.unit.is_some() {
+                return Ok(());
+            }
+        }
         let mut command = Command::new(program);
         command.arg("--data-dir").arg(&self.data);
         command.args(["serve", "--background"]);
@@ -61,6 +77,15 @@ impl Desktop for ThisComputer {
     }
 
     fn ended(&mut self) -> Option<Ended> {
+        #[cfg(target_os = "linux")]
+        if let Some(unit) = &self.unit {
+            use licketysync_daemon::autostart::Running;
+            return match unit.running() {
+                Running::Up => None,
+                Running::Ended => Some(Ended::OtherRuns),
+                Running::Failed => Some(Ended::Failed),
+            };
+        }
         match self.service.as_mut()?.try_wait() {
             Ok(None) => None,
             Ok(Some(status)) if status.code() == Some(i32::from(OTHER_RUNS)) => {

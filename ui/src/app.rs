@@ -177,6 +177,22 @@ pub struct Question {
     pub action: &'static str,
 }
 
+/// Where the setup of a new device is once its settings are answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Finishing {
+    /// The answer is on its way. Until what follows is known the question
+    /// stays, although the settings may say already that it is answered.
+    Sending,
+    /// At its last question: whether to start at sign-in.
+    Asking,
+    /// At its last screen, which says what happens from now on.
+    Done {
+        /// Whether something starts it at sign-in; `None` when the system
+        /// did not say.
+        starts: Option<bool>,
+    },
+}
+
 /// What the views share.
 #[derive(Clone, Copy)]
 pub struct App {
@@ -200,6 +216,8 @@ pub struct App {
     pub draft: RwSignal<SettingsDraft>,
     /// Changes to folders not applied yet, kept across views.
     pub folder_drafts: RwSignal<BTreeMap<FolderRef, FolderDraft>>,
+    /// The end of the setup, while the person is at it.
+    pub finishing: RwSignal<Option<Finishing>>,
     /// The time, for "5 minutes ago".
     pub clock: RwSignal<u64>,
     question: RwSignal<Option<Question>>,
@@ -234,6 +252,7 @@ impl App {
             issues_shown,
             draft: RwSignal::default(),
             folder_drafts: RwSignal::default(),
+            finishing: RwSignal::new(None),
             clock: RwSignal::new(browser::now()),
             question: RwSignal::new(None),
             answer: StoredValue::new_local(None),

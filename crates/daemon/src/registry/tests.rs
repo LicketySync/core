@@ -22,12 +22,14 @@ use licketysync_api::folders::{ConsequenceKind, DirectoryRefusal, SetBrake};
 use licketysync_api::limits::PROMPT_PAUSE;
 use licketysync_api::peers::Connection;
 use licketysync_api::route::Listener;
+use licketysync_api::service::SignInState;
 use licketysync_api::settings::{SettingChange, SettingLevel, SettingState};
 use licketysync_engine::runtime::Entry;
 use licketysync_keys::{Suite, Tier as KeyTier, WriteSecret};
 
 use super::*;
 use crate::api::tests::{TestDir, registry};
+use crate::autostart::FakeAutostart;
 use crate::clock::testing::{CountingRandom, ManualClock};
 use crate::keystore::tests::FakePlatform;
 use crate::keystore::{NoPlatformKeys, PlatformKeys};
@@ -83,6 +85,7 @@ struct Rig {
     sync: Recorder,
     prompt: FakePrompt,
     clock: ManualClock,
+    autostart: FakeAutostart,
     state: RandomState,
 }
 
@@ -101,6 +104,7 @@ impl Rig {
             sync: Recorder::default(),
             prompt: FakePrompt::new(Some(Outcome::NoPrompt)),
             clock: ManualClock::new(),
+            autostart: FakeAutostart::default(),
             state: RandomState::new(),
         }
     }
@@ -141,6 +145,7 @@ impl Rig {
             computer: "tower".to_owned(),
             places: Places::new(data.clone(), home, None),
             settings_file: self.settings_file(),
+            autostart: Box::new(self.autostart.clone()),
             keys,
             random,
             syncing: Box::new(self.sync.clone()),
@@ -366,6 +371,63 @@ fn a_directory_that_is_swapped_after_the_check_is_refused() {
     assert_eq!(code(new.make()), Some(ErrorCode::BadPath));
     new.unmake();
     assert!(home.join("Music/New").exists());
+}
+
+#[test]
+fn tm_29_what_starts_at_sign_in_is_in_no_folder() {
+    let mut rig = Rig::new();
+    let state = rig.dir.0.join("home/Photos/state");
+    rig.autostart.dir = state.clone();
+    let registry = rig.open();
+    let turn = |on| registry.set_sign_in_start(&SetSignInStart { on });
+    assert_eq!(turn(true).unwrap().state, SignInState::On);
+    assert_eq!(turn(false).unwrap().state, SignInState::Off);
+    rig.add(&registry, &rig.ask("Photos", None)).unwrap();
+    assert!(registry.shares(&state) && !registry.shares(&rig.dir.0.join("home/Music")));
+    assert_eq!(code(turn(true)), Some(ErrorCode::CannotStartAtSignIn));
+    assert_eq!(registry.sign_in_start().unwrap().state, SignInState::Off);
+}
+
+/// Regression: a change that failed halfway was not told to the pages, which
+/// went on showing how the start was before it.
+#[test]
+fn a_failed_change_of_the_start_is_told_too() {
+    let mut rig = Rig::new();
+    rig.autostart.dir = rig.dir.0.join("home/state");
+    rig.autostart.fails = true;
+    let registry = rig.open();
+    let changed = registry.parts.changes.during(|| {
+        let set = registry.set_sign_in_start(&SetSignInStart { on: true });
+        assert_eq!(code(set), Some(ErrorCode::CannotStartAtSignIn));
+    });
+    assert_eq!(registry.sign_in_start().unwrap().state, SignInState::On);
+    assert!(changed.contains(&(Changed::Service, None)));
+}
+
+/// The start is turned on between the check of a folder and its adding.
+#[cfg(target_os = "linux")]
+#[test]
+fn tm_29_a_folder_is_judged_again_when_it_is_added() {
+    let rig = Rig::new();
+    let mut registry = rig.open();
+    let home = rig.dir.0.join("home");
+    let files = crate::autostart::Files::at(home.clone());
+    registry.parts.places.set_start(files);
+    let pause = Arc::new(Barrier::new(2));
+    registry.parts.places.pause = Some(pause.clone());
+    let entry = home.join(".config/autostart/app.licketysync.desktop");
+    std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+    let program = home.join("Photos/licketysync");
+    let text = format!("Exec=\"{}\" serve --by-system\n", program.display());
+    std::thread::scope(|scope| {
+        let adding = scope.spawn(|| rig.add(&registry, &rig.ask("Photos", None)));
+        pause.wait();
+        pause.wait();
+        pause.wait();
+        std::fs::write(entry, text).unwrap();
+        pause.wait();
+        assert_eq!(code(adding.join().unwrap()), Some(ErrorCode::BadPath));
+    });
 }
 
 #[test]

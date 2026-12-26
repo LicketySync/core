@@ -173,6 +173,25 @@ changed and why.
   - A dial that names no peer, and is not LAN discovery's, is refused.
   - A dial that meets another peer fails as a transport error (`UnexpectedPeer`), no longer as the
     swarm's `WrongPeerId`.
+- Daemon, command line, page, specs: LicketySync can start when you sign in, on Linux
+  (`local-api.md` §7.1.1). It is the last question of the first-run setup, with yes chosen; nothing
+  is registered before the answer. The page's settings and `licketysync start-at-sign-in on|off`
+  change it later, and show when it was turned off in the system's own settings, which LicketySync
+  never undoes by itself, or when another copy starts instead.
+  - It is a systemd user unit, the package's or one written for a copy that no package installed, and
+    an autostart entry on a desktop without systemd. The unit limits what a flaw could reach. It
+    leaves out every limit that needs a user namespace, since the service could then not tell whose
+    a connection from the browser is.
+  - What starts is only ever the running program, and only while nobody else can change it and no
+    folder holds it (TM-29). A unit that somebody else wrote is never changed.
+  - The start uses the data directory that was in use, from a record in the person's home directory,
+    since the system passes on none of the person's variables. A record that others could change stops
+    the start.
+  - `licketysync open` starts the unit where there is one, so that no second copy runs beside it.
+  - `packaging/linux/` has the unit and the entry for the menu of apps that a package installs.
+- Daemon: a keyring that opens after the service started is noticed though nobody asks. Until now
+  only a question for the service's state had it looked at, so a service that started at sign-in
+  would have stayed locked until somebody opened the page (`keys.md` §8.2).
 - Daemon, command line, page: `licketysync stop` and `licketysync restart`, and the service notices that
   an update waits for it (`spec/local-api.md` 7.1; TM-21, TM-29). Until now it ran on as the old version
   until somebody killed it or the computer started again.

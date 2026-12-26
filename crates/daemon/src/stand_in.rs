@@ -28,7 +28,8 @@ use licketysync_api::peers::{
 };
 use licketysync_api::route::Query;
 use licketysync_api::service::{
-    Done, KeyStoreLock, KeyStoreState, ServiceInfo, SetPassphrase, UnlockKeyStore,
+    Done, KeyStoreLock, KeyStoreState, ServiceInfo, SetPassphrase, SetSignInStart, SignInStart,
+    SignInState, UnlockKeyStore,
 };
 use licketysync_api::settings::{
     ChangeSettings, PutBackSettings, SeenSettings, SettingChange, SettingId, SettingState, Settings,
@@ -36,6 +37,7 @@ use licketysync_api::settings::{
 use licketysync_api::{Page, Secret};
 
 use crate::api::Changes;
+use crate::autostart::is;
 use crate::clock::Clock;
 use crate::service::{
     Answer, Backend, Caller, Confirming, check_room, issues, page, waiting_files,
@@ -79,6 +81,8 @@ struct State {
     book: Book,
     passphrase: Option<Secret>,
     locked: bool,
+    /// Whether it starts at sign-in.
+    starts: bool,
     folders: BTreeMap<FolderRef, Made>,
     issues: BTreeMap<u64, Issue>,
     next: u64,
@@ -227,6 +231,7 @@ impl StandIn {
             book: Book::default(),
             passphrase: None,
             locked: false,
+            starts: false,
             folders: BTreeMap::new(),
             issues: BTreeMap::new(),
             next: 100,
@@ -629,6 +634,22 @@ fn rank(tier: Tier) -> u8 {
 impl Backend for StandIn {
     fn shares_program(&self) -> bool {
         false
+    }
+
+    fn look_at_keyring(&self) {}
+
+    fn sign_in_start(&self) -> Answer<SignInStart> {
+        Ok(is(if self.state().starts {
+            SignInState::On
+        } else {
+            SignInState::Off
+        }))
+    }
+
+    fn set_sign_in_start(&self, request: &SetSignInStart) -> Answer<SignInStart> {
+        self.state().starts = request.on;
+        self.changes.mark(Changed::Service, None);
+        self.sign_in_start()
     }
 
     fn service(&self) -> Answer<ServiceInfo> {

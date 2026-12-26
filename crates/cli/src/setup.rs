@@ -95,7 +95,9 @@ impl<D: Dial, C: Console> App<D, C> {
         };
         let done = self.apply(settings.revision, changes).await?;
         self.show_settings(&done.value, |id| ask.iter().any(|setting| setting.id == id))?;
-        self.say("Your settings are saved. You can add a folder now.")?;
+        self.say("Your settings are saved.")?;
+        self.ask_sign_in_start(!recommended).await?;
+        self.say("You can add a folder now.")?;
         Ok(done)
     }
 
@@ -129,7 +131,9 @@ impl<D: Dial, C: Console> App<D, C> {
         self.show_in_file(file, ask)?;
         if self.console.can_ask() && self.agrees("Use these settings?")? {
             let done = self.apply(settings.revision, changes).await?;
-            self.say("Your settings are confirmed. You can add a folder now.")?;
+            self.say("Your settings are confirmed.")?;
+            self.ask_sign_in_start(true).await?;
+            self.say("You can add a folder now.")?;
             return Ok(Some(done));
         }
         if file.managed || !self.console.can_ask() {
@@ -303,6 +307,7 @@ impl<D: Dial, C: Console> App<D, C> {
             if settings.advanced.value { "on" } else { "off" }.to_owned(),
         ]);
         self.show_table(&rows)?;
+        self.list_sign_in_start().await?;
         if let Some(file) = &settings.file {
             self.say("")?;
             self.show_place(file)?;

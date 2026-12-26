@@ -998,8 +998,9 @@ file     = head || body || H("licketysync/v1/hash/key-store", head || body)
   not come back right. A platform that is locked or has lost the key leaves the store locked. The two
   are told apart, since unlocking helps only the first: a lost key takes a backup of the keyring, or
   a new store and each folder's key from another device. The platform never asks the person at the
-  start, only when they unlock, add a key or set a passphrase; the service looks again by itself, at
-  most every few seconds and only while somebody asks for its state.
+  start, only when they unlock, add a key or set a passphrase. While a keyring keeps the store
+  locked, the service looks again by itself, every 12 s, and at most every 5 s while somebody asks
+  for its state: a service that starts at sign-in can be there before the keyring is open.
 - The file's size shows about how many folders there are, and of which tiers.
 
 ### 8.3 Linked devices (removed)
@@ -1030,7 +1031,7 @@ things to §8.2's file. A store that needs neither is written in format 1, which
 - The file then holds the store key a second time, sealed under the start-up key and bound to the
   file's head. Only a store with a passphrase can have it, since a keyring is locked at that moment
   anyway.
-- It is added only at an unlock where the person agreed (`local-api.md` §11.3). Finding a start-up key
+- It is added only at an unlock where the person agreed (`local-api.md` §11.2). Finding a start-up key
   at hand is no agreement.
 - When the store key changes (a new passphrase or a higher cost), it is sealed again if the start-up
   key is at hand. Otherwise the second copy is dropped and the person is told.
@@ -1052,9 +1053,6 @@ seed of the device for its own disk, written in the same transaction as what it 
 passphrase is given and the tag checked, nothing opens and nothing is contacted; if the tag is wrong,
 nothing opens. An older copy of the whole store has a right tag, and the index stores are not covered
 (`threat-model.md` §3.4).
-
-**A keyring that opens late.** Without anybody asking for its state, a service whose store is locked
-by a keyring looks again by itself, without the platform asking the person, until it is open.
 
 ## 9. Test vectors the keys crate must publish
 

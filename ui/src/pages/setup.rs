@@ -14,19 +14,24 @@ use licketysync_api::settings::{
 };
 use licketysync_api::texts::{SETUP_PROMISE, SETUP_QUESTION};
 
-use crate::app::{App, Doing};
+use crate::app::{App, Doing, Finishing};
 use crate::browser;
 use crate::draft::{SettingsDraft, asked};
 use crate::parts::{ActionButton, FailureNote, Heading, Icon, Mood, Pic, Zippy};
 use crate::view::View;
 
 use super::settings_file::FileNotes;
+use super::sign_in_start::next_step;
 
 #[component]
 pub fn Setup() -> impl IntoView {
     let app = App::get();
+    let settings = Memo::new(move |before: Option<&Option<Settings>>| match before {
+        Some(before) if app.finishing.get() == Some(Finishing::Sending) => before.clone(),
+        _ => app.settings.get(),
+    });
     move || {
-        app.settings.get().map(|settings| {
+        settings.get().map(|settings| {
             if settings.setup.ask.is_empty() {
                 view! { <Answered/> }.into_any()
             } else if settings.file_problem().is_some() {
@@ -169,19 +174,31 @@ fn send(app: &App, doing: Doing, answer: SettingsDraft) {
     let Some(request) = answer.request() else {
         return;
     };
+    // Before it is sent: news of the change may come before the answer.
+    let first = app.settings.now().is_some_and(|s| !s.setup.answered);
     doing.start(async move {
+        if first {
+            app.finishing.try_set(Some(Finishing::Sending));
+        }
         let applied = app
             .link
             .call::<ApplySettings>(&[], &Query::default(), &request)
-            .await?;
+            .await
+            .inspect_err(|_| {
+                app.finishing.try_set(None);
+            })?;
+        if first {
+            let step = next_step(app.link).await;
+            app.finishing.try_set(Some(step));
+        }
         app.draft.update(|draft| draft.settle(&answer, &applied));
         let managed = applied.is_managed();
         app.settings.put(applied);
         app.service.refresh();
         app.say(if managed {
-            "All set."
+            "Saved."
         } else {
-            "All set. You can change this in the settings at any time."
+            "Saved. You can change this in the settings at any time."
         });
         // In place of the form for a folder, that form is next.
         match app.view.get_untracked() {

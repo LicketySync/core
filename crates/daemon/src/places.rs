@@ -29,6 +29,9 @@ pub struct Places {
     settings_file: Option<PathBuf>,
     /// The running program.
     program: Option<PathBuf>,
+    /// What decides on the start at sign-in.
+    #[cfg(target_os = "linux")]
+    start: Option<crate::autostart::Files>,
     /// The person's home directory; without one nothing is known of the
     /// others, and a browser chooses no place.
     home: Option<PathBuf>,
@@ -54,6 +57,8 @@ impl Places {
             data_dir,
             settings_file: None,
             program: None,
+            #[cfg(target_os = "linux")]
+            start: None,
             home,
             settings,
             #[cfg(test)]
@@ -73,22 +78,96 @@ impl Places {
         self.program = Some(path);
     }
 
+    /// Keeps folders away from what decides on the start at sign-in, and from
+    /// the program that starts then (TM-29).
+    #[cfg(target_os = "linux")]
+    pub(crate) fn set_start(&mut self, files: crate::autostart::Files) {
+        self.start = Some(files);
+    }
+
+    /// The directories that decide on the start at sign-in, and those of the
+    /// programs that start then, as they are now. One that cannot be found
+    /// starts nothing either.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(clippy::unused_self, reason = "nothing starts there yet")
+    )]
+    fn start_places(&self) -> (Vec<Place>, Vec<Place>) {
+        #[cfg(target_os = "linux")]
+        if let Some(files) = &self.start {
+            let find = |dir: &Path| Place::find(dir).ok();
+            let programs = files.programs();
+            return (
+                files.dirs().iter().filter_map(|dir| find(dir)).collect(),
+                programs
+                    .iter()
+                    .filter_map(|at| find(at.parent()?))
+                    .collect(),
+            );
+        }
+        (Vec::new(), Vec::new())
+    }
+
+    /// Checks a folder's place against the start at sign-in once more, which
+    /// may have been turned on since [`Places::check`].
+    ///
+    /// # Errors
+    /// `bad-path`.
+    pub(crate) fn check_start(&self, path: &Path) -> Answer<()> {
+        #[cfg(test)]
+        self.wait();
+        let place = Place::find(path).map_err(|_| ErrorCode::BadPath)?;
+        let (own, programs) = self.start_places();
+        if own.iter().any(|dir| place.touches(dir))
+            || programs.iter().any(|dir| dir.lies_in(&place))
+        {
+            return Err(ErrorCode::BadPath.into());
+        }
+        Ok(())
+    }
+
     /// The directory of the running program, or why it cannot be found.
     fn program_place(&self) -> Option<io::Result<Place>> {
         Some(Place::find(self.program.as_ref()?.parent()?))
     }
 
+    #[cfg(test)]
+    fn wait(&self) {
+        if let Some(pause) = &self.pause {
+            pause.wait();
+            pause.wait();
+        }
+    }
+
     /// Whether the running program is in one of these folders, which look at
     /// their disks to be told.
     pub(crate) fn shares_program<'a>(&self, roots: impl IntoIterator<Item = &'a Path>) -> bool {
-        self.program_place().is_some_and(|dir| {
-            // It could be anywhere.
-            let Ok(dir) = dir else { return true };
-            roots
-                .into_iter()
-                .filter_map(|root| Place::find(root).ok())
-                .any(|root| dir.lies_in(&root))
-        })
+        self.program_place().is_some_and(|dir| holds(dir, roots))
+    }
+
+    /// Whether one of these folders is or holds this directory, which need not
+    /// be there yet.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn shares<'a>(dir: &Path, roots: impl IntoIterator<Item = &'a Path>) -> bool {
+        holds(Place::find(dir), roots)
+    }
+
+    /// Whether it can be told where this directory is, which need not be there
+    /// yet.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn is_found(dir: &Path) -> bool {
+        Place::find(dir).is_ok()
+    }
+
+    /// Whether one of these folders is, holds or lies in this directory.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn touches<'a>(dir: &Path, roots: impl IntoIterator<Item = &'a Path>) -> bool {
+        // One that cannot be found could be anywhere.
+        let Ok(dir) = Place::find(dir) else {
+            return true;
+        };
+        let mut roots = roots.into_iter().filter_map(|root| Place::find(root).ok());
+        roots.any(|root| root.touches(&dir))
     }
 
     /// The settings file's directory, and then each one that links lead on to
@@ -145,18 +224,26 @@ impl Places {
         folders: impl IntoIterator<Item = (FolderRef, &'a Path)>,
     ) -> Answer<Rules> {
         #[cfg(test)]
-        if let Some(pause) = &self.pause {
-            pause.wait();
-            pause.wait();
-        }
+        self.wait();
         let data = Place::find(&self.data_dir).map_err(|_| ErrorCode::StoreFailed)?;
         let mut own = self.settings_places();
         let linked = own.split_off(own.len().min(1));
         let program = self.program_place().transpose();
         let program = program.map_err(|_| ErrorCode::BadPath)?;
+        let (start, started) = self.start_places();
         Ok(Rules {
-            own: own.into_iter().flatten().chain([data]).collect(),
-            others: linked.into_iter().flatten().chain(program).collect(),
+            own: own
+                .into_iter()
+                .flatten()
+                .chain([data])
+                .chain(start)
+                .collect(),
+            others: linked
+                .into_iter()
+                .flatten()
+                .chain(program)
+                .chain(started)
+                .collect(),
             private: match browser.then(|| self.private()) {
                 None => Private::Anything,
                 Some(Ok((home, settings))) => Private::KeepOut { home, settings },
@@ -183,6 +270,14 @@ impl Places {
         let home = self.home.as_deref()?;
         Some(Place::find(home).map_or_else(|_| home.to_owned(), |place| place.real))
     }
+}
+
+/// Whether one of these folders is or holds a place. One that cannot be found
+/// could be anywhere.
+fn holds<'a>(place: io::Result<Place>, roots: impl IntoIterator<Item = &'a Path>) -> bool {
+    let Ok(place) = place else { return true };
+    let mut roots = roots.into_iter().filter_map(|root| Place::find(root).ok());
+    roots.any(|root| place.lies_in(&root))
 }
 
 /// A path without links, what is missing at its end too, or as it is when it
@@ -266,9 +361,9 @@ impl Chosen {
 pub(crate) struct Rules {
     /// The service's own directories.
     own: Vec<Place>,
-    /// Where a link in the place of the settings file leads, and where the
-    /// program is. A folder that is or holds one would give that file to
-    /// others to change; one beneath it does not.
+    /// Where a link in the place of the settings file leads, and where programs
+    /// are that may be started. A folder that is or holds one would give that
+    /// file to others to change; one beneath it does not.
     others: Vec<Place>,
     private: Private,
     roots: Vec<(FolderRef, Place)>,

@@ -48,6 +48,10 @@ pub const UPDATE_LOOK: Duration = Duration::from_secs(15);
 /// by itself.
 pub const UPDATE_STILL: Duration = Duration::from_secs(30);
 
+/// How often the service looks whether the keyring that has the key to its
+/// folder keys is open by now.
+pub const KEYRING_LOOK: Duration = Duration::from_secs(12);
+
 /// How often the page tries again for a proof.
 pub const PROOF_TRIES: u32 = 10;
 /// The time between two tries.

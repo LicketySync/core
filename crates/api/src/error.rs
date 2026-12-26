@@ -187,6 +187,10 @@ error_codes! {
     CannotRestart = "cannot-restart", 409, None,
         "LicketySync cannot start the program that is installed now, so it was not stopped.",
         "Install LicketySync again, then try again.";
+    /// The start at sign-in cannot be turned on or off; the message says why.
+    CannotStartAtSignIn = "cannot-start-at-sign-in", 409, None,
+        "What starts when you sign in could not be changed.",
+        "Open LicketySync yourself after you sign in.";
     /// Another prompt is open.
     PromptOpen = "prompt-open", 409, None,
         "This computer is already asking whether it is you.",

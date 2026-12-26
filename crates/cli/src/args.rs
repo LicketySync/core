@@ -39,6 +39,8 @@ pub(crate) enum Task {
     Serve {
         /// Started by `open`: leave the terminal.
         background: bool,
+        /// Started by the system: use the data directory on record.
+        by_system: bool,
         /// With made-up folders.
         stand_in: bool,
         /// With those of a new device.
@@ -121,6 +123,8 @@ pub(crate) enum Task {
         /// With the recommended settings.
         recommended: bool,
     },
+    /// Show whether it starts at sign-in, or turn that on or off.
+    StartAtSignIn(Option<bool>),
     /// List the settings.
     SettingsList,
     /// Change some.
@@ -246,6 +250,7 @@ fn task(name: &str, found: &mut ArgMatches) -> Result<Task, clap::Error> {
     Ok(match name {
         "serve" => Task::Serve {
             background: flag(found, "background"),
+            by_system: flag(found, "by-system"),
             stand_in: flag(found, "stand-in"),
             fresh: flag(found, "fresh"),
         },
@@ -286,6 +291,11 @@ fn task(name: &str, found: &mut ArgMatches) -> Result<Task, clap::Error> {
         "setup" => Task::Setup {
             recommended: flag(found, "recommended"),
         },
+        "start-at-sign-in" => Task::StartAtSignIn(
+            found
+                .remove_one::<String>("answer")
+                .map(|answer| answer == "on"),
+        ),
         "settings list" => Task::SettingsList,
         "settings reset" => Task::SettingsReset {
             last_good: flag(found, "last-good"),
@@ -522,7 +532,10 @@ fn command() -> Command {
     };
     let mut serve = Command::new("serve")
         .about("Run LicketySync here, until you stop it")
-        .arg(switch_arg("background", "Leave the terminal").hide(true));
+        .args([
+            switch_arg("background", "Leave the terminal").hide(true),
+            switch_arg("by-system", "Use the data directory on record").hide(true),
+        ]);
     if cfg!(feature = "stand-in") {
         serve = serve.args([
             switch_arg("stand-in", "Show made-up folders, to try things out"),
@@ -673,6 +686,14 @@ fn command() -> Command {
                     "recommended",
                     "Use the recommended settings without being asked",
                 )),
+            Command::new("start-at-sign-in")
+                .about("Show whether LicketySync starts when you sign in, or turn that on or off")
+                .arg(
+                    Arg::new("answer")
+                        .value_name("on|off")
+                        .value_parser(["on", "off"])
+                        .help("Turn it on or off; without it, only show how it is"),
+                ),
             group("settings", "See and change the settings of this device").subcommands([
                 Command::new("list").about("List the settings"),
                 Command::new("set")
@@ -812,12 +833,25 @@ mod tests {
             task_of(&["open", "--no-browser"]),
             Task::Open { browser: false }
         );
-        let serve = Task::Serve {
-            background: false,
-            stand_in: false,
-            fresh: false,
-        };
-        assert_eq!(task_of(&["serve"]), serve);
+        for by_system in [false, true] {
+            let serve = Task::Serve {
+                background: false,
+                by_system,
+                stand_in: false,
+                fresh: false,
+            };
+            // What the unit and the autostart entry say.
+            let line = ["serve", "--by-system"];
+            assert_eq!(task_of(&line[..=usize::from(by_system)]), serve);
+        }
+        for (line, on) in [
+            (&["start-at-sign-in"][..], None),
+            (&["start-at-sign-in", "on"], Some(true)),
+            (&["start-at-sign-in", "off"], Some(false)),
+        ] {
+            assert_eq!(task_of(line), Task::StartAtSignIn(on));
+        }
+        assert!(read(&["start-at-sign-in", "maybe"]).is_err());
         let waiting = Task::Waiting {
             folder: name(),
             path: None,

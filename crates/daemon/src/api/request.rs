@@ -562,6 +562,8 @@ impl Call {
                 update: self.app.program.state(),
                 ..service
             }),
+            GetSignInStart => |()| backend.sign_in_start(),
+            SetSignInStart => |request| backend.set_sign_in_start(&request),
             UnlockKeys => |request| {
                 let _turn = self.passphrase_turn()?;
                 backend.unlock_keys(&request)

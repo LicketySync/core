@@ -25,7 +25,7 @@ use crate::peers::{Connection, HeldBy, Reason};
 use crate::route::{
     self, Credential, Endpoint as _, ListWaiting, Listener, Method, Query, StreamEvents, find,
 };
-use crate::service::{Done, KeyStoreLock, KeyStoreState, UnlockKeyStore, UpdateState};
+use crate::service::{Done, KeyStoreLock, KeyStoreState, SignInState, UnlockKeyStore, UpdateState};
 use crate::session::{self, SignInCode};
 use crate::settings::{
     ChangeSettings, ConnectivitySetting, SettingChange, SettingId, SettingLevel, SettingState,
@@ -209,6 +209,7 @@ fn every_word_reads_back() {
         Reason,
         SettingId,
         SettingLevel,
+        SignInState,
         Tier,
         UpdateState,
     );
@@ -448,6 +449,7 @@ fn everything_has_its_own_words() {
     distinct(KeyStoreState::ALL, KeyStoreState::label);
     distinct(KeyStoreLock::ALL, KeyStoreLock::label);
     distinct(UpdateState::ALL, UpdateState::label);
+    distinct(SignInState::ALL, SignInState::label);
     distinct(Tier::ALL, Tier::name);
     distinct(Tier::ALL, Tier::label);
     distinct(KeyProblem::ALL, KeyProblem::message);
@@ -929,6 +931,10 @@ fn the_limits_are_the_specs() {
             "| every {} s; the service restarts by itself once it has been still for {} s |",
             UPDATE_LOOK.as_secs(),
             UPDATE_STILL.as_secs()
+        ),
+        format!(
+            "| every {} s while one keeps the key store locked |",
+            KEYRING_LOOK.as_secs()
         ),
         format!("| {PROOF_TRIES} tries, {} s apart |", PROOF_RETRY.as_secs()),
         format!("| Connections | {MAX_CONNECTIONS} for each listener;"),

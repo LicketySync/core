@@ -22,7 +22,9 @@ use licketysync_api::issues::{Action, Issue, IssueId, Issues, RunAction};
 use licketysync_api::limits::PAGE_ENTRIES;
 use licketysync_api::peers::{AskPath, FolderPeer, HeldBy, PathStatus, Peer, Reason, WaitingFiles};
 use licketysync_api::route::{Listener, Query};
-use licketysync_api::service::{Done, ServiceInfo, SetPassphrase, UnlockKeyStore};
+use licketysync_api::service::{
+    Done, ServiceInfo, SetPassphrase, SetSignInStart, SignInStart, UnlockKeyStore,
+};
 use licketysync_api::settings::{
     ChangeSettings, PutBackSettings, SeenSettings, SettingId, Settings,
 };
@@ -44,6 +46,13 @@ pub trait Backend: Send + Sync + 'static {
     /// Whether a folder holds the running program, which others may then
     /// change (TM-29).
     fn shares_program(&self) -> bool;
+    /// Every now and then: opens the key store if the keyring that has its key
+    /// is open by now, without asking the person.
+    fn look_at_keyring(&self);
+    /// `GET /service/sign-in-start`.
+    fn sign_in_start(&self) -> Answer<SignInStart>;
+    /// `POST /service/sign-in-start`.
+    fn set_sign_in_start(&self, request: &SetSignInStart) -> Answer<SignInStart>;
     /// `POST /key-store/unlock`.
     fn unlock_keys(&self, request: &UnlockKeyStore) -> Answer<Done>;
     /// `POST /key-store/passphrase`.

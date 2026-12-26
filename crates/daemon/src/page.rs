@@ -9,6 +9,8 @@ use bytes::Bytes;
 
 #[cfg(unix)]
 mod installed;
+#[cfg(target_os = "linux")]
+pub(crate) use installed::read_file;
 #[cfg(unix)]
 pub use installed::{NoPage, PAGE_DIR, digest_of};
 

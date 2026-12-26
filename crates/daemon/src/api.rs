@@ -9,6 +9,7 @@
 mod answer;
 mod connection;
 mod events;
+mod keyring;
 mod owner;
 mod request;
 mod server;

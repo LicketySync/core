@@ -9,7 +9,7 @@ use crate::error::KeyProblem;
 use crate::folders::{ConsequenceKind, DirectoryRefusal, FolderState, Tier};
 use crate::issues::{Action, IssueCode};
 use crate::peers::{Connection, HeldBy, Reason};
-use crate::service::{KeyStoreLock, KeyStoreState, UpdateState};
+use crate::service::{KeyStoreLock, KeyStoreState, SignInState, UpdateState};
 use crate::settings::{
     ChangedSetting, FileProblem, PutBack, SettingId, SettingLevel, SettingState,
 };
@@ -282,6 +282,35 @@ impl UpdateState {
                 "An update could not be started, so LicketySync goes on as the version before. \
                  Install it again."
             }
+        }
+    }
+}
+
+/// The switch for the start at sign-in.
+pub const SIGN_IN_NAME: &str = "Start when you sign in";
+
+/// The last question of the first-run setup.
+pub const SIGN_IN_QUESTION: &str = "Start LicketySync when you sign in?";
+
+/// What the setup says at its end.
+pub const KEEPS_WORKING: &str = "LicketySync keeps working when you close this page. To open it \
+    again, choose LicketySync in your apps, or type \"licketysync open\" in a terminal.";
+
+/// Said when nothing starts the service at sign-in.
+pub const ONLY_WHEN_OPENED: &str =
+    "After you restart the computer, it starts again only when you open it.";
+
+impl SignInState {
+    /// The state in words.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::On => "On",
+            Self::Off => "Off",
+            Self::OffInSystem => "Turned off in this computer's own settings",
+            Self::AnotherCopy => "Something else starts: another copy, or another data folder",
+            Self::Unavailable => "This computer has nothing that could start it",
+            Self::Other => "Not known",
         }
     }
 }

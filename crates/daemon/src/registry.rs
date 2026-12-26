@@ -23,7 +23,10 @@ use licketysync_api::issues::{Action, IssueId, Issues, RunAction};
 use licketysync_api::limits::MAX_NUMBER;
 use licketysync_api::peers::{AskPath, FolderPeer, PathStatus, Peer, WaitingFiles};
 use licketysync_api::route::Query;
-use licketysync_api::service::{Done, KeyStoreState, ServiceInfo, SetPassphrase, UnlockKeyStore};
+use licketysync_api::service::{
+    Done, KeyStoreLock, KeyStoreState, ServiceInfo, SetPassphrase, SetSignInStart, SignInStart,
+    UnlockKeyStore,
+};
 use licketysync_api::settings::{
     ChangeSettings, PutBackSettings, SeenSettings, SettingId, Settings,
 };
@@ -36,6 +39,7 @@ use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 
 use crate::api::Changes;
+use crate::autostart::Autostart;
 use crate::clock::{Clock, Random};
 use crate::directories;
 use crate::keystore::{Asking, KeyStore, KeyStoreError, drawn};
@@ -113,6 +117,8 @@ pub struct Parts {
     pub clock: Arc<dyn Clock>,
     /// Where new keys and numbers come from.
     pub random: Arc<dyn Random>,
+    /// What starts the service when the person signs in.
+    pub autostart: Box<dyn Autostart>,
     /// What asks the person before a write key is shown.
     pub guard: Guard,
     /// What syncs the folders.
@@ -630,6 +636,7 @@ impl Registry {
             }
             self.new_number(&state)?
         };
+        self.parts.places.check_start(chosen.path())?;
         chosen.make()?;
         self.keep_folder(number, chosen.path(), key, addresses, book)
             .inspect_err(|_| chosen.unmake())?;
@@ -758,6 +765,19 @@ impl Registry {
             Some(self.parts.clock.total());
     }
 
+    /// Whether a folder of now or of the start is or holds this directory. It
+    /// looks at their disks.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn shares(&self, dir: &Path) -> bool {
+        Places::shares(dir, self.every_root().iter().map(PathBuf::as_path))
+    }
+
+    /// The folders of now and of the start.
+    fn every_root(&self) -> Vec<PathBuf> {
+        let now = self.state().roots().into_iter().map(|(_, path)| path);
+        now.chain(self.first_roots.iter().cloned()).collect()
+    }
+
     fn set_paused(&self, number: FolderRef, paused: bool) -> Answer<Done> {
         self.change(number, |book| {
             let mut book = book.clone();
@@ -772,6 +792,26 @@ impl Backend for Registry {
     fn shares_program(&self) -> bool {
         let roots = self.first_roots.iter().map(PathBuf::as_path);
         self.parts.places.shares_program(roots)
+    }
+
+    fn look_at_keyring(&self) {
+        let keys = &self.parts.keys;
+        if keys.state() == KeyStoreState::Locked && keys.lock() == Some(KeyStoreLock::Keyring) {
+            self.look_at_keys();
+        }
+    }
+
+    fn sign_in_start(&self) -> Answer<SignInStart> {
+        self.parts.autostart.look()
+    }
+
+    fn set_sign_in_start(&self, request: &SetSignInStart) -> Answer<SignInStart> {
+        // A folder that is added meanwhile is judged after it.
+        let _turn = self.turn();
+        let now = self.parts.autostart.set(request.on, &self.every_root());
+        // What failed may have changed it too.
+        self.parts.changes.mark(Changed::Service, None);
+        now
     }
 
     fn service(&self) -> Answer<ServiceInfo> {

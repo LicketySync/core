@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=LicketySync
+Comment=Keeps your folders the same on all your devices
+Icon=app.licketysync
+Exec=licketysync open
+Terminal=false
+Categories=Network;FileTransfer;
+Keywords=sync;folders;files;share;

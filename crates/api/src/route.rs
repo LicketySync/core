@@ -20,7 +20,10 @@ use crate::folders::{
 use crate::issues::{IssueId, Issues, RunAction as RunActionRequest};
 use crate::limits::{MAX_NUMBER, PAGE_ENTRIES};
 use crate::peers::{AskPath, FolderPeer, PathStatus, Peer, WaitingFiles};
-use crate::service::{Done, ServiceInfo, SetPassphrase, UnlockKeyStore};
+use crate::service::{
+    Done, ServiceInfo, SetPassphrase, SetSignInStart as SetSignInStartRequest, SignInStart,
+    UnlockKeyStore,
+};
 use crate::session::{ProofRequest, Session, SessionProof, SignIn as SignInRequest, SignInCode};
 use crate::settings::{ChangeSettings, PutBackSettings, SeenSettings, Settings};
 use crate::wire::{Empty, Page, Types, Wire};
@@ -375,6 +378,10 @@ routes! {
     StopService: Post "/service/stop", Empty => Done, only_on(Listener::Private);
     /// Starts the service again, as the program that is installed now.
     RestartService: Post "/service/restart", Empty => Done;
+    /// Says whether the service starts when the person signs in.
+    GetSignInStart: Get "/service/sign-in-start", () => SignInStart;
+    /// Turns the start at sign-in on or off.
+    SetSignInStart: Post "/service/sign-in-start", SetSignInStartRequest => SignInStart;
     /// Unlocks the key store.
     UnlockKeys: Post "/key-store/unlock", UnlockKeyStore => Done, only_on(Listener::Private);
     /// Sets the key store's passphrase.

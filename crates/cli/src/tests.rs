@@ -27,13 +27,14 @@ use licketysync_api::folders::{
     PausedBy, Tier,
 };
 use licketysync_api::peers::Reason;
-use licketysync_api::service::UpdateState;
+use licketysync_api::service::{SignInState, UpdateState};
 use licketysync_api::settings::{
     ChangedSetting, ConnectivitySetting, FileProblem, NumberSetting, PutBack, SettingId,
     SettingLevel, SettingState, Settings, SettingsFile, Setup, SwitchSetting, TextSetting,
 };
 use licketysync_api::texts::{
-    ADVANCED_NAME, ARCHIVE_NAME, BRAKE_NAME, DEVICE_NAME, OPENS_AGAIN, keep_note,
+    ADVANCED_NAME, ARCHIVE_NAME, BRAKE_NAME, DEVICE_NAME, ONLY_WHEN_OPENED, OPENS_AGAIN,
+    SIGN_IN_NAME, SIGN_IN_QUESTION, keep_note,
 };
 use licketysync_api::{ApiError, ErrorCode, Secret, limits};
 use serde_json::{Value, json};
@@ -881,6 +882,118 @@ async fn tm_25_after_no_only_what_the_person_picked_is_sent() {
         let line = format!("    {level}: {}", level.label());
         assert!(ran.console.out.contains(&line), "{line}");
     }
+}
+
+const SIGN_IN_START: &str = "/service/sign-in-start";
+
+/// A new device whose system answers so about the start at sign-in.
+fn new_device_that_starts(state: SignInState) -> Fake {
+    new_device()
+        .on(&format!("GET {SIGN_IN_START}"), json!({ "state": state }))
+        .on(&format!("POST {SIGN_IN_START}"), json!({ "state": "on" }))
+}
+
+#[tokio::test]
+async fn the_setup_asks_last_about_the_start_at_sign_in() {
+    let turned = |fake: &Fake| fake.bodies(&format!("POST {SIGN_IN_START}"));
+    // Yes is chosen, so Enter is enough; an end of the input is no answer.
+    for (typed, on) in [
+        (&["yes", ""][..], true),
+        (&["yes", "YES"], true),
+        (&["yes", "no"], false),
+        (&["yes", "maybe"], false),
+        (&["yes"], false),
+    ] {
+        let fake = new_device_that_starts(SignInState::Off);
+        let ran = run(&fake, Lines::typing(typed), &["setup"]).await;
+        assert_eq!(ran.code(), 0, "{typed:?}");
+        assert_eq!(turned(&fake).len(), usize::from(on), "{typed:?}");
+        assert_eq!(ran.console.out().contains(ONLY_WHEN_OPENED), !on);
+        if on {
+            assert_eq!(turned(&fake), [json!({ "on": true })]);
+            // The settings first.
+            let seen = fake.seen();
+            let at = |method: &str| seen.iter().position(|seen| seen.route.starts_with(method));
+            assert!(at("PATCH") < at(&format!("POST {SIGN_IN_START}")));
+        }
+        assert!(ran.console.notes().contains(SIGN_IN_QUESTION));
+    }
+    // Nothing is asked about what is decided already, or cannot be.
+    for state in SignInState::ALL.iter().filter(|s| **s != SignInState::Off) {
+        let fake = new_device_that_starts(*state);
+        let ran = run(&fake, Lines::typing(&["yes", "yes"]), &["setup"]).await;
+        assert_eq!((ran.code(), turned(&fake).len()), (0, 0), "{state}");
+        assert!(!ran.console.notes().contains(SIGN_IN_QUESTION));
+    }
+    // A setup without questions registers nothing, and says what does.
+    let fake = new_device_that_starts(SignInState::Off);
+    let line = ["setup", "--recommended"];
+    let ran = run(&fake, Lines::typing(&["yes"]), &line).await;
+    assert_eq!((ran.code(), turned(&fake).len()), (0, 0));
+    assert!(
+        ran.console
+            .out()
+            .contains("licketysync start-at-sign-in on")
+    );
+
+    // What goes wrong is said, and the setup is answered all the same.
+    let fake = new_device()
+        .on(&format!("GET {SIGN_IN_START}"), json!({ "state": "off" }))
+        .fail(
+            &format!("POST {SIGN_IN_START}"),
+            ErrorCode::CannotStartAtSignIn,
+        );
+    let ran = run(&fake, Lines::typing(&["yes", ""]), &["setup"]).await;
+    assert_eq!(ran.code(), 0);
+    let said = ran.console.out();
+    assert!(
+        said.contains(ErrorCode::CannotStartAtSignIn.message()),
+        "{said}"
+    );
+}
+
+#[tokio::test]
+async fn the_start_at_sign_in_is_shown_and_changed() {
+    let now = json!({ "state": "another-copy", "other": "/old/licketysync" });
+    let fake = Fake::default().on(&format!("GET {SIGN_IN_START}"), now.clone());
+    let ran = run(&fake, Lines::default(), &["start-at-sign-in"]).await;
+    assert_eq!(ran.code(), 0);
+    let label = SignInState::AnotherCopy.label();
+    has_all(&ran.console.out(), &[label, "/old/licketysync"]);
+    let line = ["start-at-sign-in", "--json"];
+    let ran = run(&fake, Lines::default(), &line).await;
+    let shown: Value = serde_json::from_str(&ran.console.out()).unwrap();
+    assert_eq!(shown, now);
+    assert!(
+        fake.seen()
+            .iter()
+            .all(|seen| !seen.route.starts_with("POST"))
+    );
+
+    for on in [true, false] {
+        let word = if on { "on" } else { "off" };
+        let route = format!("POST {SIGN_IN_START}");
+        let fake = Fake::default().on(&route, json!({ "state": word }));
+        let ran = run(&fake, Lines::default(), &["start-at-sign-in", word]).await;
+        assert_eq!(ran.code(), 0);
+        assert_eq!(fake.bodies(&route), [json!({ "on": on })]);
+        let line = format!("{SIGN_IN_NAME}: {}", SignInState::from_word(word).label());
+        assert_eq!(ran.console.out, [line]);
+        let fake = Fake::default().fail(&route, ErrorCode::CannotStartAtSignIn);
+        let ran = run(&fake, Lines::default(), &["start-at-sign-in", word]).await;
+        assert_eq!(ran.code(), 1);
+    }
+
+    // The settings' list has it, whatever the system says.
+    let list = ["settings", "list"];
+    let settings = || Fake::default().with_settings(json!(settings(SettingState::Default)));
+    let route = format!("GET {SIGN_IN_START}");
+    let fake = settings().on(&route, json!({ "state": "off-in-system" }));
+    let out = run(&fake, Lines::default(), &list).await.console.out();
+    assert!(out.contains(SignInState::OffInSystem.label()), "{out}");
+    let fake = settings().fail(&route, ErrorCode::CannotStartAtSignIn);
+    let ran = run(&fake, Lines::default(), &list).await;
+    assert_eq!(ran.code(), 0);
 }
 
 #[tokio::test]

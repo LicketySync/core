@@ -47,6 +47,7 @@ use super::events::{self, End};
 use super::owner::linux::{Found, find};
 use super::request::{Bearer, feed};
 use super::{Changes, Ending, Log, LogLine, Owner, OwnerLookup, Parts, Server};
+use crate::autostart::NoAutostart;
 use crate::clock::testing::{CountingRandom, ManualClock};
 use crate::keystore::tests::FakePlatform;
 use crate::keystore::{KeyStore, NoPlatformKeys, PlatformKeys};
@@ -323,6 +324,7 @@ fn registry_with(
         computer: "tower".to_owned(),
         places,
         settings_file: dir.join("data/settings.ini"),
+        autostart: Box::new(NoAutostart),
         keys,
         clock: Arc::new(clock.clone()),
         guard: Guard::new(Box::new(prompt), Arc::new(clock.clone())),
@@ -2715,6 +2717,69 @@ async fn a_keyring_that_opens_later_is_noticed_and_said() {
     assert_eq!(heard, [(Changed::Service, None), (Changed::Folders, None)]);
     assert_eq!(state(), (KeyStoreState::Open, keyring));
     assert_eq!(platform.asked(), 0);
+}
+
+/// Regression: only a question for the service's state had the keyring looked
+/// at, so a service that started at sign-in stayed locked until somebody
+/// opened the page.
+#[tokio::test]
+async fn a_keyring_that_opens_after_the_sign_in_needs_nobody_to_ask() {
+    let platform = FakePlatform::default();
+    platform.set(|items| items.locked = true);
+    let given = platform.clone();
+    let rig = Rig::around(TestDir::new(), |clock, changes, dir| {
+        Arc::new(registry_with(dir, changes, given, NoPrompt, clock))
+    });
+    let stream = rig.changes.open(&rig.clock, Listener::Private).unwrap();
+    let look = async || {
+        rig.clock.until_waited_for(KEYRING_LOOK).await;
+        rig.clock.advance(KEYRING_LOOK);
+        rig.clock.until_waited_for(KEYRING_LOOK).await;
+        said(&stream.stream, &rig.clock).await
+    };
+    assert_eq!(look().await, []);
+    platform.set(|items| items.locked = false);
+    let heard = [(Changed::Service, None), (Changed::Folders, None)];
+    assert_eq!(look().await, heard);
+    assert_eq!(look().await, []);
+    assert_eq!(platform.asked(), 0);
+}
+
+#[tokio::test]
+async fn tm_21_a_page_turns_the_start_at_sign_in_on_and_names_no_program() {
+    const START: &str = "/api/v1/service/sign-in-start";
+    let rig = Rig::new();
+    let mut client = rig.page().await.client().await;
+    let now: Value = client.get(START).await.ok();
+    assert_eq!(now, json!({ "state": "off" }));
+    let stream = rig.changes.open(&rig.clock, Listener::Private).unwrap();
+    for more in ["program", "data_dir", "path"] {
+        let got = client
+            .post(START, json!({ "on": true, more: "/tmp/x" }))
+            .await;
+        got.is(400, ErrorCode::BadRequest);
+    }
+    client
+        .post(START, json!({}))
+        .await
+        .is(400, ErrorCode::BadRequest);
+    assert_eq!(said(&stream.stream, &rig.clock).await, []);
+    let now: Value = client.post(START, json!({ "on": true })).await.ok();
+    assert_eq!(now, json!({ "state": "on" }));
+    let heard = said(&stream.stream, &rig.clock).await;
+    assert_eq!(heard, [(Changed::Service, None)]);
+
+    // A system that starts nothing says so.
+    let rig = Rig::real();
+    let mut client = rig.private().await;
+    let now: Value = client.get(START).await.ok();
+    assert_eq!(now, json!({ "state": "unavailable" }));
+    let got = client.post(START, json!({ "on": true })).await;
+    got.is(501, ErrorCode::NotSupported);
+    client
+        .post(START, json!({ "on": false }))
+        .await
+        .ok::<Value>();
 }
 
 /// The passphrase is set although the answer is an error, so that is said.

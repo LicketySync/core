@@ -36,6 +36,21 @@ words! {
         /// The system could not start it, so the program before goes on.
         Failed = "failed",
     }
+
+    /// Whether the system starts the service when the person signs in.
+    pub enum SignInState {
+        /// It starts this program with this data directory.
+        On = "on",
+        /// Nobody turned it on.
+        Off = "off",
+        /// It was turned off in the system's own settings.
+        OffInSystem = "off-in-system",
+        /// Something else starts: another copy of the program, or this one
+        /// with another data directory.
+        AnotherCopy = "another-copy",
+        /// This system has nothing that would start it.
+        Unavailable = "unavailable",
+    }
 }
 
 answers! {
@@ -64,6 +79,15 @@ answers! {
         pub stand_in: Option<bool>,
     }
 
+    /// The start at sign-in, as the system has it.
+    pub struct SignInStart {
+        /// Its state.
+        pub state: SignInState,
+        /// For `another-copy`: the path of the program, of its data directory
+        /// or of the system's entry, whichever is not this service's.
+        pub other: Option<String>,
+    }
+
     /// The request is done.
     #[derive(Default)]
     pub struct Done {}
@@ -84,6 +108,13 @@ requests! {
     pub struct UnlockKeyStore {
         /// Its passphrase; none for a keyring, which asks the person itself.
         pub passphrase: Option<Secret>,
+    }
+
+    /// Turns the start at sign-in on or off. What starts is always the
+    /// program that answers, so none is named.
+    pub struct SetSignInStart {
+        /// Whether the system starts the service when the person signs in.
+        pub on: bool,
     }
 
     /// Sets the key store's passphrase.

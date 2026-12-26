@@ -14,6 +14,7 @@ pub mod settings;
 pub mod settings_file;
 pub mod setup;
 pub mod share;
+pub mod sign_in_start;
 pub mod update;
 
 use leptos::prelude::*;
@@ -21,7 +22,7 @@ use licketysync_api::folders::Consequence;
 use licketysync_api::service::{KeyStoreLock, KeyStoreState};
 use licketysync_api::{ApiError, ErrorCode};
 
-use crate::app::App;
+use crate::app::{App, Finishing};
 use crate::browser;
 use crate::format;
 use crate::link::Link;
@@ -201,7 +202,12 @@ fn Frame(link: Link) -> impl IntoView {
     provide_context(app);
 
     let view = Memo::new(move |_| app.view.get());
-    let setup = Memo::new(move |_| {
+    let setup = Memo::new(move |before: Option<&Option<bool>>| {
+        if let Some(before) = before
+            && app.finishing.get() == Some(Finishing::Sending)
+        {
+            return *before;
+        }
         let ask = app
             .settings
             .with(|s| (s.setup.answered, s.setup.ask.is_empty()));
@@ -223,11 +229,23 @@ fn Frame(link: Link) -> impl IntoView {
     // The service makes and joins no folder before the answer. The view comes
     // first, so that no other one is drawn again with the answer.
     let asks = move || adds() && unanswered.get();
+    // Its end comes before the folders or the form for one, and leaves the
+    // other views alone. It is drawn once: a click would be lost if the way
+    // from one of these views to another drew it again.
+    let finishing = Memo::new(move |_| {
+        let is_next = adds() || matches!(view.get(), View::Folders | View::Setup);
+        let step = app.finishing.get().filter(|_| is_next);
+        step.filter(|step| *step != Finishing::Sending)
+    });
     // Until it is known, a form could be filled in for nothing.
     let known =
         Memo::new(move |_| app.settings.with(|_| ()).is_some() || app.settings.failure().is_some());
     Effect::new(move |_| {
-        let shown = if asks() { View::Setup } else { view.get() };
+        let shown = if asks() || finishing.get().is_some() {
+            View::Setup
+        } else {
+            view.get()
+        };
         set_title(shown.title());
     });
     Effect::new(move |before: Option<View>| {
@@ -329,19 +347,22 @@ fn Frame(link: Link) -> impl IntoView {
                     </a>
                 </div>
             </Show>
-            {move || match view.get() {
-                View::Folders => view! { <folders::Folders/> }.into_any(),
-                _ if adds() && !known.get() => {
-                    view! { <p class="loading">"Looking at your settings…"</p> }.into_any()
-                }
-                _ if asks() => view! { <setup::Setup/> }.into_any(),
-                View::Add => view! { <add::Add/> }.into_any(),
-                View::Join => view! { <add::Join/> }.into_any(),
-                View::Folder(folder) => view! { <folder::FolderView folder/> }.into_any(),
-                View::Share(folder) => view! { <share::Share folder/> }.into_any(),
-                View::Issues => view! { <issues::Issues/> }.into_any(),
-                View::Settings => view! { <settings::SettingsView/> }.into_any(),
-                View::Setup => view! { <setup::Setup/> }.into_any(),
+            {move || match finishing.get() {
+                Some(step) => view! { <sign_in_start::Finish step/> }.into_any(),
+                None => match view.get() {
+                    View::Folders => view! { <folders::Folders/> }.into_any(),
+                    _ if adds() && !known.get() => {
+                        view! { <p class="loading">"Looking at your settings…"</p> }.into_any()
+                    }
+                    _ if asks() => view! { <setup::Setup/> }.into_any(),
+                    View::Add => view! { <add::Add/> }.into_any(),
+                    View::Join => view! { <add::Join/> }.into_any(),
+                    View::Folder(folder) => view! { <folder::FolderView folder/> }.into_any(),
+                    View::Share(folder) => view! { <share::Share folder/> }.into_any(),
+                    View::Issues => view! { <issues::Issues/> }.into_any(),
+                    View::Settings => view! { <settings::SettingsView/> }.into_any(),
+                    View::Setup => view! { <setup::Setup/> }.into_any(),
+                },
             }}
         </main>
         <Asked/>
