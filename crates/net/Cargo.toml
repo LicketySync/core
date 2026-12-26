@@ -78,7 +78,7 @@ socket2 = { version = "0.6.7", features = ["all"] }
 # route to an address before it is dialed. All already beneath libp2p or tokio,
 # at these versions.
 [target.'cfg(target_os = "linux")'.dependencies]
-nix = { version = "0.30.1", default-features = false, features = ["net", "time", "uio"] }
+nix = { version = "0.32.0", default-features = false, features = ["net", "time", "uio"] }
 rtnetlink = { version = "0.20.0", default-features = false, features = ["tokio_socket"] }
 
 # LAN discovery on Windows (`lan`, `interfaces`): the calls no crate has a safe
@@ -99,7 +99,7 @@ getrandom = "0.4.4"
 
 # The network namespaces of `tests/lan_namespace.rs`.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-nix = { version = "0.30.1", default-features = false, features = ["process", "sched"] }
+nix = { version = "0.32.0", default-features = false, features = ["process", "sched"] }
 
 # These examples' argument parsers have tests of their own, run with the
 # crate's.
