@@ -1,0 +1,11 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: LicketySync
+Source: https://github.com/licketysync/core
+
+Files: *
+Copyright: The LicketySync contributors
+License: MPL-2.0
+ This Source Code Form is subject to the terms of the Mozilla Public License,
+ v. 2.0. On Debian systems its full text is in
+ /usr/share/common-licenses/MPL-2.0. It is also at
+ https://mozilla.org/MPL/2.0/.

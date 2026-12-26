@@ -1,0 +1,4 @@
+[LicketySync]
+title=LicketySync
+description=Lets other devices reach LicketySync to find it and to sync
+ports=17962|17963/udp

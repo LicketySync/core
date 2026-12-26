@@ -60,7 +60,24 @@ program and the page and puts both in the new directory `DIR`, which can be
 moved anywhere whole; `DIR/licketysync open` then shows the page (Linux).
 `DIR/share` has the manual pages (`man -l DIR/share/man/man1/licketysync.1`) and
 the completions for bash, zsh and fish, all written from the commands
-themselves. To look at the page with made-up folders:
+themselves. `packaging/linux/packages.sh DIR NEW` makes a `.deb` and an `.rpm`
+of them for x86-64, unsigned, in the new directory `NEW`: with the menu entry,
+the service for the start at sign-in (off), the question for your password
+before a write key is shown, and the ports by name for ufw, which stay closed.
+They need the C library of the system the program was built on, or a newer one;
+`packaging/linux/in-container.sh`, in place of `packaging/package.sh`, builds it
+for Ubuntu 22.04 and later. Current Fedora installs a package that you built
+yourself, which is unsigned, only with `sudo rpm -i --nosignature`; never use
+that for one from somewhere else.
+
+While devices on your network may be found, `licketysync doctor` shows the
+command that opens the ports in firewalld or, with the package installed, ufw.
+Removing the package does not close them again. Before you remove it, run
+`sudo ufw delete allow LicketySync`, or with firewalld the command that `doctor`
+showed with each `--add-` changed to `--remove-` (leave `mdns` out if something
+else needs it).
+
+To look at the page with made-up folders:
 
     cargo run -p licketysync-daemon --features stand-in --example stand_in -- \
       --data-dir "$(mktemp -d)" --page ui/dist

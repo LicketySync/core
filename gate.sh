@@ -201,6 +201,15 @@ if ! have=$(semgrep --version 2> /dev/null) || [ "$have" != "$SEMGREP" ]; then
   echo "  pipx install --force semgrep==$SEMGREP" >&2
   exit 1
 fi
+# nfpm, which ci/test-package.sh writes the packages with, on Linux x86-64.
+if [ "$(uname -sm)" = "Linux x86_64" ]; then
+  have=$(nfpm --version 2> /dev/null | sed -n 's/^GitVersion: *//p') || true
+  if [ "$have" != "$NFPM" ]; then
+    echo "nfpm $NFPM is needed (found: ${have:-none}; $rule); install it for this user:" >&2
+    echo "  ci/nfpm-install.sh ~/.local/bin" >&2
+    exit 1
+  fi
+fi
 # The Rust toolchains: RUST_STABLE, which rust-toolchain.toml's `channel =
 # "stable"` must give this checkout, and RUST_NIGHTLY, installed by its dated
 # name. Neither check downloads anything (RUSTUP_AUTO_INSTALL=0); then
@@ -290,7 +299,8 @@ step ci/check-vendored.sh
 step ci/check-wasm-bindgen.sh
 # ui/, the web GUI, a workspace of its own too.
 step ci/ui.sh
-# The program and that page, put together as a release does, and run.
+# The program and that page, put together as a release does, and run; and the
+# .deb and the .rpm made of them.
 step ci/test-package.sh
 step cargo "+$RUST_NIGHTLY" udeps --workspace --all-targets
 # fuzz/Cargo.lock, which nightly.yml's fuzz jobs build from, is current (fuzz/ is
@@ -341,7 +351,7 @@ step ci/test-check-wasm-bindgen.sh
 step ci/test-check-vendored.sh
 # Every download in the CI scripts goes through ci/download.sh, which retries a
 # transient failure (an HTTP 504 failed CI run 42568260092): the helper, and the
-# two install scripts that use it, on a stand-in curl and on a server on
+# three install scripts that use it, on a stand-in curl and on a server on
 # 127.0.0.1; and the check that no script, gate.sh or workflow calls curl or
 # wget on its own.
 step ci/test-download.sh

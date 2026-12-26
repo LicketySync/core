@@ -590,7 +590,12 @@ say the same.
 folder's `ref`, path or peer it concerns, and `actions`. One problem is one issue, however many
 files it touches (§7.4 lists them); only conflicts have an issue for each path. An issue goes away
 when its problem does. `licketysync doctor` reads the same list after `POST /checks`, which looks for
-problems now and answers when it has finished.
+problems now and answers when it has finished. On Linux, while devices on the network may be found,
+`doctor` also names a ufw or firewalld that runs and the command that lets them in, with `--json` as
+`firewall` (`null` when there is none to name). That is no issue, since only an administrator can see
+whether they are let in already.
+ufw's command names the ports from the package's file, so without the package `doctor` does not name
+ufw. Installing opens nothing.
 
 With `top`, the issues come in this order, so that what other devices cause cannot hide what the
 person must see (TM-22, TM-35):

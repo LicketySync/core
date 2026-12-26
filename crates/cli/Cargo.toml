@@ -47,6 +47,8 @@ name = "manuals"
 path = "src/manuals.rs"
 
 [dev-dependencies]
+# The ports that a firewall is to let in.
+licketysync-protocol = { path = "../protocol" }
 # For the example above; the program has neither crate.
 clap_complete = { version = "4.6.12", default-features = false }
 clap_mangen = "0.3.4"

@@ -1347,6 +1347,7 @@ dependencies = [
  "hyper",
  "licketysync-api",
  "licketysync-daemon",
+ "licketysync-protocol",
  "nix",
  "rustix",
  "serde_json",

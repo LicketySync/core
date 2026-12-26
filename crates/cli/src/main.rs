@@ -24,6 +24,7 @@ mod client;
 mod console;
 mod desktop;
 mod failure;
+mod firewall;
 mod folders;
 mod hidden;
 mod look;
@@ -183,7 +184,7 @@ fn run(mut options: Options) -> Result<(), Failure> {
 }
 
 /// Runs one command.
-async fn command_with<D: Dial, C: Console, S: open::Desktop>(
+async fn command_with<D: Dial, C: Console, S: open::Desktop + firewall::Walled>(
     app: &mut App<D, C>,
     command: Task,
     desktop: &mut S,
@@ -224,7 +225,7 @@ async fn command_with<D: Dial, C: Console, S: open::Desktop>(
             action,
             request,
         } => app.issues_run(id, action, &request).await,
-        Task::Doctor => app.doctor().await,
+        Task::Doctor => app.doctor(desktop.firewall()).await,
         Task::Setup { recommended } => app.setup(recommended).await,
         Task::StartAtSignIn(None) => app.show_sign_in_start().await,
         Task::StartAtSignIn(Some(on)) => app.set_sign_in_start(on).await,

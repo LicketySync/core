@@ -14,6 +14,27 @@ changed and why.
   as a person's and stay behind when its last file goes. Nor does a directory where a recorded file
   was pass for the engine's any more because another device's file was put in it before the disk
   told of it, or because the engine had put that file over a directory of its own.
+- Packaging: LicketySync can be packed as a `.deb` and an `.rpm` for x86-64
+  (`packaging/linux/packages.sh`), for Ubuntu 22.04, Debian 12, current Fedora and later. They are not
+  signed and not published yet.
+  - They hold the program with its page, the menu entry, manual pages, completions, the service for the
+    start at sign-in and the polkit action, so that the system asks for the password before a write key
+    is shown. Installing switches nothing on and runs no script. Removing stops every
+    LicketySync that runs from the package, also one that an update has replaced, and leaves home
+    folders alone; an update stops nothing, since the service starts over by itself.
+  - nfpm writes both from one description. cargo-deb and Tauri's packager were the other choices: the
+    one knows only the system's services, not a person's own, the other ignores a fixed build time. The same
+    program gives the same bytes each time. A check of our own then reads both packages back: every
+    file, its owner, mode and content, what is needed, and that there is no other script.
+  - The release workflow builds the x86-64 program in a container of Ubuntu 22.04, pinned by digest: a
+    program needs the C library it was linked against or a newer one, and the runner's is too new
+    for the systems above.
+- Cli: `licketysync doctor` names the firewall of a Linux computer, ufw or firewalld, and the one command
+  that lets other devices find this one. The packages open no port. Opening them while installing was the
+  other choice, but on Linux a rule opens a port to everyone who can reach the computer and for every
+  program, which is the person's to decide. For ufw the package brings the ports by name. For firewalld
+  it does not: once the package is removed, a zone that still names its service makes firewalld start
+  without any of the person's settings, so the command names the ports themselves.
 - Specs: Tor is no longer planned (`threat-model.md` TM-25, `protocol.md` 9, `suites.md` 2.6). It
   needed a second program with cryptography of its own that is not post-quantum, and it is slow for
   files; direct connections, hole punching and public relays connect most devices without it. It

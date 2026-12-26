@@ -2,8 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The computer `open` runs on: starting the service, the browser and desktop
-//! messages.
+//! The computer the commands run on: starting the service, the browser,
+//! desktop messages and the firewall.
 
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -12,6 +12,7 @@ use std::time::Duration;
 use licketysync_api::Secret;
 
 use crate::failure::{Failure, OTHER_RUNS};
+use crate::firewall::{Firewall, Walled};
 use crate::open::{Desktop, Ended};
 
 /// How long a program that starts the browser may take to say that it cannot.
@@ -124,6 +125,16 @@ impl Desktop for ThisComputer {
             command.args(["--app-name=LicketySync", "--", "LicketySync"]);
             // Nobody is left to tell when there is no such program.
             let _ = quiet(command.arg(crate::text::plain(text))).status();
+        }
+    }
+}
+
+impl Walled for ThisComputer {
+    fn firewall(&self) -> Option<Firewall> {
+        if cfg!(target_os = "linux") {
+            Firewall::here()
+        } else {
+            None
         }
     }
 }

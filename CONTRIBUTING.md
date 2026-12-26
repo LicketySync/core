@@ -134,7 +134,10 @@ and to CI, and here only when it starts a group. The groups:
    the host too, its tests, and its build. `ui/tests/browser.mjs`, its tests in
    a real Chrome, are run by hand. `ci/test-package.sh` then puts the program
    and that page together as a release does (`packaging/package.sh`), with the
-   manual pages and shell completions, and runs the result.
+   manual pages and shell completions, and runs the result; and on Linux x86-64
+   makes the `.deb` and the `.rpm` of it (`packaging/linux/packages.sh`), holds
+   them against the list of what they are to have, and tries the script that
+   runs before a removal.
 5. **Unused dependencies and the fuzz targets**: `cargo udeps` on the pinned
    nightly; `fuzz/Cargo.lock` current (`cargo fetch --locked`), and every fuzz
    target compiles (`cargo check` on `fuzz/`).
@@ -300,7 +303,8 @@ gitleaks, which `bootstrap.sh` does not install, only draws a warning from
 The tools beyond cargo's, all required: the cargo tools of `pins.env`
 (`cargo install --locked <crate> --version <version>`; cargo-geiger and
 cargo-udeps with `--features vendored-openssl`), typos (crate `typos-cli`) and
-semgrep (`pipx install semgrep==<SEMGREP>`). cargo-mutants (the weekly
+semgrep (`pipx install semgrep==<SEMGREP>`), and on Linux x86-64 nfpm
+(`ci/nfpm-install.sh ~/.local/bin`). cargo-mutants (the weekly
 `mutants.yml`), cargo-fuzz and cargo-careful (`nightly.yml`) are not run by
 the gate but are pinned the same way, so that a surviving mutant, a fuzz crash
 or a careful finding reproduces locally with the same tool (`ci/mutants.sh
@@ -313,8 +317,8 @@ unused is tested, not counted unviable. `ci/test-mutants.sh` also needs
 python3 (3.11 or later), prlimit and flock (util-linux), and
 `ci/test-download.sh` python3, openssl and flock.
 gitleaks is optional (`ci/gitleaks-install.sh ~/.local/bin` installs the
-release CI pins). Every download in the CI scripts (gitleaks, and Chrome for
-Testing in `nightly.yml`) goes through `ci/download.sh`, which retries any
+release CI pins). Every download in the CI scripts (gitleaks, nfpm, and Chrome
+for Testing in `nightly.yml`) goes through `ci/download.sh`, which retries any
 failure for about four minutes, such as the HTTP 504 that failed CI run
 42568260092 (so a failure no retry cures, such as a 404 from a wrong pin, is
 reported only after those four minutes); a new script calls it, not curl or
@@ -359,7 +363,10 @@ as one change, with its CHANGELOG entry. Some keys need one more step:
 `CARGO_GEIGER` moves only with `ci/geiger-baseline.txt`'s counts, re-measured
 as the baseline's header says; `SEMGREP_IMAGE_DIGEST` is the new tag's index
 digest on Docker Hub; `GITLEAKS_LINUX_X64_SHA256` is the linux_x64 line of the
-release's checksums file (`ci/gitleaks-install.sh` says how to read it);
+release's checksums file (`ci/gitleaks-install.sh` says how to read it), and
+`NFPM_LINUX_X86_64_SHA256` the same of nfpm's (`ci/nfpm-install.sh`);
+`BUILD_IMAGE_DIGEST` is the index digest on Docker Hub of the newest dated tag
+of Ubuntu 22.04 (`jammy-<date>`) that is old enough;
 `RUST_NIGHTLY` must be a date whose nightly has miri and rust-src;
 `ANDROID_NDK` and `XCODE`, which only `ci.yml`'s `net-cross` job uses, must be
 versions the runner images carry (ubuntu-latest's `$ANDROID_HOME/ndk/<version>`,
@@ -371,8 +378,9 @@ rule to what Dependabot cannot see, and lands what it finds as one reviewed
 change:
 
 - every key in `ci/pins.env`: the Rust stable and dated nightly, the cargo
-  tools, typos, semgrep and its image digest, gitleaks and its SHA-256, the
-  Codecov CLI, `net-cross`'s Android NDK and Xcode, and the nightly
+  tools, typos, semgrep and its image digest, gitleaks and its SHA-256, nfpm
+  and its SHA-256, the image that the packages are built in, the Codecov CLI,
+  `net-cross`'s Android NDK and Xcode, and the nightly
   `webtransport-chrome` job's Chrome for Testing with the SHA-256 of its two
   zips and the size of the Chrome zip, which `ci/test-download.sh` checks
   (`ci/chrome-install.sh` says how to take them), and its

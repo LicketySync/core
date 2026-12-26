@@ -45,6 +45,7 @@ use crate::args;
 use crate::client::{Client, Dial};
 use crate::console::Console;
 use crate::failure::Failure;
+use crate::firewall::{Firewall, Walled};
 use crate::open::{Desktop, Ended};
 use crate::text::plain;
 use licketysync_daemon::hyper_io::{HyperIo, OneBody};
@@ -290,6 +291,7 @@ struct Desk {
     browser: bool,
     links: Vec<String>,
     told: Vec<String>,
+    firewall: Option<Firewall>,
 }
 
 impl Desktop for Desk {
@@ -309,6 +311,12 @@ impl Desktop for Desk {
 
     fn tell(&mut self, text: &str) {
         self.told.push(text.to_owned());
+    }
+}
+
+impl Walled for Desk {
+    fn firewall(&self) -> Option<Firewall> {
+        self.firewall
     }
 }
 
@@ -1476,6 +1484,60 @@ async fn doctor_tells_of_the_settings_file() {
         .with_settings(wrong());
     let ran = run(&fails, Lines::default(), &["doctor"]).await;
     assert!(ran.why().contains(ErrorCode::Internal.message()));
+}
+
+/// Only the person can know whether it lets the others in already, so it is no
+/// issue; and with the finding off it stops nothing.
+#[tokio::test]
+async fn doctor_names_the_firewall_and_what_opens_it() {
+    let service = |settings: Settings, checks: u16| {
+        let none = || json!({ "items": [], "count": 0 });
+        let checked = if checks == 200 {
+            json!({})
+        } else {
+            json!(ApiError::new(ErrorCode::NotSupported))
+        };
+        Fake::default()
+            .with("POST /checks", checks, checked)
+            .on("GET /issues?top=20", none())
+            .on("GET /issues", none())
+            .with_settings(json!(settings))
+    };
+    let blind = ErrorCode::NotSupported.status();
+    for firewall in [Firewall::Ufw, Firewall::Firewalld] {
+        let desk = || Desk {
+            firewall: Some(firewall),
+            ..Desk::default()
+        };
+        for (checks, code) in [(200, 0), (blind, 1)] {
+            let fake = service(settings(SettingState::Default), checks);
+            let ran = run_on(&fake, Lines::default(), desk(), &["doctor"]).await;
+            assert_eq!(ran.code(), code);
+            let command = format!("\n  {}\n", firewall.command());
+            has_all(&ran.console.out(), &[firewall.name(), &command]);
+        }
+        let fake = service(settings(SettingState::Default), 200);
+        let ran = run_on(&fake, Lines::default(), desk(), &["doctor", "--json"]).await;
+        assert_eq!(ran.code(), 0);
+        let answer: Value = serde_json::from_str(&ran.console.out()).unwrap();
+        assert_eq!(answer["firewall"]["name"], firewall.name());
+        assert_eq!(answer["firewall"]["command"], firewall.command());
+        for off in [
+            SettingState::Unconfirmed,
+            SettingState::At(SettingLevel::Off),
+        ] {
+            let fake = service(settings(off), 200);
+            let ran = run_on(&fake, Lines::default(), desk(), &["doctor"]).await;
+            assert_eq!(ran.console.out(), "No issues found.");
+        }
+        // Only the finding decides, not what else may connect.
+        let mut others = settings(SettingState::Default);
+        let off = SettingState::At(SettingLevel::Off);
+        others.connectivity[0] = connectivity(SettingId::LanDiscovery, off);
+        let fake = service(others, 200);
+        let ran = run_on(&fake, Lines::default(), desk(), &["doctor"]).await;
+        assert_eq!(ran.console.out(), "No issues found.");
+    }
 }
 
 #[tokio::test]

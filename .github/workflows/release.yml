@@ -3,8 +3,9 @@
 # compile unsigned until the signing accounts exist (plan: Packaging).
 #
 # Least privilege (TM-29). The build job runs third-party actions, the tools
-# they install and every dependency's build script, so its token can read the
-# repository and nothing else, and checkout keeps it out of .git/config. The
+# they install, for x86-64 a compiler from Ubuntu's archive as it is that day,
+# and every dependency's build script, so its token can read the repository and
+# nothing else, and checkout keeps it out of .git/config. The
 # attest job runs only GitHub's own actions and a shell check, on the archives
 # the build job hands it, and none of the repository's code; only it, in this
 # workflow, can mint the OIDC token that signs a provenance attestation and
@@ -102,13 +103,20 @@ jobs:
         # Each target builds on a runner of its own architecture, so neither
         # needs a cross linker or C cross-compiler (ubuntu-latest has neither
         # for aarch64, where this leg could not have linked). The attest job
-        # names the same targets; a target is added in both places.
+        # names the same targets; a target is added in both places. x86-64 also
+        # makes the .deb and the .rpm, so it is built in a container
+        # (packaging/linux/in-container.sh): a program runs only with the C
+        # library it was linked against or a newer one, and the runner's is newer
+        # than that of systems the packages are for.
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
+            package: packaging/linux/in-container.sh
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
+            package: packaging/package.sh
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     permissions:
       contents: read
     env:
@@ -144,7 +152,7 @@ jobs:
       # The program with the page beside it, whose digest is compiled in
       # (spec/local-api.md section 8). Never with the stand-in feature, which
       # does not compile with a page.
-      - run: packaging/package.sh --page ui/dist --target "$TARGET" --auditable "$RUNNER_TEMP/licketysync"
+      - run: ${{ matrix.package }} --page ui/dist --target "$TARGET" --auditable "$RUNNER_TEMP/licketysync"
       # What rustc read for each workspace crate in the build that ships: only
       # files the project rules scan (ci/check-dep-info.sh; threat-model.md TM-7).
       - run: ci/check-dep-info.sh
@@ -162,6 +170,14 @@ jobs:
             -czf "$archive" licketysync
           tar -C "$RUNNER_TEMP/unpacked" -xzf "$archive"
           python3 -I packaging/check.py "$RUNNER_TEMP/unpacked/licketysync"
+      # Unsigned. They ask for that container's C library or an older one.
+      - name: Make the .deb and the .rpm
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: |
+          ci/nfpm-install.sh "$RUNNER_TEMP/bin"
+          PATH="$RUNNER_TEMP/bin:$PATH" packaging/linux/packages.sh --glibc 2.35 \
+            "$RUNNER_TEMP/licketysync" "$RUNNER_TEMP/packages"
+          cp "$RUNNER_TEMP"/packages/* dist/
       # The artifact holds the archive, named after its target, and the SBOMs
       # (one beside each workspace crate's Cargo.toml, and the web GUI's) under
       # sbom-<target>/, so that the attest job can merge the artifacts with no
@@ -206,19 +222,26 @@ jobs:
       TARGETS: x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
     steps:
       # merge-multiple puts every artifact's files straight into dist/, whether
-      # one artifact matches or several: dist/licketysync-<target>.tar.gz and
-      # dist/sbom-<target>/.
+      # one artifact matches or several: dist/licketysync-<target>.tar.gz, the
+      # .deb and the .rpm, and dist/sbom-<target>/.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: licketysync-*
           path: dist
           merge-multiple: true
-      # Exactly one archive per target, each a regular file (not a symlink), and
-      # no other licketysync-* entry, or nothing is attested.
-      - name: Check that dist holds exactly the expected archives
+      # Exactly one archive per target, and the two packages of the tag's version,
+      # each a regular file (not a symlink), and no other licketysync* entry, or
+      # nothing is attested. Both packages write 1.0.0-beta.1 as 1.0.0~beta.1.
+      - name: Check that dist holds exactly the expected archives and packages
         run: |
-          want=$(for t in $TARGETS; do echo "f licketysync-$t.tar.gz"; done | sort)
-          have=$(find dist -mindepth 1 -maxdepth 1 -name 'licketysync-*' -printf '%y %f\n' | sort)
+          version=${GITHUB_REF_NAME#v}
+          version=${version/-/\~}
+          want=$({
+            for t in $TARGETS; do echo "f licketysync-$t.tar.gz"; done
+            echo "f licketysync_$version-1_amd64.deb"
+            echo "f licketysync-$version-1.x86_64.rpm"
+          } | sort)
+          have=$(find dist -mindepth 1 -maxdepth 1 -name 'licketysync*' -printf '%y %f\n' | sort)
           if [ "$have" != "$want" ]; then
             echo "expected exactly these regular files in dist/:" >&2
             printf '%s\n' "$want" >&2
@@ -228,4 +251,4 @@ jobs:
           fi
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/licketysync-*
+          subject-path: dist/licketysync*

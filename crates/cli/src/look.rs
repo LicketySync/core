@@ -18,7 +18,7 @@ use licketysync_api::route::{
     ListWaiting, Query, RunAction, RunChecks,
 };
 use licketysync_api::service::{KeyStoreState, UpdateState};
-use licketysync_api::settings::Settings;
+use licketysync_api::settings::{SettingId, SettingLevel, Settings};
 use licketysync_api::texts::keep_note;
 use licketysync_api::{Empty, ErrorCode, Page, body};
 use serde_json::{Value, json};
@@ -27,6 +27,7 @@ use crate::app::App;
 use crate::client::Dial;
 use crate::console::Console;
 use crate::failure::Failure;
+use crate::firewall::Firewall;
 use crate::text::{ago, count, size, until};
 
 impl<D: Dial, C: Console> App<D, C> {
@@ -428,8 +429,25 @@ impl<D: Dial, C: Console> App<D, C> {
         Ok(())
     }
 
-    /// `doctor`.
-    pub(crate) async fn doctor(&mut self) -> Result<(), Failure> {
+    /// What to do about the firewall that runs, if other devices are to find
+    /// this one. No issue: it may let them in already, which it does not tell.
+    fn look_at_firewall(&mut self, firewall: Option<Firewall>) -> Result<(), Failure> {
+        let Some(firewall) = firewall else {
+            return Ok(());
+        };
+        self.say(&format!(
+            "This computer has a firewall, {}. If your other devices do not find this one, let \
+             them in with this command. It opens LicketySync's ports to everyone who can reach this \
+             computer, on every network it joins, and for every program here. Only devices with a \
+             folder's key can sync it:",
+            firewall.name()
+        ))?;
+        self.say(&format!("  {}", firewall.command()))?;
+        self.say("")
+    }
+
+    /// `doctor`, with the firewall that runs on this computer.
+    pub(crate) async fn doctor(&mut self, firewall: Option<Firewall>) -> Result<(), Failure> {
         // Where nothing looks for issues yet, the settings file can be wrong
         // all the same.
         let blind = match self.client.call::<RunChecks>(&[], &Empty {}).await {
@@ -440,10 +458,16 @@ impl<D: Dial, C: Console> App<D, C> {
             Err(failure) => return Err(failure),
         };
         let settings = self.client.call::<GetSettings>(&[], &()).await?;
+        // Nothing listens for others while finding them is off.
+        let lan = settings.value.connectivity.iter().any(|setting| {
+            setting.id == SettingId::LanDiscovery && setting.effective != SettingLevel::Off
+        });
+        let firewall = firewall.filter(|_| lan);
         let wrong = settings.value.file_problem().is_some();
         let looks = blind.is_none();
         if let Some(blind) = blind.filter(|_| !wrong) {
             if !self.json {
+                self.look_at_firewall(firewall)?;
                 self.look_at_file(&settings.value)?;
             }
             return Err(blind);
@@ -455,10 +479,15 @@ impl<D: Dial, C: Console> App<D, C> {
             }
             if let Some(whole) = whole.as_object_mut() {
                 whole.insert("settings_file".to_owned(), settings_file(&settings.raw));
+                let firewall = firewall.map(
+                    |firewall| json!({ "name": firewall.name(), "command": firewall.command() }),
+                );
+                whole.insert("firewall".to_owned(), json!(firewall));
             }
             self.print_value(&whole)?;
             return found(wrong || issues != 0);
         }
+        self.look_at_firewall(firewall)?;
         self.look_at_file(&settings.value)?;
         if !looks {
             self.say("")?;

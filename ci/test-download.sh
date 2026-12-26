@@ -379,7 +379,8 @@ exit_is() { [ "$rc" = "$1" ]; }
 # must outlast one try (or a try that times out would end the retries). That
 # bound must fit the jobs that run the downloads, whose timeout-minutes are read
 # from the workflows: the gitleaks job (ci.yml) runs one, and leaves 10 minutes
-# for its checkout and scans; the webtransport-chrome job (nightly.yml) runs
+# for its checkout and scans; the ui job (ci.yml) and the build job (release.yml)
+# run one for nfpm, and leave 30 for their builds; the webtransport-chrome job (nightly.yml) runs
 # two, and leaves 15 of its minutes for the rest.
 workflows="$here/../.github/workflows"
 job_timeout() { # job_timeout <workflow file> <job>: the job's timeout-minutes, nothing when it has none
@@ -400,6 +401,7 @@ job_allows() { # job_allows <workflow file> <job> <seconds>: the job's timeout-m
   [[ $minutes =~ ^[1-9][0-9]*$ ]] && [ $((minutes * 60)) -ge "$3" ]
 }
 gitleaks_job_allows_the_bound() { job_allows ci.yml gitleaks $(($(stuck_bound) + 600)); }
+nfpm_jobs_allow_the_bound() { job_allows ci.yml ui $(($(stuck_bound) + 1800)) && job_allows release.yml build $(($(stuck_bound) + 1800)); }
 job_ends_within_an_hour() { # job_ends_within_an_hour <workflow file> <job>: not hours: the default is 6
   local minutes
   minutes=$(job_timeout "$workflows/$1" "$2")
@@ -438,6 +440,8 @@ check_ "a stuck download ends inside the gitleaks job's timeout-minutes (ci.yml)
   gitleaks_job_allows_the_bound
 check_ "the gitleaks job's timeout-minutes is at most an hour (not the 6 hours of the default)" \
   job_ends_within_an_hour ci.yml gitleaks
+check_ "a stuck download ends inside the ui job's (ci.yml) and the build job's (release.yml), with 30 minutes to spare" \
+  nfpm_jobs_allow_the_bound
 check_ "two stuck downloads end inside the Chrome job's timeout-minutes (nightly.yml), with 15 minutes to spare" \
   chrome_job_allows_two_downloads
 check_ "does not resume a partial file (no -C, which would append)" no_arg -C
@@ -539,6 +543,13 @@ check_ "gitleaks-install.sh's download retries" all_retry
 check_ "gitleaks-install.sh downloads the pinned release to a file named for it" \
   called_with "gitleaks_${v}_linux_x64.tar.gz" \
   "https://github.com/gitleaks/gitleaks/releases/download/v${v}/gitleaks_${v}_linux_x64.tar.gz"
+v=$(pin NFPM)
+run_install nfpm-install.sh
+check_ "nfpm-install.sh downloads once" ncalls_are 1
+check_ "nfpm-install.sh's download retries" all_retry
+check_ "nfpm-install.sh downloads the pinned release to a file named for it" \
+  called_with "nfpm_${v}_Linux_x86_64.tar.gz" \
+  "https://github.com/goreleaser/nfpm/releases/download/v${v}/nfpm_${v}_Linux_x86_64.tar.gz"
 v=$(pin CHROME_FOR_TESTING)
 run_install chrome-install.sh
 check_ "chrome-install.sh downloads twice" ncalls_are 2
@@ -557,7 +568,7 @@ body='the file the stand-in delivers'
 good=$(printf '%s\n' "$body" | sha256sum | cut -d ' ' -f 1)
 bad=$(printf '%s' "$good" | tr '0-9a-f' '1-9a-f0')
 mkdir "$tmp/ci2"
-cp "$here/download.sh" "$here/check-pins.sh" "$here/gitleaks-install.sh" "$here/chrome-install.sh" "$tmp/ci2/"
+cp "$here/download.sh" "$here/check-pins.sh" "$here/gitleaks-install.sh" "$here/chrome-install.sh" "$here/nfpm-install.sh" "$tmp/ci2/"
 install_with_pins() { # install_with_pins <script> <KEY=value>...: sets rc; $tmp/ci2/pins.env has those values
   local script=$1 kv
   shift
@@ -575,6 +586,10 @@ install_with_pins gitleaks-install.sh "GITLEAKS_LINUX_X64_SHA256=$good"
 check_ "gitleaks-install.sh: the tarball with the pinned hash passes the SHA-256 check" passed_sha256
 install_with_pins gitleaks-install.sh "GITLEAKS_LINUX_X64_SHA256=$bad"
 check_ "gitleaks-install.sh: a tarball with another hash is refused" refused_by_sha256 _linux_x64.tar.gz
+install_with_pins nfpm-install.sh "NFPM_LINUX_X86_64_SHA256=$good"
+check_ "nfpm-install.sh: the tarball with the pinned hash passes the SHA-256 check" passed_sha256
+install_with_pins nfpm-install.sh "NFPM_LINUX_X86_64_SHA256=$bad"
+check_ "nfpm-install.sh: a tarball with another hash is refused" refused_by_sha256 _Linux_x86_64.tar.gz
 install_with_pins chrome-install.sh "CHROME_LINUX64_SHA256=$good" "CHROMEDRIVER_LINUX64_SHA256=$good"
 check_ "chrome-install.sh: both zips with their pinned hashes pass the SHA-256 checks" passed_sha256
 install_with_pins chrome-install.sh "CHROME_LINUX64_SHA256=$bad" "CHROMEDRIVER_LINUX64_SHA256=$good"

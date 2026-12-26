@@ -1,0 +1,128 @@
+# The .deb and the .rpm (packaging/linux/packages.sh fills in the variables and
+# says how to build them). Everything belongs to root, and nobody else may
+# change it: the program restarts itself after an update only then
+# (spec/local-api.md section 7.1). Nothing is switched on by installing.
+# packaging/linux/check_packages.py holds both packages against its own list of
+# files, so a new file is added there too.
+name: licketysync
+arch: ${LS_ARCH}
+platform: linux
+version: ${LS_VERSION}
+release: "1"
+section: net
+priority: optional
+maintainer: LicketySync <https://licketysync.com>
+vendor: LicketySync
+homepage: https://licketysync.com
+license: MPL-2.0
+description: |-
+  Keeps your folders the same on all your devices
+  LicketySync syncs folders between your own devices and the people you share
+  them with, over encrypted connections, with no account and no server.
+  This is a test version. Use it only for folders that are backed up.
+
+scripts:
+  preremove: packaging/linux/preremove.sh
+
+overrides:
+  # What a desktop has already and a server can do without: the question before a
+  # write key is shown, opening the page, and notices.
+  deb:
+    depends: ["libc6 (>= ${LS_GLIBC})", libgcc-s1]
+    suggests: [polkitd | policykit-1, xdg-utils, libnotify-bin]
+  rpm:
+    depends: ["libc.so.6(GLIBC_${LS_GLIBC})(64bit)", "libgcc_s.so.1()(64bit)", /bin/sh]
+    suggests: [polkit, xdg-utils, libnotify]
+deb:
+  compression: xz
+rpm:
+  compression: xz
+  # Else the name of the computer that packs it.
+  buildhost: licketysync.com
+  summary: Keeps your folders the same on all your devices
+
+contents:
+  # The program, with its page beside it, and the name in PATH.
+  - dst: /usr/lib/licketysync
+    type: dir
+    file_info: { mode: 0755 }
+  - src: ${LS_BUILT}/licketysync
+    dst: /usr/lib/licketysync/licketysync
+    expand: true
+    file_info: { mode: 0755 }
+  - dst: /usr/lib/licketysync/licketysync-page
+    type: dir
+    file_info: { mode: 0755 }
+  - dst: /usr/lib/licketysync/licketysync-page/assets
+    type: dir
+    file_info: { mode: 0755 }
+  - src: ${LS_BUILT}/licketysync-page/index.html
+    dst: /usr/lib/licketysync/licketysync-page/index.html
+    expand: true
+    file_info: { mode: 0644 }
+  - src: ${LS_BUILT}/licketysync-page/assets/*
+    dst: /usr/lib/licketysync/licketysync-page/assets/
+    expand: true
+    file_info: { mode: 0644 }
+  - src: ../lib/licketysync/licketysync
+    dst: /usr/bin/licketysync
+    type: symlink
+
+  # The start at sign-in, off until the person turns it on.
+  - src: packaging/linux/licketysync.service
+    dst: /usr/lib/systemd/user/licketysync.service
+    file_info: { mode: 0644 }
+  # The question before a write key is shown (threat-model.md TM-39).
+  - src: packaging/linux/app.licketysync.policy
+    dst: /usr/share/polkit-1/actions/app.licketysync.policy
+    file_info: { mode: 0644 }
+
+  - src: packaging/linux/app.licketysync.desktop
+    dst: /usr/share/applications/app.licketysync.desktop
+    file_info: { mode: 0644 }
+  - src: ui/static/favicon.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/app.licketysync.svg
+    file_info: { mode: 0644 }
+
+  - src: ${LS_MANUALS}/*.1.gz
+    dst: /usr/share/man/man1/
+    expand: true
+    file_info: { mode: 0644 }
+  - src: ${LS_BUILT}/share/bash-completion/completions/licketysync
+    dst: /usr/share/bash-completion/completions/licketysync
+    expand: true
+    file_info: { mode: 0644 }
+  - src: ${LS_BUILT}/share/fish/vendor_completions.d/licketysync.fish
+    dst: /usr/share/fish/vendor_completions.d/licketysync.fish
+    expand: true
+    file_info: { mode: 0644 }
+  # Debian's zsh does not look in site-functions below /usr/share.
+  - src: ${LS_BUILT}/share/zsh/site-functions/_licketysync
+    dst: /usr/share/zsh/vendor-completions/_licketysync
+    packager: deb
+    expand: true
+    file_info: { mode: 0644 }
+  - src: ${LS_BUILT}/share/zsh/site-functions/_licketysync
+    dst: /usr/share/zsh/site-functions/_licketysync
+    packager: rpm
+    expand: true
+    file_info: { mode: 0644 }
+
+  # The ports by name for ufw, which opens none by itself; "licketysync doctor"
+  # shows the command that does. One for each feature that listens: what listens
+  # later brings its own. None for firewalld, which drops all of the person's
+  # settings when a file that they name is gone.
+  - src: packaging/linux/ufw/licketysync
+    dst: /etc/ufw/applications.d/licketysync
+    type: config
+    file_info: { mode: 0644 }
+
+  - src: packaging/linux/copyright
+    dst: /usr/share/doc/licketysync/copyright
+    packager: deb
+    file_info: { mode: 0644 }
+  - src: LICENSE
+    dst: /usr/share/licenses/licketysync/LICENSE
+    type: license
+    packager: rpm
+    file_info: { mode: 0644 }
