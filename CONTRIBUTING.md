@@ -133,8 +133,8 @@ and to CI, and here only when it starts a group. The groups:
    (`ci/ui.sh`): the same checks against its own `supply-chain/`, clippy for
    the host too, its tests, and its build. `ui/tests/browser.mjs`, its tests in
    a real Chrome, are run by hand. `ci/test-package.sh` then puts the program
-   and that page together as a release does (`packaging/package.sh`) and runs
-   the result.
+   and that page together as a release does (`packaging/package.sh`), with the
+   manual pages and shell completions, and runs the result.
 5. **Unused dependencies and the fuzz targets**: `cargo udeps` on the pinned
    nightly; `fuzz/Cargo.lock` current (`cargo fetch --locked`), and every fuzz
    target compiles (`cargo check` on `fuzz/`).

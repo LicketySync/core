@@ -18,6 +18,11 @@ changed and why.
   Keeping the passphrase out while polkit only says that it would ask was the other choice, but
   polkit cannot tell without asking. The cost: on a device whose key store has no passphrase, a
   program with the command line's token can set one and use it while nobody can be asked.
+- Cli, packaging: a package has manual pages, one for `licketysync` and one for each command
+  (`man licketysync-folder-add`), and completions for bash, zsh and fish, in `share/`. They are
+  written from the commands themselves as the package is built, so they cannot fall behind them, and
+  compared there with the program's own help. A command that prints them was the other
+  choice; the program would then carry two more libraries for what only a package needs.
 - Gate: the tests that race are again the only ones it repeats 50 times, and every step says how long
   it took. The filter for the daemon store's tests, `store::tests::`, matches anywhere in a name, so
   since the key store came it had also repeated the 31 tests of `keystore::tests::`, whose Argon2id is

@@ -209,10 +209,20 @@ version = "4.6.10"
 criteria = "safe-to-deploy"
 notes = "Phase 1 exemption (licketysync-cli): clap's parser, help and error text; clap-rs (epage); searched, not read in full: it forbids unsafe code, has no build script and opens no files or network connections; it can read the arguments, environment variables (the help's width, and arguments that name one, which needs the env feature, off here) and end the process in its exit methods, which are not called here. Not covered by the imported audits at this version."
 
+[[exemptions.clap_complete]]
+version = "4.6.12"
+criteria = "safe-to-deploy"
+notes = "Phase 1 exemption (licketysync-cli): dev-only, but what it writes ships: the packages' shell completions, which packaging/check.py compares with the program (crates/cli/src/manuals.rs); clap-rs (epage); the part built without its features (aot) searched: it writes text from the commands' names and help, and has no unsafe code; it opens files and reads SHELL only in functions that are not called here; no build script, network or processes. Not covered by the imported audits at this version."
+
 [[exemptions.clap_lex]]
 version = "1.1.2"
 criteria = "safe-to-deploy"
 notes = "Phase 1 exemption (licketysync-cli): splits arguments for clap_builder; clap-rs (epage); its unsafe code read: OsStr slices rebuilt with from_encoded_bytes_unchecked, always cut at a UTF-8 boundary (around a &str that was found there, at a char index, or at from_utf8's valid_up_to); no build script, files, network or processes. Not covered by the imported audits at this version."
+
+[[exemptions.clap_mangen]]
+version = "0.3.4"
+criteria = "safe-to-deploy"
+notes = "Phase 1 exemption (licketysync-cli): dev-only, but what it writes ships: the packages' manual pages, which packaging/check.py compares with the program (crates/cli/src/manuals.rs); clap-rs (epage); src read: it forbids unsafe code and writes a file only in functions that are not called here; no build script, network or processes. Not covered by the imported audits at this version."
 
 [[exemptions.cmake]]
 version = "0.1.58"
@@ -863,6 +873,11 @@ notes = "Phase 0 exemption (licketysync-keys): dev-only via proptest; BurntSushi
 version = "0.17.11"
 criteria = "safe-to-deploy"
 notes = "Phase 0 exemption (licketysync-net, spike A): beneath libp2p-tls, rcgen and snow only, three of the four roles of suites.md 3.1 (deny.toml wrappers); briansmith/ring, ctz, whom the Mozilla set trusts. Not covered by the imported audits at this version."
+
+[[exemptions.roff]]
+version = "1.1.1"
+criteria = "safe-to-deploy"
+notes = "Phase 1 exemption (licketysync-cli): dev-only, beneath clap_mangen: writes manual pages; rust-cli (epage); src read: it escapes text and writes it out, with no unsafe code, dependencies, build script, files, network or processes. Not covered by the imported audits at this version."
 
 [[exemptions.rtnetlink]]
 version = "0.20.0"

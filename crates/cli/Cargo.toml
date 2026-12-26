@@ -40,7 +40,16 @@ nix = { version = "0.30.1", default-features = false, features = ["signal"] }
 # A terminal to type into.
 rustix = { version = "1.1.6", default-features = false, features = ["event", "pty"] }
 
+# Writes a package's manual pages and shell completions from the commands. Beside
+# args.rs, so that it can have it as a module.
+[[example]]
+name = "manuals"
+path = "src/manuals.rs"
+
 [dev-dependencies]
+# For the example above; the program has neither crate.
+clap_complete = { version = "4.6.12", default-features = false }
+clap_mangen = "0.3.4"
 # The service the tests talk to, over an in-memory pipe.
 hyper = { version = "1.13.1", default-features = false, features = ["server"] }
 tokio = { version = "1.54.2", default-features = false, features = ["io-util", "macros", "test-util"] }

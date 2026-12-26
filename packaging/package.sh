@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Puts the program and its web page in a new directory, ready to run or to be
-# moved elsewhere whole (spec/local-api.md section 8):
+# Puts the program, its web page and its manual pages in a new directory, ready
+# to run or to be moved elsewhere whole (spec/local-api.md section 8):
 #   OUT/licketysync            the program
 #   OUT/licketysync-page/      the page, which the program looks for beside it
+#   OUT/share/                 manual pages and completions for bash, zsh and
+#                              fish, each where /usr/share has them
 # The program is built with the page's digest and shows no other page, so the
 # two always go together. Then packaging/check.py runs the program against the
-# page. Run by release.yml, and by gate.sh and ci.yml through
+# page and the manual pages. Run by release.yml, and by gate.sh and ci.yml through
 # ci/test-package.sh. Needs a Unix system, Python 3 and, without --page, what
 # ui/build.sh needs.
 # Usage: packaging/package.sh [--page DIR] [--target TRIPLE] [--dev]
@@ -58,5 +60,7 @@ digest=$(env -u LICKETYSYNC_PAGE_DIGEST cargo run --quiet "${options[@]}" \
 rm -f -- "$program" # so that an older one is never packaged
 LICKETYSYNC_PAGE_DIGEST=$digest cargo "${build[@]}" "${options[@]}" --package licketysync-cli
 install -m 755 -- "$program" "$out/licketysync"
+env -u LICKETYSYNC_PAGE_DIGEST cargo run --quiet "${options[@]}" \
+  --package licketysync-cli --example manuals -- "$out/share"
 python3 -I packaging/check.py "$out"
 trap - EXIT

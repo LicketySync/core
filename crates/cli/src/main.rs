@@ -36,6 +36,10 @@ mod sign_in;
 mod tests;
 mod text;
 
+// Only for manuals.rs.
+#[cfg(test)]
+use {clap_complete as _, clap_mangen as _};
+
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;

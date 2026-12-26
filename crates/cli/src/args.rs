@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 
 use clap::builder::PossibleValuesParser;
 use clap::error::ErrorKind;
-use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
+use clap::{Arg, ArgAction, ArgMatches, Command, ValueHint, value_parser};
 use licketysync_api::folders::{KeyForm, Tier};
 use licketysync_api::issues::{Action, IssueId, RunAction};
 use licketysync_api::limits::{FIRST_ENTRIES, MAX_NUMBER};
@@ -171,7 +171,7 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Options, clap::Error> {
              history.",
         ));
     }
-    let mut matches = command().try_get_matches_from(args)?;
+    let mut matches = whole_command().try_get_matches_from(args)?;
     let data_dir = matches.remove_one("data-dir");
     let json = matches.get_flag("json");
     let (name, mut rest) = matches.remove_subcommand().ok_or_else(misread)?;
@@ -329,7 +329,7 @@ fn text(found: &mut ArgMatches, name: &str) -> Result<String, clap::Error> {
 }
 
 fn wrong(message: &str) -> clap::Error {
-    command().error(ErrorKind::ValueValidation, message)
+    whole_command().error(ErrorKind::ValueValidation, message)
 }
 
 fn misread() -> clap::Error {
@@ -503,9 +503,20 @@ fn settings(found: &mut ArgMatches) -> Result<ChangeSettings, clap::Error> {
     Ok(change)
 }
 
-/// Every command with its help.
+/// The commands, and what only `open` and the system add to `serve`: shown
+/// nowhere, so neither in the manual pages nor in the completions.
+fn whole_command() -> Command {
+    command().mut_subcommand("serve", |serve| {
+        serve.args([
+            switch_arg("background", "Leave the terminal").hide(true),
+            switch_arg("by-system", "Use the data directory on record").hide(true),
+        ])
+    })
+}
+
+/// Every command a person types, with its help.
 #[allow(clippy::too_many_lines, reason = "a flat list reads better whole")]
-fn command() -> Command {
+pub(crate) fn command() -> Command {
     let folder = || {
         Arg::new("folder")
             .required(true)
@@ -517,6 +528,7 @@ fn command() -> Command {
             Arg::new("path")
                 .required(true)
                 .value_parser(value_parser!(PathBuf))
+                .value_hint(ValueHint::DirPath)
                 .help("Where the files are, or shall be"),
             Arg::new("name")
                 .long("name")
@@ -530,12 +542,7 @@ fn command() -> Command {
             yes(),
         ])
     };
-    let mut serve = Command::new("serve")
-        .about("Run LicketySync here, until you stop it")
-        .args([
-            switch_arg("background", "Leave the terminal").hide(true),
-            switch_arg("by-system", "Use the data directory on record").hide(true),
-        ]);
+    let mut serve = Command::new("serve").about("Run LicketySync here, until you stop it");
     if cfg!(feature = "stand-in") {
         serve = serve.args([
             switch_arg("stand-in", "Show made-up folders, to try things out"),
@@ -558,6 +565,7 @@ fn command() -> Command {
                 .value_name("DIRECTORY")
                 .global(true)
                 .value_parser(value_parser!(PathBuf))
+                .value_hint(ValueHint::DirPath)
                 .help("Where LicketySync keeps its own data"),
             switch_arg("json", "Print the answer as JSON, for scripts").global(true),
         ])
@@ -788,7 +796,7 @@ mod tests {
 
     #[test]
     fn the_commands_are_well_formed() {
-        command().debug_assert();
+        whole_command().debug_assert();
     }
 
     #[test]
