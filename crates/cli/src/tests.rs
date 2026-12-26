@@ -1645,6 +1645,14 @@ async fn tm_39_a_write_key_needs_the_prompt_or_the_passphrase() {
     let ran = run(&over_ssh, Lines::typing(&["my secret"]), &line).await;
     assert_eq!(ran.code(), 0);
     assert_eq!(over_ssh.bodies(show)[1]["passphrase"], "my secret");
+    assert!(ran.console.notes().contains("cannot ask you here"));
+    // Whoever was asked and refused is not asked for a passphrase.
+    let refused = with_folder()
+        .on("GET /service", service(true, "open"))
+        .fail(show, ErrorCode::PromptRefused);
+    let ran = run(&refused, Lines::typing(&["my secret"]), &line).await;
+    assert_eq!((ran.code(), refused.bodies(show).len()), (1, 1));
+    assert!(!ran.console.notes().contains("cannot ask you here"));
     // A wrong passphrase is not asked for twice.
     let wrong = with_folder()
         .on("GET /service", with_passphrase("open"))

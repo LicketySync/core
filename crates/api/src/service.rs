@@ -69,7 +69,8 @@ answers! {
         /// What opens the key store, open or locked; missing while nothing
         /// does.
         pub key_store_lock: Option<KeyStoreLock>,
-        /// Whether the system can ask the person before a write key is shown.
+        /// Whether the system says that it would ask the person before a write
+        /// key is shown. Asking may still find no program to ask with.
         pub prompt: bool,
         /// Whether the first-run setup is answered.
         pub setup_answered: bool,

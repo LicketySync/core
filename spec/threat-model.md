@@ -1171,7 +1171,7 @@ itself and the directories of hidden files and settings. The service has no more
 ordinary program of the person, whoever starts it: it refuses to run as root, and on Windows gives
 up an administrator's rights before it reads anything the person controls (Windows to come,
 `local-api.md` §11.1). Only the private listener stops the service (§7.1) or erases the device's
-keys (to come, §11.6). Stops DNS rebinding, cross-site requests and other local users against the
+keys (to come, §11.5). Stops DNS rebinding, cross-site requests and other local users against the
 local API (Dorsey 2018; Syncthing's host check). Enforced by `daemon`, and by the UI for what it
 does when its connection breaks.
 
@@ -2511,28 +2511,29 @@ API token does not count, so nothing can export a write key without the person, 
 below; a device that has neither a prompt nor a passphrase-protected store refuses to show or export
 a write key until the person sets one of them. A read or sealed key needs the explicit action only,
 since neither can change anything. The service itself asks the prompt and releases the key for that
-one request; a system that would allow it without asking the person has no prompt in this sense; and
-the passphrase is accepted only where there is no prompt, and only from the command line
-(`local-api.md` §5). The MCP server never calls the export (plan, AI access); no endpoint returns a
-device seed or a derived key; and the app says, wherever it shows a key, that a key once given
-cannot be taken back (TM-42). The write key's 24 words look like a cryptocurrency wallet's
-recovery phrase (the same BIP39 list and length): a person may take them for one, and a program that
-hunts for wallet phrases on disks and clipboards will take them too, so the app labels them,
-wherever it shows them, as one folder's write key, to be kept as secret as a wallet phrase and typed
-nowhere else. Stops a local process or page with a token, or an agent, obtaining a write key, and a
-log reader obtaining any. Residuals: a process or page with a token can get read and sealed keys
-without the person; on a device whose key store has no passphrase, a process with the command line's
-token that finds no prompt, or can take it away, for instance by ending the program that shows it,
-can set a passphrase and then use it to get a write key; the prompt cannot say which program asked,
-so one that asks just before the person does can get their answer; and a program running as the
-person can ask an unlocked platform keystore for the store key, or listen for it on Linux's session
-bus, and open the key store's file itself (section 3.12; `keys.md` §8.2). On a computer that opens its
-folders by itself when it starts (to come, `keys.md` §8.5), a program running as the person can read
-the start-up key too, and with it every write key, at any time and without a prompt; with a passphrase
-alone it had to wait until that was typed. So can whoever takes such a computer, and, where no
-security chip holds the start-up key, whoever has a full copy of its disk. The person agrees to that
-in those words before the key is added. Enforced by `daemon`,
-`cli`, `app`.
+one request; a system that would allow it without asking the person, or that has no program to ask
+with, has no prompt in this sense; and the passphrase is accepted only where there is no prompt, and
+only from the command line (`local-api.md` §5). The MCP server never calls the export (plan, AI
+access); no endpoint returns a device seed or a derived key; and the app says, wherever it shows a
+key, that a key once given cannot be taken back (TM-42). The write key's 24 words look like a
+cryptocurrency wallet's recovery phrase (the same BIP39 list and length): a person may take them for
+one, and a program that hunts for wallet phrases on disks and clipboards will take them too, so the
+app labels them, wherever it shows them, as one folder's write key, to be kept as secret as a wallet
+phrase and typed nowhere else. Stops a local process or page with a token, or an agent, obtaining a
+write key, and a log reader obtaining any. Residuals: a process or page with a token can get read
+and sealed keys without the person; on a device whose key store has no passphrase, a process with
+the command line's token that finds no prompt, or can take it away, for instance by ending the
+program that shows it or by starting the service again where none can be shown, can set a passphrase
+and then use it to get a write key, and the person, who does not know it, finds the key store locked
+at the next start; the prompt cannot say which program asked, so one that asks just
+before the person does can get their answer; and a program running as the person can ask an unlocked
+platform keystore for the store key, or listen for it on Linux's session bus, and open the key
+store's file itself (section 3.12; `keys.md` §8.2). On a computer that opens its folders by itself
+when it starts (to come, `keys.md` §8.5), a program running as the person can read the start-up key
+too, and with it every write key, at any time and without a prompt; with a passphrase alone it had
+to wait until that was typed. So can whoever takes such a computer, and, where no security chip
+holds the start-up key, whoever has a full copy of its disk. The person agrees to that in those
+words before the key is added. Enforced by `daemon`, `cli`, `app`.
 
 **TM-40. Versions are ordered by version vectors, never by wall clocks; deletions are forgotten only
 by a signed watermark; and no record or peer is refused for its clock.** No ordering decision and no

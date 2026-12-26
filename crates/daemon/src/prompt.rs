@@ -32,7 +32,8 @@ pub enum Outcome {
 
 /// The operating system's prompt.
 pub trait Prompt: Send + Sync + 'static {
-    /// Whether the system would ask, found out without asking.
+    /// Whether the system would ask, found out without asking. `ask` can
+    /// still find that no program is there to show the question.
     fn is_there(&self) -> bool;
 
     /// Asks the person, for at most `time` and only while `wanted` says so.
@@ -77,8 +78,9 @@ impl Guard {
         self.prompt.is_there()
     }
 
-    /// Lets one request of `caller` have a write key, or not. The caller may
-    /// be gone by the time it answers.
+    /// Lets one request of `caller` have a write key, or not. The passphrase
+    /// counts only where the prompt found nobody to ask. The caller may be
+    /// gone by the time it answers.
     ///
     /// # Errors
     /// `prompt-open`, `too-many`, `prompt-refused`; without a prompt
@@ -89,14 +91,10 @@ impl Guard {
         keys: &KeyStore,
         passphrase: Option<&Secret>,
     ) -> Answer<()> {
-        // A passphrase stands in for a prompt, never beside one.
-        if passphrase.is_some() && self.has_prompt() {
-            return Err(ErrorCode::BadRequest.into());
-        }
+        // The prompt comes first, also when a passphrase was given: only a real
+        // question shows whether a program is there to put it to the person.
         match self.ask(caller)? {
-            // The prompt came back meanwhile.
-            Outcome::Passed if passphrase.is_none() => Ok(()),
-            Outcome::Passed => Err(ErrorCode::BadRequest.into()),
+            Outcome::Passed => Ok(()),
             Outcome::Refused => Err(ErrorCode::PromptRefused.into()),
             Outcome::NotInstalled if !keys.has_passphrase() => Err(ApiError::needs_package()),
             Outcome::NoPrompt if !keys.has_passphrase() => Err(ErrorCode::NeedsProtection.into()),
@@ -134,7 +132,7 @@ pub(crate) mod testing {
     #![allow(clippy::unwrap_used, reason = "test code")]
 
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use super::{Duration, Mutex, Outcome, Prompt};
 
@@ -145,6 +143,8 @@ pub(crate) mod testing {
         pub(crate) answer: Arc<Mutex<Option<Outcome>>>,
         /// How often the person was asked.
         pub(crate) asked: Arc<AtomicUsize>,
+        /// Whether the system says that it would ask, whatever comes of it.
+        seems_there: Arc<AtomicBool>,
     }
 
     impl FakePrompt {
@@ -152,11 +152,17 @@ pub(crate) mod testing {
             Self {
                 answer: Arc::new(Mutex::new(answer)),
                 asked: Arc::default(),
+                seems_there: Arc::default(),
             }
         }
 
         pub(crate) fn set(&self, answer: Option<Outcome>) {
             *self.answer.lock().unwrap() = answer;
+        }
+
+        /// From now on the system says that it would ask.
+        pub(crate) fn seems_there(&self) {
+            self.seems_there.store(true, Ordering::SeqCst);
         }
 
         pub(crate) fn asked(&self) -> usize {
@@ -166,10 +172,11 @@ pub(crate) mod testing {
 
     impl Prompt for FakePrompt {
         fn is_there(&self) -> bool {
-            !matches!(
-                *self.answer.lock().unwrap(),
-                Some(Outcome::NoPrompt | Outcome::NotInstalled)
-            )
+            self.seems_there.load(Ordering::SeqCst)
+                || !matches!(
+                    *self.answer.lock().unwrap(),
+                    Some(Outcome::NoPrompt | Outcome::NotInstalled)
+                )
         }
 
         fn ask(&self, time: Duration, wanted: &dyn Fn() -> bool) -> Outcome {

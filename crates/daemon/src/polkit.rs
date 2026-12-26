@@ -193,7 +193,7 @@ impl Prompt for Polkit {
         match check(&mut bus, &owner, &subject, MAY_ASK, wanted) {
             Ok(said) if said.allowed && !said.keeps => Outcome::Passed,
             // It still wants to ask: no program is there to show the
-            // question.
+            // question. A person who refused or failed gets a plain no.
             Ok(said) if said.would_ask => Outcome::NoPrompt,
             Ok(_) => Outcome::Refused,
             Err(_) => {
@@ -359,8 +359,9 @@ mod tests {
             assert_eq!(polkit.ask(TIME, &|| true), outcome);
             assert!(!calls.lock().unwrap().contains(&"ask".to_owned()));
         }
-        // No program is there to show the question.
+        // No program is there to show the question, which only asking tells.
         let (polkit, _) = polkit(CHALLENGE, CHALLENGE);
+        assert!(polkit.is_there());
         assert_eq!(polkit.ask(TIME, &|| true), Outcome::NoPrompt);
         // No bus, or nobody on it.
         for (connect, outcome) in [

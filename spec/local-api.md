@@ -159,8 +159,9 @@ The page loads nothing from any other host.
 
 - A program running as the person can use the API as the person does, except to show a write key
   (§5), and can read what the person can read (`threat-model.md` §3.12). While the key store has no
-  passphrase it gets round that too, if it can take the prompt away, for instance by ending the
-  program that shows it: it sets a passphrase and gives that (TM-39).
+  passphrase it gets round that too, if no prompt can be shown at that moment, as over SSH, or if it
+  can take the prompt away, for instance by ending the program that shows it: it sets a passphrase
+  and gives that (TM-39).
 - A browser extension allowed to read the page, or script injected into it, holds the session, and
   can share, read and change files, not only look (TM-21). §7.3 keeps the browser listener from the
   usual directories of settings and keys; others that hold programs or scripts, such as `~/bin` or a
@@ -262,16 +263,20 @@ system's prompt, during this request:
 
 - The service itself asks and holds the key until the prompt succeeds; no client can report a
   success. On Linux it first checks without interaction: a polkit that would allow the action
-  without asking, has no agent to ask with, or does not know the action (which comes with the
+  without asking, would remember the answer, or does not know the action (which comes with the
   installed package, so a build run without it has none) counts as no prompt, as does a computer
-  without polkit. One that does not answer, or fails otherwise, refuses the request.
+  without polkit. So does one that would ask, but whose real request finds no agent to ask with, as
+  over SSH with nobody signed in to the desktop: only asking tells. If the person is signed in there
+  too, the question may appear on that desktop instead. A request that the person refused, that timed
+  out or that failed otherwise is refused, as is one that polkit does not answer.
 - One prompt at a time for the device. It ends after a time limit, or when the request's connection
   or session ends, and after a refusal the next must wait. A success serves that one request. The
   prompt says that LicketySync will show a folder's write key, which gives full control of it.
 - **Without a prompt**, the key store's passphrase stands in, over the private listener only:
-  `licketysync key show` asks for it at the terminal and sends it in the request's `passphrase`,
-  which is refused where there is a prompt. The browser listener answers `needs-command-line`, and
-  the GUI shows the command to run.
+  `licketysync key show` asks for it at the terminal and sends it in the request's `passphrase`. The
+  prompt is tried first all the same, and the passphrase is looked at only if nobody could be asked;
+  without one the answer is then `wrong-passphrase`. The browser listener answers
+  `needs-command-line`, and the GUI shows the command to run.
 - With neither, the answer is `needs-protection`, with how to set one up; on Linux without the
   installed package, its `fix` says first that installing the package is the better way.
 
@@ -319,8 +324,8 @@ file-manager icons.
 ### 7.1 Service
 
 `GET /service`: version, platform, this device's name, its ID once its keys are made, the key
-store's state and what opens it, whether there is a prompt (§5), whether the setup is answered, and
-what became of an update, if one has come.
+store's state and what opens it, whether there seems to be a prompt (§5), whether the setup is
+answered, and what became of an update, if one has come.
 
 **Stopping.** `POST /service/stop`, private listener only: from its answer on nothing new begins;
 the requests under way finish, the streams end, and then the service, whose private listener goes
@@ -654,7 +659,7 @@ under §3.3's referrer policy, which §3.2 refuses.
 | Request headers, body | 16 KiB, 256 KiB, checked before allocation |
 | Time to send a request | 10 s for the headers, 30 s for the body |
 | An answer or event stream the client does not read | 30 s without taking any of what waits; then the connection closes |
-| Requests at work | 32 for each listener, event streams aside; 1 with a passphrase |
+| Requests at work, also while the person is asked (§5) | 32 for each listener, event streams aside; 1 with a passphrase |
 | Event streams | 1 for each browser session, 16 on the private listener |
 | Events | 4 a second for each thing that changed; `alive` every 30 s |
 | Entries | 500 in a page of a list, 20 shown at once; 10 000 read from a directory |
@@ -700,6 +705,8 @@ Named after the rule they show, with a fake clock and randomness:
 - `tm_39_write_key_needs_the_prompt`: refused, timed out, already authorised, connection gone and a
   second request after a success all return no key.
 - `tm_39_a_polkit_that_does_not_answer_is_still_a_prompt`: nor does the passphrase stand in then.
+- `tm_39_a_passphrase_never_replaces_a_prompt_that_is_there`, and
+  `a_prompt_with_nobody_to_show_it_lets_the_passphrase_stand_in`.
 - `tm_39_no_passphrase_from_a_browser`; `tm_39_only_show_key_returns_a_key` and
   `tm_39_no_other_answer_has_a_real_folders_key`: no other route's answer holds one.
 - `tm_29_only_what_the_person_or_root_put_there_is_started`: each kind of writable or foreign file,
@@ -752,19 +759,13 @@ with its routes, codes, limits and tests.
   state says whether a start-up key is there.
 - Such a service has no desktop session, so §5's passphrase stands in for the prompt.
 
-### 11.3 Nobody to ask
-
-Where polkit says that it would ask, but the real request ends because no agent is there to ask with,
-that counts as no prompt (§5), and the passphrase stands in. A request that the person refused, that
-timed out or that failed otherwise does not.
-
-### 11.4 Settings for everyone in a folder
+### 11.3 Settings for everyone in a folder
 
 `GET /folders/{ref}` shows what the folder's `.syncsettings` says (`settings-file.md` §6), apart from
 this device's own choices, and which of the two counts here. Only a device with the write key can
 change it, as it changes any file of the folder.
 
-### 11.5 Other places for settings and data
+### 11.4 Other places for settings and data
 
 - `GET /service` names the data directory and the settings file in use, and the record for a start at
   sign-in (§7.1.1) also the `--config` file, if there is one.
@@ -790,7 +791,7 @@ change it, as it changes any file of the folder.
   used before the answer, also when the change is found while the service runs; without one the last
   right ones stay.
 
-### 11.6 Leaving and coming back
+### 11.5 Leaving and coming back
 
 - **`forget-this-computer`** erases this person's keys and settings here and turns the start at
   sign-in off. Private listener only, and the page shows the command: a browser session must not be
@@ -808,7 +809,7 @@ change it, as it changes any file of the folder.
 - **After a long absence** (`protocol.md` §4.4, "Back after a long time") a folder opens paused, with
   an issue whose actions are to fetch a fresh copy beside the files, or to open it as it is.
 
-### 11.7 Problems that get a code
+### 11.6 Problems that get a code
 
 A start with the computer that will stay locked; a start-up key that no longer opens; a folder back
 after a long absence; an unfamiliar computer or place; a public network, a firewall or a blocked

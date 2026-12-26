@@ -25,6 +25,9 @@ use crate::text::{count, size};
 
 /// Said before a request that waits for the person to answer the keyring.
 const KEYRING_ASKS: &str = "This computer's keyring may ask you now, in a window of its own.";
+/// Said when the system's own question reached nobody.
+const NOBODY_ASKED: &str =
+    "This computer cannot ask you here, so it takes your LicketySync passphrase instead.";
 
 /// Whether a key of the first tier allows more than one of the second.
 fn allows_more(tier: Tier, than: Tier) -> bool {
@@ -352,8 +355,7 @@ impl<D: Dial, C: Console> App<D, C> {
             && error.code == ErrorCode::WrongPassphrase
             && request.passphrase.is_none()
         {
-            // The computer had no way to ask after all, so the passphrase it
-            // is.
+            self.console.note(NOBODY_ASKED)?;
             request.passphrase = Some(self.console.secret("Passphrase:")?);
             answer = self.client.call::<ShowFolderKey>(&parts, &request).await;
         }

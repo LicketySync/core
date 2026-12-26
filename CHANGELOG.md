@@ -10,6 +10,14 @@ changed and why.
   files; direct connections, hole punching and public relays connect most devices without it. It
   can come back if people ask for it. The code still knows a setting and a kind of connection
   named `tor` (`local-api.md` 7.4), which no version offers or uses.
+- Daemon, cli: on Linux a write key can be shown where no program is there to ask for the person's
+  password, as over SSH with nobody signed in to the desktop (`local-api.md` 5, TM-39). polkit then
+  says that it would ask, so the passphrase was refused as if there were a prompt, and the key could
+  not be shown at all. The prompt is now always tried first, and the passphrase counts only when
+  nobody could be asked; a question that was refused, timed out or failed still ends the request.
+  Keeping the passphrase out while polkit only says that it would ask was the other choice, but
+  polkit cannot tell without asking. The cost: on a device whose key store has no passphrase, a
+  program with the command line's token can set one and use it while nobody can be asked.
 - Gate: the tests that race are again the only ones it repeats 50 times, and every step says how long
   it took. The filter for the daemon store's tests, `store::tests::`, matches anywhere in a name, so
   since the key store came it had also repeated the 31 tests of `keystore::tests::`, whose Argon2id is

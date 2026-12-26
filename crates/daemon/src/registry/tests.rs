@@ -961,13 +961,6 @@ fn tm_39_write_key_needs_the_prompt() {
     let shown = registry.show_key(photos, &ask, &gone);
     assert_eq!(code(shown), Some(ErrorCode::PromptRefused));
 
-    // A passphrase does not stand in for a prompt that is there.
-    // Nor is the person asked in vain.
-    let asked = rig.prompt.asked();
-    let shown = registry.show_key(photos, &with_passphrase("mine"), &caller);
-    assert_eq!(code(shown), Some(ErrorCode::BadRequest));
-    assert_eq!(rig.prompt.asked(), asked);
-
     // A system that would let it pass without asking has no prompt.
     rig.prompt.set(Some(Outcome::NoPrompt));
     assert_eq!(try_it(), Some(ErrorCode::NeedsProtection));
@@ -1028,8 +1021,8 @@ fn tm_39_a_prompt_ends_with_its_session() {
     assert_eq!(code(shown), Some(ErrorCode::PromptRefused));
 }
 
-#[test]
-fn tm_39_a_passphrase_stands_in_where_there_is_no_prompt() {
+/// A folder with a write key, on a device with the passphrase "mine".
+fn with_a_passphrase() -> (Rig, Registry, FolderRef) {
     let rig = Rig::new();
     let registry = rig.open_with(NoPlatformKeys);
     let set = SetPassphrase {
@@ -1039,6 +1032,12 @@ fn tm_39_a_passphrase_stands_in_where_there_is_no_prompt() {
     registry.change_passphrase(&set).unwrap();
     let ask = rig.ask("Photos", Some(&key(1, KeyTier::Write)));
     let photos = rig.add(&registry, &ask).unwrap();
+    (rig, registry, photos)
+}
+
+#[test]
+fn tm_39_a_passphrase_stands_in_where_there_is_no_prompt() {
+    let (rig, registry, photos) = with_a_passphrase();
     let caller = Caller::new(Listener::Private, None);
     for none in [Outcome::NoPrompt, Outcome::NotInstalled] {
         rig.prompt.set(Some(none));
@@ -1059,6 +1058,49 @@ fn tm_39_a_passphrase_stands_in_where_there_is_no_prompt() {
             Some("licketysync key show")
         );
     }
+}
+
+/// The passphrase, right or wrong, changes nothing where the person can be
+/// asked.
+#[test]
+fn tm_39_a_passphrase_never_replaces_a_prompt_that_is_there() {
+    let (rig, registry, photos) = with_a_passphrase();
+    let caller = Caller::new(Listener::Private, None);
+    let try_it = |given: &str| code(registry.show_key(photos, &with_passphrase(given), &caller));
+    for (nth, given) in ["mine", "yours"].into_iter().enumerate() {
+        rig.prompt.set(Some(Outcome::Refused));
+        assert_eq!(try_it(given), Some(ErrorCode::PromptRefused));
+        // Nor does it get round the pause after a refusal, whatever became of
+        // the prompt since.
+        rig.prompt.set(Some(Outcome::NoPrompt));
+        assert_eq!(try_it(given), Some(ErrorCode::TooMany));
+        rig.clock.advance(PROMPT_PAUSE);
+        rig.prompt.set(Some(Outcome::Passed));
+        assert_eq!(try_it(given), None);
+        assert_eq!(rig.prompt.asked(), 2 * (nth + 1));
+    }
+}
+
+/// polkit says that it would ask, but no program is there to ask with, as
+/// over SSH: the passphrase was refused as if there were a prompt.
+#[test]
+fn a_prompt_with_nobody_to_show_it_lets_the_passphrase_stand_in() {
+    let (rig, registry, photos) = with_a_passphrase();
+    rig.prompt.seems_there();
+    rig.prompt.set(Some(Outcome::NoPrompt));
+    assert!(registry.service().unwrap().prompt);
+    let caller = Caller::new(Listener::Private, None);
+    let shown = registry.show_key(photos, &show(Tier::Write, KeyForm::String), &caller);
+    assert_eq!(code(shown), Some(ErrorCode::WrongPassphrase));
+    let shown = registry.show_key(photos, &with_passphrase("yours"), &caller);
+    assert_eq!(code(shown), Some(ErrorCode::WrongPassphrase));
+    let shown = registry.show_key(photos, &with_passphrase("mine"), &caller);
+    assert_eq!(shown.unwrap().key.expose(), key(1, KeyTier::Write));
+    // The question is tried each time, since a program may be there by now.
+    assert_eq!(rig.prompt.asked(), 3);
+    let page = Caller::new(Listener::Browser, None);
+    let shown = registry.show_key(photos, &show(Tier::Write, KeyForm::String), &page);
+    assert_eq!(code(shown), Some(ErrorCode::NeedsCommandLine));
 }
 
 fn number(n: u64) -> FolderRef {

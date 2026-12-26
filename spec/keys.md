@@ -719,7 +719,8 @@ polkit on a Linux desktop), or, on a device that has no such prompt, such as a h
 store's passphrase (§8.2). The rule fails closed: the prompt or the passphrase is asked at that
 moment, every time; an unlocked key store, a running daemon or a local process that holds the local
 API's token does not count, so nothing exports a write key without the person, but for one case:
-where neither is set up yet, a program running as the person can set the passphrase itself
+where the key store has no passphrase, and no prompt can be shown at that moment or a program can
+take it away, a program with the command line's token can set the passphrase itself and use it
 (`threat-model.md` TM-39). A device that has neither such a prompt nor a passphrase-protected key
 store refuses to show or export a write key until the person sets one of them. A read or
 sealed key is shown on the person's explicit action alone, since neither can change anything.
