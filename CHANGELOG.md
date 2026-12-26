@@ -85,6 +85,23 @@ changed and why.
   - A folder of which the store has no file on the disk takes any tag: nothing can be deleted then.
   - The store has a new row for each folder, `e/u/<folder>`: its marker's tags. The kept samples of the
     engine's stores and the list of numbers are written anew.
+- Cli: `licketysync forget-this-computer` erases the person's keys and settings here and turns the start
+  at sign-in off, for use before you give a computer away (`local-api.md` §7.1.2). It first offers to show
+  each key that gives full control of a folder, then says what goes and what stays, and for each such
+  key when another device with full control was last connected, or that none is known: without one,
+  nobody can change the folder for the others again. It asks before it erases.
+  - The command does it itself, with the service stopped and its lock held. A request to the service was
+    the other choice, but then any program with the service's token could have had it all erased.
+  - It removes files by their names, and only what it recognises as LicketySync's; no synced file, no
+    older version, and no settings file that is a link, is in a linked directory or syncs. Whatever
+    else is in the data directory stays, and so does the entry in the system's keystore when it is a
+    copy of the data directory that is erased. Cut short at any moment, it is finished by running it
+    again.
+  - The service writes down when another device with full control last had each folder open, at
+    most once an hour.
+- Daemon: a service that ends gives up its lock at once. It kept it a moment longer when another part
+  of the program was just starting a program, which briefly holds every open file, so that the next
+  service could find the data directory in use.
 - Engine: a file saved in a directory that was a file for a while is sent. When a person replaced a
   directory that the engine had made for the files in it with a file, and later made it a directory
   again, the engine still took the new one for its own, as no report of the file corrected that. It

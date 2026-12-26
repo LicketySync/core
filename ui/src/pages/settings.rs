@@ -302,6 +302,11 @@ fn Leaving() -> impl IntoView {
                 />
             </div>
             <FailureNote failure=Signal::derive(move || doing.failure())/>
+            <p>
+                "Giving this computer away? "
+                <code>"licketysync forget-this-computer"</code>
+                " in a terminal erases your keys and settings here. It asks first, and your files stay."
+            </p>
             <p class="fine">
                 "LicketySync " {version}
                 <Show when=move || advanced() && device().is_some()>

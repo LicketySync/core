@@ -638,6 +638,8 @@ impl Backend for StandIn {
 
     fn look_at_keyring(&self) {}
 
+    fn note_devices(&self) {}
+
     fn sign_in_start(&self) -> Answer<SignInStart> {
         Ok(is(if self.state().starts {
             SignInState::On

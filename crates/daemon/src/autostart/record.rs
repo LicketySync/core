@@ -32,6 +32,8 @@ use crate::store::{OpenError, directories};
 
 /// The record's name in its directory.
 const NAME: &str = "data-dir";
+/// The next record, until it is whole: [`put`] names it so.
+const NEW: &str = "data-dir.new";
 /// The most bytes of a path.
 const MAX_PATH: u64 = 4096;
 /// The bits that let group or others write.
@@ -283,6 +285,16 @@ impl Account {
             // Nothing in it is worth keeping.
             Err(_) => self.write(None),
         }
+    }
+
+    /// Removes the record, a next one that was cut short, and their directory
+    /// once it is empty.
+    pub(super) fn forget(&self) -> Result<(), Unusable> {
+        self.write(None)?;
+        let dir = self.record_dir();
+        let _ = std::fs::remove_file(dir.join(NEW));
+        let _ = std::fs::remove_dir(dir);
+        Ok(())
     }
 
     /// Checks who can change the directories from the home directory down to

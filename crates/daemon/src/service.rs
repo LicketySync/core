@@ -49,6 +49,9 @@ pub trait Backend: Send + Sync + 'static {
     /// Every now and then: opens the key store if the keyring that has its key
     /// is open by now, without asking the person.
     fn look_at_keyring(&self);
+    /// Every now and then: writes down when other devices with a write key
+    /// were last seen, for `forget-this-computer`.
+    fn note_devices(&self);
     /// `GET /service/sign-in-start`.
     fn sign_in_start(&self) -> Answer<SignInStart>;
     /// `POST /service/sign-in-start`.

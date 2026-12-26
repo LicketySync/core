@@ -17,6 +17,7 @@ use zeroize::Zeroizing;
 use super::format::StoreId;
 use super::platform::{Asking, PlatformKeys, Unavailable};
 use crate::dbus::{Bus, BusError, Message, Reader, Target, Writer};
+use crate::forget::KEYRING_ENTRY;
 
 #[cfg(test)]
 mod tests;
@@ -364,7 +365,7 @@ impl PlatformKeys for SecretService {
                             w.align(8);
                             w.text("org.freedesktop.Secret.Item.Label");
                             w.signature("s");
-                            w.text("LicketySync: opens your folder keys");
+                            w.text(KEYRING_ENTRY);
                             w.align(8);
                             w.text("org.freedesktop.Secret.Item.Attributes");
                             w.signature("a{ss}");

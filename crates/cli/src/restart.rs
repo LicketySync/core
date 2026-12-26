@@ -20,22 +20,29 @@ use crate::open::{LOOK_AGAIN, looks_in};
 impl<D: Dial, C: Console> App<D, C> {
     /// `stop`. That none runs is what was asked for.
     pub(crate) async fn stop(&mut self) -> Result<(), Failure> {
-        let ended = tokio::time::timeout(limits::RESTART_WAIT, async {
-            if self.ask_to_stop().await? {
-                self.until_ended().await?;
-            }
-            Ok(())
-        });
-        ended.await.unwrap_or_else(|_| {
-            Err(Failure::said(
-                "LicketySync takes too long to stop. Look with \"licketysync status\".",
-            ))
-        })?;
+        self.end_service().await?;
         if self.json {
             self.print_value(&json!({}))
         } else {
             self.say("LicketySync is stopped. Nothing syncs until you open it again.")
         }
+    }
+
+    /// Stops the service and waits until it has ended; `false` when there was
+    /// none.
+    pub(crate) async fn end_service(&mut self) -> Result<bool, Failure> {
+        let ended = tokio::time::timeout(limits::RESTART_WAIT, async {
+            let runs = self.ask_to_stop().await?;
+            if runs {
+                self.until_ended().await?;
+            }
+            Ok(runs)
+        });
+        ended.await.unwrap_or_else(|_| {
+            Err(Failure::said(
+                "LicketySync takes too long to stop. Look with \"licketysync status\".",
+            ))
+        })
     }
 
     /// Whether a service was told to stop; `false` when there is none.

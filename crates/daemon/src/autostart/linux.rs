@@ -579,6 +579,80 @@ impl SystemStart {
         self.read_unit(&mut manager)
     }
 
+    /// Turns it off, and removes the unit, the entry and the record that
+    /// LicketySync wrote, if the record is of this data directory.
+    fn clean_up(&self) -> Result<()> {
+        let account = &self.files.account;
+        if !same(&account.data_dir()?, &self.data_dir) {
+            return Ok(());
+        }
+        let off = match self.turn_off() {
+            Err(Failed::Unreachable | Failed::Bus(_)) => self.unlink_unit(),
+            // A link to a unit that is gone is none that systemd takes away.
+            // It starts nothing, nor does one that somebody blocked.
+            off => off.map(|_| drop(self.unlink_unit())),
+        };
+        // The record goes last: whatever still started without it would open
+        // the usual data directory.
+        for unit in self.files.own_units() {
+            match read_entry(unit.clone(), entry::program_of_unit) {
+                // Nor what is beside it.
+                Entry::Theirs(_) => continue,
+                Entry::Starts(_) => remove(&unit)?,
+                Entry::Nothing => {}
+            }
+            remove(&next(&unit))?;
+        }
+        self.remove_entry()?;
+        if !matches!(self.entry(), Entry::Theirs(_)) {
+            remove(&next(&self.files.desktop_entry()))?;
+        }
+        account.forget()?;
+        if let Ok(Some(mut manager)) = self.manager(TIME) {
+            // It reads them all again at the next sign-in in any case.
+            let _ = manager.reload();
+        }
+        off
+    }
+
+    /// Whether [`Self::clean_up`] would find something of the person's.
+    fn has_any(&self) -> bool {
+        let account = &self.files.account;
+        match account.data_dir() {
+            Err(Unusable::NoHome) => return false,
+            // It may be of this data directory, and is in the way of a start.
+            Err(_) => return true,
+            Ok(dir) if !same(&dir, &self.data_dir) => return false,
+            Ok(_) => {}
+        }
+        let has_unit = |unit: PathBuf| {
+            let is_wanted = wanted(&unit).is_some_and(|link| link.is_symlink());
+            match read_entry(unit, entry::program_of_unit) {
+                Entry::Starts(_) => true,
+                Entry::Nothing => is_wanted,
+                Entry::Theirs(_) => false,
+            }
+        };
+        matches!(account.read(), Ok(Some(_)))
+            || matches!(self.entry(), Entry::Starts(_))
+            || self.files.own_units().into_iter().any(has_unit)
+    }
+
+    /// Switches the person's unit off without systemd, by removing the link
+    /// that systemd made for it; it is off from the next sign-in on.
+    fn unlink_unit(&self) -> Result<()> {
+        for unit in self.files.own_units() {
+            let Some(link) = wanted(&unit).filter(|link| link.is_symlink()) else {
+                continue;
+            };
+            if let Entry::Theirs(path) = read_entry(unit, entry::program_of_unit) {
+                return Err(Failed::Theirs(path));
+            }
+            remove(&link)?;
+        }
+        Ok(())
+    }
+
     /// Has the system start its unit, if it has one that starts this program
     /// with this data directory. Whether it does.
     #[must_use]
@@ -634,6 +708,15 @@ impl Autostart for SystemStart {
             self.turn_off()?
         })
     }
+
+    fn forget(&self) -> Answer<()> {
+        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(self.clean_up()?)
+    }
+
+    fn is_left(&self) -> bool {
+        self.has_any()
+    }
 }
 
 /// Refuses a file that a folder would give to others to change, or whose
@@ -653,6 +736,18 @@ fn remove(path: &Path) -> Result<()> {
         }
         _ => Ok(()),
     }
+}
+
+/// The link that systemd makes to switch a unit on.
+fn wanted(unit: &Path) -> Option<PathBuf> {
+    Some(unit.parent()?.join(entry::WANTED_BY).join(UNIT))
+}
+
+/// The next one of a file, until [`put`] has it whole.
+fn next(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".new");
+    name.into()
 }
 
 /// What is in a file, as `program` reads it. One that cannot be read is

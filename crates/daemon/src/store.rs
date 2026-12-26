@@ -161,6 +161,36 @@ use files::{FileId, Names};
 #[cfg(unix)]
 pub(crate) use files::{Refused, directories};
 
+/// Every name that a store at `path` can have files at, itself last: without
+/// it, its log would keep a new one from being made.
+#[cfg(unix)]
+pub(crate) fn every_name(path: &Path) -> Result<[PathBuf; 5], OpenError> {
+    let Names {
+        path,
+        wal,
+        journal,
+        temp,
+        lock,
+    } = Names::of(path)?;
+    Ok([temp, lock, wal, journal, path])
+}
+
+/// Whether the file at `path` is a store of this program, in whichever format.
+/// Nothing is made or changed.
+///
+/// # Errors
+/// [`OpenError`] for a file that is something else.
+#[cfg(unix)]
+pub(crate) fn recognise(path: &Path) -> Result<bool, OpenError> {
+    if !files::exists(path)? {
+        return Ok(false);
+    }
+    match files::glance(path) {
+        Ok(()) | Err(OpenError::NotAStore(Foreign::OtherFormat(_))) => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
 /// The table, exactly as `sqlite_schema` keeps it.
 const SCHEMA: &str = "CREATE TABLE kv (k BLOB PRIMARY KEY NOT NULL, v BLOB NOT NULL) WITHOUT ROWID";
 

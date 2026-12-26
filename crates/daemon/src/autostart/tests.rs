@@ -435,6 +435,158 @@ fn tm_29_nothing_that_decides_on_the_start_is_in_a_folder_that_syncs() {
     assert_eq!(rig.files(), [None, None, None]);
 }
 
+/// Whether nothing that LicketySync wrote for the start is left.
+fn is_gone(rig: &Rig) -> bool {
+    rig.files() == [None, None, None] && !rig.record().parent().unwrap().exists()
+}
+
+/// Makes the link that systemd makes to switch the unit on.
+fn wanted(rig: &Rig, unit: &Path) -> PathBuf {
+    let link = rig.at("home/.config/systemd/user/default.target.wants/licketysync.service");
+    make_dirs(link.parent().unwrap());
+    symlink(unit, &link).unwrap();
+    link
+}
+
+#[test]
+fn a_forgotten_start_leaves_nothing() {
+    let rig = Rig::new();
+    // Nobody turned it on.
+    assert!(!rig.start.is_left());
+    rig.start.forget().unwrap();
+    assert!(is_gone(&rig));
+
+    for turned_off in [false, true] {
+        rig.set(true).unwrap();
+        if turned_off {
+            rig.set(false).unwrap();
+        }
+        fs::write(rig.record().with_file_name("data-dir.new"), "half").unwrap();
+        let next = rig.own_unit().with_file_name("licketysync.service.new");
+        fs::write(&next, "half").unwrap();
+        assert!(rig.start.is_left());
+        rig.start.forget().unwrap();
+        assert!(is_gone(&rig) && !next.exists() && !rig.start.is_left());
+        assert_eq!(rig.systemd().enabled, None);
+        assert_eq!(rig.systemd().fragment, None, "systemd knows of it");
+        assert_eq!(rig.look(), is(SignInState::Off));
+    }
+
+    let rig = Rig::without_systemd();
+    rig.set(true).unwrap();
+    rig.start.forget().unwrap();
+    assert!(is_gone(&rig));
+}
+
+#[test]
+fn the_start_of_another_data_directory_is_not_forgotten() {
+    let mut rig = Rig::new();
+    rig.set(true).unwrap();
+    let before = rig.files();
+    rig.start.data_dir = rig.at("home/other");
+    assert!(!rig.start.is_left());
+    rig.start.forget().unwrap();
+    assert_eq!(rig.files(), before);
+    assert!(rig.systemd().enabled.is_some());
+}
+
+#[test]
+fn a_start_is_forgotten_without_an_answer_from_systemd() {
+    let mut rig = Rig::new();
+    rig.set(true).unwrap();
+    let link = wanted(&rig, &rig.own_unit());
+    rig.start.connect = Box::new(|_| Err(BusError::NoBus));
+    rig.start.forget().unwrap();
+    assert!(is_gone(&rig));
+    assert!(!link.is_symlink());
+
+    // A link that leads nowhere is not one that systemd takes away.
+    let mut rig = Rig::new();
+    rig.start.data_dir = rig.start.files.account.data_dir().unwrap();
+    let link = wanted(&rig, &rig.at("gone"));
+    assert!(rig.start.is_left());
+    rig.start.forget().unwrap();
+    assert!(!link.is_symlink() && !rig.start.is_left());
+
+    // The package's unit stays, and nothing switches it on.
+    let mut rig = Rig::new();
+    rig.package_unit();
+    let link = wanted(&rig, &rig.at("usr/licketysync.service"));
+    rig.start.data_dir = rig.start.files.account.data_dir().unwrap();
+    rig.start.connect = Box::new(|_| Err(BusError::NoBus));
+    rig.start.forget().unwrap();
+    assert!(!link.is_symlink());
+    assert!(rig.at("usr/licketysync.service").exists());
+}
+
+/// A unit without its record would open the usual data directory.
+#[test]
+fn the_record_goes_after_the_unit() {
+    let rig = Rig::new();
+    rig.set(true).unwrap();
+    let units = rig.own_unit().parent().unwrap().to_owned();
+    chmod(&units, 0o500);
+    assert!(rig.start.forget().is_err());
+    chmod(&units, 0o700);
+    assert!(rig.own_unit().exists() && rig.record().exists());
+    assert!(rig.start.is_left());
+    rig.start.forget().unwrap();
+    assert!(is_gone(&rig));
+}
+
+/// Regression: the link beside a start that the person had blocked was taken
+/// for somebody else's, and a finished erasure for a failed one.
+#[test]
+fn a_blocked_start_is_no_failure() {
+    let mut rig = Rig::new();
+    rig.start.data_dir = rig.start.files.account.data_dir().unwrap();
+    make_dirs(rig.own_unit().parent().unwrap());
+    symlink("/dev/null", rig.own_unit()).unwrap();
+    rig.systemd().read_units();
+    wanted(&rig, &rig.at("usr/licketysync.service"));
+    assert!(!rig.start.is_left());
+    rig.start.forget().unwrap();
+    assert!(rig.own_unit().is_symlink(), "it stays blocked");
+}
+
+#[test]
+fn a_start_that_is_not_licketysyncs_to_turn_off_is_said() {
+    let forget = |rig: &Rig| rig.start.forget().unwrap_err().message;
+    // On for everyone who uses the computer.
+    let mut rig = Rig::new();
+    rig.package_unit();
+    rig.systemd().everyone = true;
+    rig.start.data_dir = rig.start.files.account.data_dir().unwrap();
+    assert!(forget(&rig).contains("for everyone"));
+    assert!(!rig.start.is_left(), "nothing of the person's");
+
+    // The person's own unit, whether systemd answers or not.
+    let mut rig = Rig::new();
+    rig.start.data_dir = rig.start.files.account.data_dir().unwrap();
+    make_dirs(rig.own_unit().parent().unwrap());
+    fs::write(rig.own_unit(), "[Service]\nExecStart=/bin/mine\n").unwrap();
+    rig.systemd().read_units();
+    rig.systemd().enabled = Some(rig.own_unit());
+    let link = wanted(&rig, &rig.own_unit());
+    let beside = rig.own_unit().with_file_name("licketysync.service.new");
+    fs::write(&beside, "mine too").unwrap();
+    let before = rig.files();
+    assert!(forget(&rig).contains("did not write that file"));
+    rig.start.connect = Box::new(|_| Err(BusError::NoBus));
+    assert!(forget(&rig).contains("did not write that file"));
+    assert_eq!(rig.files(), before);
+    assert!(link.is_symlink() && beside.exists() && !rig.start.is_left());
+
+    // A record that others can change names no data directory for sure.
+    let rig = Rig::new();
+    rig.set(true).unwrap();
+    chmod(&rig.record(), 0o666);
+    let before = rig.files();
+    assert!(forget(&rig).contains("can change"));
+    assert!(rig.start.is_left());
+    assert_eq!(rig.files(), before);
+}
+
 /// Regression: a folder could come to hold the unit, or an older copy that
 /// the unit starts, once the start was on.
 #[test]

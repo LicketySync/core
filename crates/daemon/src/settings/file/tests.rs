@@ -368,3 +368,55 @@ fn a_file_that_comes_in_the_last_instant_is_not_replaced() {
     assert_eq!(fs::read_to_string(&theirs).unwrap(), "theirs");
     assert!(!dir.0.join(NEW).exists());
 }
+
+#[test]
+fn an_erased_file_leaves_only_what_is_somebody_elses() {
+    let dir = TestDir::new();
+    let folder = dir.0.join("licketysync");
+    let file = SettingsFile::at(folder.join(NAME));
+    assert!(file.hold().unwrap().is_none());
+    let erase = |file: &SettingsFile| {
+        let held = file.hold().unwrap().unwrap();
+        file.erase(&held).unwrap();
+        assert!(!SettingsFile::has_any(&held));
+    };
+
+    let put_all = || {
+        std::fs::create_dir(&folder).unwrap();
+        mode(&folder, 0o700);
+        for name in [
+            NAME,
+            NEW,
+            ASIDE,
+            "settings.ini.wrong.2",
+            "settings.ini.wrong.999",
+        ] {
+            std::fs::write(folder.join(name), "x").unwrap();
+        }
+    };
+    put_all();
+    erase(&file);
+    assert!(!folder.exists());
+
+    // One that a cut left empty.
+    std::fs::create_dir(&folder).unwrap();
+    erase(&file);
+    assert!(!folder.exists());
+
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join(ASIDE), "x").unwrap();
+    assert!(SettingsFile::has_any(&file.hold().unwrap().unwrap()));
+    erase(&file);
+
+    put_all();
+    std::fs::write(folder.join("settings.ini.mine"), "x").unwrap();
+    assert!(SettingsFile::has_any(&file.hold().unwrap().unwrap()));
+    erase(&file);
+    assert_eq!(names(&file), ["settings.ini.mine"]);
+
+    // A directory that other programs share stays, empty or not.
+    let common = dir.0.join("config");
+    std::fs::create_dir(&common).unwrap();
+    erase(&SettingsFile::at(common.join(NAME)));
+    assert!(common.exists());
+}

@@ -431,6 +431,57 @@ by then.
 data directory, and no copy beside it; otherwise it starts the service itself. "Already running" ends
 the service with status 4, which the unit does not answer with another try.
 
+#### 7.1.2 Forgetting this computer
+
+`licketysync forget-this-computer` erases what LicketySync keeps here for this person: their keys
+and settings, and the start at sign-in. The command does it itself while no service runs. No route
+does, on either listener, so nothing that holds only a token or a session can erase it all; the page
+names the command.
+
+1. While the service runs, the command offers to show each write key (§5). If one cannot be shown,
+   it ends there. Where the output is not a terminal it only names the command: the key would stay in a
+   file here.
+2. It stops the service and takes the lock (§2), which keeps the next one out.
+3. It looks for the key store and the store of folders and settings. If one of these names is a link or
+   anything LicketySync did not make, it refuses, and changes nothing. If neither is there, nor the
+   empty lock in `run/` that every service makes first, nor a start at sign-in for this data directory,
+   there is nothing to erase, and it makes nothing. With `run/` alone, no settings file goes.
+4. It says what will go, with the paths of the data directory and the settings file, and what stays,
+   with the path of each folder. It says that without a write key nobody can change a folder for the
+   others again, and for each one in the list of folders when another device with full control was last
+   connected, or that none is known. The list can be older than the keys, so it says that much
+   whatever the list says. It says that backups and the disk may keep what was erased.
+5. It asks. `--yes` takes the place of every question, not of the warnings; without a terminal, or
+   with `--json`, nothing happens without it.
+
+It then erases, in this order, unless the data directory's path leads elsewhere by then:
+
+| | |
+| --- | --- |
+| The start at sign-in | If it is for this data directory: switched off, and the unit, entry and then the record that LicketySync wrote removed. If systemd cannot be reached, the link that switches the unit on is removed |
+| The entry in the platform's keystore | The one the key store names (`keys.md` §8.2); the platform may ask. It stays, and the command says why, when the usual data directory, or the one on record for the start, names it too |
+| The key store | `keys`, and a next one that was cut short |
+| The settings file | With its next one and those set aside. It stays, and is named, when it or its directory is a link, when the person cannot change it, when a synced folder holds it, or when that cannot be told. `licketysync`, its directory in the system's place for settings, goes once it is empty |
+| The store | `service.db`, last of its files |
+| `run/` | The lock last |
+
+- Each file goes by its name in the directory that was opened before the question, only if it is a
+  regular file of the person's. A directory goes only when it is empty: whatever else is in the data
+  directory stays, and the directory is named, as it is when it cannot be removed.
+- **Cut short** at any moment, it is finished by running it again. The keys go before the list of
+  their folders, for good, and that list before the lock.
+- A start or a keystore entry that cannot be removed is reported and stops nothing; the next run
+  finds the start again, also without the data. A file that cannot be removed stops the rest, so
+  that the next try finds it all. In either case the exit code is 1, and with `--json` `erased` is
+  false while files are left.
+- **No synced file is touched**, nor `.licketysync/` in a folder, which holds older versions. The
+  command says so, and lists the folders.
+- A start for everyone who uses the computer stays on, and the command says so if systemd answers.
+- **When a device with full control last had a folder open** is kept with the folder, at most an
+  hour behind, and outlives a restart. A device that is connected for other folders alone does not
+  count. It rests on the tier that the device reported, which nothing proves (`keys.md` §4), and the
+  command says "says it has full control".
+
 ### 7.2 Settings and first-run setup
 
 `GET /settings` returns `revision`, `setup: {answered, ask: [id]}` and the settings. A connectivity
@@ -733,6 +784,10 @@ Named after the rule they show, with a fake clock and randomness:
   `tm_21_a_page_turns_the_start_at_sign_in_on_and_names_no_program`; a unit that somebody else wrote,
   one masked or turned off in the system, and a systemd that fails, also halfway, or does not
   answer, against one made up in the test; and the setup asks last and registers nothing without a yes.
+- Forgetting this computer: what a real service leaves goes whole; synced files stay as they were;
+  one cut short at each of its steps is finished by the next; another program's file, a link in the
+  place of one, a running service and an unrelated directory each stop it before anything changes; and
+  what goes, what stays and each write key's warning come before the question.
 - An update that nobody would notice restarts the service, and one that somebody would does not.
 - `tm_25_no_answer_makes_no_folder` and the rest of TM-25's, through this API.
 - `confirm` used for another folder, body or route; a brake list that grows before it is confirmed;
@@ -805,19 +860,9 @@ change it, as it changes any file of the folder.
 
 ### 11.5 Leaving and coming back
 
-- **`forget-this-computer`** erases this person's keys and settings here and turns the start at
-  sign-in off. Private listener only, and the page shows the command: a browser session must not be
-  able to destroy a folder's last write key. It first names the data directory whose keys it erases,
-  which with `--config` may be the person's usual one, and says if a start with the computer is still
-  on, which an administrator has to turn off. For each write key it says when another device with
-  full control was last seen, or that none is known, and offers to show the words (§5). It needs
-  confirming. It removes only files that LicketySync made, by name and never through a link, with
-  the service stopped, the lock held and the key store recognised as ours. It touches no synced file,
-  no archive and not what a link leads to. A portable copy refuses it, since it would erase the keys
-  for every computer, and has a command of its own.
-- For that, **when a device with full control was last seen** in each folder is stored and outlives a
-  restart. It rests on the tier that the device reported, which nothing proves (`keys.md` §4), and the
-  warning says so.
+- **A portable copy refuses `forget-this-computer`** (§7.1.2), since it would erase the keys for every
+  computer, and has a command of its own. With `--config`, the command says that the data directory
+  may be the person's usual one.
 - **After a long absence** (`protocol.md` §4.4, "Back after a long time") a folder opens paused, with
   an issue whose actions are to fetch a fresh copy beside the files, or to open it as it is.
 

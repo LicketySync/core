@@ -39,7 +39,7 @@ use crate::clock::{NoRandomness, Random};
     reason = "each is one thing that a test sets"
 )]
 pub(crate) struct Items {
-    keys: BTreeMap<StoreId, [u8; 32]>,
+    pub(crate) keys: BTreeMap<StoreId, [u8; 32]>,
     pub(crate) locked: bool,
     /// Whether the person unlocks it when asked.
     pub(crate) yields: bool,
@@ -73,7 +73,7 @@ impl FakePlatform {
         change(&mut self.0.lock().unwrap());
     }
 
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.0.lock().unwrap().keys.len()
     }
 

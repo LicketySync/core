@@ -1242,6 +1242,7 @@ async fn every_change_of_the_service_is_told() {
         folder_id: "id".to_owned(),
         tier: Tier::Read,
         addresses: Vec::new(),
+        full_control_seen: None,
         book: FolderBook::new(Some("Photos"), None, &HAS).unwrap(),
     };
     first.insert(FolderRef::new(77).unwrap(), record).unwrap();
@@ -2731,9 +2732,9 @@ async fn a_keyring_that_opens_after_the_sign_in_needs_nobody_to_ask() {
     });
     let stream = rig.changes.open(&rig.clock, Listener::Private).unwrap();
     let look = async || {
-        rig.clock.until_waited_for(KEYRING_LOOK).await;
-        rig.clock.advance(KEYRING_LOOK);
-        rig.clock.until_waited_for(KEYRING_LOOK).await;
+        rig.clock.until_waited_for(OWN_LOOK).await;
+        rig.clock.advance(OWN_LOOK);
+        rig.clock.until_waited_for(OWN_LOOK).await;
         said(&stream.stream, &rig.clock).await
     };
     assert_eq!(look().await, []);
@@ -2742,6 +2743,21 @@ async fn a_keyring_that_opens_after_the_sign_in_needs_nobody_to_ask() {
     assert_eq!(look().await, heard);
     assert_eq!(look().await, []);
     assert_eq!(platform.asked(), 0);
+}
+
+#[tokio::test]
+async fn a_device_with_full_control_is_written_down_without_being_asked() {
+    let theirs = registry::tests::Rig::new();
+    let registry = Arc::new(theirs.open());
+    let folder = theirs.add(&registry, &theirs.ask("Photos", None)).unwrap();
+    let backend = registry.clone();
+    let rig = Rig::around(TestDir::new(), |_, _, _| backend);
+    rig.clock.until_waited_for(OWN_LOOK).await;
+    assert_eq!(registry::tests::noted(&registry, folder), None);
+    theirs.sees_full_control(folder);
+    rig.clock.advance(OWN_LOOK);
+    rig.clock.until_waited_for(OWN_LOOK).await;
+    assert!(registry::tests::noted(&registry, folder).is_some());
 }
 
 #[tokio::test]
@@ -2816,6 +2832,7 @@ async fn settings_and_folders_outlive_the_service() {
         folder_id: "id".to_owned(),
         tier: Tier::Read,
         addresses: Vec::new(),
+        full_control_seen: None,
         book: FolderBook::new(Some("Photos"), None, &HAS).unwrap(),
     };
     first.insert(number, record).unwrap();
@@ -3029,6 +3046,7 @@ async fn tm_29_a_program_in_a_folder_that_syncs_is_not_started() {
             folder_id: "id".to_owned(),
             tier: Tier::Read,
             addresses: Vec::new(),
+            full_control_seen: None,
             book: FolderBook::new(Some(folder), None, &HAS).unwrap(),
         };
         let first = registry(&dir.0, &Changes::new());

@@ -79,7 +79,9 @@ command that opens the ports in firewalld or, with the package installed, ufw.
 Removing the package does not close them again. Before you remove it, run
 `sudo ufw delete allow LicketySync`, or with firewalld the command that `doctor`
 showed with each `--add-` changed to `--remove-` (leave `mdns` out if something
-else needs it).
+else needs it). Removing the package leaves your keys and settings in your home
+folder. `licketysync forget-this-computer`, run first, erases them, and none of
+your synced files.
 
 To look at the page with made-up folders:
 

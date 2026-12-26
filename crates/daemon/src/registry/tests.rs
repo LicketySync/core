@@ -91,19 +91,19 @@ impl Syncing for Recorder {
     }
 }
 
-struct Rig {
-    dir: TestDir,
-    platform: FakePlatform,
+pub(crate) struct Rig {
+    pub(crate) dir: TestDir,
+    pub(crate) platform: FakePlatform,
     random: Arc<CountingRandom>,
     sync: Recorder,
     prompt: FakePrompt,
     clock: ManualClock,
-    autostart: FakeAutostart,
+    pub(crate) autostart: FakeAutostart,
     state: RandomState,
 }
 
 impl Rig {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let dir = TestDir::new();
         for name in ["data", "home/Photos", "home/Music"] {
             std::fs::create_dir_all(dir.0.join(name)).unwrap();
@@ -123,7 +123,7 @@ impl Rig {
     }
 
     /// The registry as at a start, with the setup answered.
-    fn open(&self) -> Registry {
+    pub(crate) fn open(&self) -> Registry {
         self.open_with(self.platform.clone())
     }
 
@@ -171,11 +171,11 @@ impl Rig {
         self.dir.0.join("home").join(name).display().to_string()
     }
 
-    fn settings_file(&self) -> PathBuf {
+    pub(crate) fn settings_file(&self) -> PathBuf {
         self.dir.0.join("config/settings.ini")
     }
 
-    fn ask(&self, name: &str, key: Option<&str>) -> AddFolder {
+    pub(crate) fn ask(&self, name: &str, key: Option<&str>) -> AddFolder {
         AddFolder {
             path: self.path(name),
             name: None,
@@ -190,7 +190,7 @@ impl Rig {
         Confirming::new(&self.state, "POST", "/test", b"", given)
     }
 
-    fn add(&self, registry: &Registry, request: &AddFolder) -> Answer<FolderRef> {
+    pub(crate) fn add(&self, registry: &Registry, request: &AddFolder) -> Answer<FolderRef> {
         let caller = Caller::new(Listener::Private, None);
         let added = registry.add_folder(request, &caller, &self.confirming(None))?;
         Ok(added.r#ref)
@@ -208,7 +208,7 @@ impl Rig {
 }
 
 /// A folder's key as a string.
-fn key(byte: u8, tier: KeyTier) -> String {
+pub(crate) fn key(byte: u8, tier: KeyTier) -> String {
     let secret = WriteSecret::from_bytes([byte; 32]);
     let key = FolderKey::from(WriteKey::from_secret(Suite::FOLDER, secret).unwrap());
     key.lowered(tier).unwrap().to_key_string().to_string()
@@ -1126,6 +1126,7 @@ fn record(name: &str) -> Record {
         folder_id: "id".to_owned(),
         tier: Tier::Read,
         addresses: Vec::new(),
+        full_control_seen: None,
         book: FolderBook::new(Some(name), None, &HAS).unwrap(),
     }
 }
@@ -1289,6 +1290,77 @@ fn a_dead_disk_does_not_stop_other_requests() {
         assert!(is_free);
         listing.join().unwrap().unwrap();
     });
+}
+
+impl Rig {
+    /// Another device with a write key has the folder open.
+    pub(crate) fn sees_full_control(&self, folder: FolderRef) {
+        let mut device = seen(1, &[(folder, Some(Connection::Lan))]);
+        device.folders[0].tier = KeyTier::Write;
+        *self.sync.seen.lock().unwrap() = vec![device];
+    }
+}
+
+/// When another device with full control was last there.
+pub(crate) fn noted(registry: &Registry, folder: FolderRef) -> Option<u64> {
+    registry.state().folders[&folder].full_control_seen
+}
+
+/// What `forget-this-computer` says of each folder rests on it.
+#[test]
+fn when_another_device_had_full_control_outlives_a_restart() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    let photos = rig.add(&registry, &rig.ask("Photos", None)).unwrap();
+    let music = rig.add(&registry, &rig.ask("Music", None)).unwrap();
+    let lan = Some(Connection::Lan);
+    // One device, connected to these folders so; when it says it was last
+    // seen is not asked.
+    let look = |registry: &Registry, folders: &[(FolderRef, Option<Connection>)], tier| {
+        let mut device = seen(1, folders);
+        device.last_seen = u64::MAX;
+        for shared in &mut device.folders {
+            shared.tier = tier;
+        }
+        *rig.sync.seen.lock().unwrap() = vec![device];
+        registry.note_devices();
+    };
+    let start = rig.clock.wall();
+    let both = [(photos, lan), (music, lan)];
+    look(&registry, &both, KeyTier::Read);
+    look(&registry, &both, KeyTier::Sealed);
+    assert_eq!(noted(&registry, photos), None, "neither gives full control");
+
+    // Regression: a device that had left Photos and was still connected for
+    // Music counted for both.
+    look(&registry, &[(photos, None), (music, lan)], KeyTier::Write);
+    assert_eq!(noted(&registry, photos), None);
+    assert_eq!(noted(&registry, music), Some(start));
+
+    look(&registry, &both, KeyTier::Write);
+    assert_eq!(noted(&registry, photos), Some(start));
+    // Not at each look, or the disk would never rest.
+    rig.clock.advance(Duration::from_millis(NOTED_EVERY - 1));
+    look(&registry, &both, KeyTier::Write);
+    assert_eq!(noted(&registry, photos), Some(start));
+    rig.clock.advance(Duration::from_millis(1));
+    look(&registry, &both, KeyTier::Write);
+    assert_eq!(noted(&registry, photos), Some(start + NOTED_EVERY));
+
+    // A time from a clock that was ahead gives way.
+    let ahead = Record {
+        full_control_seen: Some(start + 9 * NOTED_EVERY),
+        ..registry.state().folders[&photos].clone()
+    };
+    let ahead = BTreeMap::from([(photos, Some(ahead))]);
+    registry.state().keep(ahead).unwrap();
+    look(&registry, &both, KeyTier::Write);
+    assert_eq!(noted(&registry, photos), Some(start + NOTED_EVERY));
+
+    drop(registry);
+    let known = known(&rig.dir.0.join("data"), rig.settings_file()).unwrap();
+    let times = known.folders.iter().map(|folder| folder.other_seen);
+    assert_eq!(times.collect::<Vec<_>>(), [Some(start + NOTED_EVERY); 2]);
 }
 
 /// A device seen in these folders, each with how it is connected there.

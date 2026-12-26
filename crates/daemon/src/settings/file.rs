@@ -18,12 +18,15 @@ use rustix::fs::{Access, AtFlags, FileType, Mode, OFlags, Stat};
 use rustix::io::Errno;
 
 use super::text::MAX_TEXT;
+use crate::forget::remove_own;
 use crate::places::real;
 use crate::replace::{Placed, flushed, rename_new, replace};
 use crate::store::{OpenError, directories};
 
 /// The file's name.
 const NAME: &str = "settings.ini";
+/// The file's own directory in the system's place for settings.
+const DIR: &str = "licketysync";
 /// The next file, until it is whole.
 const NEW: &str = "settings.ini.new";
 /// What a wrong file is called once it is set aside; a number follows if there
@@ -61,7 +64,7 @@ fn place_of(
         .or_else(|| Some(home?.join(".config")))
         // Where macOS keeps a program's data it keeps its settings too.
         .filter(|_| usual && !cfg!(target_os = "macos"))
-        .map_or_else(|| real(data_dir), |dir| dir.join("licketysync"));
+        .map_or_else(|| real(data_dir), |dir| dir.join(DIR));
     dir.join(NAME)
 }
 
@@ -164,6 +167,10 @@ pub(crate) struct SettingsFile {
 impl SettingsFile {
     pub(crate) const fn at(path: PathBuf) -> Self {
         Self { path }
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
     }
 
     /// Reads the file, `None` when nothing is there. Links are followed, each
@@ -305,10 +312,64 @@ impl SettingsFile {
     }
 }
 
+/// The names of wrong files that were set aside, in the order they are used.
+fn asides() -> impl Iterator<Item = String> {
+    let numbered = (2..=MAX_ASIDE).map(|n| format!("{ASIDE}.{n}"));
+    std::iter::once(ASIDE.to_owned()).chain(numbered)
+}
+
+impl SettingsFile {
+    /// Every name of the file's, itself last.
+    fn names() -> impl Iterator<Item = String> {
+        asides().chain([NEW, NAME].map(str::to_owned))
+    }
+
+    /// Opens the directory the file is in, links followed; `None` when there
+    /// is none.
+    pub(crate) fn hold(&self) -> io::Result<Option<OwnedFd>> {
+        let (dir, _) = parts(&self.path).ok_or(io::ErrorKind::InvalidInput)?;
+        match open_dir(dir) {
+            Err(Errno::NOENT | Errno::NOTDIR) => Ok(None),
+            held => Ok(Some(held?)),
+        }
+    }
+
+    /// Whether the directory has the file, or one that was set aside.
+    pub(crate) fn has_any(held: &OwnedFd) -> bool {
+        let is_there = |name: String| {
+            let stat = rustix::fs::statat(held, name.as_str(), AtFlags::SYMLINK_NOFOLLOW);
+            !matches!(stat, Err(Errno::NOENT))
+        };
+        Self::names().any(is_there)
+    }
+
+    /// Whether the directory the file is in is reached by a link of that name.
+    pub(crate) fn is_in_a_link(&self) -> bool {
+        self.path.parent().is_some_and(Path::is_symlink)
+    }
+
+    /// Removes the file, the next one and those that were set aside from the
+    /// directory held, for good, and LicketySync's own directory of settings
+    /// once it is empty.
+    pub(crate) fn erase(&self, held: &OwnedFd) -> io::Result<()> {
+        for name in Self::names() {
+            remove_own(held, name.as_ref())?;
+        }
+        // Some file systems cannot; the files are gone all the same.
+        let _ = flushed(held);
+        if let Some((dir, _)) = parts(&self.path)
+            && dir.file_name() == Some(DIR.as_ref())
+        {
+            // Whatever is still in it is not LicketySync's.
+            let _ = rustix::fs::rmdir(dir);
+        }
+        Ok(())
+    }
+}
+
 impl Aside {
     fn put(dir: OwnedFd) -> io::Result<Self> {
-        let numbered = (2..=MAX_ASIDE).map(|n| format!("{ASIDE}.{n}"));
-        for name in std::iter::once(ASIDE.to_owned()).chain(numbered) {
+        for name in asides() {
             match rename_new(&dir, NAME, name.as_str()) {
                 Ok(()) => return Ok(Self { dir, name }),
                 Err(Errno::EXIST) => {}

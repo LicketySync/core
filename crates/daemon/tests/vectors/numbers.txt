@@ -416,6 +416,6 @@ service settings, file: struct KeptFile { #[serde(with = "any_path")] data_dir: 
 service settings, saved: struct Before { text: Option<String>, }
 service settings, edit: struct Edited { before: Option<String>, after: Option<String>, }
 service settings, book: pub struct Book { revision: u64, answered: bool, connectivity: BTreeMap<SettingId, SettingState>, defaults: BTreeMap<SettingId, SettingLevel>, device_name: Option<String>, archive_days: u32, advanced: bool, closed: BTreeSet<SettingId>, }
-service folder: pub struct Record { pub path: PathBuf, pub folder_id: String, pub tier: Tier, #[serde(default)] pub addresses: Vec<String>, pub book: FolderBook, }
+service folder: pub struct Record { pub path: PathBuf, pub folder_id: String, pub tier: Tier, #[serde(default)] pub addresses: Vec<String>, pub book: FolderBook, #[serde(default)] pub full_control_seen: Option<u64>, }
 service folder, book: pub struct FolderBook { pub name: Option<String>, pub paused: bool, revision: u64, switches: BTreeMap<SettingId, SettingState>, brake: Brake, archive_days: Option<u32>, }
 service folder, brake: pub struct Brake { pub on: bool, pub percent: u32, pub files: u64, }

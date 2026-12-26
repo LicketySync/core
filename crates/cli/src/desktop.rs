@@ -3,16 +3,20 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The computer the commands run on: starting the service, the browser,
-//! desktop messages and the firewall.
+//! desktop messages, the firewall, and forgetting it.
 
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use licketysync_api::Secret;
+#[cfg(unix)]
+use licketysync_daemon::forget::Forgetting;
+use licketysync_daemon::forget::{Erased, Found};
 
 use crate::failure::{Failure, OTHER_RUNS};
 use crate::firewall::{Firewall, Walled};
+use crate::forget::Forgets;
 use crate::open::{Desktop, Ended};
 
 /// How long a program that starts the browser may take to say that it cannot.
@@ -24,6 +28,9 @@ const LOOK_AGAIN: Duration = Duration::from_millis(50);
 pub(crate) struct ThisComputer {
     data: PathBuf,
     service: Option<Child>,
+    /// What there is to erase, once that was looked for.
+    #[cfg(unix)]
+    forgetting: Option<Forgetting>,
     /// The system's unit, if that was started.
     #[cfg(target_os = "linux")]
     unit: Option<licketysync_daemon::autostart::SystemStart>,
@@ -35,6 +42,8 @@ impl ThisComputer {
         Self {
             data,
             service: None,
+            #[cfg(unix)]
+            forgetting: None,
             #[cfg(target_os = "linux")]
             unit: None,
         }
@@ -137,6 +146,40 @@ impl Walled for ThisComputer {
             None
         }
     }
+}
+
+#[cfg(unix)]
+impl Forgets for ThisComputer {
+    fn find(&mut self) -> Result<Option<Found>, Failure> {
+        let options = licketysync_daemon::ServeOptions::new(self.data.clone());
+        self.forgetting = Forgetting::begin(&options).map_err(|e| Failure::said(e.to_string()))?;
+        Ok(self.forgetting.as_ref().map(|there| there.found().clone()))
+    }
+
+    fn erase(&mut self) -> Erased {
+        self.forgetting
+            .take()
+            .map(Forgetting::erase)
+            .unwrap_or_default()
+    }
+
+    fn leave(&mut self) {
+        self.forgetting = None;
+    }
+}
+
+/// The service does not run there yet, so there is nothing.
+#[cfg(not(unix))]
+impl Forgets for ThisComputer {
+    fn find(&mut self) -> Result<Option<Found>, Failure> {
+        Ok(None)
+    }
+
+    fn erase(&mut self) -> Erased {
+        Erased::default()
+    }
+
+    fn leave(&mut self) {}
 }
 
 /// The program that opens a link in the person's browser. None on Linux

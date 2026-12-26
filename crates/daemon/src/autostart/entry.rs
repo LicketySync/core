@@ -13,6 +13,9 @@ use crate::page::read_file;
 
 /// The unit's name.
 pub(super) const UNIT: &str = "licketysync.service";
+/// Where systemd puts the link that switches the unit on, in the directory of
+/// units: the unit is wanted by that target.
+pub(super) const WANTED_BY: &str = "default.target.wants";
 /// The autostart entry's name.
 pub(super) const DESKTOP_ENTRY: &str = "app.licketysync.desktop";
 

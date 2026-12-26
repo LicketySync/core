@@ -101,6 +101,9 @@ pub enum ServeError {
     /// The record of the data directory, in this directory, is in a folder
     /// that syncs.
     SharedRecord(PathBuf),
+    /// A file that LicketySync did not make has the name of one of its own in
+    /// the data directory. Only `forget-this-computer` says so.
+    Foreign(PathBuf),
     /// It was started as root.
     Root,
     /// Anything else.
@@ -153,6 +156,12 @@ impl fmt::Display for ServeError {
                  \"licketysync open\", and unlink that folder.",
                 dir.display()
             ),
+            Self::Foreign(path) => write!(
+                f,
+                "{} is not a file that LicketySync made, so nothing was erased. Look whether this \
+                 is the right data folder.",
+                path.display()
+            ),
             Self::Root => f.write_str(
                 "LicketySync does not run as root, where one mistake could change every file on \
                  this computer. Start it as yourself, without sudo.",
@@ -186,6 +195,8 @@ pub fn serve(_: &ServeOptions) -> Result<(), ServeError> {
 
 #[cfg(unix)]
 pub use unix::serve;
+#[cfg(unix)]
+pub(crate) use unix::{autostart, platform_keys, refuse_root};
 #[cfg(target_os = "linux")]
 pub(crate) use unix::{session_bus, user_bus};
 
@@ -264,7 +275,7 @@ mod unix {
 
     /// The service reaches every file its user does, so one flaw in it must
     /// not reach every file there is.
-    pub(super) fn refuse_root(real: Uid, effective: Uid) -> Result<(), ServeError> {
+    pub(crate) fn refuse_root(real: Uid, effective: Uid) -> Result<(), ServeError> {
         if real.is_root() || effective.is_root() {
             Err(ServeError::Root)
         } else {
@@ -404,7 +415,7 @@ mod unix {
 
     /// The platform's keystore. This crate's tests never get the real one,
     /// whatever their options say.
-    fn platform_keys(options: &ServeOptions) -> Box<dyn PlatformKeys> {
+    pub(crate) fn platform_keys(options: &ServeOptions) -> Box<dyn PlatformKeys> {
         #[cfg(target_os = "linux")]
         if options.system_keys
             && !cfg!(test)
@@ -418,7 +429,7 @@ mod unix {
 
     /// What starts the service when the person signs in, which this crate's
     /// tests never change either.
-    fn autostart(options: &ServeOptions, program: &Path) -> Box<dyn Autostart> {
+    pub(crate) fn autostart(options: &ServeOptions, program: &Path) -> Box<dyn Autostart> {
         #[cfg(target_os = "linux")]
         if options.system_keys
             && !cfg!(test)

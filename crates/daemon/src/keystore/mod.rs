@@ -40,6 +40,8 @@ pub use platform::{Asking, NoPlatformKeys, PlatformKeys, Unavailable};
 #[cfg(target_os = "linux")]
 pub use secret_service::SecretService;
 
+pub(crate) use files::{FILES, NAME, NEW, Stored, recognise};
+
 use files::Files;
 use format::{Contents, Sealed, Source};
 

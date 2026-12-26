@@ -958,6 +958,11 @@ keeps here a second copy of `folder_vk`, which is public, beside the one in the 
   (§1.3, replaced by the lower key); unlinking also removes the copy of `folder_vk` here. The file is
   written anew without it; what an SSD, a snapshot or a backup keeps of old files is out of its
   reach, and still encrypted.
+- `licketysync forget-this-computer` (`local-api.md` §7.1.2) erases the platform's copy of the store
+  key, then the file, unless the person's usual data directory names the same one, as a copy of it
+  does. With a passphrase, a store key that the platform may still have is named only
+  in the locked file (`left`), so the command says what the entry is called and that the person can
+  remove it.
 - A new folder's key is stored before the folder is listed. If the device stops between the two, or
   the disk then takes no more writes, the key stays without a folder. Nothing uses it, and joining
   the folder again replaces it.

@@ -46,8 +46,12 @@ use crate::client::{Client, Dial};
 use crate::console::Console;
 use crate::failure::Failure;
 use crate::firewall::{Firewall, Walled};
+use crate::forget::Forgets;
 use crate::open::{Desktop, Ended};
 use crate::text::plain;
+use licketysync_daemon::forget::{
+    Entry, Erased, Found, FoundSettings, KEYRING_ENTRY, KnownFolder, Stays,
+};
 use licketysync_daemon::hyper_io::{HyperIo, OneBody};
 
 /// In place of a status: the connection ends without an answer.
@@ -292,6 +296,13 @@ struct Desk {
     links: Vec<String>,
     told: Vec<String>,
     firewall: Option<Firewall>,
+    /// What there is to erase, or why that cannot be told.
+    there: Option<Found>,
+    refuses: bool,
+    /// How erasing it goes.
+    erased: Erased,
+    /// What was done with it, in turn.
+    done: Vec<&'static str>,
 }
 
 impl Desktop for Desk {
@@ -317,6 +328,25 @@ impl Desktop for Desk {
 impl Walled for Desk {
     fn firewall(&self) -> Option<Firewall> {
         self.firewall
+    }
+}
+
+impl Forgets for Desk {
+    fn find(&mut self) -> Result<Option<Found>, Failure> {
+        self.done.push("find");
+        if self.refuses {
+            return Err(Failure::said("not LicketySync's"));
+        }
+        Ok(self.there.clone())
+    }
+
+    fn erase(&mut self) -> Erased {
+        self.done.push("erase");
+        self.erased.clone()
+    }
+
+    fn leave(&mut self) {
+        self.done.push("leave");
     }
 }
 
@@ -2621,4 +2651,363 @@ async fn status_says_what_became_of_an_update() {
         let restart = out.contains("licketysync restart");
         assert_eq!(restart, update == Some(UpdateState::Ready));
     }
+}
+
+/// A computer with a folder of each kind.
+fn used_computer() -> Desk {
+    let folder = |name: &str, full_control, other_seen| KnownFolder {
+        name: name.to_owned(),
+        path: format!("/home/me/{name}").into(),
+        full_control,
+        other_seen,
+    };
+    Desk {
+        there: Some(Found {
+            data_dir: "/data".into(),
+            data: true,
+            start: true,
+            keys: true,
+            keyring: vec![Entry::Goes],
+            folders: Some(vec![
+                folder("Photos", true, None),
+                folder("Music", true, Some(4 * 60_000)),
+                folder("Films", false, None),
+            ]),
+            settings: Some(FoundSettings {
+                path: "/config/settings.ini".into(),
+                stays: None,
+            }),
+        }),
+        ..Desk::default()
+    }
+}
+
+/// No service, for certain.
+fn nobody() -> Fake {
+    let fake = Fake::default();
+    fake.0.lock().unwrap().absent = usize::MAX;
+    fake.0.lock().unwrap().gone = true;
+    fake
+}
+
+const FORGET: &[&str] = &["forget-this-computer"];
+
+#[tokio::test(start_paused = true)]
+async fn forgetting_says_what_goes_and_what_stays_and_asks() {
+    let ran = run_on(&nobody(), Lines::typing(&["yes"]), used_computer(), FORGET).await;
+    assert_eq!(ran.code(), 0);
+    assert_eq!(ran.desk.done, ["find", "erase"]);
+    assert!(ran.console.out().contains("has forgotten"));
+    let notes = ran.console.notes();
+    let (goes, stays) = notes.split_once("This stays:").unwrap();
+    has_all(
+        goes,
+        &[
+            "/data",
+            "the keys",
+            "store of passwords",
+            "/config/settings.ini",
+            "sign in",
+        ],
+    );
+    has_all(
+        stays,
+        &[
+            "All files",
+            ".licketysync",
+            "/home/me/Photos",
+            "/home/me/Films",
+            "nobody can change",
+            "\"Photos\": we don't know of another device",
+            "\"Music\": another device that says it has full control was last connected 6 minutes ago",
+            "no other key",
+            "licketysync key show",
+            "erase its whole disk",
+            "LicketySync itself",
+        ],
+    );
+    assert!(
+        !stays.contains("\"Films\":"),
+        "its key gives no full control"
+    );
+    assert!(!stays.contains(KEYRING_ENTRY));
+    // All of it before the question.
+    assert!(notes.ends_with("Erase it for good? [yes/no]"));
+
+    // Anything but yes erases nothing.
+    for answer in ["no", "", "y es"] {
+        let ran = run_on(&nobody(), Lines::typing(&[answer]), used_computer(), FORGET).await;
+        assert_eq!(
+            (ran.code(), &ran.desk.done[..]),
+            (0, &["find", "leave"][..])
+        );
+        assert_eq!(ran.console.out(), "Nothing was erased.");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn forgetting_warns_as_much_as_it_can_tell() {
+    let notes = async |change: fn(&mut Found)| {
+        let mut desk = used_computer();
+        change(desk.there.as_mut().unwrap());
+        let ran = run_on(&nobody(), Lines::typing(&["no"]), desk, FORGET).await;
+        ran.console.notes()
+    };
+    // Whichever keys there are, they may be the last.
+    let unknown = notes(|found| found.folders = None).await;
+    has_all(&unknown, &["cannot be read", "nobody can change"]);
+    let only_read = notes(|found| {
+        found
+            .folders
+            .as_mut()
+            .unwrap()
+            .retain(|folder| !folder.full_control);
+    });
+    // The list may be older than the keys.
+    let only_read = only_read.await;
+    has_all(
+        &only_read,
+        &["nobody can change", "no key gives full control"],
+    );
+    // The keys went when it was cut short before.
+    let rest = notes(|found| (found.keys, found.keyring) = (false, Vec::new())).await;
+    assert!(!rest.contains("nobody can change") && !rest.contains("the keys"));
+    let off = notes(|found| found.start = false).await;
+    assert!(!off.contains("when you sign in"));
+    // And all but the start.
+    let start = notes(|found| {
+        (found.data, found.keys, found.keyring) = (false, false, Vec::new());
+        found.settings = None;
+    });
+    let start = start.await;
+    let (goes, _) = start.split_once("This stays:").unwrap();
+    assert!(goes.contains("sign in") && !goes.contains("/data"));
+
+    // The clock was ahead when it was seen, or is behind now.
+    let ahead = notes(|found| found.folders.as_mut().unwrap()[0].other_seen = Some(u64::MAX));
+    has_all(
+        &ahead.await,
+        &["\"Photos\": another device", "can't say when"],
+    );
+
+    let passphrase = notes(|found| found.keyring = Vec::new()).await;
+    let shared = notes(|found| found.keyring = vec![Entry::Shared("/usual".into())]).await;
+    for (notes, says) in [(passphrase, "cannot tell"), (shared, "/usual")] {
+        let (goes, stays) = notes.split_once("This stays:").unwrap();
+        assert!(!goes.contains("store of passwords"));
+        has_all(stays, &[KEYRING_ENTRY, says]);
+    }
+
+    for (stays, why) in [
+        (Stays::Managed, "another program"),
+        (Stays::Synced, "in a folder that syncs"),
+        (Stays::MaybeSynced, "may be in a folder"),
+    ] {
+        let mut desk = used_computer();
+        let there = desk.there.as_mut().unwrap();
+        there.settings.as_mut().unwrap().stays = Some(stays);
+        let ran = run_on(&nobody(), Lines::typing(&["no"]), desk, FORGET).await;
+        let notes = ran.console.notes();
+        let (goes, stay) = notes.split_once("This stays:").unwrap();
+        assert!(!goes.contains("settings.ini"));
+        has_all(stay, &["/config/settings.ini", why]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn forgetting_without_a_person_takes_yes() {
+    // Neither a script nor one that wants JSON is asked, and nothing stops.
+    let fake = with_folder();
+    for (console, line) in [
+        (Lines::piped(&["yes"]), &["forget-this-computer"][..]),
+        (Lines::typing(&["yes"]), &["forget-this-computer", "--json"]),
+    ] {
+        let ran = run_on(&fake, console, used_computer(), line).await;
+        assert_eq!(ran.code(), 1);
+        has_all(&ran.why(), &["Nothing was erased", "--yes"]);
+        assert_eq!(ran.desk.done, Vec::<&str>::new());
+    }
+    assert_eq!(fake.seen().len(), 0);
+
+    let line = &["forget-this-computer", "--yes", "--json"];
+    let mut desk = used_computer();
+    desk.erased.kept = Some("/data".into());
+    let ran = run_on(&nobody(), Lines::default(), desk, line).await;
+    assert_eq!(
+        (ran.code(), &ran.desk.done[..]),
+        (0, &["find", "erase"][..])
+    );
+    // The warnings all the same, beside the answer.
+    has_all(&ran.console.notes(), &["\"Photos\": we don't know"]);
+    let said: Value = serde_json::from_str(&ran.console.out()).unwrap();
+    assert_eq!(
+        said,
+        json!({ "erased": true, "kept": "/data", "failed": [] })
+    );
+
+    let ran = run_on(&nobody(), Lines::default(), Desk::default(), line).await;
+    let said: Value = serde_json::from_str(&ran.console.out()).unwrap();
+    assert_eq!(said, json!({ "erased": false, "kept": null, "failed": [] }));
+
+    // A script must not take keys that are still there for gone.
+    let mut desk = used_computer();
+    desk.there.as_mut().unwrap().data = false;
+    let ran = run_on(&nobody(), Lines::typing(&["yes"]), desk, FORGET).await;
+    assert!(
+        ran.console
+            .out()
+            .starts_with("LicketySync no longer starts")
+    );
+    let mut desk = used_computer();
+    desk.erased.remains = true;
+    desk.erased.failed = vec!["The keys stay.".to_owned()];
+    let ran = run_on(&nobody(), Lines::default(), desk, line).await;
+    let said: Value = serde_json::from_str(&ran.console.out()).unwrap();
+    assert_eq!((ran.code(), &said["erased"]), (1, &json!(false)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn forgetting_offers_the_keys_and_stops_the_service_first() {
+    let show = "POST /folders/7/show-key";
+    let stop = "POST /service/stop";
+    let running = |leaves: usize| {
+        let mut read = folder(8, "Films");
+        read.tier = Tier::Read;
+        let fake = Fake::default()
+            .on(
+                "GET /folders",
+                json!({ "items": [folder(7, "Photos"), read] }),
+            )
+            .on("GET /service", service(true, "open"))
+            .on(show, json!({ "key": KEY }))
+            .on(stop, json!({}));
+        fake.0.lock().unwrap().leaves = Some((leaves, usize::MAX));
+        fake
+    };
+    let fake = running(5);
+    let typed = Lines::typing(&["yes", "yes", "yes"]);
+    let ran = run_on(&fake, typed, used_computer(), FORGET).await;
+    assert_eq!(ran.code(), 0);
+    assert_eq!(ran.console.out[0], KEY);
+    let form = if KeyForm::Words.is_offered() {
+        KeyForm::Words
+    } else {
+        KeyForm::String
+    };
+    assert_eq!(
+        fake.bodies(show),
+        [json!({ "tier": "write", "form": form })]
+    );
+    assert_eq!(fake.bodies(stop).len(), 1);
+    assert_eq!(ran.desk.done, ["find", "erase"]);
+    let notes = ran.console.notes();
+    assert!(notes.contains("full control of \"Photos\"") && !notes.contains("of \"Films\""));
+
+    // A no before the stop leaves it running.
+    let fake = running(9);
+    let ran = run_on(&fake, Lines::typing(&["no", "no"]), used_computer(), FORGET).await;
+    assert_eq!(
+        (ran.code(), ran.console.out()),
+        (0, "Nothing was erased.".to_owned())
+    );
+    assert_eq!((fake.bodies(show).len(), fake.bodies(stop).len()), (0, 0));
+    assert_eq!(ran.desk.done, Vec::<&str>::new());
+
+    // One after it says that it no longer runs.
+    let fake = running(2);
+    let typed = Lines::typing(&["no", "yes", "no"]);
+    let ran = run_on(&fake, typed, used_computer(), FORGET).await;
+    assert_eq!(ran.desk.done, ["find", "leave"]);
+    has_all(&ran.console.out(), &["Nothing was erased.", "is stopped"]);
+
+    // A key that cannot be shown stops it all: the person wanted a copy.
+    let fake = Fake::default()
+        .on("GET /folders", json!({ "items": [folder(7, "Photos")] }))
+        .on("GET /service", service(true, "open"))
+        .fail(show, ErrorCode::NeedsProtection);
+    let ran = run_on(
+        &fake,
+        Lines::typing(&["yes", "yes", "yes"]),
+        used_computer(),
+        FORGET,
+    )
+    .await;
+    assert_eq!(ran.code(), 1);
+    assert!(ran.console.notes().ends_with("Nothing was erased."));
+    assert_eq!((fake.bodies(stop).len(), ran.desk.done.len()), (0, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn forgetting_says_what_went_wrong() {
+    let mut desk = used_computer();
+    desk.erased.kept = Some("/data".into());
+    let ran = run_on(&nobody(), Lines::typing(&["yes"]), desk, FORGET).await;
+    assert_eq!(ran.code(), 0);
+    has_all(
+        &ran.console.out(),
+        &["has forgotten", "/data is still there"],
+    );
+
+    let mut desk = used_computer();
+    desk.erased.failed = vec!["The entry stays.".to_owned()];
+    let ran = run_on(&nobody(), Lines::typing(&["yes"]), desk, FORGET).await;
+    assert_eq!(ran.code(), 1);
+    assert!(ran.console.notes().ends_with("The entry stays."));
+    assert!(!ran.console.out().contains("has forgotten"));
+
+    let mut desk = used_computer();
+    desk.refuses = true;
+    let ran = run_on(&nobody(), Lines::typing(&["yes"]), desk, FORGET).await;
+    assert_eq!(
+        (ran.why().as_str(), &ran.desk.done[..]),
+        ("not LicketySync's", &["find"][..])
+    );
+
+    let ran = run_on(&nobody(), Lines::typing(&[]), Desk::default(), FORGET).await;
+    assert_eq!(ran.code(), 0);
+    assert!(ran.console.out().contains("nothing of LicketySync"));
+
+    // A service that answers with nothing but errors can be forgotten too.
+    let fake = Fake::default()
+        .fail("GET /folders", ErrorCode::StoreFailed)
+        .on("POST /service/stop", json!({}));
+    fake.0.lock().unwrap().leaves = Some((2, usize::MAX));
+    let ran = run_on(
+        &fake,
+        Lines::typing(&["yes", "yes"]),
+        used_computer(),
+        FORGET,
+    )
+    .await;
+    assert_eq!(
+        (ran.code(), &ran.desk.done[..]),
+        (0, &["find", "erase"][..])
+    );
+    let why = Failure::refused(ErrorCode::StoreFailed).to_string();
+    assert!(ran.console.notes().starts_with(&why));
+
+    // One that was stopped for nothing is said to be.
+    let fake = Fake::default().on("POST /service/stop", json!({}));
+    fake.0.lock().unwrap().leaves = Some((2, usize::MAX));
+    let mut desk = used_computer();
+    desk.refuses = true;
+    let ran = run_on(&fake, Lines::typing(&["yes"]), desk, FORGET).await;
+    assert_eq!(ran.why(), "not LicketySync's");
+    assert!(ran.console.notes().ends_with("\"licketysync open\"."));
+}
+
+/// A key must not end up in a file on a computer that is given away.
+#[tokio::test(start_paused = true)]
+async fn tm_39_forgetting_offers_no_key_where_nobody_sees_it() {
+    let fake = with_folder().on("GET /service", service(true, "open"));
+    let mut console = Lines::typing(&["no"]);
+    console.shown = false;
+    let ran = run_on(&fake, console, used_computer(), FORGET).await;
+    assert_eq!(ran.code(), 0);
+    let notes = ran.console.notes();
+    assert!(!notes.contains("Show the key now"));
+    has_all(
+        &notes,
+        &["full control of", "licketysync key show 7 --tier write"],
+    );
 }

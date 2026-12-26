@@ -7,7 +7,7 @@
 //! store. What nothing stands behind yet
 //! answers `not-supported`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -44,6 +44,7 @@ use crate::api::Changes;
 use crate::autostart::Autostart;
 use crate::clock::{Clock, Random};
 use crate::directories;
+use crate::forget::KnownFolder;
 use crate::keystore::{Asking, KeyStore, KeyStoreError, drawn};
 use crate::places::{Chosen, Places};
 use crate::prompt::Guard;
@@ -60,8 +61,12 @@ use crate::syncing::{OpenFolder, OpenFolders, Syncing};
 /// How long the keyring is left alone between two looks at it.
 pub(crate) const LOOK_AGAIN: Duration = Duration::from_secs(5);
 
+/// How far the time that another device with a write key was last seen may be
+/// behind in the store, in milliseconds: it is written down no more often.
+const NOTED_EVERY: u64 = 60 * 60 * 1000;
+
 /// The store's name in the data directory.
-const STORE: &str = "service.db";
+pub(crate) const STORE: &str = "service.db";
 /// The key in it of what is kept of the settings and their file.
 const SETTINGS: &[u8] = b"settings";
 /// What a folder's key starts with; its number follows, as 16 hex digits.
@@ -97,6 +102,10 @@ pub struct Record {
     pub addresses: Vec<String>,
     /// What the person can change.
     pub book: FolderBook,
+    /// When another device that reported a write key last had this folder open,
+    /// in milliseconds since 1970: `forget-this-computer` says it.
+    #[serde(default)]
+    pub full_control_seen: Option<u64>,
 }
 
 impl Record {
@@ -193,7 +202,7 @@ fn read_folder_key(key: &[u8]) -> Option<FolderRef> {
 }
 
 #[cfg(all(test, target_os = "linux"))]
-mod tests;
+pub(crate) mod tests;
 
 impl State {
     fn load(store: Box<dyn Storage + Send>) -> Result<Self, RegistryError> {
@@ -287,6 +296,31 @@ impl State {
             .get(&number)
             .ok_or_else(|| ErrorCode::NotFound.into())
     }
+}
+
+/// What a store says while no service has it.
+pub(crate) struct Known {
+    pub(crate) folders: Vec<KnownFolder>,
+    /// Where the settings file is.
+    pub(crate) settings: PathBuf,
+}
+
+/// Reads the store in a data directory whose lock the caller holds; `None`
+/// when this release cannot. `place` is where the settings file is unless the
+/// store has another place for it.
+pub(crate) fn known(data_dir: &Path, place: PathBuf) -> Option<Known> {
+    let store = SqliteStorage::open(&data_dir.join(STORE)).ok()?;
+    let state = State::load(Box::new(store)).ok()?;
+    let folders = state.folders.values().map(|record| KnownFolder {
+        name: record.name(),
+        path: record.path.clone(),
+        full_control: record.tier == Tier::Write,
+        other_seen: record.full_control_seen,
+    });
+    Some(Known {
+        folders: folders.collect(),
+        settings: state.settings.clone().at(data_dir, place).path().to_owned(),
+    })
 }
 
 /// A folder's key, as far as the list shows it.
@@ -674,6 +708,7 @@ impl Registry {
             folder_id: folder_id.to_string(),
             tier: tier_of(&key),
             addresses,
+            full_control_seen: None,
             book,
         };
         // The key first: a folder is never listed without one. It replaces
@@ -814,6 +849,41 @@ impl Backend for Registry {
         let keys = &self.parts.keys;
         if keys.state() == KeyStoreState::Locked && keys.lock() == Some(KeyStoreLock::Keyring) {
             self.look_at_keys();
+        }
+    }
+
+    fn note_devices(&self) {
+        let now = self.parts.clock.wall();
+        // Only while it has this very folder open: it may have left the folder
+        // and be connected for another.
+        let seen: BTreeSet<FolderRef> = self
+            .parts
+            .syncing
+            .seen()
+            .iter()
+            .flat_map(|device| &device.folders)
+            .filter(|shared| shared.via.is_some() && shared.tier == KeyTier::Write)
+            .map(|shared| shared.folder)
+            .collect();
+        let mut state = self.state();
+        let changed = seen.into_iter().filter_map(|number| {
+            let record = state.folders.get(&number)?;
+            // One from a time when the clock was ahead would stay for good.
+            let is_old = record
+                .full_control_seen
+                .is_none_or(|noted| noted > now || now >= noted.saturating_add(NOTED_EVERY));
+            is_old.then(|| {
+                let record = Record {
+                    full_control_seen: Some(now),
+                    ..record.clone()
+                };
+                (number, Some(record))
+            })
+        });
+        let changed: BTreeMap<_, _> = changed.collect();
+        if !changed.is_empty() {
+            // On a full disk, the next look tries again.
+            let _ = state.keep(changed);
         }
     }
 

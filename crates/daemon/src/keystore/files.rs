@@ -15,13 +15,51 @@ use rustix::fs::{FileType, Mode, OFlags};
 use rustix::io::Errno;
 
 use super::KeyStoreError;
-use super::format::MAX_FILE;
+use super::format::{MAGIC, MAX_FILE, Sealed, Source, StoreId};
 use crate::replace::{Placed, replace};
 
 /// The file's name in the data directory.
-pub(super) const NAME: &str = "keys";
+pub(crate) const NAME: &str = "keys";
 /// The next file, until it is whole.
-pub(super) const NEW: &str = "keys.new";
+pub(crate) const NEW: &str = "keys.new";
+
+/// Every name that the store has files at.
+pub(crate) const FILES: [&str; 2] = [NEW, NAME];
+
+/// A key store that is there, whether or not this release can use it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stored {
+    /// The platform has the key of this name that opens it.
+    Platform(StoreId),
+    /// A passphrase opens it, or it does not say what does.
+    Other,
+}
+
+/// Which key store `dir` has at `name`; `None` when none is. Nothing is made
+/// or changed.
+///
+/// # Errors
+/// [`KeyStoreError`] when what has its name is something else.
+pub(crate) fn recognise(dir: &Path, name: &str) -> Result<Option<Stored>, KeyStoreError> {
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = match rustix::fs::open(dir.join(name), flags, Mode::empty()) {
+        Ok(file) => file,
+        Err(Errno::NOENT) => return Ok(None),
+        Err(Errno::LOOP) => return Err(KeyStoreError::Unsafe),
+        Err(e) => return Err(e.into()),
+    };
+    own(&file, FileType::RegularFile)?;
+    let limit = u64::try_from(MAX_FILE).unwrap_or(u64::MAX);
+    let mut bytes = Vec::new();
+    File::from(file).take(limit).read_to_end(&mut bytes)?;
+    if !bytes.starts_with(MAGIC) {
+        return Err(KeyStoreError::Damaged);
+    }
+    Ok(Some(match Sealed::read(&bytes).map(|file| file.source) {
+        Ok(Source::Platform(id)) => Stored::Platform(id),
+        _ => Stored::Other,
+    }))
+}
 
 #[derive(Debug)]
 pub(super) struct Files {

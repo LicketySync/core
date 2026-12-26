@@ -26,7 +26,7 @@ use super::events::Changes;
 use super::owner::OwnerLookup;
 use super::request::Door;
 use super::sessions::Sessions;
-use super::{keyring, update};
+use super::{looks, update};
 use crate::clock::{Clock, Random};
 use crate::page::Page;
 use crate::program::{CannotStart, Program};
@@ -217,7 +217,7 @@ impl Server {
         let door = Arc::new(Door::private(app.clone()));
         let looks = [
             tokio::spawn(update::watch(app.clone())),
-            tokio::spawn(keyring::watch(app.clone())),
+            tokio::spawn(looks::watch(app.clone())),
         ];
         let private = Listening::start(Port::Private(socket), door);
         Ok(Self {

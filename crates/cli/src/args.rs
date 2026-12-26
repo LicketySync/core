@@ -55,6 +55,8 @@ pub(crate) enum Task {
     Stop,
     /// Start it again.
     Restart,
+    /// Erase the person's keys and settings here.
+    ForgetThisComputer,
     /// Show how things stand.
     Status,
     /// List the folders.
@@ -259,6 +261,7 @@ fn task(name: &str, found: &mut ArgMatches) -> Result<Task, clap::Error> {
         },
         "stop" => Task::Stop,
         "restart" => Task::Restart,
+        "forget-this-computer" => Task::ForgetThisComputer,
         "status" => Task::Status,
         "folder list" => Task::FolderList,
         "folder add" => Task::Add {
@@ -706,6 +709,17 @@ pub(crate) fn command() -> Command {
                         .value_parser(["on", "off"])
                         .help("Turn it on or off; without it, only show how it is"),
                 ),
+            Command::new("forget-this-computer")
+                .about("Erase your keys and settings on this computer; your files stay")
+                .arg(yes())
+                .after_help(
+                    "Use it before you give the computer away. LicketySync stops, says exactly \
+                     what it will erase and what stays, and asks. A folder whose last key with \
+                     full control is erased can never be changed for the others again, so keep a \
+                     copy of that key first. If it is cut short, run it again. Erased files can \
+                     sometimes be recovered, and backups keep their copies: before you give the \
+                     computer away, erase its whole disk too.",
+                ),
             group("settings", "See and change the settings of this device").subcommands([
                 Command::new("list").about("List the settings"),
                 Command::new("set")
@@ -864,6 +878,9 @@ mod tests {
             assert_eq!(task_of(line), Task::StartAtSignIn(on));
         }
         assert!(read(&["start-at-sign-in", "maybe"]).is_err());
+        assert_eq!(task_of(&["forget-this-computer"]), Task::ForgetThisComputer);
+        assert!(!read(&["forget-this-computer"]).unwrap().yes);
+        assert!(read(&["forget-this-computer", "--yes"]).unwrap().yes);
         let waiting = Task::Waiting {
             folder: name(),
             path: None,

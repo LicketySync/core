@@ -47,9 +47,9 @@ pub fn default_data_dir() -> Option<PathBuf> {
 }
 
 #[cfg(unix)]
-pub(crate) use unix::RunDir;
-#[cfg(unix)]
 pub use unix::check_run_dir;
+#[cfg(unix)]
+pub(crate) use unix::{RunDir, is_left_over};
 
 #[cfg(unix)]
 mod unix {
@@ -72,6 +72,9 @@ mod unix {
     /// The token until it is whole.
     const NEW_TOKEN: &str = "token.new";
 
+    /// Every name in `run/`, the lock last.
+    const NAMES: [&str; 4] = [SOCKET, NEW_TOKEN, TOKEN, LOCK];
+
     const DIRECTORY: OFlags = OFlags::RDONLY
         .union(OFlags::DIRECTORY)
         .union(OFlags::NOFOLLOW)
@@ -85,9 +88,13 @@ mod unix {
         path: PathBuf,
         /// Whether the token stays, for clients to see that it starts again.
         restarts: bool,
+        /// Whether all of it is gone, and what is there since is another's.
+        erased: bool,
+        /// The data directory that was checked.
+        data: OwnedFd,
         dir: OwnedFd,
-        /// Held for its lock, which ends with it.
-        _lock: File,
+        /// Open for its lock, which ends when this is dropped.
+        lock: File,
     }
 
     impl RunDir {
@@ -129,16 +136,25 @@ mod unix {
                 OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC,
                 Mode::RUSR | Mode::WUSR,
             )?);
+            #[cfg(test)]
+            crate::forget::cut::meet_lock();
             match rustix::fs::flock(&lock, FlockOperation::NonBlockingLockExclusive) {
                 Ok(()) => {}
                 Err(Errno::WOULDBLOCK) => return Err(ServeError::AlreadyRunning),
                 Err(e) => return Err(e.into()),
             }
+            // Whoever erased it held it until just now. The next one makes a
+            // new one, so this one keeps nobody out.
+            if rustix::fs::fstat(&lock)?.st_nlink == 0 {
+                return Err(ServeError::AlreadyRunning);
+            }
             Ok(Self {
                 restarts: false,
+                erased: false,
                 path,
+                data,
                 dir,
-                _lock: lock,
+                lock,
             })
         }
 
@@ -177,17 +193,96 @@ mod unix {
         pub(crate) fn hand_over(mut self) {
             self.restarts = true;
         }
+
+        /// The data directory, whatever its path leads to by now.
+        pub(crate) const fn data(&self) -> &OwnedFd {
+            &self.data
+        }
+
+        /// Whether `path` leads to the data directory that was opened.
+        pub(crate) fn is_at(&self, path: &Path) -> bool {
+            let held = rustix::fs::fstat(&self.data);
+            let there = rustix::fs::stat(path);
+            held.is_ok_and(|held| {
+                there.is_ok_and(|there| (held.st_dev, held.st_ino) == (there.st_dev, there.st_ino))
+            })
+        }
+
+        /// Removes what a service makes here, and the directory if nothing
+        /// else is in it. The lock goes last: from then on another service may
+        /// start, and nothing of it is touched.
+        pub(crate) fn erase(&mut self) -> io::Result<()> {
+            for name in NAMES {
+                #[cfg(test)]
+                crate::forget::cut::step()?;
+                self.remove(name)?;
+            }
+            self.erased = true;
+            #[cfg(test)]
+            crate::forget::cut::step()?;
+            match rustix::fs::unlinkat(&self.data, RUN_DIR, AtFlags::REMOVEDIR) {
+                Ok(()) | Err(Errno::NOENT | Errno::NOTEMPTY | Errno::EXIST) => Ok(()),
+                Err(e) => Err(e.into()),
+            }
+        }
+    }
+
+    /// Whether the data directory has the `run/` of a service, though neither
+    /// keys nor a store: a first start or an erasure was cut short. The lock is
+    /// made first and removed last, and nothing is ever written to it; without
+    /// one, only an empty `run/` with nothing beside it counts. Nothing is made
+    /// or changed.
+    pub(crate) fn is_left_over(data_dir: &Path) -> io::Result<bool> {
+        let run = data_dir.join(RUN_DIR);
+        let is_missing = |why: &io::Error| {
+            matches!(
+                why.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            )
+        };
+        let is_dir = match std::fs::symlink_metadata(&run) {
+            Err(why) if is_missing(&why) => false,
+            run => run?.is_dir(),
+        };
+        if !is_dir {
+            return Ok(false);
+        }
+        let names = |dir: &Path| -> io::Result<Vec<_>> {
+            std::fs::read_dir(dir)?
+                .map(|entry| Ok(entry?.file_name()))
+                .collect()
+        };
+        let there = names(&run)?;
+        if there.is_empty() {
+            return Ok(names(data_dir)?.len() == 1);
+        }
+        let is_ours = |name| NAMES.iter().any(|our| name == our);
+        let lock = std::fs::symlink_metadata(run.join(LOCK));
+        Ok(there.iter().all(is_ours) && lock.is_ok_and(|lock| lock.is_file() && lock.len() == 0))
     }
 
     impl Drop for RunDir {
         fn drop(&mut self) {
-            // Best effort: the next start replaces what is left.
-            // The lock goes last, so whoever finds no token can start another.
-            for name in [SOCKET, NEW_TOKEN, TOKEN] {
-                if name != TOKEN || !self.restarts {
-                    let _ = self.remove(name);
+            if !self.erased {
+                // Best effort: the next start replaces what is left.
+                for name in [SOCKET, NEW_TOKEN, TOKEN] {
+                    if name != TOKEN || !self.restarts {
+                        let _ = self.remove(name);
+                    }
                 }
             }
+            // Last, so whoever finds no token can start another. Closing the
+            // file is not enough: a program that another thread starts right
+            // now holds a copy of it for a moment, and the lock with it.
+            let _ = self.lock.unlock();
+        }
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    impl RunDir {
+        /// The lock file, open.
+        pub(crate) const fn lock_file(&self) -> &File {
+            &self.lock
         }
     }
 

@@ -937,7 +937,7 @@ fn the_limits_are_the_specs() {
         ),
         format!(
             "| every {} s while one keeps the key store locked |",
-            KEYRING_LOOK.as_secs()
+            OWN_LOOK.as_secs()
         ),
         format!("| {PROOF_TRIES} tries, {} s apart |", PROOF_RETRY.as_secs()),
         format!("| Connections | {MAX_CONNECTIONS} for each listener;"),

@@ -376,6 +376,12 @@ The recovery is: the people who stay unlink each folder the device held and shar
 `keys.md` §7.4). The attacker keeps the old folders, and everything that any device still using an
 old key adds to them. The keystore is the operating system's and is out of scope.
 
+`licketysync forget-this-computer` (`local-api.md` §7.1.2), for a computer that is given away,
+erases the keys and settings but not what the disk or a backup keeps of them: a passphrase still
+opens an old key store, and so does an old copy of the system's keystore; and an old list of folders
+is not encrypted. The synced files stay too. The command says so, and to erase the whole disk. The
+list has, for each folder, when another device with full control last had it open.
+
 **A portable copy** (to come, `keys.md` §8.5), on a stick that was lost or lent. Whoever has it reads
 the names, sizes and times of its folders and files, the files kept on it, and the names of the
 computers it was used at with the places of folders there; not the keys, while the passphrase is

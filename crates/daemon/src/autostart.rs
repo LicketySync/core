@@ -45,6 +45,17 @@ pub trait Autostart: Send + Sync + 'static {
     /// `cannot-start-at-sign-in`: it is then as it was, or off; or on, when
     /// the system stopped answering halfway.
     fn set(&self, on: bool, folders: &[PathBuf]) -> Answer<SignInStart>;
+
+    /// Turns it off for good and removes what LicketySync wrote for it, if it
+    /// is for this data directory. No service may run.
+    ///
+    /// # Errors
+    /// `cannot-start-at-sign-in` when it may still start.
+    fn forget(&self) -> Answer<()>;
+
+    /// Whether there is something that [`Self::forget`] would remove, or
+    /// cannot tell whose it is.
+    fn is_left(&self) -> bool;
 }
 
 /// A system that starts nothing.
@@ -61,6 +72,14 @@ impl Autostart for NoAutostart {
         } else {
             self.look()
         }
+    }
+
+    fn forget(&self) -> Answer<()> {
+        Ok(())
+    }
+
+    fn is_left(&self) -> bool {
+        false
     }
 }
 
@@ -96,6 +115,18 @@ impl Autostart for FakeAutostart {
             return Err(licketysync_api::ErrorCode::CannotStartAtSignIn.into());
         }
         self.look()
+    }
+
+    fn forget(&self) -> Answer<()> {
+        // Unlike a change, one that fails here leaves it on.
+        if self.fails {
+            return Err(licketysync_api::ErrorCode::CannotStartAtSignIn.into());
+        }
+        self.set(false, &[]).map(drop)
+    }
+
+    fn is_left(&self) -> bool {
+        self.on.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 

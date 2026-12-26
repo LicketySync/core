@@ -28,6 +28,7 @@ use rustix::process::{DumpableBehavior, Pid, Uid, getpid, kill_process, set_dump
 use super::unix::{refuse_root, refuse_shared_record};
 use super::{RUNNING, ServeError, ServeOptions, serve};
 use crate::api::tests::{TestDir, small_page};
+use crate::forget::{Erased, Forgetting};
 use crate::network::tests::run_in_namespace;
 use crate::program::Installed;
 use crate::run::{socket_path, token_path};
@@ -260,6 +261,32 @@ fn the_service_ends_when_a_client_says_so() {
     let answer = post(&data, "service/stop");
     assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
     has_ended(&mut service, &data);
+}
+
+/// Whatever a service comes to make in its data directory has to go with it
+/// (`spec/local-api.md` §7.1.2): a new file needs a line in the erasure.
+#[test]
+fn what_a_service_leaves_is_forgotten_whole() {
+    if be_the_service() {
+        return;
+    }
+    let dir = TestDir::new();
+    let data = dir.0.join("data");
+    let test = "serve::tests::what_a_service_leaves_is_forgotten_whole";
+    let mut service = start(test, &data);
+    assert!(matches!(
+        Forgetting::begin(&options(&data)),
+        Err(ServeError::AlreadyRunning)
+    ));
+    // Killed, it cleans nothing up.
+    service.child.kill().unwrap();
+    service.child.wait().unwrap();
+    assert!(token_path(&data).exists() && data.join("service.db").exists());
+
+    let there = Forgetting::begin(&options(&data)).unwrap().unwrap();
+    assert_eq!(there.erase(), Erased::default());
+    assert!(!data.exists());
+    assert!(Forgetting::begin(&options(&data)).unwrap().is_none());
 }
 
 #[test]

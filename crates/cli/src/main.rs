@@ -9,8 +9,8 @@
 //! - [`private`] and [`client`]: the way to the service, and its requests.
 //! - [`console`], [`hidden`] and [`text`]: the terminal, typing unseen, and
 //!   what may reach it (TM-20).
-//! - [`app`]: what the commands share; [`setup`], [`sign_in`], [`folders`], [`look`] and
-//!   [`open`] are the commands.
+//! - [`app`]: what the commands share; [`setup`], [`sign_in`], [`folders`], [`look`],
+//!   [`open`] and [`forget`] are the commands.
 //!
 //! A key or passphrase is never an argument: other users can read a command
 //! line, and shells keep it.
@@ -26,6 +26,7 @@ mod desktop;
 mod failure;
 mod firewall;
 mod folders;
+mod forget;
 mod hidden;
 mod look;
 mod open;
@@ -184,7 +185,11 @@ fn run(mut options: Options) -> Result<(), Failure> {
 }
 
 /// Runs one command.
-async fn command_with<D: Dial, C: Console, S: open::Desktop + firewall::Walled>(
+async fn command_with<
+    D: Dial,
+    C: Console,
+    S: open::Desktop + firewall::Walled + forget::Forgets,
+>(
     app: &mut App<D, C>,
     command: Task,
     desktop: &mut S,
@@ -193,6 +198,7 @@ async fn command_with<D: Dial, C: Console, S: open::Desktop + firewall::Walled>(
         Task::Serve { .. } => Ok(()),
         Task::Open { browser } => app.open(desktop, browser).await,
         Task::Stop => app.stop().await,
+        Task::ForgetThisComputer => app.forget_this_computer(desktop).await,
         Task::Restart => app.restart().await,
         Task::Status => app.status().await,
         Task::FolderList => app.folder_list().await,

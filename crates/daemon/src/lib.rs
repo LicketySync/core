@@ -21,6 +21,7 @@ pub mod clock;
 mod dbus;
 #[cfg(unix)]
 mod directories;
+pub mod forget;
 pub mod hyper_io;
 #[cfg(unix)]
 pub mod keystore;
