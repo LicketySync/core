@@ -7,23 +7,36 @@ plan's "Engineering practice" section. The short version:
   agent, reviewed by other agents in fresh contexts that read every changed file
   in full, and then committed to `main`. The author never reviews their own
   change. Each reviewer has a role of its own ("Review checklist", below): one
-  for correctness and one for tests and quality, on every change but a small,
-  low-risk one. Dependabot's weekly update pull requests are the one exception:
-  CI runs on them, without its macOS jobs, and an agent reviews the diff and the
-  `supply-chain/` delta, then merges. When an update changes cargo-geiger's
-  counts, the geiger job fails and prints the new lines; the reviewing agent
-  reads the cause in the report, and only then commits those lines to
-  `ci/geiger-baseline.txt` on the pull request's branch, so the change is in the
-  merged diff. Known cost: OpenSSF
-  Scorecard scores Code-Review and Branch-Protection low by design; the review
-  record is the commit message and `CHANGELOG.md`.
-  Codecov's per-change comments go with pull requests too (its dashboard still
-  tracks main). gitleaks scans the full history in CI, and the
-  working tree in `gate.sh` when it is installed; GitHub's push protection,
-  enabled in the manual setup steps, is the pre-push control for secrets.
-- A change carries tests that fail without it, passes `./gate.sh` before the
-  commit, and keeps `.github/workflows/ci.yml` green. A red `main` is fixed
-  forward before any other work.
+  for correctness and one for tests and quality, on every change but those for
+  which one is enough. Dependabot's weekly update pull requests are the one
+  exception: CI runs on them, without its macOS jobs, and agents review the diff
+  and the `supply-chain/` delta as the checklist says, then merge. When an
+  update changes cargo-geiger's counts, the geiger job fails and prints the new
+  lines; the reviewing agent reads the cause in the report, and only then
+  commits those lines to `ci/geiger-baseline.txt` on the pull request's branch,
+  so the change is in the merged diff. Known cost: OpenSSF Scorecard scores
+  Code-Review and Branch-Protection low by design; the review record is the
+  commit message and `CHANGELOG.md`. Codecov's per-change comments go with pull
+  requests too (its dashboard still tracks main). gitleaks scans the full
+  history in CI, and the working tree in `gate.sh` when it is installed;
+  GitHub's push protection, enabled in the manual setup steps, is the pre-push
+  control for secrets.
+- Before tackling a problem, look into it, and compare how existing programs and
+  libraries solve it where possible.
+- A design stays short until its piece is built. The exact rules land in `spec/`
+  together with the code and the tests that prove them. New spec text leaves out
+  features planned for after 1.0, except what 1.0 must do to leave room for
+  them.
+- The program asks the person only when a mistake could not be put back.
+  Otherwise it acts, keeps the old files, says what happened and offers to put
+  them back. A mass deletion never asks: where the archive is off, the
+  documentation says that an accidental one cannot be undone.
+- A change carries tests that fail without it, passes `./gate.sh` before it is
+  pushed, and keeps `.github/workflows/ci.yml` green. Two to four finished,
+  reviewed changes may share one run of the gate, on the last of their commits.
+  If it fails, none of them is pushed: the change at fault is taken out, or the
+  bundle is split until it is found, and what is left passes the gate again. A
+  red `main` is fixed forward before any other work.
 - CI (`ci.yml` and `codeql.yml`) runs on `main` once a day until 1.0, and by
   hand on any branch (`gh workflow run ci.yml --ref <branch>`), not on each
   push. The push triggers return before 1.0: each reduced workflow has a
@@ -56,9 +69,11 @@ plan's "Engineering practice" section. The short version:
 ## Review checklist
 
 Each reviewer works in a fresh context with only the diff, every changed file in
-full, the tests, the threat model and the plan, and does not see another
-reviewer's report. Each has one role and walks that role's list. Reviewers with
-the same instructions tend to miss the same things, so the roles differ:
+full, the tests, and what the change touches of the threat model, the other
+specs and the plan, and does not see another reviewer's report. The security
+reviewer reads the whole threat model. Each has one role and walks that role's
+list. Reviewers with the same instructions tend to miss the same things, so the
+roles differ. Where two rows fit, the stricter one holds:
 
 | Change | Reviewers |
 | --- | --- |
@@ -66,6 +81,7 @@ the same instructions tend to miss the same things, so the roles differ:
 | Touches keys, cryptography, the protocol, file paths or the local API | the same two, and security |
 | Cryptography, or code that can delete or overwrite a person's files | the reviewers above, and a second correctness reviewer with the same instructions |
 | Small and low-risk, such as docs (never a change to what a spec requires, nor to code the two rows above name) | one, who walks the first two lists |
+| A routine dependency update, or a script that builds, tests or packages (never code that the second and third rows name) | one, who walks the first two lists; for a cryptography crate, a download or release signing, security as well |
 
 **Correctness** tries to break the change:
 
@@ -94,7 +110,8 @@ is worth keeping:
 says, and checks cryptography against `spec/suites.md`.
 
 A finding blocks the commit until it is fixed and re-reviewed, or the reviewer
-agrees it is not one.
+agrees it is not one. The reviewer who raised a low finding confirms its fix;
+that alone starts no new round for the others.
 
 ## Local checks
 

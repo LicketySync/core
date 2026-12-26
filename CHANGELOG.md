@@ -216,6 +216,19 @@ changed and why.
   so one peer's never stand for another's, and one missing is an error. On a Raspberry Pi 500 the
   engine's scenarios over seeds 0 to 4 took 156 s instead of 204, on one thread; their traces are
   the same.
+- Contributing: less is written, reviewed and checked twice. Half of all the lines ever written in the
+  specs have been removed again, against a sixth of the program's code.
+  - The exact rules of a piece land with its code and tests, not ahead of them, and new spec text
+    leaves out what is planned for after 1.0.
+  - Two to four finished changes may share one run of the gate, on the last of their commits. Nothing
+    is pushed unless that one passed.
+  - A routine dependency update, or a script that builds, tests or packages, needs one reviewer.
+    Cryptography crates, downloads and release signing keep the security reviewer, and code that can
+    lose a file or leak a key keeps every review it had, since those found real faults.
+  - Reviewers read the parts of the threat model and the specs that a change touches. The security
+    reviewer still reads the whole threat model.
+  - A problem is looked into, and existing solutions compared, before it is tackled. The program asks
+    the person only when a mistake could not be put back.
 - Gate: the tests that race are again the only ones it repeats 50 times, and every step says how long
   it took. The filter for the daemon store's tests, `store::tests::`, matches anywhere in a name, so
   since the key store came it had also repeated the 31 tests of `keystore::tests::`, whose Argon2id is
