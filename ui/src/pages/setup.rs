@@ -17,7 +17,7 @@ use licketysync_api::texts::{SETUP_PROMISE, SETUP_QUESTION};
 use crate::app::{App, Doing, Finishing};
 use crate::browser;
 use crate::draft::{SettingsDraft, asked};
-use crate::parts::{ActionButton, FailureNote, Heading, Icon, Mood, Pic, Zippy};
+use crate::parts::{ActionButton, FailureNote, Heading, Icon, Mood, Pic, TestVersionNote, Zippy};
 use crate::view::View;
 
 use super::settings_file::FileNotes;
@@ -113,6 +113,7 @@ fn Asking(settings: Settings) -> impl IntoView {
                     })}
             </div>
         </div>
+        <TestVersionNote/>
         <div class="setup-answers">
             <ActionButton
                 doing
@@ -215,6 +216,7 @@ fn send(app: &App, doing: Doing, answer: SettingsDraft) {
 fn NotYet(settings: Settings) -> impl IntoView {
     view! {
         <Heading text=title(!settings.setup.answered)/>
+        <TestVersionNote/>
         <p>"First, your settings file needs a look. The setup’s question comes after it."</p>
         <FileNotes/>
     }
@@ -247,6 +249,7 @@ fn AskingManaged(settings: Settings) -> impl IntoView {
                 <p>{SETUP_PROMISE}</p>
             </div>
         </div>
+        <TestVersionNote/>
         {match answer {
             Some(answer) => {
                 let explain = states.clone();

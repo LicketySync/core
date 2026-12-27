@@ -477,6 +477,17 @@ fn tm_42_every_key_says_it_cannot_be_taken_back() {
 }
 
 #[test]
+fn a_version_before_1_0_and_one_with_a_suffix_are_test_versions() {
+    for version in ["0.0.1", "0.10.0", "1.0.0-rc.1", "2.0.0-beta.1"] {
+        let warning = texts::test_version_warning(version).unwrap();
+        assert!(warning.contains("test version") && warning.contains("backed up"));
+    }
+    for version in ["1.0.0", "1.0.1", "10.0.0"] {
+        assert_eq!(texts::test_version_warning(version), None, "{version}");
+    }
+}
+
+#[test]
 fn versions_not_kept_come_back_only_from_an_archive() {
     assert!(texts::keep_note(None).contains("cannot be brought back"));
     for days in [1, 30] {

@@ -77,6 +77,8 @@ await picture(page, "10-settings-top", false);
 await page.fill("Keep replaced and deleted files for", "many");
 await page.says("Type a whole number");
 await picture(page, "14-wrong-number", false);
+await open(page, "#/about");
+await picture(page, "18-about");
 await page.close();
 await service.stop();
 
@@ -89,10 +91,11 @@ await service.stop();
 
 service = await standIn("--fresh");
 page = await browser.tab(service.link);
+await page.says("Welcome to LicketySync");
+await picture(page, "12-setup");
+await page.click("Not now");
 await page.says("No folders yet");
 await picture(page, "11-first-run");
-await open(page, "#/setup");
-await picture(page, "12-setup");
 await page.close();
 page = await browser.tab(new URL("/", service.link).href);
 await page.says("Open LicketySync from the menu");

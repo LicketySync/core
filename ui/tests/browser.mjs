@@ -495,10 +495,46 @@ test("a device without keys shows no ID", async (t) => {
   await page.run(`location.hash = "#/settings"`);
   await page.click("Show advanced details");
   await page.click("Apply");
+  await page.says("Applied.");
+  await page.click("About LicketySync");
   await page.says("Device ID");
   await answers(page, "/service", `({ device_id, ...service }) => service`);
-  await page.says("LicketySync 0.");
+  // Once the page knows both the service and the settings.
+  await page.says("Just a demo.");
+  await page.click("Settings");
+  await page.until(`[...document.querySelectorAll("label")]
+    .find((l) => l.innerText.trim() === "Show advanced details")?.control.checked`, "the choice");
+  await page.click("About LicketySync");
+  await page.says("licketysync.com");
   assert.ok(!(await page.run(`return document.body.innerText`)).includes("Device ID"));
+});
+
+// The words of a test version, which end with 1.0.
+const version = /^version = "(.*)"$/m
+  .exec(readFileSync(new URL("../Cargo.toml", import.meta.url), "utf8"))[1];
+const warned = (page) => page.run(`return document.querySelector("main").innerText
+  .includes("This is an early test version. Use it only for folders that are backed up.")`);
+const isTest = version.startsWith("0.") || version.includes("-");
+
+test("a test version says so in the setup and on the About page, which leads nowhere else", async (t) => {
+  const { page } = await signedIn(t, "--fresh");
+  await page.says("Welcome to LicketySync");
+  // Before the buttons that answer.
+  assert.equal(await warned(page), isTest);
+  assert.ok(!isTest || await page.run(`return document.querySelector("main .note-sun")
+    .compareDocumentPosition(document.querySelector(".setup-answers"))
+      & Node.DOCUMENT_POSITION_FOLLOWING`));
+  await page.click("Settings");
+  await page.click("About LicketySync");
+  await page.until(`document.title === "About – LicketySync"`, "the title");
+  await page.says("No files sync in this version yet.");
+  await page.says(version);
+  assert.equal(await warned(page), isTest);
+  assert.deepEqual(await page.run(`return [...document.querySelectorAll("a")]
+    .map((a) => a.getAttribute("href")).filter((to) => !to.startsWith("#"))`), []);
+  assert.equal(await page.run(`return document.querySelector(".menu [aria-current]").innerText`),
+    "Settings");
+  assert.deepEqual(page.problems, []);
 });
 
 test("folder keys that are locked are said on every view", async (t) => {
@@ -660,7 +696,7 @@ test("nothing is wider than a small phone", async (t) => {
   await page.size(360, 740);
   const folder = await page.run(`
     return document.querySelector(".folder h2 a").getAttribute("href")`);
-  for (const view of ["#/", "#/add", "#/join", "#/issues", "#/settings", folder, `${folder}/share`]) {
+  for (const view of ["#/", "#/add", "#/join", "#/issues", "#/settings", "#/about", folder, `${folder}/share`]) {
     await page.run(`location.hash = ${JSON.stringify(view)}`);
     await page.until(`document.querySelector("#heading")`, "a view");
     await new Promise((done) => setTimeout(done, 300));
@@ -973,6 +1009,7 @@ test("the setup waits for a wrong settings file, and confirms a right one", asyn
   writeFileSync(file, wrong, { mode: 0o600 });
   await page.click("Yes, use the recommended settings");
   await page.says("First, your settings file needs a look.");
+  assert.equal(await warned(page), isTest);
   await page.click("Set this file aside");
   await page.until(`document.querySelector(".setup-answers")`, "the question again");
   assert.ok(!existsSync(file));
@@ -994,6 +1031,7 @@ test("the setup confirms a settings file that another program keeps only as it i
   symlinkSync(kept, settingsFile(service));
   await page.click("Yes, use the recommended settings");
   await page.says("Your settings file has no line that counts for these");
+  assert.equal(await warned(page), isTest);
   await page.says("direct-connections = default");
   const says = await page.run(`return document.body.innerText`);
   assert.ok(!says.includes("Yes, use the recommended") && !says.includes("Use these settings"));

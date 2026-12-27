@@ -78,9 +78,10 @@ work there with the one for 32-bit ARM. Each needs its Rust target (`rustup
 target add`), and the page needs `wasm32-unknown-unknown`. What is built and
 packed is the last commit, and the same commit gives the same files on every
 x86-64 Linux computer; `packaging/linux/archive.sh DIR FILE` packs `DIR` into a
-`.tar.gz` that is the same everywhere too. Current Fedora installs a package
-that you built yourself, which is unsigned, only with `sudo rpm -i
---nosignature`; never use that for one from somewhere else.
+`.tar.gz` that is the same everywhere too. A package that you built yourself is
+unsigned. `sudo dnf install ./FILE` installs it without a warning, and would do the
+same with an unsigned one from somebody else. Add `--setopt=localpkg_gpgcheck=1` to
+refuse any package that no key your system trusts has signed.
 
 While devices on your network may be found, `licketysync doctor` shows the
 command that opens the ports in firewalld or, with the package installed, ufw:

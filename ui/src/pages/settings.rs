@@ -273,10 +273,6 @@ fn EveryFolder(id: SettingId) -> impl IntoView {
 fn Leaving() -> impl IntoView {
     let app = App::get();
     let doing = Doing::default();
-    let version = move || app.service.with(|s| s.version.clone());
-    // There is none before the device's keys are made.
-    let device = move || app.service.with(|s| s.device_id.clone()).flatten();
-    let advanced = move || app.settings.with(|s| s.advanced.value) == Some(true);
     view! {
         <section class="card form" aria-labelledby="settings-page">
             <h2 id="settings-page">"This page"</h2>
@@ -307,13 +303,8 @@ fn Leaving() -> impl IntoView {
                 <code>"licketysync forget-this-computer"</code>
                 " in a terminal erases your keys and settings here. It asks first, and your files stay."
             </p>
-            <p class="fine">
-                "LicketySync " {version}
-                <Show when=move || advanced() && device().is_some()>
-                    <br/>
-                    "Device ID: "
-                    <code>{device}</code>
-                </Show>
+            <p>
+                <a href=View::About.href()>"About LicketySync"</a>
             </p>
         </section>
     }

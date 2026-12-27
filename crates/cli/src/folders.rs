@@ -12,7 +12,7 @@ use licketysync_api::route::{
     ResumeFolder, ShowFolderKey, UnlinkFolder, UnlockKeys,
 };
 use licketysync_api::service::{KeyStoreLock, KeyStoreState, SetPassphrase, UnlockKeyStore};
-use licketysync_api::texts::{ARCHIVE_NAME, BRAKE_NAME, KEY_GONE, WORDS_WARNING};
+use licketysync_api::texts::{ARCHIVE_NAME, BRAKE_NAME, KEY_GONE, NO_SYNC_YET, WORDS_WARNING};
 use licketysync_api::{Empty, ErrorCode, Secret};
 use zeroize::Zeroizing;
 
@@ -225,9 +225,10 @@ impl<D: Dial, C: Console> App<D, C> {
         }
         let answer = answer?;
         let words = if join {
-            "You joined the folder. \"licketysync peers\" lists the devices that have it as they \
-             connect. No files sync in this version yet."
-                .to_owned()
+            format!(
+                "You joined the folder. \"licketysync peers\" lists the devices that have it as \
+                 they connect. {NO_SYNC_YET}"
+            )
         } else {
             format!(
                 "The folder is added. To share it, so that others can read it, run \

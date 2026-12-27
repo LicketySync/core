@@ -384,18 +384,23 @@ progress::-moz-progress-bar { background: var(--busy); border-radius: 999px; }
 .dot-on { border-color: var(--link); background: var(--link); }
 .peers .device + .device { padding-top: 0.9rem; border-top: 2px solid var(--line); }
 
+/* What there is to know of a folder, or of this program */
+
+.about { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.25rem 1rem; margin-top: 0.75rem; }
+.about dt { color: var(--muted); }
+@media (max-width: 40rem) {
+  .about { grid-template-columns: 1fr; gap: 0; }
+  .about dd + dt { margin-top: 0.5rem; }
+}
+
 /* One folder */
 
 .standing { display: flex; align-items: flex-start; gap: 1.25rem; }
 .standing .zippy { width: 7rem; }
 .standing .folder-text { flex: 1; }
-.about { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.25rem 1rem; margin-top: 0.75rem; }
-.about dt { color: var(--muted); }
 @media (max-width: 40rem) {
   .standing { flex-direction: column; gap: 0.75rem; }
   .standing .folder-text { width: 100%; }
-  .about { grid-template-columns: 1fr; gap: 0; }
-  .about dd + dt { margin-top: 0.5rem; }
 }
 .waiting li { display: grid; }
 .waiting li + li { padding-top: 0.9rem; border-top: 2px solid var(--line); }

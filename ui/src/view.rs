@@ -28,6 +28,8 @@ pub enum View {
     Settings,
     /// The first-run setup.
     Setup,
+    /// What this program is.
+    About,
 }
 
 impl View {
@@ -47,6 +49,7 @@ impl View {
             ("issues", None, None, None) => Self::Issues,
             ("settings", None, None, None) => Self::Settings,
             ("setup", None, None, None) => Self::Setup,
+            ("about", None, None, None) => Self::About,
             ("folder", Some(folder), None, None) => Self::Folder(folder),
             ("folder", Some(folder), Some("share"), None) => Self::Share(folder),
             _ => Self::Folders,
@@ -65,6 +68,7 @@ impl View {
             Self::Issues => "#/issues".to_owned(),
             Self::Settings => "#/settings".to_owned(),
             Self::Setup => "#/setup".to_owned(),
+            Self::About => "#/about".to_owned(),
         }
     }
 
@@ -81,6 +85,7 @@ impl View {
             Self::Issues => "Issues – LicketySync",
             Self::Settings => "Settings – LicketySync",
             Self::Setup => "Setup – LicketySync",
+            Self::About => "About – LicketySync",
         }
     }
 
@@ -90,7 +95,7 @@ impl View {
         matches!(
             (tab, self),
             (Self::Issues, Self::Issues)
-                | (Self::Settings, Self::Settings)
+                | (Self::Settings, Self::Settings | Self::About)
                 | (
                     Self::Folders,
                     Self::Folders | Self::Add | Self::Join | Self::Folder(_) | Self::Share(_)
@@ -122,6 +127,7 @@ mod tests {
             View::Issues,
             View::Settings,
             View::Setup,
+            View::About,
         ] {
             assert_eq!(View::from_fragment(&view.href()), view);
         }

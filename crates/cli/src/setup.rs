@@ -16,7 +16,7 @@ use licketysync_api::settings::{
 };
 use licketysync_api::texts::{
     ADVANCED_NAME, ARCHIVE_NAME, ARCHIVE_OFF, CHANGED_OUTSIDE, DEVICE_NAME, ONLY_READ, OPENS_AGAIN,
-    SETUP_PROMISE, SETUP_QUESTION,
+    SETUP_PROMISE, SETUP_QUESTION, test_version_warning,
 };
 
 use crate::app::App;
@@ -54,6 +54,9 @@ impl<D: Dial, C: Console> App<D, C> {
         if ask.is_empty() {
             self.say("The setup is answered. \"licketysync settings list\" shows your settings.")?;
             return Ok(answer);
+        }
+        if let Some(warning) = test_version_warning(env!("CARGO_PKG_VERSION")) {
+            self.say(warning)?;
         }
         if self.show_problem(settings)? {
             return Err(Failure::said(

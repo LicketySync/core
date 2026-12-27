@@ -5,6 +5,15 @@ changed and why.
 
 ## Unreleased
 
+- Page and command line: before it can be answered, the setup now says that this is an early test
+  version, only for folders that are backed up. Only the packages and the release notes said so,
+  which nobody has to have read. The page has an About view, reached from the settings, with the
+  same words, the version, the licence and where LicketySync comes from; the version and the device
+  ID moved there from the settings. Its addresses are text, not links, so the page still leads
+  nowhere else. The words go by the version number and end by themselves with 1.0.
+- Docs: nobody should rely on Fedora to refuse an unsigned `.rpm`. `dnf install` checks no signature of
+  a package given as a file or by address, unless `--setopt=localpkg_gpgcheck=1` says so. The README
+  and `CONTRIBUTING.md` said that it did.
 - Packages: a tool for the package repository from which apt and dnf will update LicketySync with the
   rest of the system, signed with keys of its own. Nothing is published yet, and there are no keys yet.
   - The packages of a release bring the address and the keys. The address is a settings file: whoever
@@ -84,8 +93,8 @@ changed and why.
   slip stops it. Until now a draft could be neither compared, signed nor published (TM-29).
   - `packaging/compare_release.py` builds a version again on another computer and compares every file.
     What goes on to be signed is what was built there, never what GitHub holds.
-  - `packaging/sign_release.py` signs it, best on a computer that is offline: the `.rpm` files, which
-    Fedora refuses unsigned, and `SHA256SUMS`, with minisign's Ed25519 key and its post-quantum SLH-DSA
+  - `packaging/sign_release.py` signs it, best on a computer that is offline: the `.rpm` files, whose
+    signature dnf checks in a repository, and `SHA256SUMS`, with minisign's Ed25519 key and its post-quantum SLH-DSA
     key. Older minisign knows only the first, so there are both. It asks for the code that the
     comparison showed, so that files changed on the way are not signed, and refuses a list of new
     commits that begins at a tag it has never signed, which could hide some.

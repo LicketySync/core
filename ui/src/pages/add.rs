@@ -12,6 +12,7 @@ use licketysync_api::folders::{
 };
 use licketysync_api::route::{AddFolder, InspectKey, Query, RaiseFolder};
 use licketysync_api::settings::{ConnectivitySetting, SettingState};
+use licketysync_api::texts::NO_SYNC_YET;
 use zeroize::Zeroizing;
 
 use crate::app::{App, Doing};
@@ -274,7 +275,9 @@ fn PlaceForm(key: Option<Secret>) -> impl IntoView {
             if let Some(added) = added {
                 app.folders.refresh();
                 if joins {
-                    app.say("Joined. Devices nearby that have it will show up here. No files sync in this version yet.");
+                    app.say(format!(
+                        "Joined. Devices nearby that have it will show up here. {NO_SYNC_YET}"
+                    ));
                     app.go(View::Folder(added.r#ref));
                 } else {
                     app.say("Added. Now share it with your other devices.");

@@ -203,6 +203,10 @@ class Release(unittest.TestCase):
         self.refused(f"not an artifact: {musl}", self.gather)
         self.assertFalse(os.path.exists(self.path("out")))
 
+    def test_the_program_warns_in_the_same_words(self):
+        with open(os.path.join(TOP, "crates/api/src/texts.rs"), encoding="utf-8") as texts:
+            self.assertIn(release.WARNING.strip("*"), texts.read())
+
     def test_a_test_version_says_so_and_1_0_does_not(self):
         for version, test in {"0.1.0": True, "1.0.0-rc.1": True, "1.0.0": False, "10.0.0": False}.items():
             with self.subTest(version):

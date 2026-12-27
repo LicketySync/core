@@ -5,6 +5,7 @@
 //! The frame around the views: signing in, the menu, the question and the
 //! notice, and what stands in the views' place while there is no session.
 
+pub mod about;
 pub mod add;
 pub mod folder;
 pub mod folders;
@@ -362,6 +363,7 @@ fn Frame(link: Link) -> impl IntoView {
                     View::Issues => view! { <issues::Issues/> }.into_any(),
                     View::Settings => view! { <settings::SettingsView/> }.into_any(),
                     View::Setup => view! { <setup::Setup/> }.into_any(),
+                    View::About => view! { <about::About/> }.into_any(),
                 },
             }}
         </main>

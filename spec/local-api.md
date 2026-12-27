@@ -509,8 +509,11 @@ deletion cannot be undone unless another device keeps the files (TM-35).
   shown setting. "No" opens the settings screen, at what the settings file says or else at
   `default`, and sends nothing until the person applies it, which sends every shown setting. Closing
   either sends nothing. The page opens a new device with it, and shows it in place of the forms that
-  make or join a folder until it is answered. `ask` lists the settings still to ask about: every
-  shown one at first, and after an update only those the release added or made unconfirmed.
+  make or join a folder until it is answered. In a version before 1.0, or one with a suffix such as
+  `1.0.0-rc.1`, the setup says, before it can be answered, that it is a test version, only for
+  folders that are backed up; so does the page's About view. `ask` lists the settings still to ask
+  about: every shown one at first, and after an update only those the release added or made
+  unconfirmed.
 - Until `answered` is true, every route that makes or joins a folder answers `setup-unanswered`.
 - **The file.** The device's settings are in a text file that a person can edit
   (`settings-file.md`), and what is changed there counts after `POST /settings/reload`, the next

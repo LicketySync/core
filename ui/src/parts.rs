@@ -14,7 +14,7 @@ use licketysync_api::folders::{Folder, FolderState, PausedBy, Tier};
 use licketysync_api::limits::{FIRST_ENTRIES, MAX_ARCHIVE_DAYS, PAGE_ENTRIES};
 use licketysync_api::peers::PeerName;
 use licketysync_api::settings::{ConnectivitySetting, SettingState};
-use licketysync_api::texts::{ARCHIVE_NAME, ARCHIVE_OFF};
+use licketysync_api::texts::{ARCHIVE_NAME, ARCHIVE_OFF, test_version_warning};
 use licketysync_api::{ApiError, ErrorCode};
 
 use crate::app::{App, Doing};
@@ -903,6 +903,20 @@ pub fn Dialog(
             {children()}
         </dialog>
     }
+}
+
+/// Says that this is a test version, while it is one. The page is always of
+/// the same version as the service, which carries it.
+#[component]
+pub fn TestVersionNote() -> impl IntoView {
+    test_version_warning(env!("CARGO_PKG_VERSION")).map(|warning| {
+        view! {
+            <p class="note note-sun">
+                <Pic icon=Icon::Alert/>
+                <strong>{warning}</strong>
+            </p>
+        }
+    })
 }
 
 /// The heading of a view, which takes the keyboard's place when the view

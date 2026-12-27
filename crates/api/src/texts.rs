@@ -22,6 +22,18 @@ pub const SETUP_PROMISE: &str = "Nothing here shows anyone your files, their nam
     keys. With the recommended settings, your device never carries strangers' files. Until you \
     answer, none of these is used.";
 
+/// What the setup and the About page say of a test version: one before 1.0, or
+/// one with a suffix, such as 1.0.0-rc.1. `packaging/release.py` marks the same
+/// versions, in the same words.
+#[must_use]
+pub fn test_version_warning(version: &str) -> Option<&'static str> {
+    (version.starts_with("0.") || version.contains('-'))
+        .then_some("This is an early test version. Use it only for folders that are backed up.")
+}
+
+/// Said where a person would think that files sync, until they do.
+pub const NO_SYNC_YET: &str = "No files sync in this version yet.";
+
 /// The setting `device_name`.
 pub const DEVICE_NAME: &str = "This device's name";
 

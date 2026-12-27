@@ -339,7 +339,8 @@ it was committed.
   for the passphrase of anybody's other passwords. In it are three keys under one
   passphrase: minisign's Ed25519 and SLH-DSA keys for the checksums, since
   minisign before 2.0 knows only the first, and an OpenPGP key for the `.rpm`
-  files, which Fedora refuses without a signature. The passphrase is drawn at
+  files, whose signature `dnf` checks in a repository, and in a downloaded file
+  when it is told to. The passphrase is drawn at
   random and shown once. Keep it on paper, or in a password manager that is never
   opened on the signing computer. Every copy of `KEYS.kdbx`, however old, opens
   with it for good. Copy that file to a second place, and `PUBLIC` to

@@ -34,7 +34,7 @@ use licketysync_api::settings::{
 };
 use licketysync_api::texts::{
     ADVANCED_NAME, ARCHIVE_NAME, ARCHIVE_OFF, BRAKE_NAME, DEVICE_NAME, FOLDERS_NOT_CHECKED,
-    ONLY_WHEN_OPENED, OPENS_AGAIN, SIGN_IN_NAME, SIGN_IN_QUESTION, keep_note,
+    ONLY_WHEN_OPENED, OPENS_AGAIN, SIGN_IN_NAME, SIGN_IN_QUESTION, keep_note, test_version_warning,
 };
 use licketysync_api::{ApiError, ErrorCode, Secret, limits};
 use serde_json::{Value, json};
@@ -876,6 +876,33 @@ async fn tm_25_yes_sets_every_shown_setting_to_default() {
     assert_eq!(fake.bodies("PATCH /settings"), [expected]);
     let answer: Value = serde_json::from_str(&ran.console.out()).unwrap();
     assert_eq!(answer["setup"]["answered"], true);
+}
+
+#[tokio::test]
+async fn a_test_version_says_so_before_the_setup_asks() {
+    let Some(warning) = test_version_warning(env!("CARGO_PKG_VERSION")) else {
+        return;
+    };
+    // With an answer, without one, and where nothing can be asked.
+    for typed in [&["yes"][..], &["no"], &[]] {
+        let ran = run(&new_device(), Lines::typing(typed), &["setup"]).await;
+        let out = ran.console.out();
+        let first = plain(SettingId::LanDiscovery.text().name);
+        assert!(out.find(warning).unwrap() < out.find(&first).unwrap());
+    }
+    // Also when the settings file has to be put right first.
+    let fake = Fake::default().with_settings(json!(wrong_file(SettingState::Unconfirmed)));
+    let ran = run(&fake, Lines::default(), &["setup"]).await;
+    assert!(ran.console.out().contains(warning));
+    // With --json it stays out of the answer.
+    let ran = run(
+        &new_device(),
+        Lines::default(),
+        &["setup", "--recommended", "--json"],
+    )
+    .await;
+    assert!(ran.console.notes().contains(warning));
+    assert!(!ran.console.out().contains(warning));
 }
 
 #[tokio::test]
