@@ -436,6 +436,7 @@ fn told(outputs: &[Output]) -> Vec<String> {
             Event::DialFailed { transport, why, .. } => format!("failed {transport:?} {why:?}"),
             Event::Connected { transport, .. } => format!("connected {transport:?}"),
             Event::Prove { .. } => "prove".to_owned(),
+            Event::CutOff(cut_off) => format!("cut off {cut_off}"),
             Event::Trouble { what, error } => format!("trouble {what:?} {:?}", error.kind()),
         },
         ToSwarm::Dial { .. } => "dial".to_owned(),

@@ -3612,6 +3612,7 @@ not the only way to build it.
 | `MAX_REQUESTS_IN_FLIGHT` (the largest `max_requests_in_flight` a Hello may advertise; larger is treated as this, 2, 4.6) | 1 024 |
 | `MAX_CHUNK_PLAINTEXT` | 4 MiB |
 | `SYNC_PORT` (the port a device listens on for sync over QUIC and TCP unless it is taken, `keys.md` §2.2; `1-SYNC` on a phone keypad) | 17962 |
+| `SPARE_SYNC_PORTS` (tried in turn when `SYNC_PORT` is taken, before one the system assigns, `keys.md` §2.2) | 17964 to 17967 |
 | `BEACON_PORT` (the UDP port of LAN discovery's broadcast carrier, 3.7) | 17963 |
 | `BEACON_INTERVAL` (between rounds of beacons on an interface, ± 20 %, 3.7) | 30 s |
 

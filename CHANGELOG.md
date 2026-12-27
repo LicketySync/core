@@ -5,6 +5,16 @@ changed and why.
 
 ## Unreleased
 
+- Service: a second person's LicketySync on one computer gets a port that a firewall's rules can name.
+  When port 17962 is taken, it listens on the first free one of 17964 to 17967, and only then on one
+  that the system picks. Until now it took the system's at once, which no rule covers, so two second
+  persons behind firewalls could never connect.
+  - The package's file for ufw and the command for firewalld that `doctor` shows open these ports too.
+  - If all five are taken, an issue says so, and the service moves to a named port once one is free.
+    Syncthing stops listening when its port is taken; Tailscale takes another without a word.
+- Service: when devices nearby cannot be looked for, an issue says so, for example when a VPN or a
+  firewall on this device blocks the local network. Until now only the log did. It comes when nothing
+  could be sent on any network for a minute, so that a change of networks shows nothing.
 - Service, command line and page: when the service cannot use the network, an issue says so, with a way
   to try again at once. Until now only its log did, and a folder seemed to wait for other devices.
   - It is tried again by itself after 10 seconds and then ever more rarely, down to every 5 minutes;

@@ -42,7 +42,7 @@ use std::net::IpAddr;
 use licketysync_keys::discovery::unix_minute;
 use licketysync_keys::{FolderId, RandomFill};
 
-pub use crate::limits::{BEACON_INTERVAL, BEACON_PORT, SYNC_PORT};
+pub use crate::limits::{BEACON_INTERVAL, BEACON_PORT, SPARE_SYNC_PORTS, SYNC_PORT};
 pub use announce::{Announcement, Broadcast};
 pub use beacon::{Beacon, BeaconError, MAX_BEACON_FOLDERS, Ports};
 pub use dial::{DIAL_TIMEOUT, Dial, DialEnd, Transport};

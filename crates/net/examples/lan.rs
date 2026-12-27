@@ -318,6 +318,8 @@ fn lan_event(swarm: &mut Swarm, event: Event) {
         }
         Event::Prove { .. } => {}
         Event::Trouble { what, error } => println!("trouble, {what:?}: {error}"),
+        Event::CutOff(true) => println!("no network can be reached"),
+        Event::CutOff(false) => println!("a network can be reached again, or there is none"),
     }
 }
 

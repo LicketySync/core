@@ -79,7 +79,9 @@ that you built yourself, which is unsigned, only with `sudo rpm -i
 --nosignature`; never use that for one from somewhere else.
 
 While devices on your network may be found, `licketysync doctor` shows the
-command that opens the ports in firewalld or, with the package installed, ufw.
+command that opens the ports in firewalld or, with the package installed, ufw:
+17962, 17963, and 17964 to 17967 for more people who use LicketySync on the same
+computer. Another program may use those that LicketySync does not.
 Removing the package does not close them again. Before you remove it, run
 `sudo ufw delete allow LicketySync`, or with firewalld the command that `doctor`
 showed with each `--add-` changed to `--remove-` (leave `mdns` out if something

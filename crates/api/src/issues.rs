@@ -67,6 +67,10 @@ words! {
         TooManyFolders = "too-many-folders",
         /// The service cannot use the network.
         NetworkFailed = "network-failed",
+        /// Every port that a firewall's rules can name is taken.
+        PortsTaken = "ports-taken",
+        /// Devices nearby cannot be looked for.
+        DiscoveryFailed = "discovery-failed",
         /// The folder takes no more changes from this device.
         FolderWornOut = "folder-worn-out",
     }
@@ -118,6 +122,8 @@ impl IssueCode {
             | Self::DeviceCopied
             | Self::TooManyFolders
             | Self::NetworkFailed
+            | Self::PortsTaken
+            | Self::DiscoveryFailed
             | Self::Other => Urgency::Here,
             Self::FileDamaged
             | Self::ChangeUnreadable

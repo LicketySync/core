@@ -87,6 +87,12 @@ use route::Routes;
 pub const INTERFACE_INTERVAL: Duration = Duration::from_secs(3);
 /// The time before sockets that failed are opened again.
 pub const RETRY: Duration = Duration::from_secs(10);
+/// How long after a new start it is judged whether the service is cut off: past
+/// the first beacon and the first messages of multicast DNS.
+pub const JUDGE: Duration = Duration::from_secs(8);
+/// How long something that was sent shows that a network can be reached: past two
+/// rounds of beacons.
+const LATELY: Duration = Duration::from_secs(90);
 /// The least time between two readings, however often the system reports a
 /// change.
 const SETTLE: Duration = Duration::from_millis(100);
@@ -217,6 +223,15 @@ pub struct Behaviour {
     peers: Known,
     dials: Dials,
     troubles: BTreeSet<Trouble>,
+    /// Whether it can reach no network, as last reported; and whether to say so
+    /// again either way, as asked for.
+    cut_off: bool,
+    unsure: bool,
+    /// When to judge that anew, if nothing shows it sooner.
+    judge_at: Option<Duration>,
+    /// What came of the last sending, by [`Trouble::Send`] and
+    /// [`Trouble::Multicast`]: when something went out, or `None`.
+    went: BTreeMap<Trouble, Option<Duration>>,
     unreadable: u64,
     buffer: Vec<u8>,
     timer: Option<Pin<Box<Sleep>>>,
@@ -268,6 +283,10 @@ impl Behaviour {
             peers: Known::default(),
             dials: Dials::new(bound),
             troubles: BTreeSet::new(),
+            cut_off: false,
+            unsure: false,
+            judge_at: None,
+            went: BTreeMap::new(),
             unreadable: 0,
             buffer: vec![0; BUFFER],
             timer: None,
@@ -309,6 +328,24 @@ impl Behaviour {
         self.discovery
             .set_folders(now, folders, &mut *self.parts.random);
         self.dials.end_unwanted(now, &mut self.discovery);
+    }
+
+    /// Starts over on every network, now, after [`Event::CutOff`]: what comes of
+    /// it is reported by another within [`JUDGE`], even if it is the same. Does
+    /// nothing while no folder wants the service.
+    pub fn try_again(&mut self) {
+        if !self.wanted || self.stopping {
+            return;
+        }
+        let now = self.now();
+        self.unsure = true;
+        self.judge_at = None;
+        self.judge_later(now);
+        self.all_down(now);
+        self.read_at = now.monotonic;
+        if self.carrier.is_none() {
+            self.open_at = Some(now.monotonic);
+        }
     }
 
     /// The swarm listens for sync on `ports` from now on, its QUIC listeners
@@ -381,8 +418,61 @@ impl Behaviour {
 
     /// Reports `error` unless `what` failed last time too.
     fn trouble(&mut self, what: Trouble, error: io::Error) {
+        let cut_off = match what {
+            Trouble::Open => error.kind() != io::ErrorKind::Unsupported,
+            Trouble::Receive => true,
+            // It goes on with what it read before, if anything.
+            Trouble::Interfaces => self.groups.is_empty(),
+            // Only what comes of sending tells.
+            Trouble::Links | Trouble::Send(_) | Trouble::Multicast(_) => false,
+        };
         if self.troubles.insert(what) {
             self.report(Event::Trouble { what, error });
+        }
+        if cut_off {
+            self.set_cut_off(true);
+        }
+    }
+
+    /// Whether nothing went out of what was last sent, on any network by any
+    /// carrier. An interface that nothing is sent on does not count.
+    fn sends_nothing(&self) -> bool {
+        if self.groups.is_empty() {
+            return self.troubles.contains(&Trouble::Interfaces);
+        }
+        // One that is seldom sent on says nothing of how it is now.
+        let lately = self.epoch.elapsed().saturating_sub(LATELY);
+        let mut went = self.went.values();
+        went.clone().any(Option::is_none) && !went.any(|went| *went >= Some(lately))
+    }
+
+    /// Has it judged anew in a while whether the service is cut off, unless
+    /// something shows it sooner.
+    fn judge_later(&mut self, now: Now) {
+        if self.cut_off || self.unsure {
+            let at = now.monotonic.saturating_add(JUDGE);
+            // Links that change all the time do not put it off for ever.
+            self.judge_at.get_or_insert(at);
+        }
+    }
+
+    /// Judges it, once its time has come.
+    fn judge(&mut self, now: Now) {
+        if self.carrier.is_some() && self.judge_at.is_some_and(|at| at <= now.monotonic) {
+            self.set_cut_off(self.sends_nothing());
+        }
+    }
+
+    /// Reports it if it is news, or was asked for. A goodbye that goes out is
+    /// neither.
+    fn set_cut_off(&mut self, cut_off: bool) {
+        if self.stopping {
+            return;
+        }
+        self.judge_at = None;
+        if core::mem::take(&mut self.unsure) || self.cut_off != cut_off {
+            self.cut_off = cut_off;
+            self.report(Event::CutOff(cut_off));
         }
     }
 
@@ -404,7 +494,10 @@ impl Behaviour {
             return;
         }
         match self.open() {
-            Ok(()) => self.report(Event::Started),
+            Ok(()) => {
+                self.judge_later(now);
+                self.report(Event::Started);
+            }
             Err(error) => {
                 let never = error.kind() == io::ErrorKind::Unsupported;
                 self.open_at = (!never).then(|| now.monotonic.saturating_add(RETRY));
@@ -472,6 +565,7 @@ impl Behaviour {
         self.turn_at = None;
         self.all_down(now);
         self.new_prefixes |= self.prefixes.take().is_some();
+        (self.cut_off, self.unsure, self.judge_at) = (false, false, None);
         self.report(Event::Stopped);
     }
 
@@ -487,8 +581,11 @@ impl Behaviour {
         self.watch.forget(interface);
         self.counts.remove(&interface);
         self.groups.remove(&interface);
-        self.troubles.remove(&Trouble::Send(interface));
-        self.troubles.remove(&Trouble::Multicast(interface));
+        for what in [Trouble::Send(interface), Trouble::Multicast(interface)] {
+            self.troubles.remove(&what);
+            self.went.remove(&what);
+        }
+        self.judge_later(now);
         self.discovery.link_down(interface);
         self.dials.end_on(interface, now, &mut self.discovery);
     }
@@ -642,9 +739,17 @@ impl Behaviour {
                 failed: false,
             };
             self.groups.insert(interface.index, groups);
+            // It may have nothing left to send from.
+            self.went.remove(&Trouble::Send(interface.index));
+            self.went.remove(&Trouble::Multicast(interface.index));
+            self.judge_later(now);
             self.discovery
                 .link_changed(now, interface.index, link, &mut *self.parts.random);
             self.held.insert(interface.index, interface.addresses);
+        }
+        // There is no network to fail on.
+        if self.groups.is_empty() && self.carrier.is_some() {
+            self.set_cut_off(false);
         }
     }
 
@@ -815,11 +920,20 @@ impl Behaviour {
         if sent {
             self.report(done);
         }
+        if sent || failed.is_some() {
+            let now = self.epoch.elapsed();
+            self.went.insert(trouble, sent.then_some(now));
+        }
         match failed {
             Some(error) => self.trouble(trouble, error),
             None => {
                 self.troubles.remove(&trouble);
             }
+        }
+        if sent {
+            self.set_cut_off(false);
+        } else if self.judge_at.is_none() && self.sends_nothing() {
+            self.set_cut_off(true);
         }
     }
 
@@ -833,6 +947,7 @@ impl Behaviour {
         let joins = self.groups.values().filter_map(|groups| groups.join_at);
         let wakes = [
             joins.min().filter(|_| open),
+            self.judge_at.filter(|_| open),
             self.open_at.filter(|_| !open),
             active.then_some(self.read_at),
             (active && self.links.is_none()).then_some(self.links_at),
@@ -975,6 +1090,7 @@ impl NetworkBehaviour for Behaviour {
                 self.join(now);
                 self.listen(cx, now);
                 self.act(now);
+                self.judge(now);
             }
             let routes = &mut *self.parts.routes;
             let dial = self

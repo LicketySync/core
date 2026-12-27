@@ -291,9 +291,9 @@ beacon   = "lsb" || u8(1) || salt || peer_tag || be16(quic_port) || be16(tcp_por
 - `quic_port` and `tcp_port` are the ports the device listens on for sync over QUIC (UDP) and TCP,
   `0` for a transport it does not listen on, never both. Every device listens on one fixed default
   port, `SYNC_PORT` = 17962, for both, so that the ports say nothing about a device; only when that
-  port is taken does it listen on one the system assigns, which its beacons then carry. To come: it
-  first tries 17964 to 17967 in turn, so that a firewall's rules can name every port that a second
-  person or a second device on one computer listens on. `lan_id`
+  port is taken does it listen on another, which its beacons then carry: the first that is free of
+  `SPARE_SYNC_PORTS` = 17964 to 17967, so that a firewall's rules can name every port that a second
+  person on one computer listens on, and else one the system assigns. `lan_id`
   does not cover the ports, so a replayer picks the port its replay's dials go to; a phase 1 item is
   that it covers both, which stops a replayer choosing the ports, though not the replay, nor a
   forger who holds a folder ID.

@@ -536,24 +536,27 @@ attackers are another user on the same machine, a program on the LAN that resolv
 loopback address (DNS rebinding), and a web page in the user's browser making cross-site requests.
 
 Can: send requests to localhost from a page the user has open; rebind a DNS name to the loopback
-address and have the browser send requests with a foreign Host header; try the socket if its
-permissions allow; from another account on the machine, once the service has stopped, take the
-address the UI had and show an old tab a page that looks like it (TM-21); from another account on
-the machine, time the chunker's table loads through a shared cache and so learn something of the
-byte values of the files it cuts (section 5). In a folder whose directories another account can
-write, as a group's shared folder may be, that account can change, rename and delete what is in
-them, as it could without this program, and use a file whose record, which a write holder signs,
-opens it to every account (mode `0o777`, say). There it can also give `.licketysync` another name,
-which pauses the folder, or put a `.syncignore` there, which closes it (TM-35). On Windows, for as
-long as it likes, an account can keep a file that it may open, if only to look at, from being
-replaced, moved or removed; in a directory that it may list keep everything from being added,
-replaced or deleted, or all beneath it from being scanned; and, when that directory is the folder's
-own, keep the folder from opening; each attempt ends within seconds, and the changes elsewhere in
-the folder go on. If it holds an old or a new file in the instant of the change, nothing is at the
-path until it lets go: the old file is then in `.licketysync/held/`, and goes back or to the
-archive. Where the person's own permissions once let it into `.licketysync` there, a file that it
-holds in it keeps the folder from opening too, and one in the archive can stay open to it (TM-35
-(f)).
+address and have the browser send requests with a foreign Host header; from another account on the
+machine, hold `SYNC_PORT` and every one of `SPARE_SYNC_PORTS`, so that this device listens where no
+firewall's rule lets others in, which an issue says (`local-api.md` §7.5), and listen itself on
+those that this device does not use, to which the rules that `doctor` names let anyone in, from the
+internet too where the machine has a public address; try the socket if its permissions allow; from
+another account on the machine, once the service has stopped, take the address the UI had and show
+an old tab a page that looks like it (TM-21); from another account on the machine, time the
+chunker's table loads through a shared cache and so learn something of the byte values of the files
+it cuts (section 5). In a folder whose directories another account can write, as a group's shared
+folder may be, that account can change, rename and delete what is in them, as it could without this
+program, and use a file whose record, which a write holder signs, opens it to every account (mode
+`0o777`, say). There it can also give `.licketysync` another name, which pauses the folder, or put a
+`.syncignore` there, which closes it (TM-35). On Windows, for as long as it likes, an account can
+keep a file that it may open, if only to look at, from being replaced, moved or removed; in a
+directory that it may list keep everything from being added, replaced or deleted, or all beneath it
+from being scanned; and, when that directory is the folder's own, keep the folder from opening; each
+attempt ends within seconds, and the changes elsewhere in the folder go on. If it holds an old or a
+new file in the instant of the change, nothing is at the path until it lets go: the old file is then
+in `.licketysync/held/`, and goes back or to the archive. Where the person's own permissions once
+let it into `.licketysync` there, a file that it holds in it keeps the folder from opening too, and
+one in the archive can stay open to it (TM-35 (f)).
 
 Cannot: by swapping names or links in such a folder, have the service follow a link out of it,
 change the permissions of a file or directory other than the one it is placing, or replace a file
@@ -1823,30 +1826,30 @@ what the settings file says, and each prints them with their values).
 lease, removed at exit.** Asking the home router to forward a port is a setting of each device, not
 of a folder, off until its person turns it on: in the guided setup, whose recommended set turns it
 on (TM-25), or in the settings. UPnP, NAT-PMP and PCP requests name only this device's single
-listening port and a
-lease of bounded length, and ask for an external port drawn at random for each network and kept
-through the lease's renewals, never `SYNC_PORT`, as the three protocols let the client ask; a
-gateway that maps only the same port number gets IGDv2's AddAnyPortMapping, which lets it choose, or
-no mapping, phase 2's choice; and a mapping whose external port a gateway sets to `SYNC_PORT` anyway
-is deleted and not used. So a mapping never shows the internet the fixed default port (`keys.md`
-§2.2); but a device with a public IPv4 address of its own, or reachable over IPv6 through an open
-firewall or a pinhole, listens on `SYNC_PORT` in plain view, where a scan of that one port finds it
-and a connection its stable peer ID (section 5). The mapping is deleted on shutdown and when the
-setting is turned off. The client talks only to the default gateway that the system reports for the
-network it is on, by NAT-PMP or PCP at that address's port 5351, taking replies only from that
-address, and to SSDP's multicast address (239.255.255.250 port 1900, or ff02::c on IPv6) to find the
-gateway's UPnP service; it accepts a LOCATION or control URL only when the URL gives the gateway's
-own address itself, refusing, and never looking up, one that names a host (TM-31), bounds every
-reply before it allocates for it (TM-2, TM-22), and parses the UPnP descriptions' XML with no DTD
-and no external entities; each of these parsers is fuzzed (TM-3). With the setting on, the device
-asks the router of every network it joins, a café's or an office's among them, and that router, and
-anyone on that network who watches SSDP, sees it ask. While the port is mapped, anyone on the
-internet can reach it and learn what any connection to the device shows before a folder opens
-(section 5, "To a network observer"): that it runs LicketySync, its libp2p peer ID, its device ID,
-the protocols it offers, its Hello and, from how long a refused folder proof takes, a coarse count
-of its folders; never a folder or a file without a key. Stops mappings injected or abused on home
-routers (UPnProxy 2022; CallStranger 2020), a router's answers steering the device to another host
-or exhausting it, and a port opened without its person's consent. Enforced by `net`, from phase 2.
+listening port and a lease of bounded length, and ask for an external port drawn at random for each
+network and kept through the lease's renewals, never `SYNC_PORT` or one of `SPARE_SYNC_PORTS`, as
+the three protocols let the client ask; a gateway that maps only the same port number gets IGDv2's
+AddAnyPortMapping, which lets it choose, or no mapping, phase 2's choice; and a mapping whose
+external port a gateway sets to one of these anyway is deleted and not used. So a mapping never
+shows the internet one of the fixed ports (`keys.md` §2.2); but a device with a public IPv4 address
+of its own, or reachable over IPv6 through an open firewall or a pinhole, listens on `SYNC_PORT` or
+a spare port in plain view, where a scan of those five finds it and a connection its stable peer ID
+(section 5). The mapping is deleted on shutdown and when the setting is turned off. The client talks
+only to the default gateway that the system reports for the network it is on, by NAT-PMP or PCP at
+that address's port 5351, taking replies only from that address, and to SSDP's multicast address
+(239.255.255.250 port 1900, or ff02::c on IPv6) to find the gateway's UPnP service; it accepts a
+LOCATION or control URL only when the URL gives the gateway's own address itself, refusing, and
+never looking up, one that names a host (TM-31), bounds every reply before it allocates for it
+(TM-2, TM-22), and parses the UPnP descriptions' XML with no DTD and no external entities; each of
+these parsers is fuzzed (TM-3). With the setting on, the device asks the router of every network it
+joins, a café's or an office's among them, and that router, and anyone on that network who watches
+SSDP, sees it ask. While the port is mapped, anyone on the internet can reach it and learn what any
+connection to the device shows before a folder opens (section 5, "To a network observer"): that it
+runs LicketySync, its libp2p peer ID, its device ID, the protocols it offers, its Hello and, from
+how long a refused folder proof takes, a coarse count of its folders; never a folder or a file
+without a key. Stops mappings injected or abused on home routers (UPnProxy 2022; CallStranger 2020),
+a router's answers steering the device to another host or exhausting it, and a port opened without
+its person's consent. Enforced by `net`, from phase 2.
 
 **TM-27. The Tauri shell uses the isolation pattern, a content security policy and per-window
 capabilities with the smallest command set.** Frontend code reaches the native core only through
@@ -2519,22 +2522,24 @@ data are visible to it. The list is honest because the plan's hardening review f
 it studied failed more often by promising too much than by leaking too much.
 
 **To anyone on the LAN** (while LAN discovery is on, TM-25). That a device runs LicketySync and the
-ports it listens on, by default `SYNC_PORT`, the same on every device, so that only a port the
-system assigned because the default was taken links its beacons (a port mapping shows the internet a
-port drawn at random instead, TM-26); the device's address, which links the beacons from one
-interface, as no hashing can hide; its hardware address, and its IPv6 interface identifiers, the
-link-local one its mDNS packets come from among them, which link the device across networks unless
-the system makes them random or temporary for each network (its AAAA records carry only temporary
-addresses); in each beacon, under a salt fresh to that beacon and interface, one hash per announced
-folder, padded with random fillers to 4, 8, 16, 32 or 64 so that only that bucket of the number of
-folders shows (beyond 64, the number of beacons in a round shows it to within 64), and one hash of
-the announcer's libp2p identity key (its peer tag), so that one who knows neither a folder ID it
-names nor that key cannot link two beacons to one folder or to one device by their hashes, nor read
-the device's clock, and one who knows the device's identity key (anyone who has connected to it or
-that it dialed) can tell its beacons; over mDNS, an instance name and a host name drawn at random
-for each interface and drawn again on each network; and, by replaying a captured beacon to listeners
-that did not hear it, for up to 11 minutes after its making (about 6 where the clocks agree;
-any time, once the listener's clock is set back; `protocol.md` §3.7), which devices dial it and so hold a folder the beacon named, without knowing
+ports it listens on, by default `SYNC_PORT`, the same on every device; one of `SPARE_SYNC_PORTS`
+instead shows that the default was taken, as by a second person on that computer, and links its
+beacons weakly, since few devices use one; a port the system assigned because all were taken links
+them almost surely (a port mapping shows the internet a port drawn at random instead, TM-26); the
+device's address, which links the beacons from one interface, as no hashing can hide; its hardware
+address, and its IPv6 interface identifiers, the link-local one its mDNS packets come from among
+them, which link the device across networks unless the system makes them random or temporary for
+each network (its AAAA records carry only temporary addresses); in each beacon, under a salt fresh
+to that beacon and interface, one hash per announced folder, padded with random fillers to 4, 8, 16,
+32 or 64 so that only that bucket of the number of folders shows (beyond 64, the number of beacons
+in a round shows it to within 64), and one hash of the announcer's libp2p identity key (its peer
+tag), so that one who knows neither a folder ID it names nor that key cannot link two beacons to one
+folder or to one device by their hashes, nor read the device's clock, and one who knows the device's
+identity key (anyone who has connected to it or that it dialed) can tell its beacons; over mDNS, an
+instance name and a host name drawn at random for each interface and drawn again on each network;
+and, by replaying a captured beacon to listeners that did not hear it, for up to 11 minutes after
+its making (about 6 where the clocks agree; any time, once the listener's clock is set back;
+`protocol.md` §3.7), which devices dial it and so hold a folder the beacon named, without knowing
 which: the dial is the signal, a residual leak (`keys.md`, discovery hashes). **To anyone who knows
 a folder ID**, besides: which address announces the folder, which device too with a known identity
 key, and the announcer's clock to the minute; and, by forging a beacon that names the folder, every
@@ -2568,8 +2573,8 @@ successful proof. Not its name: the self-reported device name is sent only after
 on the connection, in the first Status after the first folder opens, so only a peer that has opened
 a folder with the device learns its name. Where the device can be reached from the internet without
 a port mapping, by a public IPv4 address of its own or over IPv6 through an open firewall or a
-pinhole, it listens on `SYNC_PORT` in plain view: a scan of that one port finds it, and a connection
-its stable peer ID (TM-26).
+pinhole, it listens on `SYNC_PORT`, or one of the four spare ones, in plain view: a scan of those
+ports finds it, and a connection its stable peer ID (TM-26).
 
 **To the DHT and anyone crawling it.** Which addresses announce a given day's discovery hash; a
 signed address record under the device's DHT key; and, to each node a device asks, the device's

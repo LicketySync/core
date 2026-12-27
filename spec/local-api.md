@@ -692,6 +692,16 @@ long each time, up to 5 minutes; from 10 s again once the network has worked for
 a person or a change of the folders or settings had it tried sooner. The issue is gone once the
 network has worked for a second, or when no folder needs it. The cause is only in the service's log.
 
+Two more are of the whole service while its network runs, and are gone when no folder needs it:
+
+- `ports-taken`: other programs have `SYNC_PORT` and every one of `SPARE_SYNC_PORTS` (`keys.md`
+  §2.2), so the device listens on a port that no firewall's rule can name. Every 5 minutes, and with
+  `retry`, it looks whether one is free and moves there, which ends and remakes its connections.
+- `discovery-failed`: for a minute LAN discovery has reached no network, though there is one: its
+  sockets fail, or nothing of what it sends goes out on any network, by either carrier; a network
+  on which it sent nothing for 90 s does not count. It is gone once something was sent, or when there
+  is nothing to send on. With `retry`, discovery starts over on every network.
+
 `update-needed` names the device if it opened a folder since the service started, and else stands
 once for each folder. It goes away when the device opens a folder again, or after a day in which it
 did not happen. Dismissed, it stays away for a day at least; for a device that is known and opened

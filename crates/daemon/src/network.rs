@@ -43,6 +43,7 @@ use libp2p_identity::PeerId;
 use libp2p_swarm::{ConnectionId, Stream, SwarmEvent};
 use licketysync_api::event::Changed;
 use licketysync_api::folders::FolderRef;
+use licketysync_api::issues::IssueCode;
 use licketysync_api::peers::Connection;
 use licketysync_keys::FolderId;
 use licketysync_net::identity::peer_key;
@@ -52,7 +53,7 @@ use licketysync_net::limits::Limits;
 use licketysync_net::node::{self, Swarm};
 use licketysync_net::sync;
 use licketysync_protocol::channel::Channel;
-use licketysync_protocol::lan::{DialEnd, Ports, SYNC_PORT, Standing};
+use licketysync_protocol::lan::{DialEnd, Ports, SPARE_SYNC_PORTS, SYNC_PORT, Standing};
 use licketysync_protocol::limits::MAX_OPEN_FOLDERS_PER_CONNECTION;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
@@ -69,6 +70,14 @@ use wanted::{Device, Wanted};
 /// how often it is tried meanwhile.
 const FREEING: Duration = Duration::from_secs(1);
 const TRY_AGAIN: Duration = Duration::from_millis(50);
+/// How often it is looked whether a port that a firewall's rules can name is
+/// free, while this device listens on another.
+const PORTS_AGAIN: Duration = Duration::from_secs(5 * 60);
+/// How long discovery has to reach no network before that is a problem: two
+/// rounds of announcements, since the first may come as the network changes.
+const CUT_OFF: Duration = Duration::from_secs(60);
+/// How late the time for that may come before the device must have slept.
+const SLEPT: Duration = Duration::from_secs(5);
 /// How long the connections have to end when the service stops: the time a
 /// `Close` has to leave, and some.
 const STOPPING: Duration = Duration::from_secs(2);
@@ -101,7 +110,7 @@ struct Shared {
     devices: Mutex<Devices>,
     /// Never locked by who holds `devices`.
     trouble: Mutex<Trouble>,
-    /// Somebody new waits for the network that failed to be tried again.
+    /// Somebody new waits for what is wrong to be tried again.
     again: Notify,
     listen: Box<Listen>,
     task: Mutex<Option<JoinHandle<()>>>,
@@ -205,17 +214,13 @@ impl Syncing for Network {
     }
 
     fn problems(&self) -> Vec<Problem> {
-        lock(&self.0.trouble)
-            .problem()
-            .cloned()
-            .into_iter()
-            .collect()
+        lock(&self.0.trouble).problems()
     }
 
     fn look_again(&self) -> Receiver<()> {
         let mut trouble = lock(&self.0.trouble);
         let hears = trouble.wait_for_retry();
-        if trouble.problem().is_some() {
+        if trouble.is_waited_for() {
             self.0.again.notify_one();
         }
         hears
@@ -267,9 +272,61 @@ impl Shared {
 
     /// Until somebody waits for the network to be tried again.
     async fn asked_again(&self) {
+        self.until_asked(Trouble::is_waited_for).await;
+    }
+
+    /// The same, for a network that runs. Who waits for one that failed hears
+    /// when it has settled ([`Self::settle`]).
+    async fn asked_while_it_runs(&self) {
+        self.until_asked(|trouble| trouble.problem().is_none() && trouble.is_waited_for())
+            .await;
+    }
+
+    async fn until_asked(&self, asked: impl Fn(&Trouble) -> bool) {
         // One wake-up may be left from a request that the last try answered.
-        while !lock(&self.trouble).is_waited_for() {
+        while !asked(&lock(&self.trouble)) {
             self.again.notified().await;
+        }
+    }
+
+    /// A node listens, which is all that whoever asked for another port waits
+    /// for; once, however the ports are found next time. Who waits for a network
+    /// that failed goes on waiting.
+    fn moved(&self) {
+        let mut trouble = lock(&self.trouble);
+        if trouble.problem().is_none() {
+            trouble.answer();
+        }
+    }
+
+    /// Listens on the first port that is free of those a firewall's rules can
+    /// name.
+    fn listen_named(&self, device: &Device) -> Option<Listening> {
+        named_ports().find_map(|port| (self.listen)(device, port).ok())
+    }
+
+    /// `code` is wrong with the network that runs. Whether that is news.
+    fn found(&self, code: IssueCode) -> bool {
+        let number = || self.devices().issue_number();
+        let is_news = lock(&self.trouble).found(code, number, self.parts.clock.wall());
+        self.issues_changed(None);
+        is_news
+    }
+
+    /// `code` is not wrong any more.
+    fn over(&self, code: IssueCode) {
+        let was_wrong = lock(&self.trouble).over(code);
+        if was_wrong {
+            self.issues_changed(None);
+        }
+    }
+
+    /// Until `at` by the clock's total, or for ever.
+    async fn until(&self, at: Option<Duration>) {
+        let clock = &self.parts.clock;
+        match at {
+            Some(at) => clock.wait(at.saturating_sub(clock.total())).await,
+            None => std::future::pending().await,
         }
     }
 
@@ -317,11 +374,20 @@ impl Shared {
     }
 }
 
+/// What the last node left listening, if it was for `device`: a listener shows
+/// the keys that it was made with.
+fn left_for(device: &Arc<Device>, left: Option<(Arc<Device>, Listening)>) -> Option<Listening> {
+    let (of, listening) = left?;
+    Arc::ptr_eq(&of, device).then_some(listening)
+}
+
 /// Runs a node while a folder is to be announced, until the service stops.
 async fn run(shared: Arc<Shared>) {
     let mut wanted = shared.wanted.subscribe();
     let mut said = None;
     let mut ran = false;
+    // What the last node left for the next one to run, and for which device.
+    let mut next: Option<(Arc<Device>, Listening)> = None;
     loop {
         let now = wanted.borrow_and_update().clone();
         if now.stopped {
@@ -330,14 +396,21 @@ async fn run(shared: Arc<Shared>) {
         let device = now.device.clone().filter(|_| !now.announced.is_empty());
         let Some(device) = device else {
             shared.not_needed();
+            // Nothing listens for a device that looks for nobody.
+            next = None;
             // The sender lasts as long as `shared`.
             let _ = wanted.changed().await;
             continue;
         };
-        let trouble = match Node::start(&shared, device, wanted.clone(), ran).await {
+        let node = match left_for(&device, next.take()) {
+            Some(listening) => Ok(Node::on(&shared, device, wanted.clone(), listening, None)),
+            None => Node::start(&shared, device, wanted.clone(), ran).await,
+        };
+        let trouble = match node {
             Ok(mut node) => {
                 ran = true;
                 let ended = shared.settle(node.run()).await;
+                next = node.next.take().map(|new| (node.device.clone(), new));
                 node.leave(ended.is_ok()).await;
                 match ended {
                     Ok(()) => {
@@ -401,6 +474,15 @@ struct Node<'a> {
     /// What was wanted when it was last looked at.
     now: Arc<Wanted>,
     listeners: Listeners,
+    /// When to look for a free port again, while it listens on one that no
+    /// firewall's rule can name.
+    ports_at: Option<Duration>,
+    /// What listens on a better port, for the next node.
+    next: Option<Listening>,
+    /// Since when discovery reaches no network, and whether that was told of.
+    cut_off: Option<(Duration, bool)>,
+    /// Whether discovery was asked to try again and has not said what came of it.
+    asked: bool,
     /// Whether discovery ran and has not said that it stopped.
     finding: bool,
     /// Whether this system has nothing to discover with.
@@ -421,10 +503,13 @@ struct Node<'a> {
 type Listeners = [(ListenerId, u16); 2];
 
 /// [`listen`], or a test's own.
-type Listen = dyn Fn(&Device, u16) -> Result<(Swarm, Listeners), String> + Send + Sync;
+type Listen = dyn Fn(&Device, u16) -> Result<Listening, String> + Send + Sync;
+
+/// A swarm that listens, for a node to run.
+type Listening = (Swarm, Listeners);
 
 /// A swarm that listens on `port`, or on ports the system picks when it is 0.
-fn listen(device: &Device, port: u16) -> Result<(Swarm, Listeners), String> {
+fn listen(device: &Device, port: u16) -> Result<Listening, String> {
     let mut swarm = node::build(&device.identity, &Limits::default()).map_err(|e| e.to_string())?;
     let every = Multiaddr::from(IpAddr::from(Ipv4Addr::UNSPECIFIED));
     let quic = every.clone().with(Protocol::Udp(port));
@@ -436,6 +521,11 @@ fn listen(device: &Device, port: u16) -> Result<(Swarm, Listeners), String> {
         .listen_on(every.with(Protocol::Tcp(port)))
         .map_err(|e| e.to_string())?;
     Ok((swarm, [(quic, 0), (tcp, 0)]))
+}
+
+/// The ports that a firewall's rules can name, in the order they are tried.
+fn named_ports() -> impl Iterator<Item = u16> {
+    std::iter::once(SYNC_PORT).chain(SPARE_SYNC_PORTS)
 }
 
 /// The IP address in `address`.
@@ -479,29 +569,57 @@ impl<'a> Node<'a> {
     async fn start(
         shared: &'a Shared,
         device: Arc<Device>,
-        mut wanted: watch::Receiver<Arc<Wanted>>,
+        wanted: watch::Receiver<Arc<Wanted>>,
         ran: bool,
     ) -> Result<Self, String> {
         let clock = &shared.parts.clock;
         let end = clock.total().saturating_add(FREEING);
-        let (swarm, listeners) = loop {
+        let usual = loop {
             match (shared.listen)(&device, SYNC_PORT) {
-                Ok(listening) => break listening,
+                Ok(listening) => break Some(listening),
                 // The connections of the last node may still hold the port.
                 Err(_) if ran && clock.total() < end => clock.wait(TRY_AGAIN).await,
                 // Another program has it.
-                Err(_) => break (shared.listen)(&device, 0)?,
+                Err(_) => break None,
             }
         };
+        if let Some(listening) = usual.or_else(|| shared.listen_named(&device)) {
+            return Ok(Self::on(shared, device, wanted, listening, None));
+        }
+        let listening = (shared.listen)(&device, 0)?;
+        if shared.found(IssueCode::PortsTaken) {
+            (shared.parts.log)("other programs use all of this program's usual ports");
+        }
+        let again = clock.total().saturating_add(PORTS_AGAIN);
+        Ok(Self::on(shared, device, wanted, listening, Some(again)))
+    }
+
+    /// Runs on what listens already; `ports_at` is when to look for a better
+    /// port, if there is any.
+    fn on(
+        shared: &'a Shared,
+        device: Arc<Device>,
+        mut wanted: watch::Receiver<Arc<Wanted>>,
+        (swarm, listeners): Listening,
+        ports_at: Option<Duration>,
+    ) -> Self {
+        if ports_at.is_none() {
+            shared.over(IssueCode::PortsTaken);
+        }
+        shared.moved();
         let now = wanted.borrow_and_update().clone();
         let (tell, told) = mpsc::channel(REPORTS);
-        Ok(Self {
+        Self {
             shared,
             swarm,
             device,
             wanted,
             now,
             listeners,
+            ports_at,
+            next: None,
+            cut_off: None,
+            asked: false,
             finding: false,
             no_carrier: false,
             watch: Watch::new(),
@@ -510,10 +628,11 @@ impl<'a> Node<'a> {
             tell,
             told,
             no_random: Arc::default(),
-        })
+        }
     }
 
-    /// Runs until no folder needs it any more, or until something fails.
+    /// Runs until no folder needs it any more, until it can move to a better
+    /// port, or until something fails.
     async fn run(&mut self) -> Result<(), String> {
         self.follow();
         let clock = self.shared.parts.clock.clone();
@@ -522,24 +641,27 @@ impl<'a> Node<'a> {
                 self.read_interfaces(&mut System);
             }
             let read_at = (!self.finding).then_some(self.read_at);
-            let next_reading = async {
-                match read_at {
-                    Some(at) => clock.wait(at.saturating_sub(clock.total())).await,
-                    None => std::future::pending().await,
-                }
-            };
             // While no node runs an open page keeps what is over until it asks
             // again.
             let next_over = self.shared.devices().next_over();
-            let over = async {
-                match next_over {
-                    Some(at) => clock.wait(at.saturating_sub(clock.total())).await,
-                    None => std::future::pending().await,
-                }
-            };
+            let untold = self.cut_off.filter(|(_, told)| !told);
+            let tell_at = untold.map(|(since, _)| since.saturating_add(CUT_OFF));
+            let shared = self.shared;
             tokio::select! {
-                () = next_reading => {}
-                () = over => self.shared.forget_over(),
+                () = shared.until(read_at) => {}
+                () = shared.until(next_over) => shared.forget_over(),
+                () = shared.until(self.ports_at) => {
+                    if self.can_move() {
+                        return Ok(());
+                    }
+                }
+                () = shared.until(tell_at) => self.tell_cut_off(),
+                () = shared.asked_while_it_runs(), if !self.asked => {
+                    if self.can_move() {
+                        return Ok(());
+                    }
+                    self.find_again();
+                }
                 event = self.swarm.select_next_some() => self.on_swarm(event)?,
                 Some((connection, report)) = self.told.recv() => {
                     self.on_report(connection, report);
@@ -552,6 +674,70 @@ impl<'a> Node<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Whether this node, if it has no port that a firewall's rules can name, got
+    /// one for the next to run on. It is taken before anything is given up, so
+    /// that nobody else can take it in between and have the connections end for
+    /// nothing.
+    fn can_move(&mut self) -> bool {
+        if self.ports_at.is_none() {
+            return false;
+        }
+        // With no folder to announce no other node will run.
+        if !self.announced().is_empty() {
+            self.next = self.shared.listen_named(&self.device);
+            if self.next.is_some() {
+                return true;
+            }
+            self.shared.found(IssueCode::PortsTaken);
+        }
+        let now = self.shared.parts.clock.total();
+        self.ports_at = Some(now.saturating_add(PORTS_AGAIN));
+        false
+    }
+
+    /// Has discovery try again if it reaches no network, and lets go of who
+    /// waits once that is over.
+    fn find_again(&mut self) {
+        let cut_off = self.cut_off.is_some();
+        if let Some(lan) = self.swarm.behaviour_mut().lan().filter(|_| cut_off) {
+            lan.try_again();
+            self.asked = true;
+        } else {
+            lock(&self.shared.trouble).answer();
+        }
+    }
+
+    /// Discovery says whether it reaches no network.
+    fn on_cut_off(&mut self, cut_off: bool) {
+        if cut_off {
+            let now = self.shared.parts.clock.total();
+            let (_, told) = *self.cut_off.get_or_insert((now, false));
+            // Tried again, and in vain.
+            if told {
+                self.tell_cut_off();
+            }
+        } else {
+            self.cut_off = None;
+            self.shared.over(IssueCode::DiscoveryFailed);
+        }
+        if std::mem::take(&mut self.asked) {
+            lock(&self.shared.trouble).answer();
+        }
+    }
+
+    /// Tells of it, unless the device slept: then its minute begins anew.
+    fn tell_cut_off(&mut self) {
+        let now = self.shared.parts.clock.total();
+        if let Some((since, told)) = &mut self.cut_off {
+            if !*told && now > since.saturating_add(CUT_OFF + SLEPT) {
+                *since = now;
+                return;
+            }
+            *told = true;
+            self.shared.found(IssueCode::DiscoveryFailed);
+        }
     }
 
     /// Reads what networks this device is on, by which connections are let in
@@ -571,6 +757,7 @@ impl<'a> Node<'a> {
         for connection in connections {
             self.ended(connection);
         }
+        self.on_cut_off(false);
         if let Some(lan) = self.swarm.behaviour_mut().lan().filter(|_| well) {
             lan.set_folders(BTreeSet::new());
             let goodbye = async {
@@ -730,8 +917,10 @@ impl<'a> Node<'a> {
                     self.finding = false;
                 }
             }
+            lan::Event::CutOff(cut_off) => self.on_cut_off(cut_off),
             // A folder may want it again by now.
             lan::Event::Stopped => {
+                self.on_cut_off(false);
                 self.finding = !self.announced().is_empty();
                 // It took its reading along.
                 self.watch = Watch::new();

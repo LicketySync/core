@@ -144,6 +144,11 @@ pub enum Event {
         /// Why.
         error: io::Error,
     },
+    /// Whether the service reaches no network at all, when that changed: its
+    /// sockets fail, or nothing of what it sends goes out on any. It is over once
+    /// something was sent, or when there is nothing to send on. Not reported at the
+    /// start nor when the service stops, where nothing is known to fail.
+    CutOff(bool),
 }
 
 impl Event {

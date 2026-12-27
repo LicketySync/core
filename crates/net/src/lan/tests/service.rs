@@ -123,10 +123,10 @@ async fn sockets_that_do_not_open_are_reported_once_and_tried_again() {
     let mut lan = fake.service();
     lan.set_folders(folders(&[1]));
     let out = during(&mut lan, RETRY * 29 / 10).await;
-    assert_eq!(told(&out), ["trouble Open AddrInUse"]);
+    assert_eq!(told(&out), ["trouble Open AddrInUse", "cut off true"]);
     assert_eq!(fake.world(|w| w.opened), 3);
     let out = during(&mut lan, Duration::from_secs(5)).await;
-    assert_eq!(told(&out), ["started", "announced 2"]);
+    assert_eq!(told(&out), ["started", "announced 2", "cut off false"]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -156,7 +156,8 @@ async fn a_socket_that_fails_is_opened_again_and_what_was_heard_stays() {
     fake.fetches(Err(io::ErrorKind::NotConnected.into()));
     let out = during(&mut lan, RETRY * 9 / 10).await;
     let heard = format!("heard {THEIRS}");
-    assert_eq!(told(&out), [heard.as_str(), "trouble Receive NotConnected"]);
+    let trouble = "trouble Receive NotConnected";
+    assert_eq!(told(&out), [heard.as_str(), trouble, "cut off true"]);
     assert_eq!(fake.world(|w| w.open), 0);
     let out = during(&mut lan, Duration::from_secs(5)).await;
     assert_eq!(told(&out), ["dial", "started", "dialing Quic 5000"]);
@@ -170,7 +171,8 @@ async fn failing_sends_and_readings_are_reported_once_and_stop_nothing() {
     let mut lan = fake.service();
     lan.set_folders(folders(&[1]));
     let out = during(&mut lan, 2 * MINUTE).await;
-    assert_eq!(told(&out), ["started", "trouble Send(2) PermissionDenied"]);
+    let trouble = "trouble Send(2) PermissionDenied";
+    assert_eq!(told(&out), ["started", trouble, "cut off true"]);
     fake.world(|w| {
         w.sending_fails = false;
         w.listing_fails = true;
@@ -180,6 +182,277 @@ async fn failing_sends_and_readings_are_reported_once_and_stop_nothing() {
     assert!(out.contains(&"trouble Interfaces OutOfMemory".to_owned()));
     assert!(out.contains(&"announced 2".to_owned()), "as last read");
     assert_eq!(fake.world(|w| (w.opened, w.open)), (1, 1));
+}
+
+/// A network with both carriers, at [`OURS`].
+fn both_carriers() -> Interface {
+    let kind = Kind::Link {
+        broadcast: true,
+        multicast: true,
+    };
+    interface(LAN, kind, OURS)
+}
+
+fn cut_offs(out: &[Output]) -> Vec<String> {
+    let mut told = told(out);
+    told.retain(|event| event.starts_with("cut off"));
+    told
+}
+
+#[tokio::test(start_paused = true)]
+async fn it_is_cut_off_only_while_every_carrier_fails_on_every_network() {
+    let fake = Fake::new();
+    fake.world(|w| {
+        w.interfaces = vec![both_carriers()];
+        w.sending_fails = true;
+    });
+    let mut lan = fake.service();
+    lan.set_folders(folders(&[1]));
+    // Multicast DNS goes on.
+    let out = during(&mut lan, 3 * MINUTE).await;
+    assert_eq!(cut_offs(&out), Vec::<String>::new());
+    lan.set_folders(folders(&[]));
+    during(&mut lan, MINUTE).await;
+
+    fake.world(|w| w.unjoinable = vec![OURS.into()]);
+    lan.set_folders(folders(&[1]));
+    let out = during(&mut lan, 3 * MINUTE).await;
+    assert_eq!(cut_offs(&out), ["cut off true"]);
+    // One that works is enough: here a second network.
+    let other = Ipv4Addr::new(10, 0, 0, 7);
+    let kind = Kind::Link {
+        broadcast: false,
+        multicast: true,
+    };
+    fake.world(|w| w.interfaces.push(interface(LAN + 1, kind, other)));
+    let out = during(&mut lan, 3 * MINUTE).await;
+    assert_eq!(cut_offs(&out), ["cut off false"]);
+    fake.world(|w| {
+        w.interfaces.pop();
+    });
+    let out = during(&mut lan, 3 * MINUTE).await;
+    assert_eq!(cut_offs(&out), ["cut off true"]);
+    // With no network at all nothing is wrong here.
+    fake.world(|w| w.interfaces.clear());
+    let out = during(&mut lan, 3 * MINUTE).await;
+    assert_eq!(cut_offs(&out), ["cut off false"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn it_is_cut_off_while_the_sockets_fail_or_no_network_was_ever_read() {
+    let fake = Fake::new();
+    fake.world(|w| w.listing_fails = true);
+    let mut lan = fake.service();
+    lan.set_folders(folders(&[1]));
+    let out = during(&mut lan, 3 * MINUTE).await;
+    assert_eq!(cut_offs(&out), ["cut off true"]);
+    fake.world(|w| w.listing_fails = false);
+    let out = during(&mut lan, 3 * MINUTE).await;
+    assert_eq!(cut_offs(&out), ["cut off false"]);
+    // It goes on with what it read.
+    fake.world(|w| w.listing_fails = true);
+    let out = during(&mut lan, 3 * MINUTE).await;
+    assert_eq!(cut_offs(&out), Vec::<String>::new());
+
+    fake.world(|w| w.listing_fails = false);
+    fake.fetches(Err(io::ErrorKind::NotConnected.into()));
+    let out = during(&mut lan, 3 * MINUTE).await;
+    assert_eq!(cut_offs(&out), ["cut off true", "cut off false"]);
+}
+
+/// Such as a container's: it hides nothing, and nothing waits for it.
+#[tokio::test(start_paused = true)]
+async fn a_network_with_nothing_to_send_from_does_not_count() {
+    let kind = Kind::Link {
+        broadcast: true,
+        multicast: true,
+    };
+    let mut bare = interface(LAN + 1, kind, OURS);
+    bare.addresses[0].ip = "fe80::1".parse().unwrap();
+    let fake = Fake::new();
+    fake.world(|w| {
+        w.interfaces = vec![both_carriers(), bare.clone()];
+        w.sending_fails = true;
+        w.unjoinable = vec![OURS.into()];
+    });
+    let mut lan = fake.service();
+    lan.set_folders(folders(&[1]));
+    let out = during(&mut lan, 3 * MINUTE).await;
+    assert_eq!(cut_offs(&out), ["cut off true"]);
+    // Neither with the other gone, nor once that has only such an address.
+    fake.world(|w| w.interfaces = vec![bare.clone()]);
+    let out = during(&mut lan, MINUTE).await;
+    assert_eq!(cut_offs(&out), ["cut off false"]);
+    lan.try_again();
+    let out = during(&mut lan, JUDGE).await;
+    assert_eq!(cut_offs(&out), ["cut off false"]);
+    fake.world(|w| w.interfaces = vec![both_carriers()]);
+    let out = during(&mut lan, MINUTE).await;
+    assert_eq!(cut_offs(&out), ["cut off true"]);
+    bare.index = LAN;
+    fake.world(|w| w.interfaces = vec![bare]);
+    let out = during(&mut lan, MINUTE).await;
+    assert_eq!(cut_offs(&out), ["cut off false"]);
+}
+
+/// Nothing is sent there after the start: with no address to give out, no
+/// beacon goes.
+#[tokio::test(start_paused = true)]
+async fn what_went_out_long_ago_hides_nothing() {
+    let v6 = |ip: &str| Address {
+        ip: ip.parse().unwrap(),
+        prefix_len: 64,
+        temporary: false,
+    };
+    let mut quiet = both_carriers();
+    quiet.index = LAN + 1;
+    quiet.addresses = vec![v6("2001:db8::1"), v6("fe80::1")];
+    let fake = Fake::new();
+    fake.world(|w| w.interfaces = vec![both_carriers(), quiet]);
+    let mut lan = fake.service();
+    lan.set_folders(folders(&[1]));
+    let out = told(&during(&mut lan, 3 * MINUTE).await);
+    assert!(out.contains(&"multicast 3".to_owned()), "{out:?}");
+    fake.world(|w| {
+        w.sending_fails = true;
+        w.joined.get_mut(&LAN).unwrap().clear();
+    });
+    let out = during(&mut lan, 3 * MINUTE).await;
+    assert_eq!(cut_offs(&out), ["cut off true"]);
+}
+
+/// The first to fail is not all that is tried.
+#[tokio::test(start_paused = true)]
+async fn trying_again_waits_for_both_carriers() {
+    let fake = Fake::new();
+    fake.world(|w| {
+        w.interfaces = vec![both_carriers()];
+        w.sending_fails = true;
+        w.unjoinable = vec![OURS.into()];
+    });
+    let mut lan = fake.service();
+    lan.set_folders(folders(&[1]));
+    let out = during(&mut lan, MINUTE).await;
+    assert_eq!(cut_offs(&out), ["cut off true"]);
+    fake.world(|w| w.unjoinable.clear());
+    lan.try_again();
+    let out = during(&mut lan, MINUTE).await;
+    assert_eq!(cut_offs(&out), ["cut off false"]);
+}
+
+/// Nothing may go out by which it would show.
+#[tokio::test(start_paused = true)]
+async fn sockets_that_open_again_are_judged_anew() {
+    let mut quiet = both_carriers();
+    quiet.addresses[0].ip = "2001:db8::1".parse().unwrap();
+    let fake = Fake::new();
+    fake.world(|w| w.interfaces = vec![quiet]);
+    let mut lan = fake.service();
+    lan.set_folders(folders(&[1]));
+    during(&mut lan, 3 * MINUTE).await;
+    fake.fetches(Err(io::ErrorKind::NotConnected.into()));
+    let out = during(&mut lan, 3 * MINUTE).await;
+    assert_eq!(cut_offs(&out), ["cut off true", "cut off false"]);
+}
+
+/// The bug: each failed try to join one group said that nothing was reached.
+#[tokio::test(start_paused = true)]
+async fn a_network_that_one_address_reaches_is_reached() {
+    let mut there = both_carriers();
+    there.kind = Kind::Link {
+        broadcast: false,
+        multicast: true,
+    };
+    there.addresses.push(Address {
+        ip: "fe80::7".parse().unwrap(),
+        prefix_len: 64,
+        temporary: false,
+    });
+    let fake = Fake::new();
+    fake.world(|w| {
+        w.interfaces = vec![there];
+        w.unjoinable = vec![OURS.into()];
+    });
+    let mut lan = fake.service();
+    lan.set_folders(folders(&[1]));
+    let out = during(&mut lan, 12 * MINUTE).await;
+    assert_eq!(cut_offs(&out), Vec::<String>::new());
+    lan.try_again();
+    let out = during(&mut lan, JUDGE).await;
+    assert_eq!(cut_offs(&out), ["cut off false"]);
+    fake.world(|w| w.unjoinable.push("fe80::7".parse().unwrap()));
+    lan.try_again();
+    let out = during(&mut lan, JUDGE).await;
+    assert_eq!(cut_offs(&out), ["cut off true"]);
+}
+
+/// Whether the service stopped in between or not.
+#[tokio::test(start_paused = true)]
+async fn what_is_cut_off_after_a_pause_is_told_again_and_so_is_its_end() {
+    let fake = Fake::new();
+    fake.world(|w| w.sending_fails = true);
+    let mut lan = fake.service();
+    for _ in 0..2 {
+        lan.set_folders(folders(&[1]));
+        let out = during(&mut lan, MINUTE).await;
+        assert_eq!(cut_offs(&out), ["cut off true"]);
+        lan.set_folders(folders(&[]));
+        let out = during(&mut lan, MINUTE).await;
+        assert_eq!(told(&out), ["stopped"]);
+    }
+    lan.set_folders(folders(&[1]));
+    during(&mut lan, MINUTE).await;
+    lan.set_folders(folders(&[]));
+    lan.set_folders(folders(&[1]));
+    fake.world(|w| w.sending_fails = false);
+    let out = during(&mut lan, MINUTE).await;
+    assert_eq!(cut_offs(&out), ["cut off false"]);
+}
+
+/// Whoever asked has to hear, also that nothing changed.
+#[tokio::test(start_paused = true)]
+async fn trying_again_says_soon_what_came_of_it() {
+    // Within the 10 s that a person's request waits (`local-api.md` §9).
+    assert_eq!(JUDGE, Duration::from_secs(8));
+    let soon = JUDGE;
+    let refused = || Some(io::ErrorKind::PermissionDenied);
+    let fake = Fake::new();
+    fake.world(|w| w.openings = [refused(), refused()].into());
+    let mut lan = fake.service();
+    // Nothing runs that could be tried.
+    lan.try_again();
+    assert!(during(&mut lan, soon).await.is_empty());
+    lan.set_folders(folders(&[1]));
+    let out = during(&mut lan, soon).await;
+    assert_eq!(cut_offs(&out), ["cut off true"]);
+    lan.try_again();
+    let out = during(&mut lan, soon).await;
+    assert_eq!(told(&out), ["cut off true"]);
+    fake.world(|w| w.sending_fails = true);
+    lan.try_again();
+    let out = during(&mut lan, soon).await;
+    assert_eq!(cut_offs(&out), ["cut off true"]);
+    fake.world(|w| w.sending_fails = false);
+    lan.try_again();
+    let out = during(&mut lan, soon).await;
+    assert_eq!(cut_offs(&out), ["cut off false"]);
+    // Not only when it next reads the networks.
+    fake.world(|w| w.sending_fails = true);
+    let asked = Instant::now();
+    lan.try_again();
+    let told = async { while cut_offs(&[next(&mut lan).await]).is_empty() {} };
+    tokio::time::timeout(MINUTE, told).await.unwrap();
+    assert_eq!(asked.elapsed(), soon);
+    fake.world(|w| w.sending_fails = false);
+    lan.try_again();
+    during(&mut lan, soon).await;
+    // Asked once, it says it once.
+    let out = during(&mut lan, 3 * MINUTE).await;
+    assert_eq!(cut_offs(&out), Vec::<String>::new());
+    fake.world(|w| w.interfaces.clear());
+    lan.try_again();
+    let out = during(&mut lan, soon).await;
+    assert_eq!(cut_offs(&out), ["cut off false"]);
 }
 
 /// TM-22: whatever arrives, a turn reads at most [`MAX_PER_WAKE`] datagrams,
@@ -517,9 +790,9 @@ async fn tm_31_the_old_socket_is_not_kept_when_no_new_one_opens() {
     fake.arrives(THEIRS, beacon(PEER, (5_000, 0), &[1], 1));
     bounces(&fake, "a sleep");
     let out = told(&during(&mut lan, RETRY * 9 / 10).await);
-    assert_eq!(out, ["trouble Open AddrInUse"]);
+    assert_eq!(out, ["trouble Open AddrInUse", "cut off true"]);
     assert_eq!(fake.world(|w| (w.opened, w.open)), (2, 0));
     let out = told(&during(&mut lan, RETRY / 2).await);
-    assert_eq!(out, ["started", "announced 2"]);
+    assert_eq!(out, ["started", "announced 2", "cut off false"]);
     assert_eq!(fake.world(|w| (w.opened, w.open)), (3, 1));
 }

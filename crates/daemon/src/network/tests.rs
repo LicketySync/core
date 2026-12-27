@@ -919,6 +919,16 @@ async fn the_page_is_told_when_the_network_fails_and_when_it_works() {
     );
     assert_eq!(changes.during(|| network.0.works()), issues);
     assert_eq!(changes.during(|| network.0.works()), []);
+    for code in [IssueCode::PortsTaken, IssueCode::DiscoveryFailed] {
+        for _ in 0..2 {
+            let told = changes.during(|| {
+                network.0.found(code);
+            });
+            assert_eq!(told, issues);
+        }
+        assert_eq!(changes.during(|| network.0.over(code)), issues);
+        assert_eq!(changes.during(|| network.0.over(code)), []);
+    }
     network.0.failed();
     assert_eq!(changes.during(|| network.0.not_needed()), issues);
     assert_eq!(changes.during(|| network.0.not_needed()), []);
@@ -1586,6 +1596,357 @@ fn a_node_that_can_no_longer_listen_ends_to_start_again() {
             assert!(node.run().await.is_err());
         }
     });
+}
+
+/// A network with `clock` whose own task starts no node, and what a node that a
+/// test starts needs.
+async fn network_at_rest(
+    clock: &ManualClock,
+    changes: &Changes,
+) -> (Network, Arc<Device>, watch::Sender<Arc<Wanted>>) {
+    let network = Network::start(Parts {
+        changes: changes.clone(),
+        clock: Arc::new(clock.clone()),
+        random: Arc::new(CountingRandom::default()),
+        log: Box::new(|line| eprintln!("{line}")),
+    });
+    network.open(open(1, "", vec![paused(1)]));
+    // Until its task has seen that nothing needs it, and so that nothing is wrong.
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    let wanted = open(1, "", vec![folder(1, Tier::Write)]);
+    let wanted = Wanted::new(wanted, &Wanted::default()).unwrap();
+    let device = wanted.device.clone().unwrap();
+    (network, device, watch::Sender::new(Arc::new(wanted)))
+}
+
+/// What is wrong, and how often it was found.
+fn wrong(network: &Network) -> Vec<(IssueCode, u64)> {
+    let problems = network.problems().into_iter();
+    problems.map(|p| (p.code, p.count)).collect()
+}
+
+/// The ports that the listeners of `node` have.
+async fn ports_of(node: &mut Node<'_>) -> [u16; 2] {
+    // A listener has no port to tell of without an address.
+    ip("link set lo up");
+    while node.listeners.iter().any(|(_, port)| *port == 0) {
+        let event = node.swarm.select_next_some().await;
+        node.on_swarm(event).unwrap();
+    }
+    node.listeners.map(|(_, port)| port)
+}
+
+#[test]
+fn a_taken_port_gives_way_to_the_next_one_that_a_firewall_can_name() {
+    if !in_namespace("a_taken_port_gives_way_to_the_next_one_that_a_firewall_can_name") {
+        return;
+    }
+    on_this_thread(async {
+        let (network, device, wanted) = network_at_rest(&ManualClock::new(), &Changes::new()).await;
+        let every = Ipv4Addr::UNSPECIFIED;
+        // Either transport's is enough.
+        let _tcp = std::net::TcpListener::bind((every, SYNC_PORT)).unwrap();
+        let _udp = std::net::UdpSocket::bind((every, 17_964)).unwrap();
+        let node = Node::start(&network.0, device, wanted.subscribe(), false);
+        let mut node = node.await.unwrap();
+        assert_eq!(ports_of(&mut node).await, [17_965; 2]);
+        assert_eq!((wrong(&network), node.ports_at), (vec![], None));
+    });
+}
+
+#[test]
+fn a_device_with_no_port_that_a_firewall_can_name_says_so_and_takes_one_that_is_let_go() {
+    let test =
+        "a_device_with_no_port_that_a_firewall_can_name_says_so_and_takes_one_that_is_let_go";
+    if !in_namespace(test) {
+        return;
+    }
+    on_this_thread(async {
+        for asked in [false, true] {
+            let (clock, changes) = (ManualClock::new(), Changes::new());
+            let (network, device, wanted) = network_at_rest(&clock, &changes).await;
+            // Either transport's is enough. One round lets the usual port go, the
+            // other the last.
+            let every = |port| (Ipv4Addr::UNSPECIFIED, port);
+            let udp = |port| std::net::UdpSocket::bind(every(port)).unwrap();
+            let tcp = |port| std::net::TcpListener::bind(every(port)).unwrap();
+            let mut udp: Vec<_> = named_ports().filter(|p| p % 2 == 1).map(udp).collect();
+            let mut tcp: Vec<_> = named_ports().filter(|p| p % 2 == 0).map(tcp).collect();
+            let node = Node::start(&network.0, device.clone(), wanted.subscribe(), false);
+            let mut node = node.await.unwrap();
+            let ports = ports_of(&mut node).await;
+            assert!(
+                named_ports().all(|port| !ports.contains(&port)),
+                "{ports:?}"
+            );
+            assert_eq!(wrong(&network), [(IssueCode::PortsTaken, 1)]);
+
+            node.find_again();
+            assert!(!node.asked, "discovery works");
+            let later = Duration::from_secs(300);
+            let before_long = async |node: &mut Node<'_>| {
+                if asked {
+                    let looked = network.look_again();
+                    run_until(node, over(looked)).await;
+                } else {
+                    run_until(node, clock.until_waited_for(later)).await;
+                    clock.advance(later);
+                    run_until(node, clock.until_waited_for(later)).await;
+                }
+            };
+            before_long(&mut node).await;
+            assert_eq!(wrong(&network), [(IssueCode::PortsTaken, 2)]);
+
+            // One that is free is enough.
+            let free = if asked {
+                udp.pop().unwrap().local_addr().unwrap().port()
+            } else {
+                tcp.remove(0).local_addr().unwrap().port()
+            };
+            // The last try's own socket goes when its task next runs.
+            while std::net::UdpSocket::bind(every(free)).is_err() {
+                tokio::task::yield_now().await;
+            }
+            let looked = asked.then(|| network.look_again());
+            clock.advance(if asked { Duration::ZERO } else { later });
+            node.run().await.unwrap();
+            // The port is this device's before the connections end.
+            assert!(std::net::UdpSocket::bind(every(free)).is_err());
+            let next = node.next.take().unwrap();
+            node.leave(true).await;
+            let mut node = Node::on(&network.0, device, wanted.subscribe(), next, None);
+            assert_eq!(ports_of(&mut node).await, [free; 2]);
+            assert_eq!(wrong(&network), []);
+            if let Some(looked) = looked {
+                assert_eq!(looked.try_recv(), Err(TryRecvError::Disconnected));
+            }
+        }
+    });
+}
+
+/// The whole way, with no node of the test's own.
+#[test]
+fn a_service_moves_to_a_port_that_is_let_go() {
+    if !in_namespace("a_service_moves_to_a_port_that_is_let_go") {
+        return;
+    }
+    on_this_thread(async {
+        ip("link set lo up");
+        let bind = |port| std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port));
+        let mut taken: Vec<_> = named_ports().map(|port| bind(port).unwrap()).collect();
+        let network = network("here", &Changes::new(), Failing::default());
+        network.open(open(1, "", vec![folder(1, Tier::Write)]));
+        while wrong(&network).is_empty() {
+            SystemClock.wait(LOOK).await;
+        }
+        let port = taken.pop().unwrap().local_addr().unwrap().port();
+        over(network.look_again()).await;
+        assert_eq!(wrong(&network), []);
+        assert!(bind(port).is_err());
+        network.stop().await;
+    });
+}
+
+/// Else another program could take it in between. The network's clock stands
+/// still, and a node that looks for its port anew would wait for it.
+#[test]
+fn the_next_node_gets_the_port_that_the_last_one_took_for_it() {
+    if !in_namespace("the_next_node_gets_the_port_that_the_last_one_took_for_it") {
+        return;
+    }
+    on_this_thread(async {
+        ip("link set lo up");
+        let bind = |port| std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port));
+        let mut taken: Vec<_> = named_ports().map(|port| bind(port).unwrap()).collect();
+        let (network, device, _wanted) =
+            network_at_rest(&ManualClock::new(), &Changes::new()).await;
+        network.open(open(1, "", vec![folder(1, Tier::Write)]));
+        while wrong(&network).is_empty() {
+            SystemClock.wait(LOOK).await;
+        }
+        let port = taken.pop().unwrap().local_addr().unwrap().port();
+        over(network.look_again()).await;
+        assert_eq!(wrong(&network), []);
+        assert!(bind(port).is_err());
+
+        // Another device is not to show this one's keys.
+        let other = Wanted::new(open(2, "", vec![]), &Wanted::default()).unwrap();
+        let other = other.device.clone().unwrap();
+        for (now, stays) in [(&device, true), (&other, false)] {
+            let listening = (network.0.listen)(&device, 0).unwrap();
+            let left = left_for(now, Some((device.clone(), listening)));
+            assert_eq!(left.is_some(), stays);
+        }
+        network.stop().await;
+    });
+}
+
+#[test]
+fn a_port_taken_for_the_next_node_is_let_go_when_no_folder_is_left() {
+    if !in_namespace("a_port_taken_for_the_next_node_is_let_go_when_no_folder_is_left") {
+        return;
+    }
+    on_this_thread(async {
+        let bind = |port| std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port));
+        let mut taken: Vec<_> = named_ports().map(|port| bind(port).unwrap()).collect();
+
+        // A node that only its open sessions keep takes none.
+        let (network, device, wanted) = network_at_rest(&ManualClock::new(), &Changes::new()).await;
+        let node = Node::start(&network.0, device, wanted.subscribe(), false);
+        let mut node = node.await.unwrap();
+        let last = taken.pop().unwrap();
+        let port = last.local_addr().unwrap().port();
+        drop(last);
+        let before = node.ports_at.take();
+        node.ports_at = Some(Duration::ZERO);
+        node.now = Arc::default();
+        assert!(!node.can_move());
+        assert_eq!((node.ports_at, node.next.is_none()), (before, true));
+        node.leave(true).await;
+        taken.push(bind(port).unwrap());
+
+        // Which of the two a node hears of first is chance, so more than once.
+        let network = self::network("here", &Changes::new(), Failing::default());
+        for _ in 0..6 {
+            network.open(open(1, "", vec![folder(1, Tier::Write)]));
+            while wrong(&network).is_empty() {
+                SystemClock.wait(LOOK).await;
+            }
+            drop(taken.pop());
+            let _looked = network.look_again();
+            network.open(open(1, "", vec![]));
+            while !wrong(&network).is_empty() {
+                SystemClock.wait(LOOK).await;
+            }
+            // A socket goes when its task next runs.
+            for _ in 0..10 {
+                if bind(port).is_ok() {
+                    break;
+                }
+                SystemClock.wait(LOOK).await;
+            }
+            taken.push(bind(port).unwrap());
+        }
+        network.stop().await;
+    });
+}
+
+/// Else a node would start over and over for one request.
+#[tokio::test]
+async fn whoever_asked_for_a_port_is_answered_by_the_next_node_whatever_it_got() {
+    let clock = ManualClock::new();
+    let (network, fails, _) = failing_network(&clock, &Changes::new());
+    tokio::task::yield_now().await;
+    fails.store(false, Ordering::Relaxed);
+    let wanted = open(1, "", vec![folder(1, Tier::Write)]);
+    let wanted = Wanted::new(wanted, &Wanted::default()).unwrap();
+    let device = wanted.device.clone().unwrap();
+    let wanted = watch::Sender::new(Arc::new(wanted));
+    let start = || Node::start(&network.0, device.clone(), wanted.subscribe(), false);
+    network.0.found(IssueCode::PortsTaken);
+    let looked = network.look_again();
+    let _node = start().await.unwrap();
+    assert_eq!(looked.try_recv(), Err(TryRecvError::Disconnected));
+    // One that waits for a network that failed hears when it has settled.
+    network.0.failed();
+    let looked = network.look_again();
+    let _node = start().await.unwrap();
+    assert_eq!(looked.try_recv(), Err(TryRecvError::Empty));
+    network.stop().await;
+}
+
+#[test]
+fn discovery_that_reaches_no_network_for_a_minute_is_an_issue_until_it_does() {
+    if !in_namespace("discovery_that_reaches_no_network_for_a_minute_is_an_issue_until_it_does") {
+        return;
+    }
+    on_this_thread(async {
+        assert_eq!(CUT_OFF, Duration::from_secs(60), "local-api.md §7.5");
+        let (clock, changes) = (ManualClock::new(), Changes::new());
+        let (network, device, wanted) = network_at_rest(&clock, &changes).await;
+        let node = Node::start(&network.0, device, wanted.subscribe(), false);
+        let mut node = node.await.unwrap();
+        ports_of(&mut node).await;
+        let failed = |count| vec![(IssueCode::DiscoveryFailed, count)];
+
+        // A moment is none.
+        node.on_lan(lan::Event::CutOff(true));
+        run_until(&mut node, clock.until_waited_for(CUT_OFF)).await;
+        assert_eq!(wrong(&network), []);
+        node.on_lan(lan::Event::CutOff(false));
+        clock.advance(CUT_OFF);
+
+        node.on_lan(lan::Event::CutOff(true));
+        run_until(&mut node, clock.until_waited_for(CUT_OFF)).await;
+        clock.advance(CUT_OFF);
+        run_until(&mut node, async {
+            while wrong(&network).is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert_eq!(wrong(&network), failed(1));
+
+        // Tried again in vain, who asked hears of it.
+        let looked = network.look_again();
+        node.find_again();
+        assert!(node.asked);
+        assert_eq!(looked.try_recv(), Err(TryRecvError::Empty));
+        node.on_lan(lan::Event::CutOff(true));
+        assert_eq!(looked.try_recv(), Err(TryRecvError::Disconnected));
+        assert_eq!(wrong(&network), failed(2));
+
+        // Discovery itself looks, and finds no network here to fail on.
+        let looked = network.look_again();
+        run_until(&mut node, over(looked)).await;
+        assert_eq!(wrong(&network), []);
+
+        // While it looks nobody has it start over.
+        node.on_lan(lan::Event::CutOff(true));
+        node.tell_cut_off();
+        let looked = network.look_again();
+        node.asked = true;
+        run_until(&mut node, async {
+            for _ in 0..20 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert_eq!(looked.try_recv(), Err(TryRecvError::Empty));
+        node.asked = false;
+        run_until(&mut node, over(looked)).await;
+
+        // The minute begins anew after a sleep.
+        node.on_lan(lan::Event::CutOff(true));
+        clock.advance(CUT_OFF + SLEPT + Duration::from_secs(1));
+        node.tell_cut_off();
+        assert_eq!(wrong(&network), []);
+        run_until(&mut node, clock.until_waited_for(CUT_OFF)).await;
+        node.on_lan(lan::Event::CutOff(false));
+
+        // Nor is anything wrong once no folder wants it, or the node ends.
+        for ends in [true, false] {
+            node.on_lan(lan::Event::CutOff(true));
+            node.tell_cut_off();
+            assert_eq!(wrong(&network), failed(1));
+            if ends {
+                node.on_lan(lan::Event::Stopped);
+                assert_eq!(wrong(&network), []);
+            }
+        }
+        node.leave(false).await;
+        assert_eq!(wrong(&network), []);
+    });
+}
+
+#[test]
+fn the_issue_names_the_ports() {
+    let message = IssueCode::PortsTaken.message();
+    let (first, last) = SPARE_SYNC_PORTS.into_inner();
+    let ports = format!("({SYNC_PORT} and {first} to {last})");
+    assert!(message.contains(&ports), "{message}");
 }
 
 /// Runs `node` until `done`.

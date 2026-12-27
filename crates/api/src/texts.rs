@@ -656,6 +656,14 @@ impl IssueCode {
                 "LicketySync cannot use the network, so this device and your other devices do not \
                  find each other."
             }
+            Self::PortsTaken => {
+                "Other programs use all the network ports that LicketySync normally uses (17962 and \
+                 17964 to 17967), so a firewall may keep your other devices from reaching this one."
+            }
+            Self::DiscoveryFailed => {
+                "LicketySync cannot look for devices on your network, so this device and your \
+                 other devices may not find each other."
+            }
             Self::FolderWornOut => "This device can send no more changes to this folder.",
             Self::Other => "Something is wrong that this version does not know.",
         }
@@ -709,6 +717,15 @@ impl IssueCode {
             Self::NetworkFailed => {
                 "Nothing now: LicketySync keeps trying. If this stays, restart this device. The \
                  log of the service says what went wrong."
+            }
+            Self::PortsTaken => {
+                "Close a program that uses one of these ports. LicketySync then takes the port \
+                 within five minutes, or at once when you try again."
+            }
+            Self::DiscoveryFailed => {
+                "Nothing now: LicketySync keeps trying. If this stays, look whether a firewall or \
+                 a VPN on this device blocks your own network. The log of the service says what \
+                 went wrong."
             }
             Self::FolderWornOut => {
                 "Unlink the folder, which keeps its files, then add the same place as a new \

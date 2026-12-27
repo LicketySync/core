@@ -19,6 +19,7 @@
 //! the deletion horizon decides only when a write holder signs a watermark
 //! (4.4, "Expiry by the watermark").
 
+use core::ops::RangeInclusive;
 use core::time::Duration;
 
 // Section 2: frames.
@@ -279,6 +280,10 @@ pub const SEND_POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// `SYNC_PORT`: the port a device listens on for sync, over QUIC and TCP,
 /// unless it is taken. `1-SYNC` on a phone keypad.
 pub const SYNC_PORT: u16 = 17_962;
+/// `SPARE_SYNC_PORTS`: tried in turn when `SYNC_PORT` is taken, by another
+/// account's LicketySync say, before one the system assigns: a firewall's rules
+/// can name them.
+pub const SPARE_SYNC_PORTS: RangeInclusive<u16> = 17_964..=17_967;
 /// `BEACON_PORT`: the UDP port of LAN discovery's broadcast carrier.
 pub const BEACON_PORT: u16 = 17_963;
 /// `BEACON_INTERVAL`: the time between rounds of beacons on an interface,
@@ -360,6 +365,7 @@ mod tests {
         assert_eq!(DEFAULT_REQUESTS_IN_FLIGHT, 64);
         assert_eq!(MAX_REQUESTS_IN_FLIGHT, 1_024);
         assert_eq!(SYNC_PORT, 17_962);
+        assert_eq!(SPARE_SYNC_PORTS, 17_964..=17_967);
         assert_eq!(BEACON_PORT, 17_963);
         assert_eq!(BEACON_INTERVAL.as_secs(), 30);
     }

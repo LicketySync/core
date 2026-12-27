@@ -69,7 +69,9 @@ impl Firewall {
             Self::Ufw => "sudo ufw allow LicketySync",
             Self::Firewalld => {
                 "sudo firewall-cmd --permanent --add-port=17962/udp --add-port=17962/tcp \
-                 --add-port=17963/udp && sudo firewall-cmd --permanent --add-service=mdns \
+                 --add-port=17963/udp \
+                 --add-port=17964-17967/udp --add-port=17964-17967/tcp \
+                 && sudo firewall-cmd --permanent --add-service=mdns \
                  && sudo firewall-cmd --reload"
             }
         }
@@ -80,7 +82,7 @@ impl Firewall {
 mod tests {
     #![allow(clippy::unwrap_used, reason = "test code")]
 
-    use licketysync_protocol::limits::{BEACON_PORT, SYNC_PORT};
+    use licketysync_protocol::limits::{BEACON_PORT, SPARE_SYNC_PORTS, SYNC_PORT};
 
     use super::*;
 
@@ -132,12 +134,17 @@ mod tests {
         let ufw = fs::read_to_string(at.join("ufw/licketysync")).unwrap();
         let name = Firewall::Ufw.command().rsplit(' ').next().unwrap();
         assert!(ufw.starts_with(&format!("[{name}]\n")), "{ufw}");
-        let ports = format!("\nports={SYNC_PORT}|{BEACON_PORT}/udp\n");
+        let (first, last) = SPARE_SYNC_PORTS.into_inner();
+        // ufw takes several ports only with their protocol.
+        let ports = format!(
+            "\nports={SYNC_PORT},{BEACON_PORT},{first}:{last}/udp|{SYNC_PORT},{first}:{last}/tcp\n"
+        );
         assert!(ufw.ends_with(&ports), "{ufw}");
 
         let opens = format!(
             "sudo firewall-cmd --permanent --add-port={SYNC_PORT}/udp --add-port={SYNC_PORT}/tcp \
-             --add-port={BEACON_PORT}/udp && sudo firewall-cmd --permanent --add-service=mdns \
+             --add-port={BEACON_PORT}/udp --add-port={first}-{last}/udp \
+             --add-port={first}-{last}/tcp && sudo firewall-cmd --permanent --add-service=mdns \
              && sudo firewall-cmd --reload"
         );
         assert_eq!(Firewall::Firewalld.command(), opens);

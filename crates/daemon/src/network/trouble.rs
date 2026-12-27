@@ -25,6 +25,8 @@ pub(super) const SETTLING: Duration = Duration::from_secs(1);
 pub(super) struct Trouble {
     /// The problem, while it stands.
     standing: Option<Problem>,
+    /// What else is wrong with a network that runs, one of each code.
+    lesser: Vec<Problem>,
     /// How long to wait after the next failure, if not [`RETRY`].
     pause: Option<Duration>,
     /// Since when it works.
@@ -79,10 +81,51 @@ impl Trouble {
 
     /// Nothing needs the network. Whether a problem is gone with that.
     pub(super) fn not_needed(&mut self) -> bool {
-        std::mem::take(self).standing.is_some()
+        !std::mem::take(self).problems().is_empty()
     }
 
-    /// What is wrong.
+    /// `code` was found wrong with the network that runs, at `wall`. Whether
+    /// that is news.
+    pub(super) fn found(
+        &mut self,
+        code: IssueCode,
+        number: impl FnOnce() -> u64,
+        wall: u64,
+    ) -> bool {
+        if let Some(problem) = self.lesser.iter_mut().find(|p| p.code == code) {
+            problem.count = problem.count.saturating_add(1);
+            problem.last_seen = wall;
+            return false;
+        }
+        self.lesser.push(Problem {
+            number: number(),
+            code,
+            count: 1,
+            last_seen: wall,
+        });
+        true
+    }
+
+    /// `code` is not wrong any more. Whether it was.
+    pub(super) fn over(&mut self, code: IssueCode) -> bool {
+        let before = self.lesser.len();
+        self.lesser.retain(|problem| problem.code != code);
+        self.lesser.len() != before
+    }
+
+    /// Lets go of who waits: what is wrong was tried again.
+    pub(super) fn answer(&mut self) {
+        self.waiting.clear();
+    }
+
+    /// All that is wrong. A network that does not run hides the rest.
+    pub(super) fn problems(&self) -> Vec<Problem> {
+        self.standing
+            .as_ref()
+            .map_or_else(|| self.lesser.clone(), |problem| vec![problem.clone()])
+    }
+
+    /// Why the network does not run.
     pub(super) const fn problem(&self) -> Option<&Problem> {
         self.standing.as_ref()
     }
@@ -91,7 +134,7 @@ impl Trouble {
     /// if nothing is wrong.
     pub(super) fn wait_for_retry(&mut self) -> Receiver<()> {
         let (told, hears) = channel();
-        if self.standing.is_some() {
+        if self.standing.is_some() || !self.lesser.is_empty() {
             self.waiting.push(told);
         }
         hears
@@ -148,6 +191,34 @@ mod tests {
         assert_eq!(trouble.problem(), None);
         // The next time is a new start.
         assert_eq!(trouble.failed(|| 9, SECOND, 400), RETRY);
+    }
+
+    #[test]
+    fn a_network_that_does_not_run_hides_what_else_is_wrong() {
+        let mut trouble = Trouble::default();
+        assert!(trouble.found(IssueCode::PortsTaken, || 1, 100));
+        assert!(!trouble.found(IssueCode::PortsTaken, || 2, 200));
+        assert!(trouble.found(IssueCode::DiscoveryFailed, || 2, 300));
+        let shown = |trouble: &Trouble| {
+            let problems = trouble.problems().into_iter();
+            let shown = problems.map(|p| (p.number, p.code, p.count, p.last_seen));
+            shown.collect::<Vec<_>>()
+        };
+        let ports = (1, IssueCode::PortsTaken, 2, 200);
+        let discovery = (2, IssueCode::DiscoveryFailed, 1, 300);
+        assert_eq!(shown(&trouble), [ports, discovery]);
+        trouble.failed(|| 3, SECOND, 400);
+        assert_eq!(shown(&trouble), [(3, IssueCode::NetworkFailed, 1, 400)]);
+        assert!(trouble.works(SECOND));
+        assert!(trouble.over(IssueCode::PortsTaken) && !trouble.over(IssueCode::PortsTaken));
+        assert_eq!(shown(&trouble), [discovery]);
+
+        let waits = trouble.wait_for_retry();
+        assert_eq!(waits.try_recv(), Err(TryRecvError::Empty));
+        trouble.answer();
+        assert_eq!(waits.try_recv(), Err(TryRecvError::Disconnected));
+        assert!(trouble.not_needed() && !trouble.not_needed());
+        assert_eq!(shown(&trouble), []);
     }
 
     #[test]
