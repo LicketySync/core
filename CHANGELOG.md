@@ -120,6 +120,14 @@ changed and why.
   path back, readable by its owner alone. Leaving the file held until its directory is back was the
   other choice, but that can be never, and it could then return to a directory that others can read.
   What remains is a second crash before the engine has saved that; the file is in the archive then.
+- Fs: scans and Linux's watcher take much less time and memory for a deep tree. Each directory is
+  opened from one still held above it, 16 at most, and not from the folder's root, and each name is
+  kept once and not again in every path beneath it. On Windows only the one listed last is held, since
+  a directory that is open keeps the person from renaming those above it. Every step still goes
+  through the resolver, and what fails from a directory held is tried again from the root, as that one
+  may have been moved. `find` and `fts` hold directories too, but go back up through `..`, which can
+  lead elsewhere. A lower limit on the depth of a path was the other choice; it would refuse trees
+  that people have.
 - Fs: a file handling fault is fixed in what the next start does with a file that a crash left held.
   Its note, which now says more of where the file was, is still understood without that.
 - Fs: a path left empty since another user's file could not go back takes new versions at once. Until

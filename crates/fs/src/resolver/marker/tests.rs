@@ -51,7 +51,7 @@ fn scanned(s: &Scratch) -> Scan {
 }
 
 fn is_found(scan: &Scan, path: &str) -> bool {
-    scan.found().iter().any(|f| f.path.as_str() == path)
+    scan.found().any(|f| f.path.as_str() == path)
 }
 
 #[test]
@@ -440,12 +440,7 @@ fn tm_35_an_earlier_hidden_directory_is_not_synced() {
     assert!(matches!(refused, Err(ResolveError::HiddenDirectory)));
     assert!(cfg!(windows) || s.mode("d/x") == 0o700);
     let scan = scanned(&s);
-    assert!(
-        !scan
-            .found()
-            .iter()
-            .any(|f| f.path.as_str().starts_with("d/x/"))
-    );
+    assert!(!scan.found().any(|f| f.path.as_str().starts_with("d/x/")));
     let [skipped] = scan.skipped() else {
         panic!("{:?}", scan.skipped());
     };

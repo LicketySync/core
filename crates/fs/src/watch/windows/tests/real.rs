@@ -7,6 +7,7 @@
 use licketysync_fs_windows::layout::{Action, Change};
 
 use super::*;
+use crate::resolver::Kind;
 use crate::resolver::windows::changes::{System, report};
 use crate::resolver::windows::tests::{hold, short_name};
 

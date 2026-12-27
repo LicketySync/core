@@ -164,8 +164,8 @@ impl Marks {
         };
         // What went while the folder was closed is no longer known.
         let known: BTreeSet<&String> = known.collect();
-        shown.retain(|path| scan.has_found(path) || known.contains(path));
-        let mut found = scan.found().iter();
+        shown.retain(|path| scan.entry(path).is_some() || known.contains(path));
+        let mut found = scan.found();
         let unsure = |why: &Skip| why.hides() || matches!(why, Skip::Vanished);
         if !scan.skipped().iter().any(|skipped| unsure(&skipped.why))
             && found.all(|found| shown.contains(found.path.as_str()))
@@ -427,7 +427,7 @@ impl News {
         let rest: Vec<String> = known
             .map(|(path, _)| path)
             .take_while(|path| path.starts_with(&within))
-            .filter(|path| !scan.has_found(path))
+            .filter(|path| scan.entry(path).is_none())
             .cloned()
             .collect();
         for path in rest {

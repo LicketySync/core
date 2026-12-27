@@ -36,16 +36,26 @@
 //!
 //! [`scan_area`] does the same for one directory's names or one subtree.
 //!
-//! The root's own hidden directory is not listed. A scan holds one
-//! directory open at a time: each is reached again from the root, so a deep
-//! or wide tree costs no more descriptors than a shallow one.
+//! The root's own hidden directory is not listed. A scan holds a few of the
+//! directories above the one it lists open, and never more however deep or wide
+//! the tree is (`Descent`): each is reached from the nearest of them, so that
+//! a deep tree does not cost the square of its depth. If one of those is moved,
+//! becomes another folder's root or gets a mount over it while the scan is
+//! beneath it, what it holds is still found by its old path, also what is put
+//! there meanwhile; what is in a directory put in its place can read as absent,
+//! one more reason why one scan never decides a deletion. The next scan finds
+//! what is so then. A look, a read or a write at such a path starts from the
+//! root and is refused. What is found is kept as a tree, each name once
+//! (`Paths`); what is still to be listed, by whole paths.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 
 use unicode_normalization::UnicodeNormalization;
 
 use crate::name::{HIDDEN_DIR, IndexPath, Name, NameError, NamePolicy};
+use crate::paths::{self, Paths};
+use crate::resolver::descent::Descent;
 use crate::resolver::{Dir, Entry, Kind, ResolveError, Root};
 
 /// The folder's ignore rules, as the scan asks them: whether `path`, of the
@@ -218,16 +228,24 @@ pub struct Skipped {
     pub entry: Option<Result<Entry, ResolveError>>,
 }
 
+/// What a scan found of one directory.
+#[derive(Clone, Debug, Default)]
+struct InDir {
+    /// `None`: it is the area's own, which is not told as found.
+    itself: Option<Entry>,
+    /// Its files by name, in the order of the names' bytes.
+    files: Vec<(Box<str>, Entry)>,
+}
+
 /// What a scan found.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Scan {
-    found: Vec<Found>,
+    policy: NamePolicy,
+    found: Paths<InDir>,
     skipped: Vec<Skipped>,
-    /// Every path found.
-    seen: HashSet<String>,
     /// Every path skipped, and every directory whose listing was cut short:
     /// nothing at or beneath one is known to be absent.
-    unknown: HashSet<String>,
+    unknown: Paths<()>,
     /// The root's own listing was cut short: nothing is known to be absent.
     root_unknown: bool,
     /// What every path in the area scanned starts with; `None`: the whole
@@ -235,12 +253,72 @@ pub struct Scan {
     within: Option<String>,
 }
 
+/// [`Scan::found`].
+#[derive(Debug)]
+struct Founds<'a> {
+    policy: NamePolicy,
+    dirs: paths::Iter<'a, InDir>,
+    /// The path of the directory whose files are next, and those left.
+    dir: String,
+    files: std::slice::Iter<'a, (Box<str>, Entry)>,
+}
+
+impl Iterator for Founds<'_> {
+    type Item = Found;
+
+    fn next(&mut self) -> Option<Found> {
+        loop {
+            let (path, entry) = if let Some((name, entry)) = self.files.next() {
+                (path_in(&self.dir, name), *entry)
+            } else {
+                let (_, path, dir) = self.dirs.next()?;
+                self.files = dir.files.iter();
+                self.dir.clone_from(&path);
+                let Some(entry) = dir.itself else { continue };
+                (path, entry)
+            };
+            let path = IndexPath::admitted(path, self.policy);
+            return Some(Found { path, entry });
+        }
+    }
+}
+
+/// The path of `name` in the directory at `dir` (`""`: the root).
+fn path_in(dir: &str, name: &str) -> String {
+    let slash = if dir.is_empty() { "" } else { "/" };
+    [dir, slash, name].concat()
+}
+
 impl Scan {
+    /// Nothing yet, of the directory `dir` (`None`: the root).
+    pub(crate) fn new(policy: NamePolicy, dir: Option<&IndexPath>) -> Self {
+        Self {
+            policy,
+            found: Paths::default(),
+            skipped: Vec::new(),
+            unknown: Paths::default(),
+            root_unknown: false,
+            within: dir.map(|d| format!("{}/", d.as_str())),
+        }
+    }
+
     /// The files and directories found, each directory before what it
-    /// holds.
-    #[must_use]
-    pub fn found(&self) -> &[Found] {
-        &self.found
+    /// holds. Each path is put together when it is its turn.
+    pub fn found(&self) -> impl Iterator<Item = Found> {
+        Founds {
+            policy: self.policy,
+            dirs: self.found.iter(),
+            dir: String::new(),
+            files: [].iter(),
+        }
+    }
+
+    /// The directories of [`Scan::found`].
+    pub(crate) fn directories(&self) -> impl Iterator<Item = Found> {
+        self.found.iter().filter_map(|(_, path, dir)| {
+            let path = IndexPath::admitted(path, self.policy);
+            dir.itself.map(|entry| Found { path, entry })
+        })
     }
 
     /// The names left alone, and the listings cut short.
@@ -249,10 +327,10 @@ impl Scan {
         &self.skipped
     }
 
-    /// What was found and what was left alone.
+    /// The names left alone, and the listings cut short.
     #[cfg(unix)]
-    pub(crate) fn into_parts(self) -> (Vec<Found>, Vec<Skipped>) {
-        (self.found, self.skipped)
+    pub(crate) fn into_skipped(self) -> Vec<Skipped> {
+        self.skipped
     }
 
     /// Whether `path` is known to be gone from the disk: it was not found,
@@ -265,7 +343,7 @@ impl Scan {
 
     /// [`Scan::absent`] for the path `text`.
     pub(crate) fn lacks(&self, text: &str) -> bool {
-        if self.root_unknown || self.seen.contains(text) {
+        if self.root_unknown || self.entry(text).is_some() {
             return false;
         }
         if self
@@ -275,22 +353,35 @@ impl Scan {
         {
             return false;
         }
-        let mut ancestors = text
-            .match_indices('/')
-            .map(|(at, _)| text.get(..at).unwrap_or(text))
-            .chain(std::iter::once(text));
-        !ancestors.any(|p| self.unknown.contains(p))
+        !self.unknown.covers(text)
     }
 
-    /// Whether the path `text` was found.
-    #[cfg(unix)]
-    pub(crate) fn has_found(&self, text: &str) -> bool {
-        self.seen.contains(text)
+    /// What was found at the path `text`.
+    pub(crate) fn entry(&self, text: &str) -> Option<&Entry> {
+        if let Some(entry) = self.found.get(text).and_then(|dir| dir.itself.as_ref()) {
+            return Some(entry);
+        }
+        let (dir, name) = text.rsplit_once('/').unwrap_or(("", text));
+        let files = &self.found.get(dir)?.files;
+        let at = files.binary_search_by(|(there, _)| (**there).cmp(name));
+        files.get(at.ok()?).map(|(_, entry)| entry)
     }
 
-    fn find(&mut self, path: IndexPath, entry: Entry) {
-        self.seen.insert(path.as_str().to_owned());
-        self.found.push(Found { path, entry });
+    /// Takes in the files of the directory at `at` (`None`: the root), no name
+    /// twice.
+    fn hold(&mut self, at: Option<&IndexPath>, mut files: Vec<(Box<str>, Entry)>) {
+        files.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+        files.shrink_to_fit();
+        let at = at.map_or("", IndexPath::as_str);
+        let itself = self.found.get(at).and_then(|dir| dir.itself);
+        self.found.insert(at, InDir { itself, files });
+    }
+
+    /// Takes in a directory found, before its files.
+    fn enter(&mut self, path: &IndexPath, entry: Entry) {
+        let itself = Some(entry);
+        let files = Vec::new();
+        self.found.insert(path.as_str(), InDir { itself, files });
     }
 
     pub(crate) fn skip(
@@ -302,7 +393,7 @@ impl Scan {
     ) {
         // A name no index path can hold, in any Unicode form, hides no path.
         if let Some(p) = &path {
-            self.unknown.insert(p.as_str().to_owned());
+            self.unknown.insert(p.as_str(), ());
         }
         self.skipped.push(Skipped {
             dir: dir.cloned(),
@@ -317,7 +408,7 @@ impl Scan {
     fn unread(&mut self, dir: Option<&IndexPath>, e: ResolveError) {
         match dir {
             Some(d) => {
-                self.unknown.insert(d.as_str().to_owned());
+                self.unknown.insert(d.as_str(), ());
             }
             None => self.root_unknown = true,
         }
@@ -367,27 +458,20 @@ pub fn scan(root: &Root, ignore: &dyn Ignore) -> Result<Scan, ResolveError> {
 /// # Errors
 /// As [`scan`].
 pub fn scan_area(root: &Root, area: &Area, ignore: &dyn Ignore) -> Result<Scan, ResolveError> {
-    let mut scan = Scan {
-        within: area.dir.as_ref().map(|d| format!("{}/", d.as_str())),
-        ..Scan::default()
-    };
-    let opened = match &area.dir {
-        None => root.top(),
-        Some(dir) => {
-            let ignored = above(dir).any(|d| ignore.ignores(&d, Kind::Directory));
-            if ignored {
-                scan.skip(
-                    parent_of(dir).as_ref(),
-                    Vec::new(),
-                    Some(dir.clone()),
-                    Skip::Ignored,
-                );
-                return Ok(scan);
-            }
-            root.dir(dir)
-        }
-    };
-    let top = match (opened, &area.dir) {
+    let mut scan = Scan::new(root.policy(), area.dir.as_ref());
+    if let Some(dir) = &area.dir
+        && above(dir).any(|d| ignore.ignores(&d, Kind::Directory))
+    {
+        scan.skip(
+            parent_of(dir).as_ref(),
+            Vec::new(),
+            Some(dir.clone()),
+            Skip::Ignored,
+        );
+        return Ok(scan);
+    }
+    let mut descent = Descent::new(root);
+    let top = match (descent.dir(area.dir.as_ref()), &area.dir) {
         (Ok(top), _) => top,
         (Err(ResolveError::RootChanged), _) => return Err(ResolveError::RootChanged),
         (Err(e), None) => {
@@ -401,10 +485,9 @@ pub fn scan_area(root: &Root, area: &Area, ignore: &dyn Ignore) -> Result<Scan, 
         }
     };
     // Directories found and not yet listed, each with its raw name.
-    let mut pending = list(&mut scan, &top, area.dir.as_ref(), root.policy(), ignore);
-    drop(top);
+    let mut pending = list(&mut scan, top, area.dir.as_ref(), root.policy(), ignore);
     while let Some((path, raw)) = pending.pop() {
-        let opened = root.dir(&path).and_then(|dir| {
+        let opened = descent.dir(Some(&path)).and_then(|dir| {
             // What the directory held is, not what its name led to when it
             // was listed: another directory may have taken the name since.
             let entry = dir.entry()?;
@@ -419,14 +502,14 @@ pub fn scan_area(root: &Root, area: &Area, ignore: &dyn Ignore) -> Result<Scan, 
                 continue;
             }
         };
-        scan.find(path.clone(), entry);
+        scan.enter(&path, entry);
         match area.depth {
             Depth::Tree => {
-                pending.extend(list(&mut scan, &dir, Some(&path), root.policy(), ignore));
+                pending.extend(list(&mut scan, dir, Some(&path), root.policy(), ignore));
             }
             // What it holds was not looked at.
             Depth::Listing => {
-                scan.unknown.insert(path.as_str().to_owned());
+                scan.unknown.insert(path.as_str(), ());
             }
         }
     }
@@ -484,6 +567,7 @@ fn list(
         Err(e) => scan.unread(at, e),
     }
     let mut dirs = Vec::new();
+    let mut files = Vec::new();
     for (raw, read) in names(policy, at.is_none(), raws) {
         let named = read.and_then(|(name, collides)| {
             let path = match at {
@@ -529,9 +613,10 @@ fn list(
         } else if entry.kind == Kind::Directory {
             dirs.push((path, raw));
         } else {
-            scan.find(path, entry);
+            files.push((name.as_str().into(), entry));
         }
     }
+    scan.hold(at, files);
     dirs
 }
 

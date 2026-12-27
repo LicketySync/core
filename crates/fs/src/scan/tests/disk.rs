@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::resolver::Create;
+use crate::resolver::fault::steps;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use crate::resolver::scratch;
 use crate::resolver::scratch::Scratch;
@@ -35,7 +36,6 @@ fn nothing(_: &IndexPath, _: Kind) -> bool {
 /// What a scan found, by path.
 fn found(scan: &Scan) -> BTreeMap<String, Entry> {
     scan.found()
-        .iter()
         .map(|f| (f.path.as_str().to_owned(), f.entry))
         .collect()
 }
@@ -81,7 +81,7 @@ fn a_tree_is_found_with_what_a_stat_says() {
         let (dir, name) = root.parent(&ip("a/one"), Create::No).unwrap();
         assert_eq!(dir.stat(&name).unwrap(), Some(got["a/one"]));
         // Each directory before what it holds.
-        let order: Vec<&str> = scan.found().iter().map(|f| f.path.as_str()).collect();
+        let order: Vec<String> = scan.found().map(|f| f.path.as_str().to_owned()).collect();
         let at = |p: &str| order.iter().position(|o| *o == p).unwrap();
         assert!(at("a") < at("a/one") && at("a/b") < at("a/b/c") && at("a/b/c") < at("a/b/c/deep"));
     }
@@ -148,7 +148,7 @@ fn tm_4_an_area_that_cannot_be_entered_is_skipped_never_absent() {
         ] {
             let scan = scan_area(&root, &Area::tree(Some(ip(dir))), &ignore).unwrap();
             assert_eq!(skipped(&scan), [(dir.to_owned(), why.to_string())]);
-            assert_eq!(scan.found(), []);
+            assert_eq!(scan.found().count(), 0);
             assert!(!scan.absent(&ip(dir)));
             assert!(!scan.absent(&ip(&format!("{dir}/x"))));
         }
@@ -166,7 +166,7 @@ fn an_empty_folder_holds_nothing_and_its_hidden_directory_is_not_listed() {
     let s = Scratch::new();
     for root in roots(&s.root()) {
         let scan = scan(&root, &nothing).unwrap();
-        assert_eq!(scan.found(), []);
+        assert_eq!(scan.found().count(), 0);
         assert!(scan.skipped().is_empty());
         assert!(scan.absent(&ip("x")));
     }
@@ -212,7 +212,7 @@ fn special_files_and_nested_folders_are_skipped_never_absent() {
     s.file("other/deep/x", b"");
     for root in roots(&s.root()) {
         let scan = scan(&root, &nothing).unwrap();
-        assert!(scan.found().is_empty(), "{:?}", found(&scan));
+        assert!(found(&scan).is_empty(), "{:?}", found(&scan));
         assert_eq!(
             skipped(&scan),
             [
@@ -315,8 +315,58 @@ fn a_deep_tree_is_walked() {
     s.file(&format!("{deep}/leaf"), b"");
     for root in roots(&s.root()) {
         let scan = scan(&root, &nothing).unwrap();
-        assert_eq!(scan.found().len(), 201);
+        assert_eq!(scan.found().count(), 201);
         assert!(found(&scan).contains_key(&format!("{deep}/leaf")));
+    }
+}
+
+/// TM-22: a deep path costs a scan about one step for each directory, not one
+/// for each level of each, and each name is kept once.
+#[test]
+fn tm_22_a_deep_tree_costs_a_scan_no_more_than_a_wide_one() {
+    let levels = 400;
+    let s = Scratch::new();
+    s.dir(&vec!["d"; levels].join("/"));
+    let root = &roots(&s.root())[0];
+    let before = steps();
+    let scan = scan(root, &nothing).unwrap();
+    assert_eq!(steps() - before, levels);
+    assert_eq!(scan.found().count(), levels);
+    assert_eq!(scan.found.names(), levels);
+}
+
+/// TM-4: what became another folder's root, or was moved away, while the scan was
+/// beneath it is found once more by names and stats alone: nothing opens it, and
+/// the next scan does not find it.
+#[test]
+#[cfg(unix)]
+fn tm_4_what_is_beneath_a_directory_that_left_the_folder_cannot_be_opened() {
+    for nested in [true, false] {
+        let s = Scratch::new();
+        s.dir("a/b/c");
+        s.file("a/b/c/f", b"x");
+        for root in roots(&s.root()) {
+            let change = |path: &IndexPath, _: Kind| {
+                if path.as_str() == "a/b/c" && s.is_dir("a") {
+                    if nested {
+                        s.nested_folder("a");
+                    } else {
+                        Scratch::rename_paths(&s.at("a"), &s.outside().join("a"));
+                    }
+                }
+                false
+            };
+            let during = scan(&root, &change).unwrap();
+            assert!(!during.absent(&ip("a/b/c/f")));
+            assert!(root.parent(&ip("a/b/c/f"), Create::No).is_err());
+            let after = scan(&root, &nothing).unwrap();
+            assert!(after.found().all(|f| !f.path.as_str().starts_with("a/b")));
+            if nested {
+                Scratch::clear(&s.at("a").join(HIDDEN_DIR));
+            } else {
+                Scratch::rename_paths(&s.outside().join("a"), &s.at("a"));
+            }
+        }
     }
 }
 
@@ -343,7 +393,7 @@ fn a_directory_that_cannot_be_listed_is_unreadable_never_absent() {
     }
     for root in roots(&s.root()) {
         let scan = scan(&root, &nothing).unwrap();
-        assert!(scan.found().is_empty(), "{:?}", found(&scan));
+        assert!(found(&scan).is_empty(), "{:?}", found(&scan));
         let [skip] = scan.skipped() else {
             panic!("{:?}", skipped(&scan));
         };
@@ -473,7 +523,7 @@ fn two_forms_of_one_name_on_the_disk_are_a_collision() {
     s.raw_file("", "\u{e9}".as_bytes());
     let root = scratch::open(&s.root(), NamePolicy::Macos).unwrap();
     let scan = scan(&root, &nothing).unwrap();
-    assert_eq!(scan.found(), []);
+    assert_eq!(scan.found().count(), 0);
     assert_eq!(scan.skipped().len(), 2);
     for k in scan.skipped() {
         assert!(matches!(k.why, Skip::Collision), "{}", k.why);
@@ -539,7 +589,7 @@ fn a_directory_gone_before_it_is_listed_is_vanished_never_absent() {
             false
         };
         let scan = scan(&root, &race).unwrap();
-        assert_eq!(scan.found(), []);
+        assert_eq!(scan.found().count(), 0);
         let [k] = scan.skipped() else {
             panic!("{:?}", skipped(&scan));
         };
@@ -705,7 +755,7 @@ fn tm_4_a_directory_swapped_for_a_link_mid_scan_is_never_followed() {
             false
         };
         let scan = scan(&root, &race).unwrap();
-        assert_eq!(scan.found(), []);
+        assert_eq!(scan.found().count(), 0);
         let [k] = scan.skipped() else {
             panic!("{:?}", skipped(&scan));
         };
@@ -732,7 +782,7 @@ fn a_file_skipped_for_its_name_is_still_known_as_itself() {
     s.link("l", std::path::Path::new("/nowhere"));
     let root = scratch::open(&s.root(), NamePolicy::Macos).unwrap();
     let scan = scan(&root, &|_: &IndexPath, _| false).unwrap();
-    assert_eq!(scan.found(), []);
+    assert_eq!(scan.found().count(), 0);
     let mut whys = Vec::new();
     for skipped in scan.skipped() {
         let ino = Scratch::inode(&s.raw_at("", &skipped.raw));

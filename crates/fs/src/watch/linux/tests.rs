@@ -24,10 +24,13 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::name::NamePolicy;
+use crate::paths::Paths;
+use crate::paths::tests::looks;
 use crate::resolver::Create;
+use crate::resolver::fault::steps;
 use crate::resolver::scratch::{self, Scratch};
 use crate::resolver::tests::{as_root, no_fork};
-use crate::scan::scan;
+use crate::scan::{Found, scan, scan_area};
 use crate::watch::pending::{LONGEST, LONGEST_REST, QUIET};
 use crate::watch::rig::{FOLDER, Tested, World, a_late_step, a_step, at, failed, run, run_late};
 
@@ -217,6 +220,28 @@ impl Rig {
 
     fn watches(&self) -> u64 {
         self.w.own().watches
+    }
+
+    /// The directories that have a watch: those not on the timer.
+    fn watched(&self) -> Vec<String> {
+        for tree in self.w.folders.values() {
+            let timed: Vec<Id> = tree.dirs.kept().iter().copied().collect();
+            let dirs = tree.dirs.iter();
+            let all = dirs.filter(|(_, _, known)| known.timed().is_some());
+            let mut all: Vec<Id> = all.map(|(id, _, _)| id).collect();
+            all.sort_unstable();
+            assert_eq!(timed, all);
+        }
+        let dirs = self.w.folders[&FOLDER].dirs.iter();
+        dirs.filter(|(_, _, known)| known.watch().is_some())
+            .map(|(_, path, _)| path)
+            .collect()
+    }
+
+    /// The watch of the directory at `path`.
+    fn wd(&self, path: &str) -> i32 {
+        let known = self.w.folders[&FOLDER].dirs.get(path);
+        known.and_then(Known::watch).unwrap().wd
     }
 }
 
@@ -597,7 +622,7 @@ fn what_the_limit_leaves_unwatched_is_named_on_the_timer() {
     rig.w.scanned(
         FOLDER,
         &Area::listing(at("a")),
-        Ok(&Scan::default()),
+        Ok(&Scan::of(vec![])),
         rig.now,
     );
     assert_eq!(rig.unwatched(), [("watch-limit", 2)]);
@@ -640,7 +665,7 @@ fn a_directory_on_the_timer_is_ranked_by_its_latest_scan() {
     let mut rig = Rig::new(&["a", "b"], Some(tight(2)));
     let scan = scan(&rig.root, &|_: &IndexPath, _: Kind| false).unwrap();
     let found = |a, b| {
-        let mut found = scan.found().to_vec();
+        let mut found: Vec<Found> = scan.found().collect();
         for f in &mut found {
             let secs = if f.path.as_str() == "a" { a } else { b };
             f.entry.mtime = Time { secs, nanos: 0 };
@@ -654,8 +679,7 @@ fn a_directory_on_the_timer_is_ranked_by_its_latest_scan() {
     rig.now += ESTIMATE_AGE;
     rig.w
         .scanned(FOLDER, &Area::WHOLE, Ok(&found(5, 9)), rig.now);
-    let watched = &rig.w.folders[&FOLDER].watched;
-    assert!(watched.keys().eq(["", "b"]), "{watched:?}");
+    assert_eq!(rig.watched(), ["", "b"]);
 }
 
 #[test]
@@ -669,9 +693,193 @@ fn watches_go_to_the_shallowest_then_the_most_recently_changed() {
         ("a/new", 50),
     ];
     let time = |secs| Time { secs, nanos: 0 };
-    let ranked = rank(dirs.into_iter().map(|(p, t)| (at(p).unwrap(), time(t))));
-    let order: Vec<&str> = ranked.iter().map(|(p, _)| p.as_str()).collect();
-    assert_eq!(order, ["b", "c", "a", "a/deep", "a/new", "a/deep/deeper"]);
+    let mut paths = Paths::default();
+    for (path, secs) in dirs {
+        paths.insert(path, time(secs));
+    }
+    let order = |most| {
+        let dirs = paths
+            .in_order(paths.iter().map(|(id, _, _)| id))
+            .into_iter();
+        let ranked = rank(
+            dirs.map(|(id, level)| (id, level, *paths.at(id).unwrap())),
+            most,
+        );
+        let order = ranked.into_iter().map(|id| paths.path(id).unwrap());
+        order.collect::<Vec<_>>()
+    };
+    assert_eq!(
+        order(9),
+        ["b", "c", "a", "a/deep", "a/new", "a/deep/deeper"]
+    );
+    assert_eq!(order(4), ["b", "c", "a", "a/deep"]);
+}
+
+/// Beyond the levels that are held open, watches go down one tree after another,
+/// so many levels a turn.
+#[test]
+fn watches_of_deep_directories_go_tree_by_tree() {
+    let mut paths = Paths::default();
+    for top in ["a", "b"] {
+        for n in 0..3 * HELD {
+            paths.insert(
+                &format!("{top}{}", "/d".repeat(n)),
+                Time { secs: 0, nanos: 0 },
+            );
+        }
+    }
+    let dirs = paths
+        .in_order(paths.iter().map(|(id, _, _)| id))
+        .into_iter();
+    let ranked = rank(
+        dirs.map(|(id, level)| (id, level, *paths.at(id).unwrap())),
+        6 * HELD,
+    );
+    let level = |path: &str| path.split('/').count();
+    let paths = ranked.into_iter().map(|id| paths.path(id).unwrap());
+    let order: Vec<(String, usize)> = paths
+        .map(|path| (path[..1].to_owned(), level(&path)))
+        .collect();
+    let mut expected = Vec::new();
+    for level in 1..=HELD {
+        expected.extend(["a", "b"].map(|top| (top.to_owned(), level)));
+    }
+    for turn in 1..3 {
+        for top in ["a", "b"] {
+            let levels = turn * HELD + 1..=(turn + 1) * HELD;
+            expected.extend(levels.map(|level| (top.to_owned(), level)));
+        }
+    }
+    assert_eq!(order, expected);
+}
+
+#[test]
+fn a_full_pool_after_an_overflow_leaves_no_ended_watch_taken_for_one() {
+    let dirs = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    // The second time, watches that are in place are given back too, and stay so.
+    for (room, left) in [(1, 0), (5, 4)] {
+        let mut rig = Rig::new(&dirs, None);
+        rig.settle();
+        assert_eq!(rig.watches(), 9);
+        // As if each was removed and made again, with its old inode number
+        // (ext4), and the events were dropped: the kernel ended the watches.
+        for dir in dirs {
+            let wd = rig.wd(dir);
+            rig.w.kernel.remove(wd);
+        }
+        rig.world.set(|world| {
+            world.overflow = true;
+            // Another program took the pool meanwhile.
+            world.room = Some(room);
+        });
+        rig.settle();
+        assert_eq!(rig.watches(), left);
+        rig.world.set(|world| world.room = None);
+        for dir in dirs {
+            rig.s.file(&format!("{dir}/f"), b"x");
+        }
+        rig.settle();
+        rig.wait(6);
+        assert_eq!(rig.view, rig.disk());
+    }
+}
+
+#[test]
+fn a_directory_forgotten_is_on_no_timer() {
+    let mtime = Time { secs: 0, nanos: 0 };
+    let how = How::Timed(Why::New);
+    let mut dirs = Dirs::default();
+    dirs.insert("a", Known { mtime, how });
+    dirs.insert("a/b", Known { mtime, how });
+    dirs.remove(dirs.id("a").unwrap());
+    let left: Vec<Id> = dirs.timed().map(|(id, _)| id).collect();
+    assert_eq!(left, [dirs.id("a/b").unwrap()]);
+    assert!(dirs.kept().iter().eq(&left));
+}
+
+/// TM-22: what a scan of one directory costs does not grow with how many others
+/// there are, all watched.
+#[test]
+fn tm_22_a_small_listing_looks_at_no_directory_elsewhere() {
+    let dirs: Vec<String> = (0..300).map(|n| format!("d/e{n}")).collect();
+    let mut dirs: Vec<&str> = dirs.iter().map(String::as_str).collect();
+    dirs.push("leaf/f");
+    let mut rig = Rig::ready(&dirs);
+    assert_eq!(rig.watches(), 304);
+    let cost = |rig: &mut Rig| {
+        let area = Area::listing(at("leaf"));
+        let scan = scan_area(&rig.root, &area, &|_: &IndexPath, _: Kind| false).unwrap();
+        let before = looks();
+        rig.w.scanned(FOLDER, &area, Ok(&scan), rig.now);
+        rig.w.poll(rig.now);
+        looks() - before
+    };
+    // The scan's own two rounds.
+    assert!(cost(&mut rig) <= 10);
+    // With one on the timer too, and once that has its watch again.
+    let known = rig.w.folders[&FOLDER].dirs.id("leaf/f").unwrap();
+    rig.w.time(FOLDER, known, Why::Refused);
+    assert!(cost(&mut rig) <= 10);
+    rig.w.time(FOLDER, known, Why::New);
+    assert!(cost(&mut rig) <= 10);
+    assert_eq!(rig.watches(), 304);
+}
+
+/// TM-22: watching a deep path takes a few steps for each directory, not one for
+/// each level of each, and each name is kept once.
+#[test]
+fn tm_22_a_deep_tree_costs_the_watcher_no_more_than_a_wide_one() {
+    let levels = 128;
+    let deep = ["a", "b", "c"].map(|top| format!("{top}{}", "/d".repeat(levels - 1)));
+    let mut rig = Rig::new(&deep.each_ref().map(String::as_str), AMPLE);
+    let scan = scan(&rig.root, &|_: &IndexPath, _: Kind| false).unwrap();
+    let before = steps();
+    rig.w.scanned(FOLDER, &Area::WHOLE, Ok(&scan), rig.now);
+    let took = steps() - before;
+    let dirs = 3 * levels;
+    assert_eq!(rig.watched().len(), dirs + 1);
+    assert_eq!(rig.w.folders[&FOLDER].dirs.names(), dirs);
+    // From the root each, it would be 24 768.
+    assert!(took <= dirs * levels / HELD, "{took}");
+    // And to make sure of each after an overflow.
+    rig.w.epoch += 1;
+    let before = steps();
+    rig.w.scanned(FOLDER, &Area::WHOLE, Ok(&scan), rig.now);
+    let took = steps() - before;
+    assert!(took <= dirs * 2, "{took}");
+}
+
+/// TM-22: a directory on the timer is looked for only when a scan of where it is
+/// did not see it, and all of them on one walk.
+#[test]
+fn tm_22_only_what_a_scan_did_not_see_is_looked_for() {
+    let levels = 128;
+    let deep = ["a", "b"].map(|top| format!("{top}{}", "/d".repeat(levels - 1)));
+    let mut rig = Rig::new(&deep.each_ref().map(String::as_str), AMPLE);
+    rig.world.set(|world| world.refuse = true);
+    rig.settle();
+    assert_eq!(rig.unwatched(), [("watch-refused", 257)]);
+    let cost = |rig: &mut Rig, area: &Area, scan: &Scan| {
+        let before = steps();
+        rig.w.scanned(FOLDER, area, Ok(scan), rig.now);
+        steps() - before
+    };
+    let a = Area::tree(at("a"));
+    let seen = scan_area(&rig.root, &a, &|_: &IndexPath, _: Kind| false).unwrap();
+    assert_eq!(cost(&mut rig, &a, &seen), 0);
+    let unseen = Scan::new(NamePolicy::native(), a.dir.as_ref());
+    assert!(cost(&mut rig, &a, &unseen) <= levels);
+    // A listing says nothing of what lies deeper.
+    let unseen = Scan::new(NamePolicy::native(), None);
+    assert!(cost(&mut rig, &Area::listing(None), &unseen) <= 2);
+    // A file with its name is not it.
+    rig.s.rename("b", "c");
+    rig.s.file("b", b"x");
+    let root = Area::listing(None);
+    let scan = scan_area(&rig.root, &root, &|_: &IndexPath, _: Kind| false).unwrap();
+    cost(&mut rig, &root, &scan);
+    let dirs = &rig.w.folders[&FOLDER].dirs;
+    assert!(dirs.id("b").is_none() && dirs.id("c").is_some());
 }
 
 /// What a refusal showed may have been one burst of another program's.
@@ -705,7 +913,7 @@ fn a_folder_lost_during_a_scan_leaves_the_others_on_their_timer() {
     assert_eq!(rig.watches(), 5);
     // As after an overflow that hid the end of the first root's watch.
     rig.w.epoch += 1;
-    let wd = rig.w.folders[&FOLDER].watched[""].wd;
+    let wd = rig.wd("");
     let act = rig.s.remover(HIDDEN_DIR);
     rig.world.set(|w| {
         w.live.remove(&wd);
@@ -743,8 +951,7 @@ fn a_full_pool_after_an_overflow_still_takes_the_deepest_watches() {
     rig.world.set(|w| w.room = Some(5));
     rig.s.dir("c");
     rig.settle();
-    let watched = &rig.w.folders[&FOLDER].watched;
-    assert!(watched.keys().eq(["", "a", "b"]), "{watched:?}");
+    assert_eq!(rig.watched(), ["", "a", "b"]);
 }
 
 /// The estimate is low and the pool full: watches are given back, and what
@@ -922,7 +1129,7 @@ fn an_unmounted_root_is_lost() {
 fn a_root_whose_watch_ends_is_lost() {
     let mut rig = Rig::ready(&["a"]);
     let ended = Event {
-        wd: rig.w.folders[&FOLDER].watched[""].wd,
+        wd: rig.wd(""),
         what: What::Ended,
         dir: false,
         name: Vec::new(),
@@ -1363,7 +1570,7 @@ fn a_directory_that_takes_another_ones_place_during_a_scan_is_named() {
 fn a_directory_whose_parent_has_no_watch_reports_its_own_end() {
     for remove in [true, false] {
         let mut rig = Rig::ready(&["a/b"]);
-        let parent = rig.w.folders[&FOLDER].watched["a"].wd;
+        let parent = rig.wd("a");
         rig.w.kernel.remove(parent);
         rig.w.names.remove(&parent);
         if remove {
@@ -1372,7 +1579,7 @@ fn a_directory_whose_parent_has_no_watch_reports_its_own_end() {
             rig.s.move_out("a/b", "gone");
         }
         assert_eq!(rig.named(), [Area::listing(at("a"))], "{remove}");
-        assert!(!rig.w.folders[&FOLDER].watched.contains_key("a/b"));
+        assert!(!rig.watched().contains(&"a/b".to_owned()));
     }
 }
 
@@ -1382,10 +1589,10 @@ fn a_directory_whose_parent_has_no_watch_reports_its_own_end() {
 #[test]
 fn a_removed_directory_still_held_open_is_forgotten_at_once() {
     let mut rig = Rig::ready(&["a"]);
-    let wd = rig.w.folders[&FOLDER].watched["a"].wd;
+    let wd = rig.wd("a");
     rig.s.chmod("a", 0o700);
     assert_eq!(rig.answered(), ["", "a"].map(|d| Area::listing(at(d))));
-    assert_eq!(rig.w.folders[&FOLDER].watched["a"].wd, wd);
+    assert_eq!(rig.wd("a"), wd);
     let _held = rig.root.dir(&at("a").unwrap()).unwrap();
     rig.s.try_remove("a");
     assert_eq!(rig.named(), [Area::listing(None)]);
@@ -1397,7 +1604,7 @@ fn a_removed_directory_still_held_open_is_forgotten_at_once() {
 #[test]
 fn a_directory_replaced_unseen_is_watched_once_a_scan_finds_it() {
     let mut rig = Rig::ready(&["a/b"]);
-    let parent = rig.w.folders[&FOLDER].watched["a"].wd;
+    let parent = rig.wd("a");
     rig.w.kernel.remove(parent);
     rig.w.names.remove(&parent);
     let _held = rig.root.dir(&at("a/b").unwrap()).unwrap();
@@ -1417,7 +1624,7 @@ fn a_name_that_is_not_text_names_its_directory() {
     let mut rig = Rig::ready(&["a"]);
     rig.s.raw_file("a", b"\xff");
     assert_eq!(rig.answered(), [Area::listing(at("a"))]);
-    let wd = rig.w.folders[&FOLDER].watched["a"].wd;
+    let wd = rig.wd("a");
     let left = Event {
         wd,
         what: What::Left,
@@ -1457,6 +1664,7 @@ proptest! {
         prop_assert_eq!(rig.unwatched(), []);
         let dirs = rig.view.values().filter(|k| k.0 == Kind::Directory).count();
         prop_assert_eq!(rig.watches(), u64::try_from(dirs).unwrap() + 1);
+        prop_assert_eq!(rig.watched().len(), dirs + 1);
     }
 
     /// The same under a limit that leaves few watches, and in a pool that is
@@ -1478,5 +1686,6 @@ proptest! {
         let dirs = rig.view.values().filter(|k| k.0 == Kind::Directory).count();
         let timed: u64 = rig.unwatched().iter().map(|p| p.1).sum();
         prop_assert_eq!(rig.watches() + timed, u64::try_from(dirs).unwrap() + 1);
+        prop_assert_eq!(u64::try_from(rig.watched().len()).unwrap(), rig.watches());
     }
 }

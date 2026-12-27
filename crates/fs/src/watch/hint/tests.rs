@@ -85,7 +85,12 @@ fn a_watcher_of_made_up_notices_serves_behind_the_trait() {
     while let Some(now) = watcher.wake() {
         for notice in watcher.poll(now) {
             if let Notice::Scan { folder, area } = &notice {
-                watcher.scanned(*folder, area, Ok(&Scan::default()), now);
+                watcher.scanned(
+                    *folder,
+                    area,
+                    Ok(&Scan::new(NamePolicy::native(), None)),
+                    now,
+                );
             }
             told.push((now.as_secs(), notice));
         }

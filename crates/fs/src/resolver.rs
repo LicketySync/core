@@ -65,7 +65,10 @@
 //!
 //! What remains:
 //! - a directory that a local process moves out of the root while its
-//!   descriptor is held takes the next call on it along;
+//!   descriptor is held takes the next call on it along, and a walk of the
+//!   folder (`descent`) all that it still does beneath it: names, stats and
+//!   watches, never content. So does one that becomes another folder's root
+//!   meanwhile;
 //! - between [`Dir::stat`] and [`Dir::open_file`], any local user who can
 //!   write in that directory can swap in a FIFO, which is opened (without
 //!   blocking or taking a terminal) before its `fstat` refuses it; a device
@@ -126,6 +129,7 @@ use std::io;
 use crate::name::NameError;
 
 mod common;
+pub(crate) mod descent;
 mod marker;
 // `cfg(test)` alone, as below.
 #[cfg(test)]

@@ -45,7 +45,7 @@ pub(super) fn unusable(e: OpenError) -> ResolveError {
 }
 
 /// A path admitted by another policy, judged again by `policy`.
-fn check_policy(path: &IndexPath, policy: NamePolicy) -> Result<(), ResolveError> {
+pub(super) fn check_policy(path: &IndexPath, policy: NamePolicy) -> Result<(), ResolveError> {
     if path.policy() != policy {
         for name in path.names() {
             policy.name(name).map_err(ResolveError::Unstorable)?;

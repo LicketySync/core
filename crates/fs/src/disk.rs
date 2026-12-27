@@ -107,8 +107,7 @@
 //! - some looks list the directory, the square of its size for all that is in a
 //!   large one: at a missing name that is not ASCII; at a name with no ASCII
 //!   letter or digit, with a `~`, with a dot at the end or of nearly 255 bytes;
-//!   and at every name where the file system ignores case (macOS). A scan costs
-//!   the square of a tree's depth, in time and in the memory of its paths;
+//!   and at every name where the file system ignores case (macOS);
 //! - a folder that cannot be written to is not read either if it has to be put
 //!   in order first: what a crash left held would read as deleted.
 
@@ -147,7 +146,8 @@ use sight::{Here, Sight, sight, stamp};
 use temps::Temps;
 
 /// How many levels a path may have for something to be placed there. A record
-/// of 4 KB can name 2 048, and every scan of those costs their square (TM-22).
+/// of 4 KB can name 2 048, and each directory on the way costs its own path's
+/// memory (TM-22).
 const MAX_LEVELS: usize = 128;
 
 /// The grain of a file's times, in nanoseconds; and of those that are whole
@@ -357,7 +357,7 @@ fn unfit(scan: &Scan) -> Option<OpenError> {
 
 /// Whether `scan`, of `area`, says that nothing is in the folder.
 fn is_empty(area: &Area, scan: &Scan) -> bool {
-    area.dir.is_none() && scan.found().is_empty() && scan.skipped().is_empty()
+    area.dir.is_none() && scan.found().next().is_none() && scan.skipped().is_empty()
 }
 
 /// What is wrong with the whole folder, if that is why something failed.
@@ -1127,9 +1127,10 @@ impl Open {
     /// whose file nobody deleted, is hidden and not gone; so is `dir`, the
     /// directory scanned, if it went.
     fn walked(&mut self, scan: Scan, dir: Option<&IndexPath>) -> Walk<Entry> {
-        let (found, skipped) = scan.into_parts();
-        for there in &found {
+        let mut found: Vec<(String, Entry)> = Vec::new();
+        for there in scan.found() {
             self.kept.is_there(there.path.as_str());
+            found.push((there.path.as_str().to_owned(), there.entry));
         }
         let hidden = self.stuck.iter().chain(&self.kept.untold);
         let mut hidden: Vec<String> = hidden.cloned().collect();
@@ -1137,7 +1138,7 @@ impl Open {
             hidden.push(String::new());
         }
         let mut misfits = Vec::new();
-        for skipped in skipped {
+        for skipped in scan.into_skipped() {
             match &skipped.entry {
                 Some(Ok(entry)) => misfits.push(sight::id(entry)),
                 // A link, say, was never a file that a record has.
@@ -1153,9 +1154,7 @@ impl Open {
                 None => {}
             }
         }
-        let found = found.into_iter();
-        let found = found.map(|there| (there.path.as_str().to_owned(), there.entry));
-        Walk::new(found.collect(), hidden, misfits)
+        Walk::new(found, hidden, misfits)
     }
 
     /// The page after `after` of the walk there is, which ends with its last.

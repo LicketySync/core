@@ -263,7 +263,7 @@ fn an_ignore_file_made_during_a_scan_closes_the_folder() {
             false
         };
         let whole = scan_area(root, &Area::WHOLE, &during).unwrap();
-        assert!(!whole.has_found(path));
+        assert!(whole.entry(path).is_none());
         assert_eq!(rules::of_scan(root, &Area::WHOLE, &whole), Some(file(path)));
     }
 }
@@ -480,6 +480,26 @@ fn the_ignore_files_above_are_looked_for_on_one_walk() {
         put(&scratch, "f", b"");
         assert_eq!(rules::over(&root, gone), None);
     }
+}
+
+/// TM-22: an ignore file is looked for once more in each directory listed.
+#[test]
+fn tm_22_the_ignore_files_of_a_deep_tree_are_looked_for_on_one_walk() {
+    let scratch = Scratch::new();
+    let dir = vec!["d"; 128].join("/");
+    put(&scratch, &format!("{dir}/a"), b"");
+    let root = Root::mark(&scratch.root(), POLICY, &marker()).unwrap();
+    let scan = scan_all(&root, &Area::WHOLE).unwrap();
+    let before = fault::steps();
+    assert_eq!(rules::of_scan(&root, &Area::WHOLE, &scan), None);
+    assert!(fault::steps() - before <= 128);
+    // One made since the scan is found, however deep.
+    let path = format!("{dir}/.syncignore");
+    put(&scratch, &path, b"");
+    assert_eq!(
+        rules::of_scan(&root, &Area::WHOLE, &scan),
+        Some(file(&path))
+    );
 }
 
 #[test]

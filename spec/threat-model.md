@@ -2076,7 +2076,7 @@ can hold, or to such a name itself, where the file system does not say when a fi
 that the file system no longer shows, without an error: from one directory made of several disks of
 which one dropped out (mergerfs, overlayfs), or after a repair that lost directory entries. The
 other devices keep those (below), and files that come back are written again. Nothing from a peer is
-placed at a path of more than 128 levels, which scans could not bear (TM-22). A file that a link
+placed at a path of more than 128 levels, which would take much memory (TM-22). A file that a link
 hid, itself or a directory above it, and that is gone once the link is, was not deleted: it is put
 back, readable by its owner alone, or another account that may write to the directory could make a
 private file readable (`protocol.md` §4.7 item 6). A directory that no record names is made again

@@ -29,20 +29,36 @@ fn ip(s: &str) -> IndexPath {
     POLICY.index_path(s).unwrap()
 }
 
+impl Scan {
+    /// Takes in what is at `path`.
+    fn find(&mut self, path: &IndexPath, entry: Entry) {
+        if entry.kind == Kind::Directory {
+            return self.enter(path, entry);
+        }
+        let (dir, name) = path
+            .as_str()
+            .rsplit_once('/')
+            .unwrap_or(("", path.as_str()));
+        let mut files = self.found.get(dir).cloned().unwrap_or_default().files;
+        files.push((name.into(), entry));
+        self.hold(parent_of(path).as_ref(), files);
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "android"))]
 impl Scan {
     /// A scan that found `found`, for the watcher's tests.
     pub(crate) fn of(found: Vec<Found>) -> Self {
-        let mut scan = Self::default();
+        let mut scan = Self::new(NamePolicy::native(), None);
         for f in found {
-            scan.find(f.path, f.entry);
+            scan.find(&f.path, f.entry);
         }
         scan
     }
 
     /// A scan that the system refused `path` with `e`.
     pub(crate) fn refused_at(path: IndexPath, e: ResolveError) -> Self {
-        let mut scan = Self::default();
+        let mut scan = Self::new(path.policy(), None);
         let dir = parent_of(&path);
         scan.skip(dir.as_ref(), Vec::new(), Some(path), Skip::of(e));
         scan
@@ -68,9 +84,9 @@ fn a_skip_hides_what_no_event_uncovers() {
 /// is not, a sibling whose name only starts like a skipped one is.
 #[test]
 fn absent_is_only_what_a_complete_listing_lacks() {
-    let mut scan = Scan::default();
+    let mut scan = Scan::new(NamePolicy::native(), None);
     let entry = file_entry();
-    scan.find(ip("a/f"), entry);
+    scan.find(&ip("a/f"), entry);
     scan.skip(
         Some(&ip("a")),
         b"l".to_vec(),
@@ -337,4 +353,31 @@ fn only_a_name_refused_for_its_form_has_an_nfc_alias() {
     assert_eq!(nfc_alias(p, None, b"\xff"), None);
     // A name already in NFC that is refused stays refused.
     assert_eq!(nfc_alias(p, None, ".LICKETYSYNC".as_bytes()), None);
+}
+
+/// In whatever order a directory lists them: the look for one is a search.
+#[test]
+fn every_file_of_a_directory_is_found_however_it_was_listed() {
+    let entry = file_entry();
+    let mut scan = Scan::new(POLICY, None);
+    scan.enter(
+        &ip("d"),
+        Entry {
+            kind: Kind::Directory,
+            ..entry
+        },
+    );
+    let listed = ["c", "é", "a", "z", "a-b", "b"];
+    scan.hold(
+        Some(&ip("d")),
+        listed.map(|name| (name.into(), entry)).into(),
+    );
+    for name in listed {
+        let path = ip(&format!("d/{name}"));
+        assert!(scan.entry(path.as_str()).is_some(), "{name}");
+        assert!(!scan.absent(&path), "{name}");
+    }
+    assert!(scan.absent(&ip("d/ab")) && scan.absent(&ip("a")));
+    let found: Vec<String> = scan.found().map(|f| f.path.as_str().to_owned()).collect();
+    assert_eq!(found, ["d", "d/a", "d/a-b", "d/b", "d/c", "d/z", "d/é"]);
 }

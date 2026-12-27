@@ -321,6 +321,11 @@ pub struct IndexPath {
 }
 
 impl IndexPath {
+    /// The path `text`, which `policy` admitted before.
+    pub(crate) const fn admitted(text: String, policy: NamePolicy) -> Self {
+        Self { text, policy }
+    }
+
     /// The path, `/`-separated.
     #[must_use]
     pub fn as_str(&self) -> &str {

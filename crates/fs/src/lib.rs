@@ -40,6 +40,7 @@ pub mod disk;
 #[cfg(unix)]
 pub mod listing;
 pub mod name;
+mod paths;
 // Linux's /proc, for the watch budget; procfs.rs says why it is apart.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod procfs;

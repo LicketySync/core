@@ -146,7 +146,7 @@ thread_local! {
     #[cfg(unix)]
     static REFUSE_FLAGS: Cell<bool> = const { Cell::new(false) };
     #[cfg(unix)]
-    static RUN_OUT: Cell<bool> = const { Cell::new(false) };
+    static RUN_OUT: Cell<usize> = const { Cell::new(0) };
     static LOOKED: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     #[cfg(unix)]
     static RULES: RefCell<Option<Box<dyn FnMut() -> bool>>> = const { RefCell::new(None) };
@@ -273,13 +273,23 @@ pub(crate) fn refuse_flags(refuse: bool) {
 /// Whether no descriptor is left to look at a root's path with.
 #[cfg(unix)]
 pub(crate) fn has_run_out() -> bool {
-    RUN_OUT.get()
+    let left = RUN_OUT.get();
+    if left != usize::MAX {
+        RUN_OUT.set(left.saturating_sub(1));
+    }
+    left > 0
 }
 
 /// Leaves none on this thread, or some again.
 #[cfg(unix)]
 pub(crate) fn run_out(none_left: bool) {
-    RUN_OUT.set(none_left);
+    run_out_for(if none_left { usize::MAX } else { 0 });
+}
+
+/// Leaves none for the next `times`.
+#[cfg(unix)]
+pub(crate) fn run_out_for(times: usize) {
+    RUN_OUT.set(times);
 }
 
 /// Whether what has this inode number counts as another user's.

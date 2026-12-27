@@ -56,7 +56,7 @@ use super::areas::Areas;
 use super::hint::{Folder, Lost, Notice, Signal, Watcher};
 use super::{Problem, TIMED_SCAN};
 use crate::name::{HIDDEN_DIR, IndexPath, is_hidden};
-use crate::resolver::{Dir, Kind, ResolveError, Root};
+use crate::resolver::{Dir, ResolveError, Root};
 use crate::scan::{Area, Scan, parent_of};
 
 /// What a report says happened at its name.
@@ -458,16 +458,14 @@ impl Watcher for WindowsWatcher {
         match scan {
             Ok(scan) => {
                 tree.areas.learn_unread(scan, now);
-                let directories = || {
-                    let found = scan.found().iter();
-                    found.filter(|f| f.entry.kind == Kind::Directory)
-                };
-                for f in directories() {
+                // The root.
+                let mut count: u64 = 1;
+                for f in scan.directories() {
                     tree.areas.found(&f.path, now);
+                    count = count.saturating_add(1);
                 }
                 if *area == Area::WHOLE {
-                    let count = u64::try_from(directories().count()).unwrap_or(u64::MAX);
-                    tree.directories = count.saturating_add(1);
+                    tree.directories = count;
                 }
             }
             Err(e) => {

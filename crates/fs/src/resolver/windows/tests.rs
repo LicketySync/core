@@ -240,7 +240,7 @@ fn tm_4_a_scan_never_follows_a_link_or_a_junction() {
     symlink_dir(s.outside(), s.at("d/link")).unwrap();
     junction(&s.at("junction"), &s.outside());
     let found = scan(&s.open(), &|_: &IndexPath, _| false).unwrap();
-    let mut paths: Vec<&str> = found.found().iter().map(|f| f.path.as_str()).collect();
+    let mut paths: Vec<String> = found.found().map(|f| f.path.as_str().to_owned()).collect();
     paths.sort_unstable();
     assert_eq!(paths, ["d", "d/in"]);
     assert_eq!(found.skipped().len(), 2);
@@ -450,7 +450,7 @@ fn very_deep_paths_resolve() {
     root.parent(&ip(&format!("{deep}/f")), Create::Directories)
         .unwrap();
     let found = scan(&root, &|_: &IndexPath, _| false).unwrap();
-    assert_eq!(found.found().len(), 15);
+    assert_eq!(found.found().count(), 15);
     assert!(found.skipped().is_empty());
 }
 
@@ -716,7 +716,7 @@ fn a_directory_lists_every_name_and_each_listing_is_its_own() {
     assert_eq!(all.len(), 502);
     assert_eq!(first.count(), 501);
     let scanned = scan(&root, &|_: &IndexPath, _| false).unwrap();
-    assert_eq!(scanned.found().len(), 500);
+    assert_eq!(scanned.found().count(), 500);
     let skipped = scanned.skipped();
     assert_eq!(skipped.len(), 1);
     assert!(matches!(

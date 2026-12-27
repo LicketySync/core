@@ -576,6 +576,10 @@ impl Root {
     /// or replaced, or the system's refusal.
     pub fn top(&self) -> Result<Dir, ResolveError> {
         self.verify()?;
+        #[cfg(test)]
+        if super::fault::has_run_out() {
+            return Err(io_error(Errno::MFILE));
+        }
         let fd = rustix::io::fcntl_dupfd_cloexec(&self.fd, 0).map_err(io_error)?;
         Ok(self.wrap(fd))
     }

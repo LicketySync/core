@@ -11,6 +11,7 @@ use licketysync_engine::ignore;
 use super::Barred;
 use super::sight::{hidden, is_alias, is_foreign};
 use crate::name::{IndexPath, Name, could_be};
+use crate::resolver::descent::Descent;
 use crate::resolver::{Create, Dir, Kind, ResolveError, Root};
 use crate::scan::{Area, Depth, Scan};
 
@@ -29,25 +30,32 @@ pub(super) fn may_be_rules(path: &str) -> bool {
 /// An ignore file for `area`, or for a part of it, now that `scan` has listed it;
 /// the directory it is in where its own path is too long.
 pub(super) fn of_scan(root: &Root, area: &Area, scan: &Scan) -> Option<Barred> {
-    let found = scan.found().iter();
-    let files = found
-        .clone()
+    let files = scan
+        .found()
         .filter(|there| there.entry.kind == Kind::File && is_rules(there.path.as_str()));
     let too_long = scan
         .skipped()
         .iter()
         .filter(|skipped| skipped.path.is_none() && skipped.raw == ignore::FILE_NAME.as_bytes());
     let too_long = too_long.filter_map(|skipped| skipped.dir.as_ref());
-    if let Some(path) = files.map(|there| &there.path).chain(too_long).next() {
-        return Some(Barred::IgnoreFile(path.clone()));
+    let mut files = files.map(|there| there.path).chain(too_long.cloned());
+    if let Some(path) = files.next() {
+        return Some(Barred::IgnoreFile(path));
     }
     // Then above, and once more in each directory listed: one may have been made
     // after its directory was listed, and before a file it leaves out was found.
     let dir = area.dir.as_ref().map_or("", IndexPath::as_str);
     over(root, dir).or_else(|| {
-        let mut dirs =
-            found.filter(|there| area.depth == Depth::Tree && there.entry.kind == Kind::Directory);
-        dirs.find_map(|dir| at(root, &path_in(root, dir.path.as_str())?))
+        let mut descent = Descent::new(root);
+        let mut dirs = scan.directories().filter(|_| area.depth == Depth::Tree);
+        dirs.find_map(|dir| {
+            let path = path_in(root, dir.path.as_str())?;
+            let there = match descent.dir(Some(&dir.path)) {
+                Ok(dir) => is_in(dir, &path.file_name()),
+                Err(e) => unreached(e),
+            };
+            barred(there, path)
+        })
     })
 }
 

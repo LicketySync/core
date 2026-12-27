@@ -100,7 +100,7 @@ impl<W: Tested, S: World> Rig<W, S> {
 
     pub(super) fn disk(&self) -> BTreeMap<String, Known> {
         let scan = scan(&self.root, &|_: &IndexPath, _: Kind| false).unwrap();
-        let found = scan.found().iter();
+        let found = scan.found();
         found
             .map(|f| (f.path.as_str().to_owned(), known(&f.entry)))
             .collect()
@@ -122,7 +122,6 @@ impl<W: Tested, S: World> Rig<W, S> {
         let scan = scan_area(&self.root, area, &|_: &IndexPath, _: Kind| false)?;
         let found = scan.found();
         let mut now: BTreeMap<String, Known> = found
-            .iter()
             .map(|f| (f.path.as_str().to_owned(), known(&f.entry)))
             .collect();
         // As [`Watcher`] asks: beneath a directory that is not known, each path

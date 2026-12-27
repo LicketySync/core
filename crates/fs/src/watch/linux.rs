@@ -27,7 +27,9 @@
 //! an estimate of the other programs' watches at most [`ESTIMATE_AGE`] old.
 //! Watches free then go to the root, then to the shallowest directories
 //! without one; none is taken from a directory for a shallower one that
-//! comes later. When the kernel refuses one for a full pool,
+//! comes later. Of the watches that go to directories more than `HELD` deep,
+//! those of one tree go together, each `HELD` levels a turn, so that the way
+//! down is not walked again for each (`Descent`). When the kernel refuses one for a full pool,
 //! [`super::give_back`] says how many to return, the last placed first; what
 //! the refusal showed of the others' share is a floor under every estimate
 //! for [`SHOWN_AGE`], and is then tried again.
@@ -51,25 +53,32 @@
 //!
 //! A watch is placed only through the resolver, on the directory it opened
 //! ([`Dir`]), so none is ever placed through a symbolic link, on another
-//! file system, in another folder or on the hidden directory (TM-4). A name
-//! in an event is used only to find a directory this watcher knows.
+//! file system, on another folder's root or on the hidden directory (TM-4).
+//! While watches are placed beneath a directory that has just left the folder or
+//! become another folder's root, some can still be (`Descent`); an event, or
+//! the next scan on the timer, ends them. A name in an event is used only to
+//! find a directory this watcher knows.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
+use dirs::Dirs;
+
 use super::areas::Areas;
 use super::hint::{Folder, Lost, Notice, Signal, Watcher};
-use super::pending::{beneath, key, take_beneath};
+use super::pending::key;
 use super::{
     Budget, Limits, Own, Problem, Setting, Sys, System, TIMED_SCAN, Usage, budget, give_back,
     limits, usage,
 };
-use crate::name::{HIDDEN_DIR, IndexPath};
+use crate::name::{HIDDEN_DIR, IndexPath, NamePolicy};
+use crate::paths::Id;
+use crate::resolver::descent::{Descent, HELD};
 use crate::resolver::inotify::{Event, Inotify, Kernel, Refusal, What};
 use crate::resolver::{Dir, FileId, Kind, ResolveError, Root, Time};
-use crate::scan::{Area, Depth, Found, Scan, parent_of};
+use crate::scan::{Area, Depth, Scan, parent_of};
 
 /// How old the estimate of the other programs' watches may be: reading it
 /// opens every descriptor's `fdinfo`.
@@ -93,36 +102,73 @@ enum Why {
     Network,
 }
 
-#[derive(Debug)]
-struct Timed {
-    at: Option<IndexPath>,
-    mtime: Time,
-    why: Why,
-}
-
-#[derive(Debug)]
-struct Watched {
-    at: Option<IndexPath>,
-    mtime: Time,
+/// A watch.
+#[derive(Clone, Copy, Debug)]
+struct Watch {
     wd: i32,
     id: FileId,
-    /// The [`LinuxWatcher::epoch`] in which the watch was last known to be
-    /// in place.
+    /// The [`LinuxWatcher::epoch`] in which it was last known to be in place.
     epoch: u64,
     /// Its place in the order watches were placed.
     order: u64,
 }
 
-/// One folder. A directory is in `watched` or in `timed`, never in both,
-/// under its [`key`].
+/// How a directory's changes are found.
+#[derive(Clone, Copy, Debug)]
+enum How {
+    Watched(Watch),
+    /// It is scanned on the timer.
+    Timed(Why),
+}
+
+/// A directory that is known.
+#[derive(Clone, Copy, Debug)]
+struct Known {
+    mtime: Time,
+    how: How,
+}
+
+impl Known {
+    const fn watch(&self) -> Option<&Watch> {
+        match &self.how {
+            How::Watched(watch) => Some(watch),
+            How::Timed(_) => None,
+        }
+    }
+
+    const fn timed(&self) -> Option<Why> {
+        match self.how {
+            How::Watched(_) => None,
+            How::Timed(why) => Some(why),
+        }
+    }
+}
+
+/// One folder.
 #[derive(Debug)]
 struct Tree {
     root: Arc<Root>,
-    watched: BTreeMap<String, Watched>,
-    timed: BTreeMap<String, Timed>,
+    /// The directories, the root among them.
+    dirs: Dirs,
     areas: Areas,
-    /// When `timed` and what `areas` still owes are due again.
+    /// When what is timed and what `areas` still owes are due again.
     due: Option<Duration>,
+}
+
+impl Tree {
+    /// The directory `id`: `None` if it is known no more, `Some(None)` for the
+    /// root.
+    #[allow(clippy::option_option, reason = "the root is `None` everywhere")]
+    fn at(&self, id: Id) -> Option<Option<IndexPath>> {
+        self.dirs.at(id)?;
+        let path = self.dirs.path(id)?;
+        Some(self.named(path))
+    }
+
+    /// The directory at `path`, one of `dirs`.
+    fn named(&self, path: String) -> Option<IndexPath> {
+        directory(path, self.root.policy())
+    }
 }
 
 /// What became of one watch.
@@ -168,8 +214,8 @@ pub struct LinuxWatcher {
     kernel: Box<dyn Kernel + Send>,
     sys: Box<dyn Sys + Send>,
     folders: BTreeMap<Folder, Tree>,
-    /// The folder and the key of each watch.
-    names: HashMap<i32, (Folder, String)>,
+    /// The folder and the directory of each watch.
+    names: HashMap<i32, (Folder, Id)>,
     /// Raised by each overflow: a watch of an earlier epoch may have ended.
     epoch: u64,
     order: u64,
@@ -243,19 +289,17 @@ impl LinuxWatcher {
         let Some(tree) = self.folders.get_mut(&folder) else {
             return;
         };
-        let mut ended = take_beneath(&mut tree.watched, key);
-        ended.extend(tree.watched.remove(key));
-        take_beneath(&mut tree.timed, key);
-        tree.timed.remove(key);
-        for w in &ended {
-            self.end(w);
+        for known in tree.dirs.take(key) {
+            if let Some(watch) = known.watch() {
+                self.end(watch.wd);
+            }
         }
     }
 
-    /// Ends the watch `w`, which its folder no longer has.
-    fn end(&mut self, w: &Watched) {
-        self.names.remove(&w.wd);
-        self.kernel.remove(w.wd);
+    /// Ends the watch `wd`, which its folder no longer has.
+    fn end(&mut self, wd: i32) {
+        self.names.remove(&wd);
+        self.kernel.remove(wd);
     }
 
     /// The folder's root is lost.
@@ -266,12 +310,14 @@ impl LinuxWatcher {
 
     /// The directory at `at`, as the resolver opens it, and what a stat says
     /// of it.
-    fn resolve(root: &Root, at: Option<&IndexPath>) -> Result<(Dir, FileId, Time), Placed> {
-        let dir = match at {
-            Some(path) => root.dir(path),
-            None => root.top(),
-        };
-        match dir.and_then(|dir| dir.entry().map(|e| (dir, e))) {
+    fn resolve<'d>(
+        descent: &'d mut Descent<'_>,
+        at: Option<&IndexPath>,
+    ) -> Result<(&'d Dir, FileId, Time), Placed> {
+        match descent
+            .dir(at)
+            .and_then(|dir| dir.entry().map(|e| (dir, e)))
+        {
             Ok((dir, entry)) => Ok((dir, entry.id, entry.mtime)),
             Err(ResolveError::RootChanged) => Err(Placed::RootChanged),
             Err(ResolveError::Io(_)) => Err(Placed::Refused),
@@ -285,24 +331,26 @@ impl LinuxWatcher {
         }
     }
 
-    /// Places a watch on the directory at `at`, or makes sure of the one it
-    /// has.
-    fn place(&mut self, folder: Folder, at: Option<&IndexPath>) -> Placed {
-        let Some(tree) = self.folders.get(&folder) else {
-            return Placed::Gone;
-        };
-        let (dir, id, mtime) = match Self::resolve(&tree.root, at) {
+    /// Places a watch on the directory `id`, which is at `at`, or makes sure of
+    /// the one it has.
+    fn place(
+        &mut self,
+        (folder, id): (Folder, Id),
+        at: Option<&IndexPath>,
+        descent: &mut Descent<'_>,
+    ) -> Placed {
+        let (dir, file, mtime) = match Self::resolve(descent, at) {
             Ok(opened) => opened,
             Err(why) => return why,
         };
-        let wd = match self.kernel.add(&dir) {
+        let wd = match self.kernel.add(dir) {
             Ok(wd) => wd,
             Err(Refusal::Full) => return Placed::Full,
             Err(Refusal::Other) => return Placed::Refused,
         };
-        let name = (folder, key(at).to_owned());
-        let kept = match self.names.get(&wd) {
-            Some(held) if *held == name => true,
+        let name = (folder, id);
+        let kept = match self.names.get(&wd).copied() {
+            Some(held) if held == name => true,
             Some(held) => {
                 // The kernel keeps one watch for each directory. Either it
                 // was renamed and the event is still to come, or it is
@@ -310,70 +358,62 @@ impl LinuxWatcher {
                 // resolver cannot tell before Linux 5.8): then the first
                 // path keeps it, or the two would take it from each other
                 // without end.
-                let held = held.clone();
-                if self.is_at(&held, id) {
+                if self.is_at(held, file) {
                     return Placed::Refused;
                 }
-                self.unname(&held);
+                // Its watch goes to this path.
+                if let Some(tree) = self.folders.get_mut(&held.0) {
+                    tree.dirs.remove(held.1);
+                }
                 false
             }
             None => false,
         };
         self.order += 1;
-        let Some(tree) = self.folders.get_mut(&folder) else {
+        let known = self.folders.get_mut(&folder);
+        let Some(tree) = known else {
             return Placed::Gone;
         };
-        let order = tree.watched.get(&name.1).map_or(self.order, |w| w.order);
-        tree.timed.remove(&name.1);
-        let before = tree.watched.insert(
-            name.1.clone(),
-            Watched {
-                at: at.cloned(),
-                mtime,
-                wd,
-                id,
-                epoch: self.epoch,
-                order,
-            },
-        );
-        if let Some(old) = before.filter(|w| w.wd != wd) {
-            self.end(&old);
+        let before = tree.dirs.at(id).and_then(Known::watch).copied();
+        let watch = Watch {
+            wd,
+            id: file,
+            epoch: self.epoch,
+            order: before.map_or(self.order, |watch| watch.order),
+        };
+        let how = How::Watched(watch);
+        if tree.dirs.set(id, Known { mtime, how }).is_none() {
+            return Placed::Gone;
+        }
+        if let Some(old) = before.filter(|watch| watch.wd != wd) {
+            self.end(old.wd);
         }
         self.names.insert(wd, name);
         if kept { Placed::Kept } else { Placed::Fresh }
     }
 
-    /// Whether the directory `id` is still at the path the watch `held` has.
-    fn is_at(&self, held: &(Folder, String), id: FileId) -> bool {
-        let Some(tree) = self.folders.get(&held.0) else {
-            return false;
-        };
-        tree.watched.get(&held.1).is_some_and(|w| {
-            Self::resolve(&tree.root, w.at.as_ref()).is_ok_and(|(_, now, _)| now == id)
-        })
+    /// Whether the directory `file` is still at the path the watch `held` has.
+    fn is_at(&self, held: (Folder, Id), file: FileId) -> bool {
+        let tree = self.folders.get(&held.0);
+        tree.and_then(|tree| Some((tree, tree.at(held.1)?)))
+            .is_some_and(|(tree, at)| {
+                let mut descent = Descent::new(&tree.root);
+                Self::resolve(&mut descent, at.as_ref()).is_ok_and(|(_, now, _)| now == file)
+            })
     }
 
-    /// Forgets the path `held`, whose watch goes to another path.
-    fn unname(&mut self, held: &(Folder, String)) {
-        if let Some(tree) = self.folders.get_mut(&held.0) {
-            tree.watched.remove(&held.1);
-        }
-    }
-
-    /// Moves the directory at `at` to the timer, for `why`.
-    fn time(&mut self, folder: Folder, at: Option<&IndexPath>, mtime: Time, why: Why) {
+    /// Moves the directory `id` to the timer, for `why`.
+    fn time(&mut self, folder: Folder, id: Id, why: Why) {
         let Some(tree) = self.folders.get_mut(&folder) else {
             return;
         };
-        let key = key(at);
-        let timed = Timed {
-            at: at.cloned(),
-            mtime,
-            why,
+        let Some(mut known) = tree.dirs.at(id).copied() else {
+            return;
         };
-        tree.timed.insert(key.to_owned(), timed);
-        if let Some(w) = tree.watched.remove(key) {
-            self.end(&w);
+        known.how = How::Timed(why);
+        let before = tree.dirs.set(id, known);
+        if let Some(watch) = before.as_ref().and_then(Known::watch) {
+            self.end(watch.wd);
         }
     }
 
@@ -440,31 +480,30 @@ impl LinuxWatcher {
         });
         let (_, others) = self.estimate(now);
         let count = usize::try_from(give_back(limits, others, own)).unwrap_or(usize::MAX);
-        let mut held: Vec<(u64, Folder, Option<IndexPath>, Time)> = self
-            .folders
-            .iter()
-            .flat_map(|(&folder, tree)| {
-                tree.watched
-                    .values()
-                    .map(move |w| (w.order, folder, w.at.clone(), w.mtime))
+        let mut held: Vec<(u64, Folder, Id)> = self
+            .names
+            .values()
+            .filter_map(|&(folder, id)| {
+                let known = self.folders.get(&folder)?.dirs.at(id)?;
+                Some((known.watch()?.order, folder, id))
             })
             .collect();
         held.sort_unstable_by_key(|h| Reverse(h.0));
-        for (_, folder, at, mtime) in held.into_iter().take(count) {
-            let why = Why::Limit(Setting::MaxUserWatches);
-            self.time(folder, at.as_ref(), mtime, why);
+        for (_, folder, id) in held.into_iter().take(count) {
+            self.time(folder, id, Why::Limit(Setting::MaxUserWatches));
             // What it reported and was not read yet is lost with it.
-            self.name(folder, Area::listing(at), now);
+            if let Some(at) = self.folders.get(&folder).and_then(|tree| tree.at(id)) {
+                self.name(folder, Area::listing(at), now);
+            }
         }
     }
 
-    /// Acts on what became of the watch at `at`; whether more may be placed
-    /// in this folder.
+    /// Acts on what became of the watch on the directory `id`, which is at `at`;
+    /// whether more may be placed in this folder.
     fn settle(
         &mut self,
-        folder: Folder,
+        (folder, id): (Folder, Id),
         at: Option<IndexPath>,
-        mtime: Time,
         placed: Placed,
         now: Duration,
     ) -> bool {
@@ -491,56 +530,71 @@ impl LinuxWatcher {
                 false
             }
             Placed::Refused => {
-                self.time(folder, at.as_ref(), mtime, Why::Refused);
+                self.time(folder, id, Why::Refused);
                 true
             }
             Placed::Full => {
                 let why = Why::Limit(Setting::MaxUserWatches);
-                self.time(folder, at.as_ref(), mtime, why);
+                self.time(folder, id, why);
                 self.full(now);
                 false
             }
         }
     }
 
+    /// Places the watch of the directory `id`, or makes sure of the one it has;
+    /// whether more may be placed in this folder.
+    fn attend(
+        &mut self,
+        (folder, id): (Folder, Id),
+        descent: &mut Descent<'_>,
+        now: Duration,
+    ) -> bool {
+        // One before it may have shown that the directory is gone.
+        let Some(at) = self.folders.get(&folder).and_then(|tree| tree.at(id)) else {
+            return true;
+        };
+        let placed = self.place((folder, id), at.as_ref(), descent);
+        self.settle((folder, id), at, placed, now)
+    }
+
     /// After an overflow, makes sure of every watch in `folder`, whose whole
     /// tree was scanned since.
     fn renew(&mut self, folder: Folder, now: Duration) {
-        let epoch = self.epoch;
-        let old: Vec<(Option<IndexPath>, Time)> = self
-            .folders
-            .get(&folder)
-            .into_iter()
-            .flat_map(|tree| tree.watched.values())
-            .filter(|w| w.epoch != epoch)
-            .map(|w| (w.at.clone(), w.mtime))
+        let Some(tree) = self.folders.get(&folder) else {
+            return;
+        };
+        let old = |known: &Known| known.watch().is_some_and(|w| w.epoch != self.epoch);
+        let dirs = tree.dirs.iter();
+        let old: Vec<Id> = dirs
+            .filter(|(_, _, known)| old(known))
+            .map(|(id, _, _)| id)
             .collect();
-        for (at, mtime) in old {
+        let root = Arc::clone(&tree.root);
+        let mut descent = Descent::new(&root);
+        for id in old {
             // One before it may have taken or given back this watch.
-            let watched = self
-                .folders
-                .get(&folder)
-                .is_some_and(|t| t.watched.contains_key(key(at.as_ref())));
-            if watched {
-                let placed = self.place(folder, at.as_ref());
-                self.settle(folder, at, mtime, placed, now);
+            let known = self.folders.get(&folder).and_then(|tree| tree.dirs.at(id));
+            if known.is_some_and(|known| known.watch().is_some()) {
+                // Also when the pool is full: each may have ended.
+                self.attend((folder, id), &mut descent, now);
             }
         }
     }
 
     /// Places watches on the folder's directories that have none, as far as
-    /// the budget goes: the root first, then as [`rank`] orders
-    /// them. One the system refused is tried again only after a scan of the
-    /// `whole` folder.
+    /// the budget goes, in the order of [`rank`]. One the system refused is
+    /// tried again only after a scan of the `whole` folder.
     fn place_all(&mut self, folder: Folder, whole: bool, now: Duration) {
-        let wanted = |t: &&Timed| whole || t.why != Why::Refused;
+        let wanted = |(_, why): &(Id, Why)| whole || *why != Why::Refused;
         let Some(tree) = self.folders.get(&folder) else {
             return;
         };
-        if !tree.timed.values().any(|t| wanted(&t)) {
+        if !tree.dirs.timed().any(|timed| wanted(&timed)) {
             return;
         }
-        let (allowed, why) = match tree.root.top() {
+        let root = Arc::clone(&tree.root);
+        let (allowed, why) = match root.top() {
             Ok(top) if self.kernel.reports(&top) => self.allowance(now),
             Ok(_) => (0, Why::Network),
             Err(ResolveError::RootChanged) => {
@@ -550,42 +604,36 @@ impl LinuxWatcher {
             // What disk it is on is not known.
             Err(_) => (0, Why::Refused),
         };
-        let Some(tree) = self.folders.get_mut(&folder) else {
-            return;
-        };
-        if allowed > 0 {
+        if allowed > 0
+            && let Some(tree) = self.folders.get(&folder)
+        {
             let allowed = usize::try_from(allowed).unwrap_or(usize::MAX);
-            let timed = || tree.timed.values().filter(wanted);
-            let root = timed().find(|t| t.at.is_none()).map(|t| (None, t.mtime));
-            let dirs = timed().filter_map(|t| Some((t.at.clone()?, t.mtime)));
-            let next: Vec<(Option<IndexPath>, Time)> = root
-                .into_iter()
-                .chain(rank(dirs).into_iter().map(|(p, m)| (Some(p), m)))
-                .take(allowed)
-                .collect();
-            for (at, mtime) in next {
-                let placed = self.place(folder, at.as_ref());
-                if !self.settle(folder, at, mtime, placed, now) {
+            let timed = tree.dirs.timed().filter(wanted).map(|(id, _)| id);
+            let dirs = tree.dirs.in_order(timed).into_iter();
+            let dirs = dirs.filter_map(|(id, level)| Some((id, level, tree.dirs.at(id)?.mtime)));
+            let next = rank(dirs, allowed);
+            let mut descent = Descent::new(&root);
+            for id in next {
+                if !self.attend((folder, id), &mut descent, now) {
                     break;
                 }
             }
         }
-        for t in self
-            .folders
-            .get_mut(&folder)
-            .into_iter()
-            .flat_map(|tree| tree.timed.values_mut())
-        {
-            if t.why != Why::Refused {
-                t.why = why;
-            }
+        let tree = self.folders.get(&folder).into_iter();
+        let left: Vec<Id> = tree
+            .flat_map(|tree| tree.dirs.timed())
+            .filter(|(_, old)| *old != Why::Refused && *old != why)
+            .map(|(id, _)| id)
+            .collect();
+        for id in left {
+            self.time(folder, id, why);
         }
     }
 
     /// Starts or stops the timer of each folder.
     fn arm(&mut self, now: Duration) {
         for tree in self.folders.values_mut() {
-            let timed = tree.timed.values().any(|t| t.why != Why::New);
+            let timed = tree.dirs.timed().any(|(_, why)| why != Why::New);
             if !timed && !tree.areas.is_owed() {
                 tree.due = None;
             } else if tree.due.is_none() {
@@ -604,15 +652,14 @@ impl LinuxWatcher {
             return;
         }
         // A watch given back or ended can still have events waiting.
-        let Some((folder, held)) = self.names.get(&event.wd).cloned() else {
+        let Some(&(folder, id)) = self.names.get(&event.wd) else {
             return;
         };
-        let at = self
-            .folders
-            .get(&folder)
-            .and_then(|tree| tree.watched.get(&held))
-            .and_then(|w| w.at.clone());
-        let is_root = held.is_empty();
+        let Some(at) = self.folders.get(&folder).and_then(|tree| tree.at(id)) else {
+            return;
+        };
+        let held = key(at.as_ref()).to_owned();
+        let is_root = at.is_none();
         match event.what {
             What::Unmounted => self.lose(folder, Lost::Unmounted),
             What::Ended if is_root => self.lose(folder, Lost::Removed),
@@ -670,14 +717,7 @@ impl LinuxWatcher {
         self.kernel.close();
         self.names.clear();
         for tree in self.folders.values_mut() {
-            for (key, w) in std::mem::take(&mut tree.watched) {
-                let timed = Timed {
-                    at: w.at,
-                    mtime: w.mtime,
-                    why: Why::Refused,
-                };
-                tree.timed.insert(key, timed);
-            }
+            tree.dirs.time_all(Why::Refused);
             tree.areas.add(Area::WHOLE, now);
         }
         self.arm(now);
@@ -696,8 +736,7 @@ impl LinuxWatcher {
     fn learn_base(&mut self, folder: Folder, area: &Area, scan: &Scan, now: Duration) {
         if let Some(tree) = self.folders.get_mut(&folder)
             && let Some(dir) = area.dir.as_ref().filter(|_| area.depth == Depth::Tree)
-            && !tree.watched.contains_key(dir.as_str())
-            && !tree.timed.contains_key(dir.as_str())
+            && tree.dirs.id(dir.as_str()).is_none()
             && !scan.skipped().iter().any(|s| s.path.as_ref() == Some(dir))
         {
             tree.areas.add(Area::listing(parent_of(dir)), now);
@@ -705,60 +744,64 @@ impl LinuxWatcher {
     }
 
     /// Learns from a scan which directories there are.
-    fn learn(&mut self, folder: Folder, area: &Area, found: &[Found], now: Duration) {
+    fn learn(&mut self, folder: Folder, area: &Area, scan: &Scan, now: Duration) {
         let Some(tree) = self.folders.get(&folder) else {
             return;
         };
-        let dirs = || found.iter().filter(|f| f.entry.kind == Kind::Directory);
         // Another directory has the name now; the event may be still to come.
-        let replaced: Vec<&str> = dirs()
+        let replaced: Vec<IndexPath> = scan
+            .directories()
             .filter(|f| {
-                let held = tree.watched.get(f.path.as_str());
-                held.is_some_and(|w| w.id != f.entry.id)
+                let held = tree.dirs.get(f.path.as_str()).and_then(Known::watch);
+                held.is_some_and(|watch| watch.id != f.entry.id)
             })
-            .map(|f| f.path.as_str())
+            .map(|f| f.path)
             .collect();
-        for key in replaced {
-            self.forget(folder, key);
+        for path in replaced {
+            self.forget(folder, path.as_str());
         }
         let Some(tree) = self.folders.get_mut(&folder) else {
             return;
         };
-        for f in dirs() {
-            let key = f.path.as_str();
+        for f in scan.directories() {
+            let path = f.path.as_str();
             let mtime = f.entry.mtime;
             tree.areas.found(&f.path, now);
-            if let Some(w) = tree.watched.get_mut(key) {
-                w.mtime = mtime;
-            } else if let Some(t) = tree.timed.get_mut(key) {
-                t.mtime = mtime;
+            if let Some(id) = tree.dirs.id(path) {
+                let how = tree.dirs.at(id).map(|known| known.how);
+                how.and_then(|how| tree.dirs.set(id, Known { mtime, how }));
             } else {
-                let timed = Timed {
-                    at: Some(f.path.clone()),
-                    mtime,
-                    why: Why::New,
-                };
-                tree.timed.insert(key.to_owned(), timed);
+                let how = How::Timed(Why::New);
+                tree.dirs.insert(path, Known { mtime, how });
                 if area.depth == Depth::Listing {
-                    tree.areas.add(Area::tree(Some(f.path.clone())), now);
+                    tree.areas.add(Area::tree(Some(f.path)), now);
                 }
             }
         }
         // No event tells that a directory on the timer is gone.
-        let seen: HashSet<&str> = dirs().map(|f| f.path.as_str()).collect();
+        let is_seen = |path: &str| {
+            let entry = scan.entry(path);
+            entry.is_some_and(|entry| entry.kind == Kind::Directory)
+        };
         let base = key(area.dir.as_ref());
-        let gone: Vec<String> = tree
-            .timed
-            .range(beneath(base))
-            .filter(|(k, _)| area.depth == Depth::Tree || above(k) == base)
-            .filter(|(k, t)| {
-                !seen.contains(k.as_str())
+        if tree.dirs.timed().next().is_none() {
+            return;
+        }
+        let scanned = match area.depth {
+            Depth::Tree => tree.dirs.beneath(base),
+            Depth::Listing => tree.dirs.inside(base),
+        };
+        let mut descent = Descent::new(&tree.root);
+        let gone: Vec<String> = scanned
+            .filter(|(_, path, known)| {
+                known.timed().is_some()
+                    && !is_seen(path)
                     && matches!(
-                        Self::resolve(&tree.root, t.at.as_ref()),
+                        Self::resolve(&mut descent, tree.named(path.clone()).as_ref()),
                         Err(Placed::Gone | Placed::Foreign)
                     )
             })
-            .map(|(k, _)| k.clone())
+            .map(|(_, path, _)| path)
             .collect();
         for key in &gone {
             self.forget(folder, key);
@@ -766,23 +809,27 @@ impl LinuxWatcher {
     }
 }
 
-/// The key of the directory above the one at `key`.
-fn above(key: &str) -> &str {
-    key.rsplit_once('/').map_or("", |(dir, _)| dir)
+/// The directory whose [`key`] is `path`.
+fn directory(path: String, policy: NamePolicy) -> Option<IndexPath> {
+    (!path.is_empty()).then(|| IndexPath::admitted(path, policy))
 }
 
-/// Directories with their modification times, in the order watches go to
-/// them: the shallowest first, then the most recently changed, then by path.
-fn rank(dirs: impl Iterator<Item = (IndexPath, Time)>) -> Vec<(IndexPath, Time)> {
-    let mut dirs: Vec<_> = dirs.collect();
-    dirs.sort_by_cached_key(|(path, mtime)| {
-        (
-            path.names().count(),
-            Reverse(*mtime),
-            path.as_str().to_owned(),
-        )
+/// The `most` directories that watches go to, in the order they get them, from
+/// their levels and modification times, given in the order of a tree: the
+/// shallowest first, then the most recently changed, then by path. Those deeper
+/// than [`HELD`] go by path in turns of so many levels.
+fn rank(dirs: impl Iterator<Item = (Id, usize, Time)>, most: usize) -> Vec<Id> {
+    let mut dirs: Vec<(usize, (Id, usize, Time))> = dirs.enumerate().collect();
+    dirs.sort_by_key(|(_, (_, level, mtime))| (*level, Reverse(*mtime)));
+    dirs.truncate(most);
+    dirs.sort_by_key(|(place, (_, level, _))| {
+        if *level <= HELD {
+            (*level, 0)
+        } else {
+            (HELD + level.div_ceil(HELD), *place)
+        }
     });
-    dirs
+    dirs.into_iter().map(|(_, (id, _, _))| id).collect()
 }
 
 impl Watcher for LinuxWatcher {
@@ -790,17 +837,15 @@ impl Watcher for LinuxWatcher {
         self.close(folder);
         let mut tree = Tree {
             root,
-            watched: BTreeMap::new(),
-            timed: BTreeMap::new(),
+            dirs: Dirs::default(),
             areas: Areas::default(),
             due: None,
         };
-        tree.timed.insert(
-            String::new(),
-            Timed {
-                at: None,
+        tree.dirs.insert(
+            "",
+            Known {
                 mtime: Time { secs: 0, nanos: 0 },
-                why: Why::New,
+                how: How::Timed(Why::New),
             },
         );
         tree.areas.add(Area::WHOLE, now);
@@ -844,7 +889,7 @@ impl Watcher for LinuxWatcher {
                     tree.areas.learn_unread(scan, now);
                 }
                 self.learn_base(folder, area, scan, now);
-                self.learn(folder, area, scan.found(), now);
+                self.learn(folder, area, scan, now);
                 self.place_all(folder, whole, now);
             }
             Err(ResolveError::RootChanged) => {
@@ -872,8 +917,11 @@ impl Watcher for LinuxWatcher {
         for (&folder, tree) in &mut self.folders {
             if tree.due.is_some_and(|due| due <= now) {
                 tree.due = Some(now.saturating_add(TIMED_SCAN));
-                for t in tree.timed.values() {
-                    tree.areas.add(Area::listing(t.at.clone()), now);
+                for (id, _) in tree.dirs.timed() {
+                    if let Some(path) = tree.dirs.path(id) {
+                        let at = directory(path, tree.root.policy());
+                        tree.areas.add(Area::listing(at), now);
+                    }
                 }
                 tree.areas.again(now);
             }
@@ -897,8 +945,8 @@ impl Watcher for LinuxWatcher {
     fn problems(&self, folder: Folder) -> Vec<Problem> {
         let count = |why| {
             let timed = self.folders.get(&folder).into_iter();
-            let timed = timed.flat_map(|tree| tree.timed.values());
-            u64::try_from(timed.filter(|t| t.why == why).count()).unwrap_or(u64::MAX)
+            let timed = timed.flat_map(|tree| tree.dirs.timed());
+            u64::try_from(timed.filter(|(_, of)| *of == why).count()).unwrap_or(u64::MAX)
         };
         let limit = |setting| Problem::WatchLimit {
             setting,
@@ -923,6 +971,7 @@ impl Watcher for LinuxWatcher {
     }
 }
 
+mod dirs;
 // `cfg(test)` alone, so that cargo-mutants knows the tests for test code.
 #[cfg(test)]
 mod tests;
