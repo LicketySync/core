@@ -1224,6 +1224,10 @@ impl Device {
             .runner
             .open(config, folders.iter().map(on_disk).collect());
         opened.await.unwrap();
+        // Until it runs: a peer that is connected sooner hangs up when a busy
+        // disk holds the start up for longer than `HELLO_TIMEOUT` of `Fast`, and
+        // no test connects again.
+        self.runner.look(|_, _| ()).await.unwrap();
     }
 
     fn path(&self, file: &str) -> PathBuf {
