@@ -66,6 +66,11 @@ changed and why.
     other choice, but the checks build with every feature and without a page. Every other build still
     has none and says so. `ci/check-dep-info.sh` takes files packed with gzip under the target
     directory, which can hold no Rust source as they are not UTF-8 (TM-7).
+- Engine: a folder no longer keeps the disk busy without end after a link went together with what it
+  hid. A file that was missed once, and then hidden, waited to be taken for deleted until its
+  directory was, and the directory waited until nothing in it was hidden: the engine listed both
+  again and again, at once, until the next start. Now what is hidden is forgotten with the link that
+  hid it. Runs of the simulator that never came to rest showed it.
 - Engine, index, protocol: a device that was put back from a backup, or a copy of one, writes under a
   new random ID once it finds that out, and what it lost stands beside what it saves (`protocol.md`
   §4.4, "Writer IDs", TM-41). Until now it numbered its versions on, so that a file it saved could

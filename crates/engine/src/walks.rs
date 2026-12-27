@@ -574,10 +574,16 @@ impl Engine {
             return;
         };
         if f.disk.is_unseen(&at.1) || f.disk.hides_beneath(&at.1) {
-            // Nobody is known to have deleted it: a look puts it back.
+            // Nobody is known to have deleted it: a look puts it back. What is hidden
+            // beneath it is looked at too: it would wait for the doubts above it, and
+            // no listing settles those while something is hidden.
             let pending = self.local.pending(at.0);
-            pending.walks.forgets(&at.1);
-            pending.due.insert(at.1);
+            let hidden = |p: &String| f.disk.is_unseen(p) || f.disk.hides_beneath(p);
+            let beneath = pending.walks.missed_beneath(&at.1);
+            for path in beneath.into_iter().filter(hidden).chain([at.1]) {
+                pending.walks.forgets(&path);
+                pending.due.insert(path);
+            }
             return;
         }
         if deletes.is_err() {

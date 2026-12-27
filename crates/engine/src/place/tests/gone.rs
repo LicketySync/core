@@ -98,6 +98,42 @@ fn a_file_that_is_back_before_the_second_listing_starts_the_proof_again() {
     assert_eq!(paths(&net, 0), [""; 0]);
 }
 
+/// Bug: a file was missed once, and then a link hid it and went with all around it. The
+/// file waited to be put back until its directory was proven gone, which it could not
+/// be with the file hidden in it, and the engine looked at every file around it over
+/// and over.
+#[test]
+fn a_hidden_file_does_not_wait_for_its_directory_to_be_proven_gone() {
+    for recorded in [false, true] {
+        let mut net = pair(1);
+        for dir in ["p", "p/a/x"].iter().take(1 + usize::from(recorded)) {
+            net.with(0, |e, cx| e.mkdir(cx, folder(), dir, 1)).unwrap();
+        }
+        send(&mut net, "p/a/x/f", b"one");
+        edit(&mut net, "p/a", None);
+        says_of(&mut net, "p/a/x/f", false);
+        net.settle();
+        let doubts = |net: &mut Net| {
+            let pending = net.nodes[1].engine.local.pending(folder());
+            pending.walks.doubts("p/a/x/f")
+        };
+        assert!(doubts(&mut net), "missed once");
+        files(&mut net).link(folder(), "p/a");
+        says_of(&mut net, "p/a", false);
+        net.settle();
+        let f = &net.nodes[1].engine.folders[&folder()];
+        assert!(f.disk.is_unseen("p/a/x/f"));
+        edit(&mut net, "p/a", None);
+        files(&mut net).log.clear();
+        net.advance(Duration::from_secs(600));
+        assert_eq!(on_disk(&net, "p/a/x/f"), file(b"one"));
+        assert!(!doubts(&mut net) && !seeks(&mut net));
+        let looks = times(&net, "look");
+        assert!(looks < 40, "{looks}, recorded {recorded}");
+        settled(&net);
+    }
+}
+
 #[test]
 fn a_file_that_the_last_look_finds_is_not_deleted() {
     let mut net = pair(1);
