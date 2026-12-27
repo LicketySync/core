@@ -61,9 +61,46 @@ struct Done<'a> {
     check: Check,
     /// The entries it wrote (`crate::entries`).
     saved: Saved,
+    began: Began,
     /// It raised the greatest watermark held and expired a record, or
     /// lowered it: rounds are owed once it commits.
     moved: bool,
+}
+
+/// What a folder's writes go by after its transaction (`Writing`).
+#[derive(Clone, Copy)]
+struct Began {
+    /// It writes: it did before, or a round of it ended caught up.
+    writes: bool,
+    /// A peer's cursor drew a new writer ID since the folder opened.
+    cursor_drew: bool,
+}
+
+impl Began {
+    const fn of(f: &Folder) -> Self {
+        Self {
+            writes: f.writing.from.is_none(),
+            cursor_drew: f.writing.cursor_drew,
+        }
+    }
+
+    /// Whether the folder writes, now that a round of it ended.
+    const fn round_ended(&mut self, caught_up: bool) -> bool {
+        self.writes |= caught_up;
+        self.writes
+    }
+
+    /// The transaction serves a peer whose cursor is above the local sequence
+    /// (4.5): a new epoch, and once each time the folder opens, since a peer can
+    /// claim that falsely, a new writer ID (4.4, "Writer IDs" 3).
+    fn redraw(&mut self, txn: &mut Txn<'_>, cx: &mut dyn Context) {
+        let rng = &mut |b: &mut [u8]| cx.fill_random(b);
+        txn.redraw_epoch(rng);
+        if !self.cursor_drew {
+            txn.draw_writer_id(rng);
+            self.cursor_drew = true;
+        }
+    }
 }
 
 /// What one folder's transaction did about a watermark check.
@@ -187,7 +224,7 @@ impl Engine {
             let ops = shared.sync.ops.remove(id).unwrap_or_default();
             let owes = f.free_due
                 || f.open_changes.is_some()
-                || f.check_due
+                || f.checks()
                 || f.disk.save_now
                 || f.losses.due;
             if ops.is_empty() && !owes {
@@ -247,11 +284,16 @@ impl Engine {
                 d.took_open,
                 d.check,
                 d.saved,
+                d.began,
             ));
         }
-        for (id, freed, deleted, took, took_open, check, saved) in after {
+        for (id, freed, deleted, took, took_open, check, saved, began) in after {
             if let Some(f) = folders.get_mut(&id) {
                 f.disk.saved(saved);
+                if began.writes {
+                    f.writing.from = None;
+                }
+                f.writing.cursor_drew = began.cursor_drew;
                 if check != Check::NotMade {
                     f.check_due = false;
                 }
@@ -263,9 +305,7 @@ impl Engine {
                     f.free_due = false;
                 }
                 if took_open {
-                    let open = f.open_changes.take();
-                    f.pending_free
-                        .extend(open.into_iter().flat_map(|o| o.changes.freed));
+                    f.open_stored();
                 }
                 f.pending_free.extend(freed);
                 // Each deleted blob marks the book; what the transaction
@@ -320,6 +360,7 @@ fn run_folder<'f>(
 ) -> Result<FolderOutcome<'f>, StorageError> {
     // The last signing's time when a check is due and the device signs.
     let check_at = (f.check_due && f.signs()).then_some(f.signed_at);
+    let mut began = Began::of(f);
     let Folder {
         id,
         index,
@@ -333,8 +374,7 @@ fn run_folder<'f>(
         ..
     } = f;
     let folder = *id;
-    let took_open = stage_open(cx, &folder, open_changes.as_ref())?;
-    let mut staged = took_open;
+    let mut staged = stage_open(cx, &folder, open_changes.as_ref())?;
     let mut txn = index.begin();
     let mut paths: BTreeSet<String> = BTreeSet::new();
     let mut bases = Moves::default();
@@ -377,12 +417,9 @@ fn run_folder<'f>(
                 page,
                 records,
             } => {
-                let (judged, changed) = accept_page(
-                    &mut txn, folder, peer, page, records, shared, cx, &mut paths,
+                let judged = accept_page(
+                    &mut txn, folder, peer, page, records, shared, cx, book, &mut paths,
                 );
-                // A page that held or dropped nothing (duplicates, say)
-                // changes nothing the chunk book is computed from.
-                book.dirty |= changed;
                 shared.sync.judged.push(judged);
             }
             Op::RoundEnded {
@@ -392,7 +429,9 @@ fn run_folder<'f>(
                 cursor,
             } => {
                 txn.round_ended(device, caught_up, cursor, shared.clock_us);
-                round_cleanups(&mut txn, folder, peer, shared, cx, book, &mut paths);
+                if began.round_ended(caught_up) {
+                    round_cleanups(&mut txn, folder, peer, shared, cx, book, &mut paths);
+                }
                 do_free = true;
             }
             Op::CursorAdvanced {
@@ -401,12 +440,13 @@ fn run_folder<'f>(
                 through,
             } => txn.cursor_advanced(device, epoch, through),
             Op::Placed(files) => placed(&mut txn, disk, files, &mut paths, &mut bases),
-            Op::Redraw => txn.redraw_epoch(&mut |b: &mut [u8]| cx.fill_random(b)),
+            Op::Redraw => began.redraw(&mut txn, cx),
         }
     }
-    let check = check_at.map_or(Check::NotMade, |at| {
-        check_watermark(&mut txn, folder, at, shared, cx, &mut paths)
-    });
+    let check = match check_at.filter(|_| began.writes) {
+        Some(at) => check_watermark(&mut txn, folder, at, shared, cx, &mut paths),
+        None => Check::NotMade,
+    };
     // After everything that drops a version, before what of it is freed and
     // before the disk follows.
     let mut listed = Listed::default();
@@ -428,10 +468,7 @@ fn run_folder<'f>(
         shared.sync.touched.insert(folder, paths);
     }
     let (changes, pending): (ChangeSet, Pending<'f>) = txn.finish();
-    if !changes.is_empty() || !changes.freed.is_empty() {
-        stage_changes(cx.storage(), &folder, &changes)?;
-        staged = true;
-    }
+    staged |= stage_index(cx, &folder, &changes)?;
     Ok(FolderOutcome {
         done: Done {
             folder,
@@ -439,13 +476,27 @@ fn run_folder<'f>(
             freed: changes.freed.into_iter().chain(listed.unkept).collect(),
             deleted,
             took_frees: do_free,
-            took_open,
+            took_open: open_changes.is_some(),
             check,
             saved,
+            began,
             moved,
         },
         staged,
     })
+}
+
+/// Stages `changes` of the index; whether there are any.
+fn stage_index(
+    cx: &mut dyn Context,
+    folder: &FolderId,
+    changes: &ChangeSet,
+) -> Result<bool, StorageError> {
+    let any = !changes.is_empty() || !changes.freed.is_empty();
+    if any {
+        stage_changes(cx.storage(), folder, changes)?;
+    }
+    Ok(any)
 }
 
 /// What [`stage_losses`] did.
@@ -486,7 +537,7 @@ fn stage_losses(
 
 /// Stages what the folder's open left to store, the verification key before
 /// anything of the folder. Whether there was anything.
-fn stage_open(
+pub(crate) fn stage_open(
     cx: &mut dyn Context,
     folder: &FolderId,
     open: Option<&OpenChanges>,
@@ -736,8 +787,7 @@ fn write(
 
 /// Steps 2 to 9 of 4.4 for one page's records from `peer`, in order, up to
 /// and including the first refusal that closes (a forged record), with the
-/// connection's own verification budget. Its judgements, and whether a
-/// record was held or dropped.
+/// connection's own verification budget. Its judgements.
 #[allow(
     clippy::too_many_arguments,
     reason = "one phase B step and its context"
@@ -750,8 +800,9 @@ fn accept_page(
     records: Vec<Record>,
     shared: &mut Shared<'_>,
     cx: &mut dyn Context,
+    book: &mut ChunkBook,
     paths: &mut BTreeSet<String>,
-) -> (Judged, bool) {
+) -> Judged {
     let n = records.len();
     let t = tick(cx, peer);
     let Shared {
@@ -768,7 +819,7 @@ fn accept_page(
         .and_then(|c| c.protocol.notes_mut(t, &folder));
     let (Some(device), Some(notes)) = (device, notes) else {
         // The connection closed since the page came: nothing to judge for.
-        return (Judged::skipped(peer, folder, page, n), false);
+        return Judged::skipped(peer, folder, page, n);
     };
     let mut fill = |b: &mut [u8]| cx.fill_random(b);
     let mut arrival = Arrival {
@@ -778,7 +829,6 @@ fn accept_page(
         rng: &mut fill,
     };
     let mut results = Vec::with_capacity(n);
-    let mut changed = false;
     for record in records {
         match txn.accept(record, &mut arrival) {
             Ok(acc) => {
@@ -789,7 +839,9 @@ fn accept_page(
                 if acc.judgement.held() {
                     sync.push(folder, acc.hash, Some(peer));
                 }
-                changed |= acc.judgement.held() || !acc.dropped.is_empty();
+                // A page that held or dropped nothing (duplicates, say)
+                // changes nothing the chunk book is computed from.
+                book.dirty |= acc.judgement.held() || !acc.dropped.is_empty();
                 paths.extend(acc.paths.iter().cloned());
                 note(folder, acc.hash, &acc, issues, counters);
             }
@@ -800,13 +852,12 @@ fn accept_page(
             }
         }
     }
-    let judged = Judged {
+    Judged {
         peer,
         folder,
         page,
         results,
-    };
-    (judged, changed)
+    }
 }
 
 /// The issues and counters one accepted record raises (4.7 item 7).

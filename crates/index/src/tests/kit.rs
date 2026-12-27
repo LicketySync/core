@@ -21,6 +21,7 @@ use licketysync_keys::sig::Signing;
 use licketysync_keys::suite::sizes::ML_DSA_65_SIG;
 use licketysync_keys::{
     CipherHash, DeviceId, FolderKey, PathTag, RecordHash, SetDigest, Suite, Tier, WriteKey,
+    WriterId,
 };
 use licketysync_protocol::Cause;
 use licketysync_protocol::connection::{Judgement, NoteBudget, ReconcileServe};
@@ -66,6 +67,11 @@ pub(crate) fn other_key() -> WriteKey {
 /// A device ID: 32 bytes of `n`.
 pub(crate) fn dev(n: u8) -> DeviceId {
     DeviceId([n; 32])
+}
+
+/// A writer ID: 32 bytes of `n`.
+pub(crate) fn wid(n: u8) -> WriterId {
+    WriterId([n; 32])
 }
 
 /// The clock of the fixtures: 2027-01-15 in microseconds since the epoch.
@@ -143,6 +149,7 @@ pub(crate) fn tombstone(path: &str, kind: Kind, mtime_ns: i64) -> Put {
 /// wall clock (microseconds), randomness, a connection's note budget and the
 /// `mtime_ns` its next fixture write takes.
 pub(crate) struct Dev {
+    own: u8,
     pub(crate) ix: Index,
     pub(crate) store: MemoryStore,
     pub(crate) rng: Rng,
@@ -159,11 +166,16 @@ impl Dev {
     /// committed).
     pub(crate) fn new(tier: Tier, own: u8) -> Self {
         let mut rng = Rng(u64::from(own) << 16 | 7);
-        let (ix, created) =
-            Index::create(folder_key(tier), dev(own), &mut |b| rng.fill(b)).unwrap();
+        // The tests name its writer ID; one drawn later is random.
+        let mut fill = |b: &mut [u8]| match b.len() {
+            32 => b.fill(own),
+            _ => rng.fill(b),
+        };
+        let (ix, created) = Index::create(folder_key(tier), &mut fill).unwrap();
         let mut store = MemoryStore::new();
         store.commit(&created).unwrap();
         Self {
+            own,
             ix,
             store,
             rng,
@@ -188,7 +200,12 @@ impl Dev {
 
     /// This device's ID.
     pub(crate) fn id(&self) -> DeviceId {
-        self.ix.own()
+        dev(self.own)
+    }
+
+    /// The writer ID it writes under now.
+    pub(crate) fn wid(&self) -> WriterId {
+        self.ix.writer_id().unwrap()
     }
 
     /// Writes `changes` in one commit at this device's clock.
@@ -447,10 +464,9 @@ impl Dev {
     /// Reopens the index from the store at this device's clock.
     pub(crate) fn reopen(&mut self) -> OpenReport {
         let key = folder_key(self.ix.tier());
-        let own = self.ix.own();
         let stored = self.store.load().unwrap();
         let mut rng = self.rng.clone();
-        let (ix, report) = Index::open(key, own, stored, self.clock, &mut |b| rng.fill(b)).unwrap();
+        let (ix, report) = Index::open(key, stored, self.clock, &mut |b| rng.fill(b)).unwrap();
         self.rng = rng;
         self.ix = ix;
         self.store.commit(&report.changes).unwrap();
@@ -564,8 +580,8 @@ fn forge_body(
     body.encode_to_vec()
 }
 
-/// The sealed metadata of a valid file at `path` by `device` at `counter`.
-pub(crate) fn sealed_file(path: &str, device: DeviceId, counter: u64) -> SealedMeta {
+/// The sealed metadata of a valid file at `path` under `writer` at `counter`.
+pub(crate) fn sealed_file(path: &str, writer: WriterId, counter: u64) -> SealedMeta {
     SealedMeta {
         path: path.into(),
         kind: 1,
@@ -574,7 +590,7 @@ pub(crate) fn sealed_file(path: &str, device: DeviceId, counter: u64) -> SealedM
         mode: 0o644,
         plain_hashes: vec![vec![9; 32]],
         written_at: 0,
-        device_id: device.0.to_vec(),
+        writer_id: writer.0.to_vec(),
         counter,
         vector: vec![],
         deleted: false,
@@ -583,9 +599,9 @@ pub(crate) fn sealed_file(path: &str, device: DeviceId, counter: u64) -> SealedM
 }
 
 /// A vector entry.
-pub(crate) fn entry(device: DeviceId, counter: u64) -> VectorEntry {
+pub(crate) fn entry(writer: WriterId, counter: u64) -> VectorEntry {
     VectorEntry {
-        device_id: device.0.to_vec(),
+        writer_id: writer.0.to_vec(),
         counter,
     }
 }
@@ -598,20 +614,20 @@ pub(crate) fn chunk(n: u8) -> Chunk {
     }
 }
 
-/// A cleanup signed by the folder key: `device` at `counter`, these groups,
+/// A cleanup signed by the folder key: `writer` at `counter`, these groups,
 /// no watermark.
 pub(crate) fn cleanup(
-    device: DeviceId,
+    writer: WriterId,
     counter: u64,
     groups: &[(Option<RecordHash>, Vec<RecordHash>)],
 ) -> SignedRecord {
-    watermarked(device, counter, 0, groups)
+    watermarked(writer, counter, 0, groups)
 }
 
-/// A cleanup signed by the folder key: `device` at `counter`, carrying the
+/// A cleanup signed by the folder key: `writer` at `counter`, carrying the
 /// watermark `forget_before`, these groups (none: case (d)).
 pub(crate) fn watermarked(
-    device: DeviceId,
+    writer: WriterId,
     counter: u64,
     forget_before: u64,
     groups: &[(Option<RecordHash>, Vec<RecordHash>)],
@@ -619,7 +635,7 @@ pub(crate) fn watermarked(
     let w = write_key();
     let keys = w.record_keys();
     let meta = CleanupMeta {
-        device_id: device.0.to_vec(),
+        writer_id: writer.0.to_vec(),
         counter,
         forget_before,
     }

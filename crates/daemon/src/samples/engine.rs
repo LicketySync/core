@@ -216,6 +216,10 @@ fn opens(name: &str, (scenario, seed, device): (&str, u64, u64), tier: Tier, hel
     let store = SqliteStorage::open(&path).unwrap();
     let before = store.scan(b"e/").unwrap();
     assert_eq!(kinds(&before).concat(), held);
+    let bases = sample["finds"]["files"].as_array().unwrap().iter();
+    let mut bases = bases.flat_map(|file| file["bases"].as_array().unwrap());
+    let copy = bases.any(|base| base[0].as_str().unwrap().starts_with("Copy"));
+    assert_eq!(copy, name == "write", "a conflict copy is on one's disk");
 
     let seed = unhex(&sample["device_seed"]).try_into().unwrap();
     let key = String::from_utf8(unhex(&sample["opened_with"])).unwrap();
@@ -272,7 +276,7 @@ fn opens(name: &str, (scenario, seed, device): (&str, u64, u64), tier: Tier, hel
 fn a_kept_store_with_a_write_key_opens_as_it_was() {
     opens(
         "write",
-        ("engine-person", 23, 0),
+        ("engine-person", 33, 1),
         Tier::Write,
         "abcdfhlmoprsuvxy",
     );

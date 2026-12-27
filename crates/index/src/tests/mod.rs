@@ -48,6 +48,7 @@ mod structures;
 mod vectors;
 mod views;
 mod watermark;
+mod writer_ids;
 
 /// The fixed seed every property test of this crate runs from in the gate,
 /// so that the gate is deterministic; the keys and protocol crates' tests

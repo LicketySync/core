@@ -26,13 +26,13 @@ fn fill(byte: u8) -> impl FnMut(&mut [u8]) {
     move |b: &mut [u8]| b.fill(byte)
 }
 
-fn dev(n: u8) -> DeviceId {
-    DeviceId([n; 32])
+fn dev(n: u8) -> WriterId {
+    WriterId([n; 32])
 }
 
 fn dot(n: u8, counter: u64) -> Dot {
     Dot {
-        device: dev(n),
+        writer: dev(n),
         counter,
     }
 }
@@ -86,12 +86,27 @@ fn sealed_meta(path: &str) -> SealedMeta {
         mode: 0,
         plain_hashes: vec![vec![0; 32]],
         written_at: 0,
-        device_id: vec![2; 32],
+        writer_id: vec![2; 32],
         counter: 100,
         vector: vec![],
         deleted: false,
         tree: false,
     }
+}
+
+/// The fault of a record of [`sealed_meta`] at `a/b` with an unknown `kind`:
+/// what the seal says beside it is kept.
+fn newer(kind: u32, counter: u64) -> WriterFault {
+    WriterFault::Kind(Box::new(Newer {
+        kind,
+        path: "a/b".into(),
+        dot: Dot {
+            writer: WriterId([2; 32]),
+            counter,
+        },
+        vector: Vector::default(),
+        deleted: false,
+    }))
 }
 
 /// Signs a body around arbitrary sealed metadata bytes at `path_tag`,
@@ -374,9 +389,9 @@ fn every_writer_fault_of_step_seven() {
             WriterFault::Path(PathError::Absolute),
         ),
         (
-            with(&|m| m.device_id = vec![2; 31]),
+            with(&|m| m.writer_id = vec![2; 31]),
             &one,
-            WriterFault::DeviceId(31),
+            WriterFault::WriterId(31),
         ),
         (with(&|m| m.counter = 0), &one, WriterFault::Counter(0)),
         (
@@ -388,7 +403,7 @@ fn every_writer_fault_of_step_seven() {
             with(&|m| {
                 m.vector = (0..33u8)
                     .map(|i| VectorEntry {
-                        device_id: vec![i; 32],
+                        writer_id: vec![i; 32],
                         counter: 1,
                     })
                     .collect();
@@ -399,17 +414,17 @@ fn every_writer_fault_of_step_seven() {
         (
             with(&|m| {
                 m.vector = vec![VectorEntry {
-                    device_id: vec![1; 31],
+                    writer_id: vec![1; 31],
                     counter: 1,
                 }];
             }),
             &one,
-            WriterFault::VectorDevice(31),
+            WriterFault::VectorWriter(31),
         ),
         (
             with(&|m| {
                 m.vector = vec![VectorEntry {
-                    device_id: vec![1; 32],
+                    writer_id: vec![1; 32],
                     counter: 0,
                 }];
             }),
@@ -419,7 +434,7 @@ fn every_writer_fault_of_step_seven() {
         (
             with(&|m| {
                 m.vector = vec![VectorEntry {
-                    device_id: vec![1; 32],
+                    writer_id: vec![1; 32],
                     counter: 100,
                 }];
             }),
@@ -430,11 +445,11 @@ fn every_writer_fault_of_step_seven() {
             with(&|m| {
                 m.vector = vec![
                     VectorEntry {
-                        device_id: vec![3; 32],
+                        writer_id: vec![3; 32],
                         counter: 1,
                     },
                     VectorEntry {
-                        device_id: vec![1; 32],
+                        writer_id: vec![1; 32],
                         counter: 1,
                     },
                 ];
@@ -446,11 +461,11 @@ fn every_writer_fault_of_step_seven() {
             with(&|m| {
                 m.vector = vec![
                     VectorEntry {
-                        device_id: vec![1; 32],
+                        writer_id: vec![1; 32],
                         counter: 1,
                     },
                     VectorEntry {
-                        device_id: vec![1; 32],
+                        writer_id: vec![1; 32],
                         counter: 2,
                     },
                 ];
@@ -507,7 +522,7 @@ fn every_writer_fault_of_step_seven() {
             &[],
             WriterFault::FileWithoutChunks,
         ),
-        (with(&|m| m.kind = 3), &one, WriterFault::Kind(3)),
+        (with(&|m| m.kind = 3), &one, newer(3, 100)),
         // The kind is checked after every check that does not depend on it: a
         // record with an unknown kind and a shared fault is the shared fault,
         // whichever check finds it.
@@ -523,7 +538,7 @@ fn every_writer_fault_of_step_seven() {
             with(&|m| {
                 m.kind = 3;
                 m.vector = vec![VectorEntry {
-                    device_id: vec![1; 32],
+                    writer_id: vec![1; 32],
                     counter: 0,
                 }];
             }),
@@ -571,11 +586,11 @@ fn every_writer_fault_of_step_seven() {
         // The checks run in order: the device ID before the counter.
         (
             with(&|m| {
-                m.device_id = vec![];
+                m.writer_id = vec![];
                 m.counter = 0;
             }),
             &one,
-            WriterFault::DeviceId(0),
+            WriterFault::WriterId(0),
         ),
     ];
     for (m, chunks, fault) in cases {
@@ -613,14 +628,14 @@ fn every_writer_fault_of_step_seven() {
         with(&|m| m.counter = MAX_COUNTER),
         with(&|m| {
             m.vector = vec![VectorEntry {
-                device_id: vec![1; 32],
+                writer_id: vec![1; 32],
                 counter: 99,
             }];
         }),
         with(&|m| {
             m.vector = (0..32u8)
                 .map(|i| VectorEntry {
-                    device_id: vec![i; 32],
+                    writer_id: vec![i; 32],
                     counter: 1,
                 })
                 .collect();
@@ -646,7 +661,7 @@ fn every_writer_fault_of_step_seven() {
     // the watermark not below the counter.
     let cmw = |device: usize, counter: u64, forget_before: u64| {
         CleanupMeta {
-            device_id: vec![2; device],
+            writer_id: vec![2; device],
             counter,
             forget_before,
         }
@@ -685,7 +700,7 @@ fn every_writer_fault_of_step_seven() {
     assert!(forge_cleanup(&key, &cm(32, 1)).open(&keys).is_ok());
     assert_eq!(
         forge_cleanup(&key, &cm(31, 1)).open(&keys).err(),
-        Some(WriterFault::DeviceId(31))
+        Some(WriterFault::WriterId(31))
     );
     assert_eq!(
         forge_cleanup(&key, &cm(32, 0)).open(&keys).err(),
@@ -712,10 +727,10 @@ fn every_writer_fault_of_step_seven() {
         WriterFault::Meta(WireError::Truncated),
         WriterFault::Path(PathError::Nul),
         WriterFault::PathTag,
-        WriterFault::DeviceId(1),
+        WriterFault::WriterId(1),
         WriterFault::Counter(0),
         WriterFault::VectorLength,
-        WriterFault::VectorDevice(1),
+        WriterFault::VectorWriter(1),
         WriterFault::VectorCounterZero,
         WriterFault::VectorCounterNotBelow,
         WriterFault::VectorOrder,
@@ -729,7 +744,7 @@ fn every_writer_fault_of_step_seven() {
         },
         WriterFault::DirectoryWithChunks,
         WriterFault::FileWithoutChunks,
-        WriterFault::Kind(9),
+        newer(9, 1),
     ] {
         assert_ne!(fault.to_string(), "");
     }
@@ -950,7 +965,7 @@ fn the_writer_refuses_what_a_reader_would() {
         DraftError::StoredLen(1),
         DraftError::Groups(0),
         DraftError::Names(0),
-        DraftError::Fault(WriterFault::Kind(3)),
+        DraftError::Fault(WriterFault::PathTag),
         DraftError::Seal(MetaError::OverPadded),
         DraftError::Refused(WireError::Truncated),
     ] {

@@ -42,7 +42,7 @@ self-chosen name; **Hello** is the first message of the handshake, listing what 
 and its limits; the **index** is the folder's set of signed **records**, each carrying in the clear
 a keyed **path tag** (its file ID, which names its path to key holders only) and the fingerprints of
 the versions it replaces, and, sealed, the **writer ID** its signer claims (random, one per device
-and folder, drawn anew after a restore; to come, the device ID until then), a counter under that ID
+and folder, drawn anew after a restore), a counter under that ID
 and a **version vector**; a device keeps only the latest versions of each path, a **tombstone**
 marks a deleted file, one **tree delete** a deleted directory with everything beneath it, and a
 write holder's signed **cleanup** tells sealed peers which records to forget; a **chunk** is a piece
@@ -151,8 +151,8 @@ holder off and later letting through, together, the deletions it missed, so that
 and signs nothing past them for a year, again each time, which costs storage and never a file, and
 matters only where no other write holder signs (`protocol.md` §4.4, "What holds forgetting back");
 and **keep a restored device from noticing** by cutting it off for a minute after its start, so that
-what it then writes can replace what it wrote after the backup, the file going to the archive (to
-come; `protocol.md` §4.4, "Why it is safe" 8c).
+what it then writes can replace what it wrote after the backup, the file going to the archive
+(`protocol.md` §4.4, "Why it is safe" 8c).
 
 Cannot: read contents, names, index records, keys or key material; learn the folder ID, a device's
 identity key or any key from the hashes, or link two beacons to one folder or to one device by their
@@ -226,7 +226,7 @@ again, which costs write holders what section 3.3 says of a sealed peer's replay
 holder's only link, hold forgetting back as section 3.3 says of a sealed peer, by releasing the
 folder's deletions to it slowly (`protocol.md` §4.4, "What holds forgetting back"); keep a restored
 device from noticing, and make a write holder draw a new writer ID, as section 3.3 says of a sealed
-peer (to come). Cannot: change anything, because every peer rejects a record the folder key did not
+peer. Cannot: change anything, because every peer rejects a record the folder key did not
 sign (TM-9); forge; derive the write key or the signing key (`keys.md` §1.2); raise its tier.
 
 **Sealed key.** Can: hold a complete copy, verify ciphertext against the hashes the signed records
@@ -276,11 +276,11 @@ the cleanup that named them is forgotten (`protocol.md` §4.4, "Stale copies at 
 their bound"; TM-22), and can offer such versions to read and write holders, which drop them as
 replaced, or, for a file more than 32 devices wrote since, keep them as conflict copies
 (`protocol.md` §4.4, "Why it is safe" 5), and, for a version of the device's own, draw a new writer
-ID, once for each ID (to come); **keep a restored device from noticing**: withhold what the device
+ID, once for each ID; **keep a restored device from noticing**: withhold what the device
 wrote after its backup, and what was made from it, so that what the device writes before another
-peer shows it can replace those versions, the files going to the archive (to come; `protocol.md`
+peer shows it can replace those versions, the files going to the archive (`protocol.md`
 §4.4, "Why it is safe" 8c); claim that a write holder's index went back, so that it draws a new
-writer ID, once each time its folder opens (to come); **make write holders name them**: each such
+writer ID, once each time its folder opens; **make write holders name them**: each such
 version a write holder meets costs it one signature check and one name in a cleanup that every peer
 receives, at most once per life of the cleanup that names it, however often its file is written
 meanwhile, at most `MAX_PEER_NAMES` names a window for each device identity it connects under, and
@@ -427,7 +427,7 @@ directory the vector covers, the replaced and deleted versions going to the arch
 §4.4); **make vectors churn**: sign under any number of writer IDs, or under an honest device's,
 which makes
 that device draw a new one, at most once for each record it has written that shows its ID
-(`protocol.md` §4.4, "Writer IDs"; to come), which costs peers the records it signs, since there is
+(`protocol.md` §4.4, "Writer IDs"), which costs peers the records it signs, since there is
 no per-writer table and a vector never holds more than 32 entries, and, for the device IDs it
 connects under, per-peer state bounded at `MAX_PEER_STATES` per folder; what it costs others is that
 a device that was away while more than 32 writer IDs wrote one path sees an old
@@ -705,7 +705,7 @@ These are stated so that nobody mistakes silence for a promise.
   serve a change no write holder signed. What a store changed at rest can still do is lose or
   withhold records, as an older backup would, and, on a write holder, change its writer ID and the
   greatest counter written under it, the arrivals it keeps and the stored reading of its last
-  signing, which no signature covers: set to another device's, the writer ID (to come) makes the two
+  signing, which no signature covers: set to another device's, the writer ID makes the two
   replace each other's concurrent edits as clones do, until a record shows it (`protocol.md` §4.4,
   "Why it is safe" 8b), and that counter, raised, can keep a restore from being noticed (8c);
   earlier arrivals make the device sign a watermark early, so that deletions are forgotten early and
@@ -2199,7 +2199,9 @@ one appears is closed until it is gone: what its rules leave out, often secrets,
 sent to everyone. A `.syncignore` that a peer sends is not placed.
 
 A file or directory gets its permissions before it appears at its path. From a record come the nine
-permission bits only: never set-user-ID, set-group-ID or sticky, and never an owner. A record
+permission bits only: never set-user-ID, set-group-ID or sticky, and never an owner. A conflict copy
+has the bits that its file had at the path, and is its owner's alone where nothing here knows them: it
+may be a private file's, and after a restore no device can tell whether it wrote that version. A record
 without them keeps those of the file it replaces. The new file has that file's group, or the one the
 system gives a file made there; where it cannot, the group and everyone else get only what both had.
 It also has that file's POSIX access control list (Linux), and a new file or directory the one that
@@ -2211,8 +2213,8 @@ compared once more just before the move. On such an error or a difference, nothi
 the caller tries again. On Windows a file has a list and no mode: a new one gets the list of the
 file it replaces, with its read-only, hidden and system marks, or what its directory passes on, and
 only its owner's where that cannot be read or where the mode asked for gives the group and everyone
-else nothing, as for what is put back, and for a conflict copy of the version that was at the path
-or of one of this device's own, since the mode that the file had is not known there. Any other mode
+else nothing, as for what is put back and for every conflict copy, since the mode that the file had is
+not known there. Any other mode
 does nothing there, and none changes a directory that is there already. This user's alone means
 there: this user's, the system's and the administrators', who can take any file. What is made in a
 directory put back is this user's alone too. A list there decides alone, whatever the directories
@@ -2460,9 +2462,8 @@ ordinary backup of both), or its store alone from a backup made since the tag la
 writes a path, or in a directory, again before a peer shows it that it went back can lead any
 device, itself included and later too, to replace the version it had written there since the backup,
 or, while its clock reads earlier than its last write, to replace the new one (`protocol.md` §4.4,
-"Why it is safe" 8). To come, the device draws a new writer ID as soon as it notices, and waits up
-to a minute after a start for a peer that can tell it, before it writes; until then every restore
-from a backup is in that case, not only an unnoticed one. Stops honest peers diverging when a writer
+"Why it is safe" 8). The device draws a new writer ID as soon as it notices, and waits up to a
+minute after a start for a peer that can tell it, before it writes. Stops honest peers diverging when a writer
 signs two histories, which per-writer sequence numbers or version vectors alone let both sides miss
 (Kleppmann 2022, "Making CRDTs Byzantine fault tolerant"), answered by keeping every concurrent
 version and comparing hashes of records; stops a storage party resolving or discarding anything;

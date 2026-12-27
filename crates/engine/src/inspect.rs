@@ -22,7 +22,7 @@ use std::collections::BTreeSet;
 
 pub use licketysync_index::{Place, RecordState};
 use licketysync_keys::chunk::{ChunkError, ChunkKeys, PlainHash, open_chunk};
-use licketysync_keys::{CipherHash, FolderId, RecordHash, Tier};
+use licketysync_keys::{CipherHash, FolderId, RecordHash, Tier, WriterId};
 use licketysync_protocol::record::{Chunk, Dot, Kind, Record};
 
 use crate::engine::Engine;
@@ -43,7 +43,7 @@ pub struct RecordView {
     /// The watermark an applied cleanup carries at a read or write holder,
     /// 0 for none (`protocol.md` 4.4, "Expiry by the watermark").
     pub forget_before: u64,
-    /// Its dot (writer device ID and counter), for an applied record at a
+    /// Its dot (writer ID and counter), for an applied record at a
     /// read or write holder.
     pub dot: Option<Dot>,
     /// The chunks it names, in file order, from its clear part.
@@ -316,6 +316,13 @@ impl Engine {
     #[must_use]
     pub fn high_water(&self, folder: &FolderId) -> Option<u64> {
         self.folders.get(folder).map(|f| f.index.hw())
+    }
+
+    /// The writer ID that this device writes `folder` under
+    /// (`protocol.md` 4.4, "Writer IDs"); none without its write key.
+    #[must_use]
+    pub fn writer_id(&self, folder: &FolderId) -> Option<WriterId> {
+        self.folders.get(folder)?.index.writer_id()
     }
 
     /// What this device has on its disk at `path` of `folder` (the path

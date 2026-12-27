@@ -219,6 +219,23 @@ pub(crate) struct Folder {
     /// opened, by the runtime's monotonic clock, which counts time asleep:
     /// `WATERMARK_INTERVAL` counts from it within this opening (4.4).
     pub(crate) signed_at: Option<Instant>,
+    /// When it writes, and under which writer IDs.
+    pub(crate) writing: Writing,
+    /// Its store was made as it opened: nothing was written under its writer ID
+    /// before.
+    pub(crate) made_now: bool,
+}
+
+/// What a folder's writes go by since it opened (`protocol.md` 4.4, "Writer
+/// IDs" and "The first write after a start").
+#[derive(Default)]
+pub(crate) struct Writing {
+    /// At a write holder whose store is from before: nothing is written in the
+    /// folder before this, unless a round ends caught up first
+    /// (`crate::first_write`). `None` once it writes.
+    pub(crate) from: Option<Instant>,
+    /// A peer's cursor drew a new writer ID.
+    pub(crate) cursor_drew: bool,
 }
 
 impl Folder {
@@ -257,6 +274,18 @@ impl Folder {
     /// whose folder is usable.
     pub(crate) fn signs(&self) -> bool {
         self.tier == Tier::Write && self.usable()
+    }
+
+    /// What the open left to store is in the store.
+    pub(crate) fn open_stored(&mut self) {
+        let open = self.open_changes.take();
+        let freed = open.into_iter().flat_map(|o| o.changes.freed);
+        self.pending_free.extend(freed);
+    }
+
+    /// Whether a check for a watermark is owed that may be made now.
+    pub(crate) fn checks(&self) -> bool {
+        self.check_due && self.writing.from.is_none()
     }
 
     /// Moves to `state`, logging a change of word at `at`.

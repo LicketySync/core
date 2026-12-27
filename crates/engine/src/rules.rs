@@ -1232,12 +1232,12 @@ pub(crate) fn crafted(
     vector: &[(u8, u64)],
     chunk: Option<u8>,
 ) -> licketysync_keys::records::SignedRecord {
-    use licketysync_keys::DeviceId;
+    use licketysync_keys::WriterId;
     use licketysync_keys::chunk::PlainHash;
     use licketysync_protocol::record::{Chunk, Dot, IndexDraft, Kind, Meta, Vector};
     let key = crate::testkit::write_key(1);
-    let dot = |d: u8, counter: u64| Dot {
-        device: DeviceId([d; 32]),
+    let dot = |w: u8, counter: u64| Dot {
+        writer: WriterId([w; 32]),
         counter,
     };
     let chunks: Vec<Chunk> = chunk

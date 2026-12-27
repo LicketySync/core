@@ -44,11 +44,9 @@
 //!    path (`Change::Promote`), in the same commit, so it becomes an
 //!    ordinary file (4.4, "What becomes of a conflict copy"). A copy with no
 //!    place on the disk (`crate::sync::disk`) is left a head, a conflict.
-//!    While a version this device wrote is a head at a path the write writes
-//!    and is not on the disk, the write is refused
-//!    ([`WriteFailure::OwnVersionNotOnDisk`]); a deletion only when a tree
-//!    delete of the path would cover that version or another not on the disk,
-//!    and otherwise it is that tree delete, of a file too.
+//!    While a version there that gives this device's writer ID a later counter
+//!    than the bases do is not on the disk, the index signs the write under a
+//!    new writer ID (4.4, "Writer IDs" 4).
 //! 4. In phase B the index signs the records (`Txn::write`, counters from the
 //!    high-water mark and the wall clock), and each blob that is not stored
 //!    as it should be is staged then: a blob the book counts as stored is
@@ -63,7 +61,7 @@
 use core::fmt;
 use std::collections::BTreeSet;
 
-use licketysync_index::{Change, Index, PathView, Place, Put, WriteError};
+use licketysync_index::{Change, Index, Place, Put, WriteError};
 use licketysync_keys::chunk::{PlainHash, SealedChunk, seal_chunk};
 use licketysync_keys::chunker::Chunker;
 use licketysync_keys::{CipherHash, FolderId, RecordHash};
@@ -91,6 +89,9 @@ pub enum WriteFailure {
     NotWriteKey,
     /// The folder is paused for a store failure.
     Paused,
+    /// The folder opened just now, and no round has ended caught up yet: it
+    /// writes within a minute (`crate::first_write`).
+    Starting,
     /// The folder is misconfigured or its store unreadable.
     NotUsable,
     /// A path the write names breaks the grammar of `SealedMeta.path` (4.4).
@@ -108,27 +109,6 @@ pub enum WriteFailure {
     RenameOntoItself,
     /// More chunks than a record may name (`MAX_CHUNKS`).
     TooLarge,
-    /// A version this device wrote is a head at the path and is not on its
-    /// disk, being the record of no base there: a conflict copy with no
-    /// place there (no name fits, or a copy before it in display order has
-    /// its name), or a version whose content this device lacks, as after a
-    /// restored backup or a lost chunk (4.4, "What becomes of a conflict
-    /// copy"). The write would leave it a head beside a later record of this
-    /// device's, whose dot would let any record built on that one cover the
-    /// version unseen (4.4, "Coverage"). The refusal lasts until the content
-    /// arrives or another device acts: one with the version on its disk
-    /// writes, deletes or renames over it, or one puts it at the path (by a
-    /// delete or rename of the path, or a write there with an earlier
-    /// modification time) or frees a shared name. For a version whose
-    /// content no device has (every copy of it lost, or a record forged
-    /// under this device's ID with its content withheld), no other honest
-    /// device's write, delete or rename ends it: only the content arriving,
-    /// a write holder's record that covers or names it (the forger relenting,
-    /// for example), a tree delete above the path by a device that never held
-    /// its record, or the folder shared again. A deletion is refused only
-    /// when a tree delete of the path would take a version unseen (module
-    /// documentation, step 3).
-    OwnVersionNotOnDisk,
     /// The next counter would pass `MAX_COUNTER`: the folder must be shared
     /// again (4.4, section 5), as the issue [`IssueKind::CounterExhausted`]
     /// says.
@@ -149,14 +129,12 @@ impl fmt::Display for WriteFailure {
             Self::UnknownFolder => f.write_str("no such folder"),
             Self::NotWriteKey => f.write_str("this device holds no write key for the folder"),
             Self::Paused => f.write_str("the folder is paused"),
+            Self::Starting => f.write_str("the folder opened just now and waits for its peers"),
             Self::NotUsable => f.write_str("the folder cannot be used"),
             Self::Path(e) => write!(f, "{e}"),
             Self::NoSuchPath => f.write_str("nothing is on the disk at that path"),
             Self::RenameOntoItself => f.write_str("a rename that would write one path twice"),
             Self::TooLarge => f.write_str("the file needs more chunks than a record names"),
-            Self::OwnVersionNotOnDisk => {
-                f.write_str("a version this device wrote is a head there that is not on its disk")
-            }
             Self::CounterExhausted => {
                 f.write_str("the folder's counter is exhausted: share it again")
             }
@@ -213,32 +191,6 @@ impl Edit<'_> {
             Self::Rename { to, .. } => to,
         }
     }
-}
-
-/// Whether the content of `head`, a version at the path `view` shows, is on
-/// the disk there by `bases`: it is the record of a base, which a write
-/// covers; or, not being a conflict copy, it holds the shown version's
-/// content, a twin that a write covers with that version's base (4.4,
-/// "Bases").
-fn on_disk(view: &PathView, bases: &[(Place, RecordHash)], head: &RecordHash) -> bool {
-    let is_base = |r: &RecordHash| bases.iter().any(|(_, base)| base == r);
-    is_base(head)
-        || (!view.conflict_copies.contains(head) && view.current.as_ref().is_some_and(is_base))
-}
-
-/// Whether a version this device wrote is a head at `path` that is not on its
-/// disk there ([`WriteFailure::OwnVersionNotOnDisk`]).
-fn own_off_disk(index: &Index, path: &str) -> bool {
-    let own = index.own();
-    let mine = |record: &RecordHash| {
-        let dot = index.record(record).and_then(|r| r.dot);
-        dot.is_some_and(|d| d.device == own)
-    };
-    let bases = index.bases(path);
-    index.path(path).is_some_and(|v| {
-        let mut heads = v.heads.iter();
-        heads.any(|h| !h.tombstone && mine(&h.hash) && !on_disk(&v, &bases, &h.hash))
-    })
 }
 
 /// The names of the conflict copies on the disk beside `path`: its
@@ -427,6 +379,21 @@ impl Engine {
             Edit::File { stamp, .. } => stamp,
             _ => None,
         };
+        // What waits for the first write is to be written, so not before here.
+        let folder_waits = self
+            .folders
+            .get(&folder)
+            .is_some_and(|f| f.writing.from.is_some());
+        let may_be_same = matches!(
+            op,
+            Edit::File {
+                unless_same: true,
+                ..
+            }
+        );
+        if folder_waits && !may_be_same {
+            return Err(WriteFailure::Starting);
+        }
         let pieces = match op {
             Edit::File { content, .. } => self.pieces(folder, content)?,
             _ => Vec::new(),
@@ -442,7 +409,10 @@ impl Engine {
         {
             return Ok(false);
         }
-        let promotes = self.promotions(folder, &op)?;
+        if folder_waits {
+            return Err(WriteFailure::Starting);
+        }
+        let promotes = self.promotions(folder, &op);
         let Planned {
             mut changes,
             blobs,
@@ -536,10 +506,7 @@ impl Engine {
                     .ok_or(WriteFailure::NoSuchPath)?;
                 let directory = base.kind == Kind::Directory;
                 let whole = directory && !f.tree_delete_takes_unseen(path);
-                // In the second case `promotions` found the same, for a file
-                // too, and a tree delete's dot goes into no later write at the
-                // path, as a tombstone's would.
-                if whole || own_off_disk(&f.index, path) {
+                if whole {
                     let tree = Change::TreeDelete {
                         path: path.to_owned(),
                         mtime_ns,
@@ -600,9 +567,7 @@ impl Engine {
 
     /// The deletions of what the bases say is beneath the directory whose place
     /// a file took, if that is what is being written: one for each path, which
-    /// covers what was on this disk there and nothing that never came. A path
-    /// where a version this device wrote is not on its disk is left to its own
-    /// look, since a tombstone would cover that too.
+    /// covers what was on this disk there and nothing that never came.
     fn replaced_beneath(&self, folder: FolderId, mtime_ns: i64) -> Vec<Change> {
         let f = self.folders.get(&folder);
         let Some((f, dir)) = f.and_then(|f| Some((f, f.disk.replaced.as_deref()?))) else {
@@ -610,8 +575,7 @@ impl Engine {
         };
         let beneath = f.index.live_bases_beneath(dir);
         let paths = beneath.filter(|(path, place)| *path != dir && **place == Place::Path);
-        let there = paths.filter(|(path, _)| !own_off_disk(&f.index, path));
-        let gone = there.filter_map(|(path, _)| {
+        let gone = paths.filter_map(|(path, _)| {
             let kind = f.index.current(path)?.kind;
             Some(Change::Put(Put::tombstone(path.to_owned(), kind, mtime_ns)))
         });
@@ -621,18 +585,9 @@ impl Engine {
     /// The conflict copies on the disk at the paths `op` writes, each written
     /// as a version at its own path first (4.4, "What becomes of a conflict
     /// copy").
-    ///
-    /// # Errors
-    /// [`WriteFailure::OwnVersionNotOnDisk`]: a version this device wrote is a
-    /// head at one of those paths that is not on the disk there, but for a
-    /// deletion whose tree delete takes no version unseen, which it then is.
-    pub(crate) fn promotions(
-        &self,
-        folder: FolderId,
-        op: &Edit<'_>,
-    ) -> Result<Vec<Change>, WriteFailure> {
+    fn promotions(&self, folder: FolderId, op: &Edit<'_>) -> Vec<Change> {
         let Some(f) = self.folders.get(&folder) else {
-            return Ok(Vec::new());
+            return Vec::new();
         };
         let paths: Vec<&str> = match op {
             Edit::Rename { from, to } => vec![*from, *to],
@@ -642,10 +597,6 @@ impl Engine {
         for path in paths {
             let view = f.index.path(path);
             let bases = f.index.bases(path);
-            let by_tree = || matches!(op, Edit::Delete { .. }) && !f.tree_delete_takes_unseen(path);
-            if own_off_disk(&f.index, path) && !by_tree() {
-                return Err(WriteFailure::OwnVersionNotOnDisk);
-            }
             let heads = view.map(|v| v.heads).unwrap_or_default();
             for (place, record) in bases {
                 let Place::Copy(name) = place else {
@@ -697,7 +648,7 @@ impl Engine {
                 });
             }
         }
-        Ok(out)
+        out
     }
 
     /// `content` cut by the folder's chunker.
@@ -955,7 +906,7 @@ mod tests {
             WriteFailure::NoSuchPath,
             WriteFailure::RenameOntoItself,
             WriteFailure::TooLarge,
-            WriteFailure::OwnVersionNotOnDisk,
+            WriteFailure::Starting,
             WriteFailure::CounterExhausted,
             WriteFailure::Store(StoreFailureCause::Full),
             WriteFailure::Internal,

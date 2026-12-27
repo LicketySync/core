@@ -27,7 +27,7 @@ use licketysync_index::{Change, Index, Put};
 use licketysync_keys::records::SignedRecord;
 use licketysync_keys::secret::{DeviceSeed, WriteSecret};
 use licketysync_keys::suite::sizes::ML_DSA_65_SIG;
-use licketysync_keys::{CipherHash, DeviceId, FolderId, FolderKey, Signing, Suite, WriteKey};
+use licketysync_keys::{CipherHash, FolderId, FolderKey, Signing, Suite, WriteKey};
 use licketysync_protocol::Parse;
 use licketysync_protocol::frame::{Frame, FrameDecoder, FrameKind, MessageType};
 use licketysync_protocol::limits::MAX_MESSAGE_SIZE;
@@ -108,16 +108,18 @@ pub(crate) fn noise(seed: u64, len: usize) -> Vec<u8> {
 }
 
 /// A config for device `n` holding `folders`, cutting 1 KiB chunks so that
-/// a test's files have many.
+/// a test's files have many, and writing as soon as it starts
+/// (`crate::first_write` has the wait's own tests).
 pub(crate) fn config(n: u8, folders: Vec<FolderKey>) -> EngineConfig {
     let mut c = EngineConfig::new(DeviceSeed::from_bytes([0x40 + n; 32]), folders);
     c.fixed_chunks = Some(1024);
     c.signing = Signing::Deterministic;
+    c.timing.first_write = Duration::ZERO;
     c
 }
 
 /// `n` records of `folder_key(seed, 1)`'s folder, each a directory at its
-/// own path, written by device `[writer; 32]` through a real index: what a
+/// own path, written under the writer ID `[writer; 32]` through a real index: what a
 /// store of that folder holds.
 pub(crate) fn records_of(seed: u8, writer: u8, n: usize) -> Vec<SignedRecord> {
     let directories = (0..n).map(|i| Put::directory(format!("w{writer}/{i}"), 0));
@@ -130,9 +132,9 @@ pub(crate) fn records_with(
     writer: u8,
     puts: impl Iterator<Item = Put>,
 ) -> Vec<SignedRecord> {
-    let mut rng = |b: &mut [u8]| b.fill(7);
     let (mut index, _) =
-        Index::create(folder_key(seed, 1), DeviceId([writer; 32]), &mut rng).unwrap();
+        Index::create(folder_key(seed, 1), &mut |b: &mut [u8]| b.fill(writer)).unwrap();
+    let mut rng = |b: &mut [u8]| b.fill(7);
     let mut txn = index.begin();
     let changes: Vec<Change> = puts.map(Change::Put).collect();
     let written = txn

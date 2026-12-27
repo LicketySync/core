@@ -634,7 +634,7 @@ impl Engine {
                 now.saturating_add(self.settings.resume_probe),
             );
         }
-        let waits = |f: &Folder| (f.check_due || f.losses.due) && f.accepting();
+        let waits = |f: &Folder| (f.checks() || f.losses.due) && f.accepting();
         if !self.deferred.is_empty() || self.folders.values().any(waits) {
             arm(cx, Purpose::Deferred, now);
         }
@@ -813,6 +813,7 @@ impl Engine {
             Purpose::WatermarkCheck => self.watermark_checks_due(cx),
             Purpose::LocalRetry => self.retry_local(cx),
             Purpose::Walks => self.next_local(cx),
+            Purpose::FirstWrite => self.first_writes_due(cx),
             Purpose::ChunksDue => self.check_blobs(cx, work, false),
             Purpose::ChunksUnchecked => self.check_blobs(cx, work, true),
             Purpose::LossTick => self.count_losses_time(),

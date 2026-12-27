@@ -99,8 +99,8 @@ pub enum Cause {
     ChunkBusy,
     /// The holder answered `CHUNK_NOT_FOUND`.
     ChunkNotFound,
-    /// A record under this device's own device ID with a counter above its
-    /// high-water mark (4.5, "Durability before transmission").
+    /// A record that gives this device's writer ID a counter above every one it
+    /// wrote (4.4, "Writer IDs" 3).
     OwnCounterAhead,
     /// This device's next counter would pass `MAX_COUNTER` (4.4).
     CounterExhausted,
@@ -138,8 +138,8 @@ pub enum Keep {
     BackOff,
     /// Ask other peers for the chunk; the pass to this peer goes on.
     AskElsewhere,
-    /// Hold and apply; raise the high-water mark to it; draw a new epoch.
-    RaiseMark,
+    /// Hold and apply; draw a new writer ID and a new epoch.
+    NewWriterId,
     /// Write nothing more in the folder; keep syncing what others write.
     StopWriting,
 }
@@ -236,7 +236,7 @@ impl Cause {
             Self::EmptyPush => Outcome::Keep(Keep::OweRound),
             Self::ChunkBusy => Outcome::Keep(Keep::BackOff),
             Self::ChunkNotFound => Outcome::Keep(Keep::AskElsewhere),
-            Self::OwnCounterAhead => Outcome::Keep(Keep::RaiseMark),
+            Self::OwnCounterAhead => Outcome::Keep(Keep::NewWriterId),
             Self::CounterExhausted => Outcome::Keep(Keep::StopWriting),
             Self::WriterFault => Outcome::IssueAgainstRecord,
         }
@@ -246,8 +246,8 @@ impl Cause {
     /// an issue naming the peer (TM-10); a timeout, which an honest peer on a
     /// bad network can cause, a failure of this device's own library, and
     /// every difference in knowledge, a log line;
-    /// a writer fault, an issue naming the record; a record under this
-    /// device's own ID ahead of its mark, an informational issue naming no
+    /// a writer fault, an issue naming the record; a record that gives
+    /// this device a counter it never wrote, an informational issue naming no
     /// one; an exhausted counter, an issue about the folder.
     #[must_use]
     pub const fn report(self) -> Report {
@@ -329,7 +329,7 @@ mod tests {
             (Cause::EmptyPush, Keep::OweRound),
             (Cause::ChunkBusy, Keep::BackOff),
             (Cause::ChunkNotFound, Keep::AskElsewhere),
-            (Cause::OwnCounterAhead, Keep::RaiseMark),
+            (Cause::OwnCounterAhead, Keep::NewWriterId),
             (Cause::CounterExhausted, Keep::StopWriting),
         ];
         for (cause, keep) in keeps {
@@ -352,7 +352,7 @@ mod tests {
                 }
                 Outcome::Close(_) => assert_eq!(report, Report::IssueNamingPeer, "{cause:?}"),
                 Outcome::IssueAgainstRecord => assert_eq!(report, Report::IssueNamingRecord),
-                Outcome::Keep(Keep::RaiseMark) => {
+                Outcome::Keep(Keep::NewWriterId) => {
                     assert_eq!(report, Report::InformationalIssue, "{cause:?}");
                 }
                 Outcome::Keep(Keep::StopWriting) => assert_eq!(report, Report::FolderIssue),

@@ -230,6 +230,7 @@ engine_runs! {
     engine_disk_random_links => "engine-disk-random-links",
     engine_person => "engine-person",
     engine_person_calm => "engine-person-calm",
+    engine_person_restored => "engine-person-restored",
     engine_watermark_offline => "engine-watermark-offline",
     engine_watermark_late => "engine-watermark-late",
     engine_watermark_two => "engine-watermark-two",
@@ -303,7 +304,7 @@ static ALL: [NamedScenario; 11] = [
 ];
 
 /// The engine scenarios, run by name.
-static ENGINE: [NamedScenario; 37] = [
+static ENGINE: [NamedScenario; 38] = [
     NamedScenario {
         name: "engine-clean",
         about: "engines: five writers, the default workload, a 4 MiB 64 KiB file",
@@ -428,6 +429,11 @@ static ENGINE: [NamedScenario; 37] = [
         name: "engine-person-calm",
         about: "one edit at a time: every device ends with just the files of the one edited",
         run: engine_person_calm,
+    },
+    NamedScenario {
+        name: "engine-person-restored",
+        about: "nothing is lost that another device had, through random edits, crashes and backups put back",
+        run: engine_person_restored,
     },
     NamedScenario {
         name: "engine-watermark-offline",

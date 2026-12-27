@@ -22,7 +22,7 @@ use licketysync_protocol::record::{Kind, Record};
 use serde_json::{Value, json};
 
 use super::kit::{
-    DAY, Dev, SEC, T0, chunk, cleanup, dev, dir, file, forge, sealed_file, tombstone, watermarked,
+    DAY, Dev, SEC, T0, chunk, cleanup, dir, file, forge, sealed_file, tombstone, watermarked, wid,
     write_key,
 };
 use super::vectors::{check, h};
@@ -113,8 +113,8 @@ fn coverage() -> Value {
     same_on_a_reader(&a, &["p"]);
     out.push(json!({ "name": "a-write-covers-both", "heads": hashes(&a.heads("p")) }));
     // Two records with one dot and different bodies: both held, a conflict.
-    let one = forge("dot", &[chunk(1)], &sealed_file("dot", dev(0xd0), 100), &[]);
-    let mut m = sealed_file("dot", dev(0xd0), 100);
+    let one = forge("dot", &[chunk(1)], &sealed_file("dot", wid(0xd0), 100), &[]);
+    let mut m = sealed_file("dot", wid(0xd0), 100);
     m.mtime_ns = 6;
     m.plain_hashes = vec![vec![8; 32]];
     let other = forge("dot", &[chunk(2)], &m, &[]);
@@ -126,10 +126,10 @@ fn coverage() -> Value {
     out.push(json!({ "name": "two-records-with-one-dot", "records": hashes(&[one.hash(), other.hash()]) }));
     // A vector one below another record's counter does not cover it; equal
     // covers it.
-    let held = forge("cov", &[chunk(1)], &sealed_file("cov", dev(0xd0), 50), &[]);
+    let held = forge("cov", &[chunk(1)], &sealed_file("cov", wid(0xd0), 50), &[]);
     for (counter, covered) in [(49u64, false), (50, true)] {
-        let mut m = sealed_file("cov", dev(0xe0), 60);
-        m.vector = vec![super::kit::entry(dev(0xd0), counter)];
+        let mut m = sealed_file("cov", wid(0xe0), 60);
+        m.vector = vec![super::kit::entry(wid(0xd0), counter)];
         let later = forge("cov", &[chunk(2)], &m, &[]);
         let mut x = Dev::reader(0xa1);
         x.accept(&held).unwrap();
@@ -276,9 +276,9 @@ fn pruning() -> Value {
     let last = &line[39];
     let lv = &last.1.ix.s.held[&last.0].meta().unwrap().vector;
     for i in 0..7u8 {
-        assert_eq!(lv.get(&dev(0x10 + i)), 0, "writer {i} pruned");
+        assert_eq!(lv.get(&wid(0x10 + i)), 0, "writer {i} pruned");
     }
-    assert!(lv.get(&dev(0x10 + 7)) > 0);
+    assert!(lv.get(&wid(0x10 + 7)) > 0);
     same_on_a_reader(&last.1, &["line"]);
     // Each version covers the one before.
     for k in 1..40 {
@@ -537,7 +537,6 @@ fn base_failing_at_open() -> Value {
     let mut rng = d.rng.clone();
     let (ix, report) = crate::Index::open(
         super::kit::folder_key(licketysync_keys::Tier::Write),
-        d.id(),
         stored,
         d.clock,
         &mut |b| rng.fill(b),
@@ -584,7 +583,7 @@ fn opaque_and_shared_faults() -> Value {
     // it (a shared writer fault), and every tier drops it.
     let mut d = Dev::writer(0xd0);
     let head = d.put("f", 1);
-    let mut m = sealed_file("f", dev(0xe0), T0 + 5);
+    let mut m = sealed_file("f", wid(0xe0), T0 + 5);
     m.tree = true;
     let bad = forge("f", &[chunk(2)], &m, &[]);
     d.accept(&bad).unwrap();
@@ -612,7 +611,7 @@ fn opaque_and_shared_faults() -> Value {
     d.apply("g");
     let mut faults = Vec::new();
     for i in 0..70u64 {
-        let mut m = sealed_file("g", dev(0xe0), T0 + 10 + i);
+        let mut m = sealed_file("g", wid(0xe0), T0 + 10 + i);
         m.tree = true;
         let bad = forge("g", &[chunk(2)], &m, &[]);
         d.accept(&bad).unwrap();
@@ -632,7 +631,7 @@ fn opaque_and_shared_faults() -> Value {
     let mut d = Dev::writer(0xd0);
     d.put("k", 1);
     d.apply("k");
-    let mut m = sealed_file("k", dev(0xe0), T0 + 5);
+    let mut m = sealed_file("k", wid(0xe0), T0 + 5);
     m.kind = 3;
     let newer = forge("k", &[chunk(2)], &m, &[]);
     d.accept(&newer).unwrap();
@@ -709,7 +708,7 @@ fn tree_deletes() -> Value {
     // something held (here a shared writer fault it names) but that a held
     // tree delete covers is verified, drops what it replaces, and is not
     // held or numbered.
-    let mut m = sealed_file("Q/x", dev(0xe1), T0 + 1);
+    let mut m = sealed_file("Q/x", wid(0xe1), T0 + 1);
     m.tree = true;
     let fault = forge("Q/x", &[chunk(2)], &m, &[]);
     let mut e = Dev::writer(0xe0);
@@ -816,7 +815,7 @@ pub(crate) fn expiry_by_the_watermark() -> Value {
     let v = d.put("t", 1);
     d.apply("t");
     let t = d.delete("t");
-    let w = watermarked(dev(0xd1), T0 + 500 * SEC, d.counter(&t), &[]);
+    let w = watermarked(wid(0xd1), T0 + 500 * SEC, d.counter(&t), &[]);
     let mut before = Dev::reader(0xa1);
     let mut after = Dev::reader(0xa2);
     after.clock = T0 + 182 * DAY;
@@ -856,13 +855,13 @@ pub(crate) fn expiry_by_the_watermark() -> Value {
     let (tree, clean) = (written.records[0].0, written.records[1].0);
     let mut x = Dev::reader(0xa1);
     x.take_all(&d);
-    let between = watermarked(dev(0xd1), d.counter(&clean) + 10, d.counter(&tree), &[]);
+    let between = watermarked(wid(0xd1), d.counter(&clean) + 10, d.counter(&tree), &[]);
     x.accept(&between).unwrap();
     assert!(
         !x.holds(&tree) && x.holds(&clean),
         "the tree delete expired, not its cleanup"
     );
-    let later = watermarked(dev(0xd1), d.counter(&clean) + 20, d.counter(&clean), &[]);
+    let later = watermarked(wid(0xd1), d.counter(&clean) + 20, d.counter(&clean), &[]);
     x.accept(&later).unwrap();
     assert!(!x.holds(&clean), "expired by the later watermark");
     out.push(json!({ "name": "a-tree-delete-and-its-cleanup-with-the-watermark-between", "tree_delete_first": true }));
@@ -870,9 +869,9 @@ pub(crate) fn expiry_by_the_watermark() -> Value {
     // held, H = h2; the one carrying h1 expired once a watermark passes it,
     // the one carrying the greatest never.
     let (h1, h2) = (T0 + 10, T0 + 20);
-    let w1 = watermarked(dev(0xd1), T0 + 30, h1, &[]);
-    let w2 = watermarked(dev(0xd2), T0 + 31, h2, &[]);
-    let past = watermarked(dev(0xd3), T0 + 40, T0 + 30, &[]);
+    let w1 = watermarked(wid(0xd1), T0 + 30, h1, &[]);
+    let w2 = watermarked(wid(0xd2), T0 + 31, h2, &[]);
+    let past = watermarked(wid(0xd3), T0 + 40, T0 + 30, &[]);
     let mut seen = Vec::new();
     for order in [[&w1, &w2], [&w2, &w1]] {
         let mut x = Dev::reader(0xa1);
@@ -893,7 +892,7 @@ pub(crate) fn expiry_by_the_watermark() -> Value {
     let mut x = Dev::reader(0xa1);
     x.accept(&w1).unwrap();
     x.accept(&w2).unwrap();
-    let away = cleanup(dev(0xd4), T0 + 50, &[(None, vec![w1.hash()])]);
+    let away = cleanup(wid(0xd4), T0 + 50, &[(None, vec![w1.hash()])]);
     x.accept(&away).unwrap();
     assert!(!x.holds(&w1.hash()));
     assert_eq!(x.ix.watermark(), h2, "H unchanged");
@@ -910,7 +909,7 @@ pub(crate) fn expiry_by_the_watermark() -> Value {
     x.apply("k");
     x.take(&d, &[newer, live]);
     assert!(!x.holds(&old), "replaced, and kept only as a base");
-    let w = watermarked(dev(0xd1), d.ix.hw() + 10, d.ix.hw(), &[]);
+    let w = watermarked(wid(0xd1), d.ix.hw() + 10, d.ix.hw(), &[]);
     x.accept(&w).unwrap();
     assert_eq!(x.ix.watermark(), d.counter(&live));
     assert!(x.holds(&newer) && x.holds(&live), "no version expires");
@@ -931,7 +930,7 @@ pub(crate) fn expiry_by_the_watermark() -> Value {
     assert!(report.is_clean());
     assert!(x.holds(&t), "no clock expires it");
     x.accept(&watermarked(
-        dev(0xd1),
+        wid(0xd1),
         d.counter(&t) + 1,
         d.counter(&t),
         &[],
@@ -948,7 +947,7 @@ pub(crate) fn expiry_by_the_watermark() -> Value {
     let mut x = Dev::reader(0xa1);
     x.take(&d, &[t]);
     x.accept(&watermarked(
-        dev(0xd1),
+        wid(0xd1),
         d.counter(&t) + 5,
         d.counter(&t),
         &[],
@@ -968,7 +967,7 @@ pub(crate) fn expiry_by_the_watermark() -> Value {
     let top = forge(
         "c",
         &[chunk(1)],
-        &sealed_file("c", dev(0xd1), MAX_COUNTER),
+        &sealed_file("c", wid(0xd1), MAX_COUNTER),
         &[],
     );
     assert_eq!(x.judge(&top), Ok(Judgement::Held));
@@ -976,7 +975,7 @@ pub(crate) fn expiry_by_the_watermark() -> Value {
     let over = forge(
         "c",
         &[chunk(2)],
-        &sealed_file("c", dev(0xd1), MAX_COUNTER + 1),
+        &sealed_file("c", wid(0xd1), MAX_COUNTER + 1),
         &[],
     );
     assert_eq!(x.judge(&over), Ok(Judgement::HeldOpaque), "a writer fault");
@@ -1028,7 +1027,7 @@ fn tree_delete_record(
     counter: u64,
     entries: &[(u8, u64)],
 ) -> licketysync_keys::records::SignedRecord {
-    let mut m = sealed_file(dir, dev(device), counter);
+    let mut m = sealed_file(dir, wid(device), counter);
     m.kind = 2;
     m.size = 0;
     m.plain_hashes.clear();
@@ -1036,7 +1035,7 @@ fn tree_delete_record(
     m.tree = true;
     m.vector = entries
         .iter()
-        .map(|(d, c)| super::kit::entry(dev(*d), *c))
+        .map(|(d, c)| super::kit::entry(wid(*d), *c))
         .collect();
     forge(dir, &[], &m, &[])
 }
@@ -1066,7 +1065,7 @@ fn the_base_slots_beneath_a_directory_are_read_by_range() {
             super::kit::unsigned(
                 p,
                 &[chunk(1)],
-                &sealed_file(p, dev(*d), T0 + 1 + i as u64),
+                &sealed_file(p, wid(*d), T0 + 1 + i as u64),
                 &[],
             )
         })
@@ -1156,7 +1155,7 @@ fn tree_deletes_by_the_index() -> Value {
             super::kit::unsigned(
                 &p,
                 &[chunk(1)],
-                &sealed_file(&p, dev(0x31), T0 + 1 + i),
+                &sealed_file(&p, wid(0x31), T0 + 1 + i),
                 &[],
             )
         })
@@ -1230,7 +1229,7 @@ fn tree_deletes_by_the_index() -> Value {
             forge(
                 p,
                 &[chunk(1)],
-                &sealed_file(p, dev(0x31), T0 + 1 + i as u64),
+                &sealed_file(p, wid(0x31), T0 + 1 + i as u64),
                 &[],
             )
         })
@@ -1253,7 +1252,7 @@ fn tree_deletes_by_the_index() -> Value {
     let other = forge(
         "e/c/f",
         &[chunk(1)],
-        &sealed_file("e/c/f", dev(0x51), T0 + 1),
+        &sealed_file("e/c/f", wid(0x51), T0 + 1),
         &[],
     );
     y.accept(&other).unwrap();
@@ -1285,7 +1284,7 @@ fn tree_deletes_by_the_index() -> Value {
     let under = forge(
         "g/h/f",
         &[chunk(1)],
-        &sealed_file("g/h/f", dev(0x64), T0 + 10),
+        &sealed_file("g/h/f", wid(0x64), T0 + 10),
         &[],
     );
     let j = z.judge(&under).unwrap();
@@ -1306,7 +1305,7 @@ fn tree_deletes_by_the_index() -> Value {
     let u = forge(
         "p/q/f",
         &[chunk(1)],
-        &sealed_file("p/q/f", dev(0x73), T0 + 5),
+        &sealed_file("p/q/f", wid(0x73), T0 + 5),
         &[],
     );
     q.accept(&outer).unwrap();
@@ -1354,7 +1353,7 @@ fn the_open_time_high_water_mark() -> Value {
         d.accept(&forge(
             "c",
             &[chunk(1)],
-            &sealed_file("c", dev(0xd1), greatest),
+            &sealed_file("c", wid(0xd1), greatest),
             &[],
         ))
         .unwrap();
@@ -1449,7 +1448,7 @@ fn a_tree_delete_reports_the_path_of_a_slot_it_clears_and_leaves_held() {
         let r = forge(
             &p,
             &[chunk(1)],
-            &sealed_file(&p, dev(i), T0 + 100 + u64::from(i)),
+            &sealed_file(&p, wid(i), T0 + 100 + u64::from(i)),
             &[],
         );
         assert_eq!(w.accept(&r).unwrap().judgement, Judgement::Held);

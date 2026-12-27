@@ -157,8 +157,8 @@
       ]
     },
     {
-      "name": "own-device-id-above-and-at-the-high-water-mark",
-      "notes": "a record under this device's ID five above its mark, then one at the mark",
+      "name": "own-writer-id-above-every-counter-written",
+      "notes": "a record under this device's writer ID five above every counter it wrote, then one more under that ID",
       "steps": [
         {
           "dropped": [],
@@ -174,7 +174,7 @@
           "dropped": [],
           "judgement": "held",
           "own_counter_ahead": false,
-          "record": "37828c58c0087845f0cc828f3f667e2b6e4484d330e4148187459973fae71829",
+          "record": "84d0bafd7daba87f928910b6476285881ec37b6cf6003292e1ade3c93456a601",
           "rows": [],
           "writer_fault": null
         }

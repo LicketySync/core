@@ -20,8 +20,12 @@
 //! with one of them is familiar. So is any while no base says that a file is on
 //! the disk: nothing can read as deleted then, and a file is only put where
 //! nothing is. That takes in a folder just added, and one emptied before it was
-//! put back, whose files count as a person's. The zeros of a marker just made
-//! are never familiar otherwise: a marker made by hand has them.
+//! put back, whose files count as a person's. The store and the folder may not
+//! belong together all the same, so where its tag is another the device goes on
+//! under a new writer ID and keeps no base (`protocol.md` 4.4, "Writer IDs" 2),
+//! in the commit that takes the tag, before anything is asked of the folder. The
+//! zeros of a marker just made are never familiar otherwise: a marker made by
+//! hand has them.
 //!
 //! **A new tag** goes in the store as the next one, in a commit of its own, then
 //! in the marker ([`Action::Mark`]), and once that is on the disk to stay it is
@@ -42,14 +46,17 @@
 //! The disk itself changes and tells nothing of a folder before a request named
 //! its marker's tag, so none is touched before the engine knows it.
 
+use licketysync_index::ChangeSet;
 use licketysync_keys::FolderId;
 
 use crate::disk::{Action, Delay, Outcome, Refusal, TAG_LEN, Tag, Trouble};
 use crate::engine::Engine;
+use crate::folder::Folder;
 use crate::issues::{IssueKind, bump};
 use crate::local::{Pending, What};
 use crate::runtime::{Context, Storage, StorageError};
-use crate::store::tags_key;
+use crate::store::{stage_changes, tags_key};
+use crate::sync::commit::stage_open;
 
 /// The tags the store knows a folder by (module documentation).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -98,13 +105,45 @@ pub(crate) fn load(storage: &dyn Storage, folder: &FolderId) -> Result<Tags, Sto
 
 /// Writes the tags of `folder`, in a commit of its own.
 fn save(storage: &mut dyn Storage, folder: &FolderId, tags: &Tags) -> Result<(), StorageError> {
+    save_with(storage, folder, tags, &ChangeSet::default())
+}
+
+/// Writes the tags of `folder` and `changes` of its index, in one commit.
+fn save_with(
+    storage: &mut dyn Storage,
+    folder: &FolderId,
+    tags: &Tags,
+    changes: &ChangeSet,
+) -> Result<(), StorageError> {
     let saved = storage
         .put(&tags_key(folder), &tags.encode())
+        .and_then(|()| stage_changes(storage, folder, changes))
         .and_then(|()| storage.commit());
     if saved.is_err() {
         storage.rollback();
     }
     saved
+}
+
+/// The device goes on with `f` though its marker's tag is not the store's: saves
+/// `tags`, with a new writer ID and no base kept (`protocol.md` 4.4, "Writer
+/// IDs" 2).
+fn goes_on(cx: &mut dyn Context, f: &mut Folder, tags: &Tags) -> Result<(), StorageError> {
+    let mut txn = f.index.begin();
+    txn.start_afresh(&mut |b: &mut [u8]| cx.fill_random(b));
+    let (changes, pending) = txn.finish();
+    // What the open left to store goes first: a later commit would put its
+    // writer ID back.
+    let staged = stage_open(cx, &f.id, f.open_changes.as_ref());
+    if let Err(e) = staged.and_then(|_| save_with(cx.storage(), &f.id, tags, &changes)) {
+        cx.storage().rollback();
+        return Err(e);
+    }
+    pending.commit();
+    f.open_stored();
+    f.pending_free.extend(changes.freed);
+    f.book.dirty = true;
+    Ok(())
 }
 
 /// Whether the marker is to get a new tag.
@@ -237,6 +276,7 @@ impl Engine {
     pub(crate) fn mark(&mut self, cx: &mut dyn Context, folder: FolderId) {
         let marker = &mut self.local.pending(folder).marker;
         marker.turn = Turn::Later;
+        let mut afresh = false;
         let Some(found) = marker.found else {
             // Nothing is asked of a folder before the disk told of it.
             self.counters.bug();
@@ -248,13 +288,21 @@ impl Engine {
                 next: Some(new),
             } if marker.tags.names(found) => (old, new, true),
             _ => {
+                // Of a folder it goes on with whose tag is another's; one just
+                // added, with a store made as it opened, has none yet.
+                let f = self.folders.get_mut(&folder);
+                let f = f.filter(|f| !(f.made_now && marker.tags == Tags::default()));
+                let strange = f.filter(|_| !marker.tags.names(found));
                 let mut new = Tag::default();
                 cx.fill_random(&mut new.0);
                 let tags = Tags {
                     tag: Some(found),
                     next: Some(new),
                 };
-                if save(cx.storage(), &folder, &tags).is_err() {
+                let goes_on = strange.map(|f| goes_on(cx, f, &tags));
+                afresh = goes_on.is_some();
+                let saved = goes_on.unwrap_or_else(|| save(cx.storage(), &folder, &tags));
+                if saved.is_err() {
                     bump(&mut self.counters.store_failures);
                     return;
                 }
@@ -266,6 +314,9 @@ impl Engine {
         };
         marker.again = again;
         marker.turn = Turn::No;
+        if afresh {
+            self.look_at_unsettled(folder);
+        }
         self.request(cx, folder, What::Mark(new), Action::Mark { old, new });
     }
 

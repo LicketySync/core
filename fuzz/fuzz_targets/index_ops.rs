@@ -3,7 +3,7 @@
 //! `protocol.md` 4.4, 4.5 and 4.7): one device's index at a tier the input
 //! picks, under the test vectors' folder (write secret `10 11 .. 2f`).
 //!
-//! The input is a byte stream: a header (the tier, then this device's ID),
+//! The input is a byte stream: a header (the tier, then a writer ID),
 //! then operations, each an opcode byte and its operands. A byte read past
 //! the end is 0. The operations:
 //!
@@ -20,7 +20,8 @@
 //!   past it), a record kept only as a base, a base slot (for any record,
 //!   at any path, so possibly one at another path), the metadata (a high-
 //!   water mark, a next local sequence number of 0, past `MAX_LOCAL_SEQ` or
-//!   `u64::MAX`, an epoch) and per-peer state (times past or ahead of the
+//!   `u64::MAX`, an epoch, the header's writer ID or none, and the last
+//!   counter written under it: the mark or 0) and per-peer state (times past or ahead of the
 //!   clock);
 //! - open the folder from the stored state (the open's changes committed);
 //! - deliver a pool record from a peer, write (a file, a tombstone, a tree
@@ -52,7 +53,7 @@ use licketysync_keys::chunk::PlainHash;
 use licketysync_keys::records::SignedRecord;
 use licketysync_keys::sealed_meta::RecordKeys;
 use licketysync_keys::{
-    CipherHash, DeviceId, FolderKey, RecordHash, Suite, Tier, WriteKey, WriteSecret,
+    CipherHash, DeviceId, FolderKey, RecordHash, Suite, Tier, WriteKey, WriteSecret, WriterId,
 };
 use licketysync_protocol::connection::NoteBudget;
 use licketysync_protocol::limits::{DAY_US, MAX_COUNTER, MAX_LOCAL_SEQ, WATERMARK_INTERVAL};
@@ -217,7 +218,7 @@ fn index_record(i: &mut In<'_>, pool: &[SignedRecord], rng: &mut Rng) -> Option<
         v.dedup_by_key(|e| e.0);
         v.into_iter()
             .map(|(d, c)| VectorEntry {
-                device_id: d.0.to_vec(),
+                writer_id: d.0.to_vec(),
                 counter: c,
             })
             .collect()
@@ -241,7 +242,7 @@ fn index_record(i: &mut In<'_>, pool: &[SignedRecord], rng: &mut Rng) -> Option<
         mode: 0o644,
         plain_hashes: (0..n_hashes).map(|k| vec![k as u8; 32]).collect(),
         written_at: T0,
-        device_id: device.0.to_vec(),
+        writer_id: device.0.to_vec(),
         counter,
         vector,
         deleted,
@@ -275,7 +276,7 @@ fn cleanup_record(i: &mut In<'_>, pool: &[SignedRecord], rng: &mut Rng) -> Optio
         _ => counter / 2,
     };
     let meta = CleanupMeta {
-        device_id: device.0.to_vec(),
+        writer_id: device.0.to_vec(),
         counter,
         forget_before,
     };
@@ -367,7 +368,7 @@ fn invariants(ix: &Index) {
 
 struct World {
     tier: Tier,
-    own: DeviceId,
+    own: WriterId,
     ix: Option<Index>,
     store: MemoryStore,
     pre: ChangeSet,
@@ -392,7 +393,6 @@ impl World {
         let rng = &mut self.rng;
         let (ix, report) = Index::open(
             folder_key(self.tier),
-            self.own,
             stored,
             self.clock,
             &mut |b: &mut [u8]| rng.fill(b),
@@ -466,7 +466,6 @@ impl World {
         let rng = &mut self.rng;
         let (again, report) = Index::open(
             folder_key(self.tier),
-            self.own,
             stored,
             self.clock,
             &mut |b: &mut [u8]| rng.fill(b),
@@ -551,6 +550,8 @@ impl World {
                         next_seq,
                         epoch: u64::from(epoch),
                         last_signed_us: (next % 2 == 0).then_some(hw),
+                        writer: (next % 3 != 0).then_some(self.own),
+                        wrote: if next % 4 == 0 { 0 } else { hw },
                     });
                 }
             }
@@ -726,7 +727,7 @@ fuzz_target!(|data: &[u8]| {
         1 => Tier::Read,
         _ => Tier::Sealed,
     };
-    let own = i.device();
+    let own = WriterId(i.device().0);
     let mut w = World {
         tier,
         own,

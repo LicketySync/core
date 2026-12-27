@@ -61,7 +61,7 @@ fuzz_target!(|data: &[u8]| {
                 .entries()
                 .iter()
                 .all(|d| d.counter >= 1 && d.counter < m.dot.counter));
-            assert!(m.vector.entries().windows(2).all(|p| p[0].device < p[1].device));
+            assert!(m.vector.entries().windows(2).all(|p| p[0].writer < p[1].writer));
             assert!(!m.tree || (m.deleted && m.size == 0));
             assert!(!m.deleted || record.chunks().is_empty());
             assert_eq!(m.plain_hashes.len(), record.chunks().len());

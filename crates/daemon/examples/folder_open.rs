@@ -47,11 +47,10 @@ use licketysync_engine::runtime::{
 use licketysync_engine::{Engine, EngineConfig};
 use licketysync_index::{Change, Index, Put};
 use licketysync_keys::chunk::{SealedChunk, seal_chunk};
-use licketysync_keys::device::DeviceKey;
 use licketysync_keys::records::SignedRecord;
 use licketysync_keys::secret::DeviceSeed;
 use licketysync_keys::{
-    FolderId, FolderKey, FolderVerifier, RecordHash, Signing, Suite, WriteKey, WriteSecret,
+    FolderId, FolderKey, FolderVerifier, RecordHash, Suite, WriteKey, WriteSecret,
 };
 use licketysync_protocol::record::{Chunk, Kind};
 
@@ -280,9 +279,8 @@ fn make(dir: &Path, files: usize, bytes: usize) -> Result<()> {
     let mut store = SqliteStorage::open(&path)?;
     let key = folder()?;
     let id = FolderKey::from(folder()?).folder_id();
-    let device = DeviceKey::from_device_seed(&device_seed(), Signing::default())?;
     let rng = &mut fill;
-    let (mut index, _) = Index::create(folder()?.into(), device.device_id(), rng)?;
+    let (mut index, _) = Index::create(folder()?.into(), rng)?;
     let under = |kind: &str, rest: &[u8]| [kind.as_bytes(), id.as_bytes(), b"/", rest].concat();
     for first in (0..files).step_by(FILES_A_COMMIT) {
         let batch = first..files.min(first + FILES_A_COMMIT);

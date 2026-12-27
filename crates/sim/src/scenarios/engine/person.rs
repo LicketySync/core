@@ -16,7 +16,8 @@
 //!
 //! Two people who put the same file in the same place have one file there, and
 //! who then takes it away takes it from both, if the engine had not written it
-//! down for each.
+//! down for each. A file that one puts back where another has just changed that
+//! very file stands for the one that was changed.
 //!
 //! A person can also delete or overwrite by mistake, and then every device with a
 //! key that had the file keeps it (`protocol.md` 4.7 item 9): what an engine took
@@ -27,6 +28,8 @@
 //! - a power cut that takes back what no sync had written out, unless a record
 //!   says the engine had written it down (it promises to do so only with what is
 //!   on the disk to stay);
+//! - a backup put back, files and store together, which takes back what nobody
+//!   else had yet;
 //! - what it still does wrong, each by a name of its own, only where it happened
 //!   (`Gap`).
 //!
@@ -49,7 +52,7 @@
 //!
 //! What cannot be said here yet, since the engine or the simulated disk has no
 //! such thing: ignored files, a folder that comes back empty or is another one,
-//! an older disk or database, joining again, and putting back what a change
+//! an older disk or database alone, joining again, and putting back what a change
 //! removed. Nor do the scripts make empty files, which no content tells apart, files of several
 //! chunks, other modes, a directory where a file was or a file where a directory
 //! was, or names that differ only in case.
@@ -63,19 +66,19 @@ use core::fmt;
 use core::time::Duration;
 use std::collections::{BTreeMap, BTreeSet};
 
-use licketysync_engine::IssueKind;
 use licketysync_engine::disk::{Seen, Trouble};
 use licketysync_engine::inspect::{FileView, Place};
 use licketysync_engine::runtime::{Instant, PeerId};
-use licketysync_keys::{FolderId, RecordHash, Tier};
+use licketysync_engine::{Engine, FolderState, IssueKind};
+use licketysync_keys::{CipherHash, FolderId, RecordHash, Tier};
 
 use super::{Plan, Run, p};
 use crate::disk::{DiskFault, Edit, SimDisk};
 use crate::member::{Ledger, Member, content};
 use crate::network::Partition;
 use crate::rng::SimRng;
-use crate::scenario::{Fault, Sim, Watch};
-use crate::storage::FailureMode;
+use crate::scenario::{Fault, PutBack, Sim, Watch};
+use crate::storage::{FailureMode, SimStorage};
 use crate::world::MAIN;
 
 /// The files and directories people name; what else is on the disk by then
@@ -131,6 +134,11 @@ enum What {
     Watch(Watch),
     /// The device meets no other.
     Apart,
+    /// The device's store and files are copied, over an earlier copy.
+    BackUp,
+    /// That copy takes the place of its store and files, if there is one, and
+    /// it starts again.
+    PutBack,
 }
 
 /// One act; `pick` chooses among what is there, and how long a failure lasts.
@@ -234,6 +242,36 @@ impl Put {
                 && later.any(|(_, w)| w.0 != self.by && change(w))
                 && away.any(|(by, at, n)| *by != self.by && at == path && *n > first)
         })
+    }
+}
+
+/// A path where a person put a file by hand on `peer`, whose engine held `bytes`
+/// to be the last version there.
+#[derive(Clone, Debug)]
+struct Over {
+    peer: PeerId,
+    path: String,
+    bytes: Vec<u8>,
+    /// What the file holds.
+    new: Vec<u8>,
+    /// How many records there were.
+    since: usize,
+}
+
+impl Over {
+    /// Whether another put the same bytes there after this change and before it
+    /// was written down. That is the version this change was made from once more,
+    /// so the change comes after it.
+    fn comes_after(&self, ledger: &Ledger, path: &str, bytes: &[u8], put: Put) -> bool {
+        let mut later = ledger.written.iter().enumerate().skip(self.since);
+        let first = later.find(|(_, w)| w.0 == self.peer && w.1 == path);
+        self.peer != put.by
+            && self.path == path
+            && self.bytes == bytes
+            && self.since <= put.since
+            && self.new != bytes
+            && first
+                .is_some_and(|(n, w)| n >= put.since && ledger.bytes.get(&w.2) == Some(&self.new))
     }
 }
 
@@ -365,6 +403,7 @@ impl Wrote {
         &self,
         files: &[(PeerId, Contents)],
         ledger: &Ledger,
+        over: &[Over],
         archived: impl Fn(&[u8]) -> bool,
         excused: impl Fn(&str, &Vec<u8>) -> bool,
     ) -> Result<u64, String> {
@@ -381,7 +420,11 @@ impl Wrote {
                 if at.iter().any(|(_, (p, _))| stands_for(p, path)) {
                     continue;
                 }
-                if put.belongs_to_another(ledger, path, bytes, &places.away) {
+                if put.belongs_to_another(ledger, path, bytes, &places.away)
+                    || over
+                        .iter()
+                        .any(|o| o.comes_after(ledger, path, bytes, *put))
+                {
                     continue;
                 }
                 let n = number(bytes);
@@ -432,6 +475,57 @@ fn within(inner: &str, outer: &str) -> bool {
     rest.is_some_and(|r| r.is_empty() || r.starts_with('/'))
 }
 
+/// What a person took from a path by hand, or put there: the bytes, the path, and
+/// how many records there were then.
+type ByHand = (Vec<u8>, String, usize);
+
+/// A device's backup.
+#[derive(Clone, Debug)]
+struct Backup {
+    at: Instant,
+    /// How many records there were then.
+    records: usize,
+    /// What its person had taken by then.
+    taken: BTreeSet<ByHand>,
+    /// What its person had put where it was to be then.
+    put: BTreeSet<ByHand>,
+}
+
+/// What the devices hold, and where.
+type Held = BTreeSet<(String, Vec<u8>)>;
+
+/// A device's store and files put back from a backup, by how many records there
+/// were.
+#[derive(Clone, Debug)]
+struct Restored {
+    peer: PeerId,
+    /// At the backup.
+    from: usize,
+    /// When it was put back.
+    until: usize,
+    /// What its person took in between.
+    undone: BTreeSet<ByHand>,
+}
+
+impl Restored {
+    /// Whether the device had last written, since the backup, that `bytes` were
+    /// not at `path` any more, and after the restore no more that they are, though
+    /// its person put them there by hand after it, which is `put`: it cannot tell
+    /// that from what the backup had.
+    fn seems_untouched(&self, ledger: &Ledger, path: &str, bytes: &Vec<u8>, put: Put) -> bool {
+        let of = |w: &&(PeerId, String, RecordHash)| w.0 == self.peer;
+        let is = |hash: &RecordHash| ledger.bytes.get(hash) == Some(bytes);
+        let between = ledger.written.iter().take(self.until).skip(self.from);
+        let mut newest_first = between.rev().filter(of);
+        let last = newest_first.find(|w| within(path, &w.1));
+        let mut again = ledger.written.iter().skip(self.until).filter(of);
+        put.by == self.peer
+            && put.since >= self.until
+            && last.is_some_and(|(_, _, hash)| !is(hash))
+            && !again.any(|(_, at, hash)| at == path && is(hash))
+    }
+}
+
 /// How often a script did what, by what came of it.
 type Did = BTreeMap<&'static str, u64>;
 
@@ -444,9 +538,14 @@ pub struct Person {
     did: Did,
     gone: Vec<String>,
     unwritten: Vec<Unwritten>,
+    /// Each device's last backup.
+    backed_up: BTreeMap<PeerId, Backup>,
+    restored: Vec<Restored>,
     /// The version that each device's engine held to be at each path when last
     /// looked at.
     bases: BTreeMap<PeerId, BTreeMap<String, RecordHash>>,
+    /// What people changed that an engine had on record.
+    edits: Vec<Over>,
     /// Whose store failed, from when and until when.
     broke: Vec<(PeerId, Instant, Instant)>,
     /// Whose files failed, likewise.
@@ -491,6 +590,10 @@ enum Gap {
     /// it, or what is around or in it: if a new file in it moved away before it
     /// was written down, and it may be otherwise too.
     EmptyDirectoryStays,
+    /// After a device was put back from a backup, files and store together, its
+    /// person put back by hand what it no longer knows that it had written off,
+    /// which is no change to it.
+    UnnoticedRestore,
 }
 
 /// Every excuse there is.
@@ -500,6 +603,7 @@ const GAPS: &[Gap] = &[
     Gap::SealedKeepsReplaced,
     Gap::SealedKeepsContested,
     Gap::EmptyDirectoryStays,
+    Gap::UnnoticedRestore,
 ];
 
 /// What a run is made from.
@@ -562,7 +666,10 @@ impl Person {
             did: Did::default(),
             gone: Vec::new(),
             unwritten: Vec::new(),
+            backed_up: BTreeMap::new(),
+            restored: Vec::new(),
             bases: BTreeMap::new(),
+            edits: Vec::new(),
             broke: Vec::new(),
             stuck: Vec::new(),
             acted: Vec::new(),
@@ -652,6 +759,31 @@ impl Person {
                 self.cut_power(run, peer);
                 Fault::Restart { peer, at: until }
             }
+            What::BackUp => {
+                let written = run.ledger.borrow().written.len();
+                let backup = Backup {
+                    at: now,
+                    records: written,
+                    taken: self.taken_by(peer),
+                    put: self.put_by(peer),
+                };
+                self.backed_up.insert(peer, backup);
+                Fault::BackUp { peer, at: now }
+            }
+            What::PutBack => {
+                let Some(backup) = self.backed_up.get(&peer).cloned() else {
+                    return;
+                };
+                let (since, before) = (backup.at, self.held(run, None));
+                // What it still sends first.
+                run.sim.inject(Fault::Crash { peer, at: now });
+                run.sim.run_until(now);
+                if self.others_have_all(run, peer) && self.others_know(&run.sim, peer) {
+                    self.put_back(run, peer, &backup, &before);
+                    self.broke.push((peer, since, until));
+                }
+                Fault::Restart { peer, at: until }
+            }
             What::Crash => {
                 run.sim.inject(Fault::Crash { peer, at: now });
                 Fault::Restart { peer, at: until }
@@ -732,12 +864,137 @@ impl Person {
         self.took.retain(|t| t.0 != peer);
     }
 
-    /// Which version `peer`'s engine holds to be at each path, if it runs.
+    /// Whether every version that another device than `peer` holds has its
+    /// content at one of them. Otherwise nobody would have it once `peer` was
+    /// put back, and the devices would wait for it for ever.
+    fn others_have_all(&self, run: &Run, peer: PeerId) -> bool {
+        let ids = run.world.ids().into_iter().filter(|id| *id != peer);
+        let of = |id| {
+            let engine = run.sim.peer(id).and_then(Member::engine);
+            engine.zip(run.sim.storage(id))
+        };
+        let Some(others) = ids.map(of).collect::<Option<Vec<_>>>() else {
+            return false;
+        };
+        let views = others.iter().filter_map(|(e, _)| e.folder(&self.folder));
+        let views: Vec<_> = views.collect();
+        let mut records = views.iter().flat_map(|v| &v.records);
+        records.all(|r| {
+            let stored = |c: &CipherHash| views.iter().any(|v| v.stored_chunks.contains(c));
+            let read = |(e, s): &(&Engine, &SimStorage)| {
+                let file = e.read_file(*s, &self.folder, &r.hash);
+                file.is_ok()
+            };
+            r.chunks.iter().all(|c| stored(&c.cipher_hash)) || others.iter().any(read)
+        })
+    }
+
+    /// What `peer`'s person has taken by hand.
+    fn taken_by(&self, peer: PeerId) -> BTreeSet<ByHand> {
+        let all = self.wrote.0.iter();
+        let all = all.flat_map(|(bytes, places)| places.away.iter().map(move |a| (bytes, a)));
+        all.filter(|(_, away)| away.0 == peer)
+            .map(|(bytes, (_, path, n))| (bytes.clone(), path.clone(), *n))
+            .collect()
+    }
+
+    /// What `peer`'s person has put where it is to be.
+    fn put_by(&self, peer: PeerId) -> BTreeSet<ByHand> {
+        let all = self.wrote.0.iter();
+        let all = all.flat_map(|(bytes, places)| places.at.iter().map(move |a| (bytes, a)));
+        all.filter(|(_, (_, put))| put.by == peer)
+            .map(|(bytes, (path, put))| (bytes.clone(), path.clone(), put.since))
+            .collect()
+    }
+
+    /// What is on any disk but `except`'s, a conflict copy at its path too, or in
+    /// any such store as a version.
+    fn held(&self, run: &Run, except: Option<PeerId>) -> Held {
+        let mut has = Held::new();
+        let ids = run.world.ids().into_iter();
+        for id in ids.filter(|id| Some(*id) != except) {
+            for (path, bytes) in self.files(&run.sim, id) {
+                has.extend(beside(&path).map(|of| (of.to_owned(), bytes.clone())));
+                has.insert((path, bytes));
+            }
+            let engine = run.sim.peer(id).and_then(Member::engine);
+            let Some((engine, store)) = engine.zip(run.sim.storage(id)) else {
+                continue;
+            };
+            for file in engine.files(&self.folder) {
+                let read = |h: &RecordHash| engine.read_file(store, &self.folder, h).ok();
+                let heads = file.heads.iter().filter(|h| h.is_file());
+                let all = heads.filter_map(|h| read(&h.hash));
+                has.extend(all.map(|bytes| (file.path.clone(), bytes)));
+            }
+        }
+        has
+    }
+
+    /// `peer` is put back as it was at `backup`. A content that was `held`
+    /// somewhere where it was to be, and is nowhere any more, went with that; one
+    /// that was missing before is lost all the same. What its person had put there
+    /// since the backup is no longer that, though the backup may have it there from
+    /// before.
+    fn put_back(&mut self, run: &mut Run, peer: PeerId, backup: &Backup, held: &Held) {
+        let at = run.sim.now();
+        let (of, what) = (peer, PutBack::Both);
+        run.sim.inject(Fault::PutBack { peer, of, at, what });
+        run.sim.run_until(at);
+        self.note(at, peer, "is put back from its backup");
+        let (has, elsewhere) = (self.held(run, None), self.held(run, Some(peer)));
+        let mut lost = 0;
+        for (bytes, places) in &mut self.wrote.0 {
+            let before = places.at.len();
+            places.at.retain(|path, put| {
+                let one = (path.clone(), bytes.clone());
+                let by_hand = (bytes.clone(), path.clone(), put.since);
+                let undone = put.by == peer && !backup.put.contains(&by_hand);
+                let has = if undone { &elsewhere } else { &has };
+                has.contains(&one) || !held.contains(&one)
+            });
+            lost += (before - places.at.len()) as u64;
+        }
+        self.count("is put back", 1);
+        self.count("loses to a backup put back", lost);
+        let until = run.ledger.borrow().written.len();
+        let undone = self.taken_by(peer);
+        let undone = undone.difference(&backup.taken).cloned().collect();
+        let from = backup.records;
+        self.restored.push(Restored {
+            peer,
+            from,
+            until,
+            undone,
+        });
+        self.took.retain(|t| t.0 != peer);
+        self.bases.remove(&peer);
+        run.ledger.borrow_mut().put_back(peer);
+    }
+
+    /// Whether every other device that was put back has heard since what there is.
+    /// Two that were put back at once can only tell each other of what both forgot
+    /// (`protocol.md` 4.4, "Why it is safe" 8).
+    fn others_know(&self, sim: &Sim<Member>, peer: PeerId) -> bool {
+        let mut others = self.restored.iter().filter(|r| r.peer != peer);
+        others.all(|r| {
+            let engine = sim.peer(r.peer).and_then(Member::engine);
+            let view = engine.and_then(|e| e.folder(&self.folder));
+            view.is_some_and(|v| v.state == FolderState::UpToDate)
+        })
+    }
+
+    /// Which version `peer`'s engine holds to be at each path, if it runs and has
+    /// opened the folder.
     fn look(&mut self, sim: &Sim<Member>, peer: PeerId) {
         let Some(engine) = sim.peer(peer).and_then(Member::engine) else {
             return;
         };
-        let bases = engine.files(&self.folder).into_iter().filter_map(|f| {
+        let files = engine.files(&self.folder);
+        if files.is_empty() {
+            return;
+        }
+        let bases = files.into_iter().filter_map(|f| {
             let base = f.bases.iter().find(|(place, _)| *place == Place::Path)?.1;
             Some((f.path, base))
         });
@@ -804,6 +1061,19 @@ impl Person {
             self.count("changes files while the engine works", at_work.into());
         }
         let ledger = run.ledger.borrow();
+        for (path, base) in self.bases.get(&peer).into_iter().flatten() {
+            if let Some(new) = after.get(path).filter(|new| before.get(path) != Some(*new))
+                && let Some(bytes) = ledger.bytes.get(base)
+            {
+                self.edits.push(Over {
+                    peer,
+                    path: path.clone(),
+                    bytes: bytes.clone(),
+                    new: new.clone(),
+                    since: ledger.written.len(),
+                });
+            }
+        }
         let late = |path: &str, bytes: &[u8]| {
             let current = known.get(path).and_then(|head| ledger.bytes.get(head));
             let mut archive = disk.into_iter().flat_map(SimDisk::archive);
@@ -972,8 +1242,18 @@ impl Person {
         let ledger = run.ledger.borrow();
         let excused = |path: &str, bytes: &Vec<u8>| {
             let mut unwritten = self.unwritten.iter();
-            self.script.excused.contains(&Gap::UnwrittenPlacement)
-                && unwritten.any(|u| u.took(&ledger, path, bytes))
+            let mut restored = self.restored.iter();
+            let is = |gap| self.script.excused.contains(&gap);
+            let put = self
+                .wrote
+                .0
+                .get(bytes)
+                .and_then(|places| places.at.get(path));
+            is(Gap::UnwrittenPlacement) && unwritten.any(|u| u.took(&ledger, path, bytes))
+                || is(Gap::UnnoticedRestore)
+                    && put.is_some_and(|put| {
+                        restored.any(|r| r.seems_untouched(&ledger, path, bytes, *put))
+                    })
         };
         self.stale(run, &ledger, &self.broken(&ledger))?;
         for id in &ids {
@@ -986,7 +1266,8 @@ impl Person {
         for id in &ids {
             self.can_be_put_back(run, *id, &ledger)?;
         }
-        self.wrote.check(&files, &ledger, archived, excused)
+        self.wrote
+            .check(&files, &ledger, &self.edits, archived, excused)
     }
 
     /// Whether `id` still has all that its engine took from its disk for another
@@ -1021,9 +1302,20 @@ impl Person {
             }
         }
         for (bytes, places) in &self.wrote.0 {
-            let own = |(by, path, _): &&(PeerId, String, usize)| {
-                let mut all = ledger.written.iter();
+            let own = |(by, path, n): &&(PeerId, String, usize)| {
+                // Not what a backup put back made it forget.
+                let forgot = |n| {
+                    let mut restored = self.restored.iter().filter(|r| r.peer == id);
+                    restored.any(|r| (r.from..r.until).contains(&n))
+                };
+                let all = ledger.written.iter().enumerate();
+                let mut all = all.filter(|(n, _)| !forgot(*n)).map(|(_, w)| w);
+                let undone = |r: &Restored| {
+                    let taken = (bytes.clone(), path.clone(), *n);
+                    r.peer == id && r.undone.contains(&taken)
+                };
                 *by == id
+                    && !self.restored.iter().any(undone)
                     && all.any(|(p, at, hash)| {
                         p == by && at == path && ledger.bytes.get(hash) == Some(bytes)
                     })
@@ -1214,6 +1506,7 @@ impl Script {
         plan.world = plan.world.holds(p(2), MAIN, Some(self.third));
         plan.expect.store_failure = true;
         plan.expect.promoted = true;
+        plan.expect.own_counter_ahead = self.acts.iter().any(|a| a.what == What::PutBack);
         plan.expect.no_key = self.third != Tier::Write;
         // [`Person::check`] looks closer.
         let excused = |gap| self.excused.contains(&gap);
@@ -1240,8 +1533,19 @@ impl Script {
     }
 }
 
-/// `n` acts for `seed`; `calm` has edits only.
-fn script(name: &'static str, seed: u64, n: usize, calm: bool) -> Script {
+/// Which acts a script has.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Acts {
+    /// Edits only, each everywhere before the next.
+    Calm,
+    /// Edits and failures.
+    All,
+    /// Edits, crashes and backups put back.
+    Restores,
+}
+
+/// `n` acts for `seed`.
+fn script(name: &'static str, seed: u64, n: usize, acts: Acts) -> Script {
     // Each after a number of 8 bytes, which makes it unlike any other.
     const SIZES: [usize; 5] = [0, 50, 50, 5000, 60_000];
     const FAULTS: [DiskFault; 5] = [
@@ -1252,14 +1556,30 @@ fn script(name: &'static str, seed: u64, n: usize, calm: bool) -> Script {
         DiskFault::Gone,
     ];
     const WATCHES: [Watch; 3] = [Watch::Lost, Watch::Late, Watch::Twice];
+    let calm = acts == Acts::Calm;
     // Apart from the run's own draws from the seed.
     let mut rng = SimRng::from_seed(seed ^ 0x9e75_0a11);
     let third = one_of(&[Tier::Write, Tier::Read, Tier::Sealed], rng.next_u64());
-    let third = third.unwrap_or(Tier::Write);
+    let third = match third {
+        // One that is sealed is offered old versions by a device put back, whose
+        // content nobody has any more, and waits for it until a cleanup names
+        // them once more (`protocol.md` 4.4, "Stale copies at a sealed peer").
+        Some(Tier::Sealed) if acts == Acts::Restores => Tier::Write,
+        third => third.unwrap_or(Tier::Write),
+    };
     let acts = (0..n)
         .map(|_| {
             let size = one_of(&SIZES, rng.next_u64()).unwrap_or(0);
-            let what = match rng.below(if calm { 12 } else { 24 }) {
+            let kinds = match acts {
+                Acts::Calm => 12,
+                Acts::Restores => 18,
+                Acts::All => 24,
+            };
+            let backup = acts == Acts::Restores && rng.below(5) == 0;
+            let kind = rng.below(if backup { 2 } else { kinds });
+            let what = match kind {
+                0 if backup => What::BackUp,
+                _ if backup => What::PutBack,
                 0..=3 => What::Save(size),
                 4 | 5 => What::SafeSave(size),
                 6 => What::Mkdir,
@@ -1315,14 +1635,47 @@ fn script(name: &'static str, seed: u64, n: usize, calm: bool) -> Script {
 
 /// Forty acts, each soon after the last (module documentation).
 pub(super) fn person(seed: u64) -> Run {
-    script("engine-person", seed, 40, false).build()
+    script("engine-person", seed, 40, Acts::All).build()
+}
+
+/// Forty acts, among them backups made and put back, and three times one person
+/// saves a file once after the backup and twice after that was put back: the
+/// first save while the program is off, the second soon after its start and
+/// before it can meet the others again. The version that the device lost lies
+/// between the two for them, so the second would seem to follow it.
+pub(super) fn restored(seed: u64) -> Run {
+    let mut script = script("engine-person-restored", seed, 40, Acts::Restores);
+    let mut rng = SimRng::from_seed(seed ^ 0x0bac_4a11);
+    let hands = if script.third == Tier::Write { 3 } else { 2 };
+    for _ in 0..3 {
+        let (peer, file) = (p(rng.below(hands)), rng.below(6));
+        // How long an act lasts goes by its pick: it is off for 3.2 s, and meets
+        // nobody for 6.2 s.
+        let mut act = |ms, lasts, what| Act {
+            peer,
+            wait: Wait::Ms(ms + rng.below(1000)),
+            what,
+            pick: [lasts, file],
+        };
+        let acts = [
+            act(0, 0, What::BackUp),
+            act(0, 0, What::Save(50)),
+            act(5000, 3000, What::PutBack),
+            act(0, 5999, What::Apart),
+            act(0, 0, What::Save(50)),
+            act(3000, 0, What::Save(50)),
+        ];
+        let at = usize::try_from(rng.below(script.acts.len() as u64)).unwrap_or(0);
+        script.acts.splice(at..at, acts);
+    }
+    script.build()
 }
 
 /// Twelve edits, each made once the one before is on every device: then every
 /// device has just the files of the one that made it, so that keeping too much,
 /// and doing nothing, fail too.
 pub(super) fn calm(seed: u64) -> Run {
-    script("engine-person-calm", seed, 12, true).build()
+    script("engine-person-calm", seed, 12, Acts::Calm).build()
 }
 
 #[cfg(test)]
@@ -1924,11 +2277,60 @@ mod tests {
     }
 
     #[test]
+    fn a_file_moved_back_after_a_restore_still_goes_for_the_deletion_that_the_backup_lacks() {
+        let acts = [
+            (100, 0, save("d/f", 1)),
+            (5000, 0, rename("d", "h")),
+            // `h/f` is written down by now, that `d/f` is gone not yet.
+            (2000, 0, What::BackUp),
+            (5000, 0, What::PutBack),
+            // The program is off. Moving its directory does not touch a file.
+            (100, 0, rename("h", "d")),
+        ];
+        is_gap(Gap::UnnoticedRestore, Tier::Write, &acts, ONLY_ARCHIVED);
+    }
+
+    /// What the device lost lies between two saves that it makes before it can
+    /// know: the second does not take its place.
+    #[test]
+    fn a_version_that_a_backup_took_back_is_not_replaced_by_the_second_save_after() {
+        let acts = [
+            (100, 0, save("f", 1)),
+            (3000, 0, What::BackUp),
+            (100, 0, save("f", 2)),
+            (5000, 0, What::PutBack),
+            (100, 0, What::Apart),
+            (100, 0, save("f", 3)),
+            (5950, 0, save("f", 4)),
+        ];
+        let run = just(Tier::Write, &acts);
+        assert_eq!(failure(run), None);
+    }
+
+    #[test]
+    fn a_script_with_restores_does_what_it_says() {
+        let mut did = Did::new();
+        for seed in 0..20 {
+            let mut run = super::restored(seed);
+            run.shrinks = false;
+            assert_eq!(run.check().outcome.failure, None, "seed {seed}");
+            person_total(&mut did, &run.person.as_ref().unwrap().did);
+        }
+        for (what, n) in [
+            ("saves", 200),
+            ("is put back", 60),
+            ("loses to a backup put back", 3),
+        ] {
+            assert!(did.get(what).is_some_and(|m| *m >= n), "{what}: {did:?}");
+        }
+    }
+
+    #[test]
     fn a_script_does_what_it_says() {
         const SEEDS: u64 = 40;
         let mut did = Did::new();
         for seed in 0..SEEDS {
-            let mut script = script("traced", seed, 40, false);
+            let mut script = script("traced", seed, 40, Acts::All);
             script.traced = true;
             let tier = match script.third {
                 Tier::Write => "third writes",
@@ -2133,6 +2535,48 @@ mod tests {
     }
 
     #[test]
+    fn a_file_put_back_beneath_a_change_of_it_stands_for_the_one_changed() {
+        let hash = |n| RecordHash([n; 32]);
+        let one = b"one".to_vec();
+        // Record 1 has these bytes and record 3 those of the change. The change was
+        // made after the first record, and the file put after the second.
+        let after = |by, changed: usize, path: &str, of: &[u8], all: &[(u64, &str, u8)]| {
+            let mut ledger = Ledger::default();
+            let all = all.iter();
+            ledger.written = all
+                .map(|(q, at, n)| (p(*q), (*at).into(), hash(*n)))
+                .collect();
+            ledger.bytes = [(hash(1), one.clone()), (hash(3), b"new".to_vec())].into();
+            let over = Over {
+                peer: p(1),
+                path: path.to_owned(),
+                bytes: of.to_vec(),
+                new: b"new".to_vec(),
+                since: changed,
+            };
+            let put = Put {
+                by: p(by),
+                since: 2,
+                if_written: false,
+                late: false,
+            };
+            over.comes_after(&ledger, "f", &one, put)
+        };
+        let all = [(1, "f", 1), (0, "f", 2), (0, "f", 1), (1, "f", 3)];
+        assert!(after(0, 1, "f", b"one", &all));
+        assert!(after(0, 2, "f", b"one", &all), "at once");
+        assert!(!after(1, 1, "f", b"one", &all), "by the same person");
+        assert!(!after(0, 3, "f", b"one", &all), "changed later");
+        assert!(!after(0, 1, "g", b"one", &all), "elsewhere");
+        assert!(!after(0, 1, "f", b"two", &all), "of another version");
+        assert!(!after(0, 1, "f", b"one", &all[..3]), "never written down");
+        let known = [(1, "f", 1), (1, "f", 3), (0, "f", 1), (1, "f", 3)];
+        assert!(!after(0, 1, "f", b"one", &known), "written down before");
+        let other = [(1, "f", 1), (0, "f", 2), (0, "f", 1), (1, "f", 4)];
+        assert!(!after(0, 1, "f", b"one", &other), "another change");
+    }
+
+    #[test]
     fn a_file_put_where_another_has_the_same_is_the_others_unless_written_down() {
         let hash = |n| RecordHash([n; 32]);
         let one = b"one".to_vec();
@@ -2230,6 +2674,7 @@ mod tests {
             for places in person.wrote.0.values_mut() {
                 places.away.clear();
             }
+            person.edits.clear();
             let missed = run.person.as_ref().unwrap().check(&run);
             missed.is_err_and(|why| why.contains(ONLY_ARCHIVED))
         };
@@ -2610,7 +3055,7 @@ mod tests {
         let check = |there: &[(&str, &str)], archived: bool, excused: bool| {
             let files = [(p(0), files_of(there))];
             let none = Ledger::default();
-            w.check(&files, &none, |_| archived, |_, _| excused)
+            w.check(&files, &none, &[], |_| archived, |_, _| excused)
         };
         assert_eq!(check(&[("f", "one")], false, false), Ok(0));
         assert_eq!(check(&[("f (conflict 0a1b)", "one")], false, false), Ok(0));

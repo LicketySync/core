@@ -56,9 +56,9 @@
 //! for again after [`LOCAL_RETRY`](crate::local).
 //!
 //! **Directories.** Placing a file makes those above it. One that no record
-//! names is the engine's if it made it, or if after a start only other devices'
-//! files are in it; it is no change of a person's, and goes with the last thing
-//! kept beneath it. The base of one that is deleted moves once it is gone,
+//! names is the engine's if it made it, or if after a start only files written
+//! under other writer IDs are in it; it is no change of a person's, and goes with
+//! the last thing kept beneath it. The base of one that is deleted moves once it is gone,
 //! after what is beneath it, so that a crash leaves none behind. Any other is a
 //! person's and gets a record. A file that is to be where a directory still
 //! holds something waits too. A file that a person put where a directory was
@@ -114,8 +114,8 @@ pub(crate) mod made;
 /// How long a folder writes no file after its disk was full.
 pub(crate) const FULL_RETRY: Duration = Duration::from_secs(60);
 
-/// The permission bits of a file that is put back, or of a copy of one of this
-/// device's, whose own are not known.
+/// The permission bits of a file that is put back, or of a conflict copy, whose
+/// own are not known.
 const PRIVATE: u32 = 0o600;
 
 /// As [`PRIVATE`], of a directory that is put back.
@@ -285,7 +285,7 @@ impl Engine {
     /// What the file at `at` is to hold.
     pub(crate) fn target(&self, at: &At) -> Option<Target> {
         let f = self.folders.get(&at.0)?;
-        let of = |path: &str| slots(&f.index, &f.book, &f.disk.aside, path).0;
+        let of = |path: &str| slots(&f.index, &f.book, path).0;
         let mut all = of(&at.1);
         all.retain(|s| s.place == Place::Path);
         if let Some(path) = f.disk.copies.get(&at.1) {
@@ -315,6 +315,18 @@ impl Engine {
         self.target(at).is_some_and(|t| !t.settled())
     }
 
+    /// Where names of paths were dropped for want of room and there is some again,
+    /// everything still to change is looked for.
+    pub(crate) fn look_for_dropped(&mut self) {
+        let folders = self.local.folders.iter_mut();
+        let again: Vec<FolderId> = folders
+            .filter_map(|(id, pending)| pending.has_room_again().then_some(*id))
+            .collect();
+        for folder in again {
+            self.look_at_unsettled(folder);
+        }
+    }
+
     /// Every file of `folder` that does not hold what it is to, by its bases, is
     /// due a look. What any other holds is not believed before it was seen
     /// (`crate::walks`).
@@ -327,7 +339,7 @@ impl Engine {
         paths.sort_unstable();
         paths.dedup();
         for path in paths {
-            let (slots, _) = slots(&f.index, &f.book, &f.disk.aside, &path);
+            let (slots, _) = slots(&f.index, &f.book, &path);
             for slot in slots {
                 let live = !matches!(state(slot.base.as_ref()), State::Nothing);
                 if !slot.settled() {
@@ -348,7 +360,7 @@ impl Engine {
         let Some(f) = self.folders.get(&folder) else {
             return;
         };
-        let own = f.index.own();
+        let own = f.index.writer_id();
         let mut made: BTreeSet<&str> = BTreeSet::new();
         for (path, place) in f.index.live_bases_beneath("") {
             if parent(path).is_none_or(|dir| made.contains(dir)) {
@@ -356,7 +368,7 @@ impl Engine {
             }
             let base = f.index.bases(path).into_iter().find(|(p, _)| p == place);
             let dot = base.and_then(|(_, r)| f.index.record(&r)?.dot);
-            if dot.is_none_or(|d| d.device != own) {
+            if dot.is_none_or(|d| Some(d.writer) != own) {
                 made.extend(unnamed(f, path));
             }
         }
@@ -518,7 +530,12 @@ impl Engine {
         }
         if let Err(why) = allowed {
             bump(&mut self.counters.writes_refused);
-            return Some(self.local_refused(at, why, false));
+            return Some(self.local_refused(at, why));
+        }
+        let starts = self.folders.get(&at.0);
+        if starts.is_some_and(|f| f.writing.from.is_some()) && !target.has_size(found.size) {
+            // Changed, by its size: read once it may be written.
+            return Some(self.local_refused(at, WriteFailure::Starting));
         }
         self.read(cx, at, found);
         None
@@ -554,7 +571,7 @@ impl Engine {
         let hashes = if target.has_size(found.size) {
             match self.plain_hashes(at.0, bytes) {
                 Ok(hashes) => Some(hashes),
-                Err(why) => return Some(self.local_refused(at, why, false)),
+                Err(why) => return Some(self.local_refused(at, why)),
             }
         } else {
             None
@@ -709,7 +726,7 @@ impl Engine {
             }
             Err(why) => {
                 bump(&mut self.counters.writes_refused);
-                return Some(self.local_refused(at, why, false));
+                return Some(self.local_refused(at, why));
             }
         }
         if deletion && !self.local.pending(at.0).walks.is_gone(&at.1) {
@@ -738,7 +755,7 @@ impl Engine {
         if emptied && whole && matches!(target.own(), State::Directory) {
             let gone = Edit::Delete { path: &at.1 };
             if let Err(why) = self.write_unless_same(cx, at.0, gone, now_ns) {
-                return Some(self.local_refused(at, why, true));
+                return Some(self.local_refused(at, why));
             }
         }
         if emptied && self.keeps_beneath(at.0, &at.1, &at.1) {
@@ -763,7 +780,7 @@ impl Engine {
                 self.sure_beneath(&at);
             }
         }
-        self.local_written(at, written, deletion)
+        self.local_written(at, written)
     }
 
     /// Whether the engine's own last change of `at` was made and its base has not
@@ -821,11 +838,12 @@ impl Engine {
         false
     }
 
-    /// `at` waits until `above` had its turn, unless that is blocked.
+    /// `at` waits until `above` had its turn.
     fn comes_first(&mut self, at: &At, above: &str) -> bool {
         let pending = self.local.pending(at.0);
-        if pending.is_blocked(above) {
-            return false;
+        if pending.holds(above) {
+            pending.hold(at.1.clone());
+            return true;
         }
         if pending.stuck.contains(above) {
             // The two go on together (`Pending::unstick`).
@@ -920,7 +938,7 @@ impl Engine {
         let Some(f) = self.folders.get_mut(&at.0) else {
             return false;
         };
-        let (slots, _) = slots(&f.index, &f.book, &f.disk.aside, &at.1);
+        let (slots, _) = slots(&f.index, &f.book, &at.1);
         let copy = slots.iter().find(|s| {
             s.place != Place::Path
                 && !s.settled()
@@ -944,8 +962,9 @@ impl Engine {
 
     /// Whether the path beside the conflict copy at `at`, of `record`, is still
     /// to be looked at for the permission bits of the file whose version it is
-    /// ([`Self::leaves_first`]). A version of this device's own that is at
-    /// neither gets [`PRIVATE`].
+    /// ([`Self::leaves_first`]). A version that is at neither gets [`PRIVATE`]: it
+    /// may be one of a private file, which no record says, and after a restore or a
+    /// lost store nothing tells whether it was this device's own.
     fn mode_first(&mut self, at: &At, record: RecordHash) -> bool {
         let Some(f) = self.folders.get_mut(&at.0) else {
             return false;
@@ -955,10 +974,7 @@ impl Engine {
             return false;
         };
         let there = f.index.bases(beside).contains(&(Place::Path, record));
-        let dot = f.index.record(&record).and_then(|r| r.dot);
-        if there || dot.is_some_and(|d| d.device == f.index.own()) {
-            f.disk.modes.insert(at.1.clone(), (record, None));
-        }
+        f.disk.modes.insert(at.1.clone(), (record, None));
         if there {
             let due = [beside.clone(), at.1.clone()];
             self.local.pending(at.0).due.extend(due);
@@ -1451,33 +1467,6 @@ impl Engine {
         self.run(cx, |_, _, w| {
             w.sync.queue(folder, Op::Placed(change.moves));
         });
-    }
-
-    /// A person's file at `at` is in the way of a version of this device's own
-    /// that is ready, whose dot the person's version would let others cover
-    /// unseen (4.4, "Coverage"): that one goes to its copy name first, and the
-    /// person's version is then written over a conflict like any other.
-    pub(crate) fn set_aside(&mut self, at: &At) {
-        let Some(f) = self.folders.get_mut(&at.0) else {
-            return;
-        };
-        let own = f.index.own();
-        let mine = |v: &Version| {
-            let dot = f.index.record(&v.record).and_then(|r| r.dot);
-            !matches!(v.state, State::Nothing) && dot.is_some_and(|d| d.device == own)
-        };
-        let (now, _) = slots(&f.index, &f.book, &f.disk.aside, &at.1);
-        let mut path = now.iter().filter(|s| s.place == Place::Path);
-        if !path.any(|s| !s.settled() && s.now.as_ref().is_some_and(mine)) {
-            return;
-        }
-        f.disk.aside.insert(at.1.clone());
-        let (slots, _) = slots(&f.index, &f.book, &f.disk.aside, &at.1);
-        for slot in slots.iter().filter(|s| s.place != Place::Path) {
-            if !slot.settled() {
-                f.disk.take_up(slot);
-            }
-        }
     }
 }
 

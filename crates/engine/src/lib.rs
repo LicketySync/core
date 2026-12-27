@@ -40,6 +40,7 @@
 //! - `store`: the storage layout, the index's stored state and change sets;
 //!   `open`: the folders opened at start (Checking, the open issue,
 //!   Misconfigured); `pause`: the store-failure pause and its probe;
+//!   `first_write`: the wait before a folder's first write after a start;
 //!   `watermark`: a write holder's checks for a watermark and the rounds a
 //!   change of the greatest watermark owes.
 //! - `write`: keyed chunking and the four writes; [`inspect`]: read-only
@@ -80,6 +81,7 @@ pub mod disk;
 mod engine;
 mod entries;
 mod familiar;
+mod first_write;
 mod folder;
 pub mod ignore;
 mod inflight;

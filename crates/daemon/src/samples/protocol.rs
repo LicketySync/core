@@ -9,7 +9,7 @@ use licketysync_keys::chunk::{cipher_hash, open_chunk, seal_chunk};
 use licketysync_keys::handshake::Role;
 use licketysync_keys::keystring::Link;
 use licketysync_keys::suite::sizes;
-use licketysync_keys::{DeviceId, FolderKey, FolderVerifier, RecordHash, Signature, Suite, Tier};
+use licketysync_keys::{FolderKey, FolderVerifier, RecordHash, Signature, Suite, Tier, WriterId};
 use licketysync_protocol::hello::TranscriptHash;
 use licketysync_protocol::messages::{
     ChunkReply, ChunkRequest, Close, DeviceProof, FolderKey as FolderKeyMessage, FolderProof,
@@ -208,10 +208,10 @@ fn the_kept_chunk_opens() {
     assert_eq!(kept, sealed.stored, "the same content seals to other bytes");
 }
 
-/// The dot of `counter`, of the device whose ID is all `device`.
-const fn dot(device: u8, counter: u64) -> Dot {
+/// The dot of `counter`, under the writer ID that is all `writer`.
+const fn dot(writer: u8, counter: u64) -> Dot {
     Dot {
-        device: DeviceId([device; 32]),
+        writer: WriterId([writer; 32]),
         counter,
     }
 }

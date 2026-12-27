@@ -865,6 +865,30 @@ impl SimDisk {
         self.refused.clear();
     }
 
+    /// `backup`'s files, archive and markers take the place of all that is
+    /// here, all of it written out; `copied` one by one, so that each is a new
+    /// file to the system. The process ended before.
+    pub fn put_back(&mut self, backup: Self, copied: bool) {
+        self.crash();
+        let known: Vec<At> = self.live.files.keys().cloned().collect();
+        self.linked.extend(backup.linked);
+        self.placed.extend(backup.placed);
+        self.live = backup.live;
+        self.next = self.next.max(backup.next);
+        let mut next = self.next;
+        for node in self.live.files.values_mut() {
+            node.synced = true;
+            if copied {
+                next += 1;
+                node.id = next;
+                node.version = next;
+            }
+        }
+        self.next = next;
+        self.known.extend(known);
+        self.sync_names();
+    }
+
     /// The power failed: the process with it, and what was not synced may be
     /// lost (module documentation).
     pub fn cut_power(&mut self, rng: &mut SimRng) {

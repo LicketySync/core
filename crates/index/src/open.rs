@@ -13,7 +13,7 @@ use licketysync_protocol::limits::{
 };
 use licketysync_protocol::record::Record;
 
-use crate::index::{Accepted, Index, OpenReport, Seq, draw_epoch};
+use crate::index::{Accepted, Index, OpenReport, Seq, draw_epoch, draw_writer_id};
 use crate::state::BaseRecord;
 use crate::store::{BaseSlot, ChangeSet, Stored, StoredMeta};
 use crate::verify;
@@ -36,9 +36,10 @@ pub(crate) fn open(
     threads: usize,
 ) -> (Index, OpenReport) {
     let mut report = OpenReport {
-        undecodable: stored.undecodable,
+        undecodable: stored.undecodable + stored.unreadable.len(),
         ..OpenReport::default()
     };
+    let stored_failed: BTreeSet<RecordHash> = stored.failed.into_iter().collect();
     let stored_meta = stored.meta;
     let stored_bases = stored.bases;
     let stored_peers = stored.peers;
@@ -56,6 +57,13 @@ pub(crate) fn open(
     let mut dropped: Vec<RecordHash> = failed.into_iter().filter(|h| !passed.contains(h)).collect();
     dropped.sort_unstable();
     dropped.dedup();
+    // Every record or base this open drops is noted until a good copy is held
+    // again: only the first open to drop it draws a new writer ID.
+    let unreadable = stored.unreadable.into_iter().chain(dropped.iter().copied());
+    let gone: BTreeSet<RecordHash> = unreadable.filter(|h| !passed.contains(h)).collect();
+    let newly_gone = !gone.is_subset(&stored_failed);
+    ix.s.failed = stored_failed.difference(&passed).copied().collect();
+    ix.s.failed.extend(gone);
     let mut held_stored: Vec<(u64, Record)> = Vec::new();
     let mut base_stored: BTreeMap<RecordHash, Record> = BTreeMap::new();
     for (r, kept) in passing {
@@ -104,6 +112,8 @@ pub(crate) fn open(
         // reading later than the clock passes (4.4, "When a write holder
         // signs one": a reading earlier than it counts as passed).
         last_signed_us: stored_meta.and_then(|m| m.last_signed_us),
+        writer: None,
+        wrote: 0,
     };
     let (silent, misplaced) = replay(
         &mut ix,
@@ -114,21 +124,8 @@ pub(crate) fn open(
         &|h| stored_arrivals.get(h).copied().unwrap_or(clock_us),
     );
     report.misplaced_bases = misplaced;
-    // The high-water mark (read and write holders; a sealed holder keeps
-    // none).
-    let greatest = ix.s.greatest_counter();
-    if ix.key_holder() {
-        let floor = clock_us.min(CLOCK_FLOOR_MAX);
-        let justified = greatest.max(floor);
-        let stored_hw = stored_meta.map_or(0, |m| m.hw);
-        let hw = if stored_hw > MAX_COUNTER || stored_hw > justified.saturating_add(MARK_SLACK) {
-            report.hw_corrupt = true;
-            justified
-        } else {
-            stored_hw.max(greatest)
-        };
-        ix.s.meta.hw = hw;
-    }
+    report.hw_corrupt = high_water_at_open(&mut ix, stored_meta, clock_us);
+    writer_at_open(&mut ix, stored_meta, newly_gone || report.hw_corrupt, rng);
     // The epoch: as stored, redrawn once when the open dropped anything (the
     // entries the store could not decode included) or numbered the records
     // afresh.
@@ -155,6 +152,10 @@ pub(crate) fn open(
         &stored_bases,
         stored_meta,
     );
+    let now = &ix.s.failed;
+    let noted = now.difference(&stored_failed).map(|h| (*h, true));
+    let held_again = stored_failed.difference(now).map(|h| (*h, false));
+    changes.failed = noted.chain(held_again).collect();
     // A write holder's arrivals the store lacked took the open's reading,
     // and the store keeps them (a record put afresh carries its own).
     let put: BTreeSet<RecordHash> = changes.put.iter().map(|(r, _)| r.hash()).collect();
@@ -169,6 +170,43 @@ pub(crate) fn open(
     report.dropped = dropped;
     report.changes = changes;
     (ix, report)
+}
+
+/// The high-water mark, which a read or write holder keeps; whether the stored
+/// one is corrupt (4.4, "Opening a folder").
+fn high_water_at_open(ix: &mut Index, stored: Option<StoredMeta>, clock_us: u64) -> bool {
+    if !ix.key_holder() {
+        return false;
+    }
+    let greatest = ix.s.greatest_counter();
+    let justified = greatest.max(clock_us.min(CLOCK_FLOOR_MAX));
+    let hw = stored.map_or(0, |m| m.hw);
+    let corrupt = hw > MAX_COUNTER || hw > justified.saturating_add(MARK_SLACK);
+    ix.s.meta.hw = if corrupt { justified } else { hw.max(greatest) };
+    corrupt
+}
+
+/// A write holder's writer ID and the greatest counter written under it: the
+/// stored ones, unless the store has none or is not as this device left it
+/// (`damaged`), which draws an ID (4.4, "Writer IDs" 1).
+fn writer_at_open(
+    ix: &mut Index,
+    stored: Option<StoredMeta>,
+    damaged: bool,
+    rng: &mut RandomFill<'_>,
+) {
+    if !ix.writer() {
+        return;
+    }
+    let kept = stored.filter(|_| !damaged);
+    // The mark was never below the greatest counter written.
+    let kept = kept.filter(|m| m.wrote <= m.hw);
+    let kept = kept.and_then(|m| Some((m.writer?, m.wrote)));
+    // A store that cannot stage atomically may have kept a record and not the
+    // greatest counter written.
+    let kept = kept.map(|(id, wrote)| (id, wrote.max(ix.s.greatest_under(&id))));
+    let (id, wrote) = kept.unwrap_or_else(|| (draw_writer_id(rng), 0));
+    (ix.s.meta.writer, ix.s.meta.wrote) = (Some(id), wrote);
 }
 
 /// The stored per-peer state (4.5, "Per-peer state"): each entry's times are

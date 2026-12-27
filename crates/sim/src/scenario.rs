@@ -198,6 +198,39 @@ pub enum Fault {
         /// When.
         at: Instant,
     },
+    /// The peer's store and files are copied as they are, in place of an
+    /// earlier copy.
+    BackUp {
+        /// Which peer.
+        peer: PeerId,
+        /// When.
+        at: Instant,
+    },
+    /// The peer's process dies, as at a `Crash`, and what `of`'s last
+    /// `BackUp` copied takes the place of its store, its files or both: a
+    /// backup put back, or, with another peer's, a copy of its disk. Nothing
+    /// for a peer that has none. A `Restart` starts it again.
+    PutBack {
+        /// Which peer.
+        peer: PeerId,
+        /// Whose copy it gets.
+        of: PeerId,
+        /// When.
+        at: Instant,
+        /// What is put back.
+        what: PutBack,
+    },
+}
+
+/// What of a peer is put back ([`Fault::PutBack`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PutBack {
+    /// The engine's store.
+    Store,
+    /// The files, each a new one to the system.
+    Files,
+    /// Both, the files the same ones to the system: an image of the disk.
+    Both,
 }
 
 /// How a peer's watcher fails its files ([`Fault::WatchFails`]).
@@ -481,6 +514,7 @@ impl<P: Peer> Scenario<P> {
                     origin: Instant::ZERO,
                     disk,
                     instance: 0,
+                    backup: None,
                     boots: 0,
                     stepping: BTreeSet::new(),
                     watch: None,
@@ -529,6 +563,8 @@ struct Node<P> {
     origin: Instant,
     /// The peer's files.
     disk: SimDisk,
+    /// What a `Fault::BackUp` copied last.
+    backup: Option<Box<(SimStorage, SimDisk)>>,
     /// Counts the starts, so that what was on its way to an instance that
     /// ended is dropped.
     instance: u64,
@@ -704,6 +740,8 @@ enum FaultEvent {
     FilesFail(PeerId, DiskFault),
     FilesWork(PeerId),
     PowerCut(PeerId),
+    BackUp(PeerId),
+    PutBack(PeerId, PeerId, PutBack),
     WatchFails(PeerId, Watch),
     WatchWorks(PeerId),
     /// From a `Fault::Reconnect`.
@@ -1438,6 +1476,10 @@ impl<P: Peer> Sim<P> {
             Fault::PowerCut { peer, at } => {
                 self.schedule_fault_event(at, FaultEvent::PowerCut(peer));
             }
+            Fault::BackUp { peer, at } => self.schedule_fault_event(at, FaultEvent::BackUp(peer)),
+            Fault::PutBack { peer, of, at, what } => {
+                self.schedule_fault_event(at, FaultEvent::PutBack(peer, of, what));
+            }
         }
     }
 
@@ -2155,6 +2197,13 @@ impl<P: Peer> Sim<P> {
                     self.record(Some(p), EventKind::PowerCut);
                 }
             }
+            FaultEvent::BackUp(p) => {
+                if let Some(node) = self.nodes.get_mut(&p) {
+                    node.backup = Some(Box::new((node.storage.clone(), node.disk.clone())));
+                    self.record(Some(p), EventKind::BackedUp);
+                }
+            }
+            FaultEvent::PutBack(p, of, what) => self.put_back(p, of, what),
             FaultEvent::Reconnect(a, b) => self.connect(a, b),
             FaultEvent::NetReconnect(a, b, epoch) => {
                 if self.links.epoch(a, b) == epoch {
@@ -2294,6 +2343,25 @@ impl<P: Peer> Sim<P> {
             }
             self.record(Some(to), EventKind::Disconnected(about));
             self.invoke(to, Call::Disconnected(about));
+        }
+    }
+
+    /// See [`Fault::PutBack`].
+    fn put_back(&mut self, p: PeerId, of: PeerId, what: PutBack) {
+        let Some(backup) = self.nodes.get(&of).and_then(|n| n.backup.clone()) else {
+            return;
+        };
+        self.take_down(p, false);
+        if let Some(node) = self.nodes.get_mut(&p) {
+            let (storage, disk) = *backup;
+            if what != PutBack::Files {
+                node.storage.put_back(&storage);
+            }
+            if what != PutBack::Store {
+                node.disk.put_back(disk, what == PutBack::Files);
+            }
+            node.boots += u64::from(what == PutBack::Both);
+            self.record(Some(p), EventKind::PutBack);
         }
     }
 

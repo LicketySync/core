@@ -24,9 +24,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use licketysync_keys::{CipherHash, DeviceId, PathTag, RecordHash};
+use licketysync_keys::{CipherHash, DeviceId, PathTag, RecordHash, WriterId};
 use licketysync_protocol::exchange::Prefix;
-use licketysync_protocol::record::{Applied, Dot, Kind, Meta, Record, Vector, Verdict};
+use licketysync_protocol::record::{
+    Applied, Dot, Kind, Meta, Newer, Record, Vector, Verdict, WriterFault,
+};
 
 use crate::bypath::ByPath;
 use crate::crowds::Crowds;
@@ -57,6 +59,20 @@ impl Held {
         self.applied().and_then(Applied::meta)
     }
 
+    /// What the record says of writer IDs.
+    pub(crate) fn says(&self) -> Option<Says<'_>> {
+        Says::of(self.verdict.as_ref()?)
+    }
+
+    /// The record as a version of a kind this release does not know, no
+    /// deletion.
+    fn newer(&self) -> Option<&Newer> {
+        match self.verdict.as_ref()? {
+            Err(WriterFault::Kind(newer)) if !newer.deleted => Some(newer),
+            _ => None,
+        }
+    }
+
     fn counter(&self) -> Option<u64> {
         self.applied().map(|a| a.dot().counter)
     }
@@ -79,6 +95,44 @@ impl Held {
             Some(Applied::Cleanup(_)) => self.record.groups().iter().any(|g| g.because.is_some()),
             None => false,
         }
+    }
+}
+
+/// What a record says of writer IDs (4.4, "Writer IDs"): its dot and its
+/// vector. An applied record says it, a cleanup, which has no vector, and a
+/// record opaque only for its `kind`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Says<'a> {
+    dot: &'a Dot,
+    vector: Option<&'a Vector>,
+}
+
+impl<'a> Says<'a> {
+    /// What the record of `verdict` says; `None` for a shared writer fault.
+    pub(crate) fn of(verdict: &'a Verdict) -> Option<Self> {
+        let (dot, vector) = match verdict {
+            Ok(Applied::Index(m)) => (&m.dot, Some(&m.vector)),
+            Ok(Applied::Cleanup(c)) => (&c.dot, None),
+            Err(WriterFault::Kind(newer)) => (&newer.dot, Some(&newer.vector)),
+            Err(_) => return None,
+        };
+        Some(Self { dot, vector })
+    }
+
+    /// Whether the record was written under `writer`.
+    pub(crate) fn under(&self, writer: &WriterId) -> bool {
+        self.dot.writer == *writer
+    }
+
+    /// The greatest counter the record gives `writer`, by its dot or in its
+    /// vector; 0 for none.
+    pub(crate) fn gives(&self, writer: &WriterId) -> u64 {
+        let by_dot = if self.under(writer) {
+            self.dot.counter
+        } else {
+            0
+        };
+        by_dot.max(self.vector.map_or(0, |v| v.get(writer)))
     }
 }
 
@@ -134,6 +188,8 @@ pub(crate) enum Undo {
     Base(BaseSlot, Option<RecordHash>),
     /// The metadata was this before.
     Meta(StoredMeta),
+    /// The record was one an open dropped; undo: it is one again.
+    Failed(RecordHash),
     /// A peer's state was this before.
     Peer(DeviceId, Option<PeerState>),
     /// A note was added, the next note number being this before; undo:
@@ -233,6 +289,12 @@ pub(crate) struct State {
     pub(crate) peers: BTreeMap<DeviceId, PeerState>,
     pub(crate) notes: BTreeMap<RecordHash, Note>,
     pub(crate) note_order: BTreeMap<u64, RecordHash>,
+    /// The held versions of a kind this release does not know, no deletion,
+    /// by path.
+    newer: BTreeMap<String, BTreeSet<RecordHash>>,
+    /// The records that an open dropped and that no good copy has been held
+    /// of since (4.4, "Writer IDs" 1).
+    pub(crate) failed: BTreeSet<RecordHash>,
     /// The paths and base slots the ranges at or beneath a directory read,
     /// for the test of what holding a tree delete costs.
     #[cfg(test)]
@@ -425,13 +487,13 @@ impl State {
     }
 
     /// The held applied records at or beneath `dir` that `vector` covers: per
-    /// entry `(d, c)`, device `d`'s records there with counters at most `c`,
+    /// entry `(d, c)`, the records under writer ID `d` there with counters at most `c`,
     /// found through the index by path, never by a walk (4.4, "Judging a
     /// tree delete without a walk").
     pub(crate) fn covered_beneath(&self, dir: &str, vector: &Vector) -> Vec<RecordHash> {
         let mut out = Vec::new();
         for e in vector.entries() {
-            self.by_path.at_most(&e.device, dir, e.counter, &mut out);
+            self.by_path.at_most(&e.writer, dir, e.counter, &mut out);
         }
         out
     }
@@ -442,7 +504,7 @@ impl State {
         vector
             .entries()
             .iter()
-            .any(|e| self.by_path.any_at_most(&e.device, dir, e.counter))
+            .any(|e| self.by_path.any_at_most(&e.writer, dir, e.counter))
     }
 
     /// A held applied record at `tag`, not a tree delete, whose vector covers
@@ -642,6 +704,9 @@ impl State {
         let mut undo = undo;
         self.remove_base_only(&hash, undo.as_deref_mut());
         self.raw_hold(held);
+        if self.failed.remove(&hash) {
+            log(undo.as_deref_mut(), Undo::Failed(hash));
+        }
         log(undo, Undo::Held(hash));
     }
 
@@ -680,7 +745,7 @@ impl State {
             if let Some(m) = held.meta() {
                 self.paths.entry(m.path.clone()).or_default().insert(hash);
                 self.by_path
-                    .insert(m.dot.device, m.path.as_bytes(), hash, m.dot.counter);
+                    .insert(m.dot.writer, m.path.as_bytes(), hash, m.dot.counter);
                 if m.tree {
                     self.tree_dirs.insert(&m.path, hash, &m.vector);
                 }
@@ -688,6 +753,12 @@ impl State {
                 let w = held.applied().map_or(0, Applied::forget_before);
                 *self.watermarks.entry(w).or_insert(0) += 1;
             }
+        }
+        if let Some(newer) = held.newer() {
+            self.newer
+                .entry(newer.path.clone())
+                .or_default()
+                .insert(hash);
         }
         let tag = held.record.path_tag();
         self.held.insert(hash, held);
@@ -796,7 +867,7 @@ impl State {
             dec_count(&mut self.counters, &c);
             self.expirable.remove(&(c, *hash));
             if let Some(m) = held.meta() {
-                self.by_path.remove(&m.dot.device, m.path.as_bytes(), hash);
+                self.by_path.remove(&m.dot.writer, m.path.as_bytes(), hash);
                 if m.tree {
                     self.tree_dirs.remove(&m.path, hash, &m.vector);
                 }
@@ -805,6 +876,9 @@ impl State {
                 let w = held.applied().map_or(0, Applied::forget_before);
                 dec_count(&mut self.watermarks, &w);
             }
+        }
+        if let Some(newer) = held.newer() {
+            remove_from_set(&mut self.newer, &newer.path, hash);
         }
         Some(held)
     }
@@ -913,6 +987,47 @@ impl State {
             };
             (path.as_str(), hashes.iter().filter(live).collect())
         })
+    }
+
+    /// The greatest counter that a version at `tag`, no deletion, gives
+    /// `writer`, one of a kind this release does not know included; 0 for
+    /// none.
+    pub(crate) fn given_at(&self, tag: &PathTag, writer: &WriterId) -> u64 {
+        let at = self.at_tag.get(tag).into_iter().flatten();
+        at.filter_map(|h| self.held.get(h))
+            .filter(|held| held.newer().is_some() || held.meta().is_some_and(|m| !m.deleted))
+            .filter_map(Held::says)
+            .map(|says| says.gives(writer))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The greatest counter that a version at `dir` or beneath it gives
+    /// `writer`, as [`Self::given_at`] counts.
+    pub(crate) fn given_at_or_beneath(&self, dir: &str, writer: &WriterId) -> u64 {
+        let newer = at_or_beneath(&self.newer, dir).flat_map(|(_, hashes)| hashes);
+        self.versions_at_or_beneath(dir)
+            .flat_map(|(_, hashes)| hashes)
+            .chain(newer)
+            .filter_map(|h| self.held.get(h)?.says())
+            .map(|says| says.gives(writer))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The greatest counter of a record under `writer` held or kept as a base;
+    /// 0 for none.
+    pub(crate) fn greatest_under(&self, writer: &WriterId) -> u64 {
+        let held = self.held.values().filter_map(Held::says);
+        let bases = self.base_only.values().map(|b| Says {
+            dot: &b.meta.dot,
+            vector: None,
+        });
+        held.chain(bases)
+            .filter(|says| says.under(writer))
+            .map(|says| says.dot.counter)
+            .max()
+            .unwrap_or(0)
     }
 
     /// Counts a new base slot at `tag`, whose record is `hash`: the first
@@ -1057,6 +1172,9 @@ impl State {
                     }
                 }
                 Undo::Meta(m) => self.meta = m,
+                Undo::Failed(h) => {
+                    self.failed.insert(h);
+                }
                 Undo::Peer(p, s) => {
                     match s {
                         Some(s) => self.peers.insert(p, s),
@@ -1079,6 +1197,7 @@ impl State {
         let mut before_base: BTreeMap<RecordHash, bool> = BTreeMap::new();
         let mut before_slots: BTreeMap<BaseSlot, Option<RecordHash>> = BTreeMap::new();
         let mut before_meta = None;
+        let mut failed = BTreeSet::new();
         let mut before_peers: BTreeMap<DeviceId, Option<PeerState>> = BTreeMap::new();
         let mut removed_chunks = BTreeSet::new();
         for entry in undo {
@@ -1103,6 +1222,9 @@ impl State {
                 }
                 Undo::Meta(m) => {
                     before_meta.get_or_insert(*m);
+                }
+                Undo::Failed(h) => {
+                    failed.insert(*h);
                 }
                 Undo::Peer(p, s) => {
                     before_peers.entry(*p).or_insert(*s);
@@ -1145,6 +1267,11 @@ impl State {
         if before_meta.is_some_and(|m| m != self.meta) {
             out.meta = Some(self.meta);
         }
+        out.failed = failed
+            .into_iter()
+            .filter(|h| !self.failed.contains(h))
+            .map(|h| (h, false))
+            .collect();
         for (p, before) in before_peers {
             let now = self.peers.get(&p).copied();
             if now != before {

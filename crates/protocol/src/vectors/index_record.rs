@@ -11,7 +11,7 @@
 use licketysync_keys::chunk::PlainHash;
 use licketysync_keys::records::{Malformed, SignRecordError, SignedRecord};
 use licketysync_keys::suite::sizes::ML_DSA_65_SIG;
-use licketysync_keys::{CipherHash, DeviceId, RecordHash, Suite};
+use licketysync_keys::{CipherHash, RecordHash, Suite, WriterId};
 use prost::Message as _;
 use serde_json::{Value, json};
 
@@ -25,7 +25,8 @@ use crate::messages::{
 };
 use crate::parse::Parse;
 use crate::record::{
-    Applied, Chunk, CleanupDraft, Dot, Group, IndexDraft, Kind, Meta, Record, Vector, WriterFault,
+    Applied, Chunk, CleanupDraft, Dot, Group, IndexDraft, Kind, Meta, Newer, Record, Vector,
+    WriterFault,
 };
 use crate::rules::Cause;
 use crate::testkit::{device, envelope, flipped, folder, record_of};
@@ -55,14 +56,14 @@ fn nonce_of(b: &mut [u8], byte: u8) {
     }
 }
 
-/// The vectors' writer: the device of seed a0.
-fn writer() -> DeviceId {
-    device(0xa0).0.device_id()
+/// The vectors' writer ID: 32 fixed bytes.
+fn writer() -> WriterId {
+    WriterId(device(0xa0).0.device_id().0)
 }
 
 fn dot(counter: u64) -> Dot {
     Dot {
-        device: writer(),
+        writer: writer(),
         counter,
     }
 }
@@ -203,7 +204,7 @@ fn vector_index_record() {
             with(meta("wide", Kind::File, 0, 0, C + 8), &|m| {
                 let mut entries: Vec<Dot> = (0..32u8)
                     .map(|i| Dot {
-                        device: DeviceId(crate::testkit::fixed32(i.wrapping_mul(7))),
+                        writer: WriterId(crate::testkit::fixed32(i.wrapping_mul(7))),
                         counter: C - u64::from(i) - 1,
                     })
                     .collect();
@@ -588,7 +589,7 @@ fn vector_index_record() {
         mode: 0o644,
         plain_hashes: vec![vec![0x50; 32]],
         written_at: 1_800_000_000_000_000,
-        device_id: writer().0.to_vec(),
+        writer_id: writer().0.to_vec(),
         counter: C,
         vector: vec![],
         deleted: false,
@@ -605,7 +606,7 @@ fn vector_index_record() {
         forge_body(&key, tag.0.to_vec(), chunks, sealed)
     };
     let entry = |device: u8, len: usize, counter: u64| VectorEntry {
-        device_id: vec![device; len],
+        writer_id: vec![device; len],
         counter,
     };
     let sm = |f: &dyn Fn(&mut SealedMeta)| {
@@ -652,9 +653,9 @@ fn vector_index_record() {
         ),
         (
             "device-id-31-bytes",
-            sm(&|m| m.device_id.truncate(31)),
+            sm(&|m| m.writer_id.truncate(31)),
             &one_chunk,
-            Some(WriterFault::DeviceId(31)),
+            Some(WriterFault::WriterId(31)),
         ),
         (
             "deleted-with-chunks",
@@ -678,7 +679,7 @@ fn vector_index_record() {
             "vector-entry-31-bytes",
             sm(&|m| m.vector = vec![entry(1, 31, 1)]),
             &one_chunk,
-            Some(WriterFault::VectorDevice(31)),
+            Some(WriterFault::VectorWriter(31)),
         ),
         (
             "two-entries-for-one-device",
@@ -757,7 +758,16 @@ fn vector_index_record() {
             "unknown-kind",
             sm(&|m| m.kind = 3),
             &one_chunk,
-            Some(WriterFault::Kind(3)),
+            Some(WriterFault::Kind(Box::new(Newer {
+                kind: 3,
+                path: base.path.clone(),
+                dot: Dot {
+                    writer: writer(),
+                    counter: base.counter,
+                },
+                vector: Vector::from_sorted(Vec::new()).unwrap(),
+                deleted: false,
+            }))),
         ),
     ];
     let mut faults = Vec::new();
@@ -806,7 +816,7 @@ fn vector_index_record() {
         ("cleanup-watermark-one-below-its-counter", C - 1, None),
     ] {
         let r = forge_cleanup(&CleanupMeta {
-            device_id: writer().0.to_vec(),
+            writer_id: writer().0.to_vec(),
             counter: C,
             forget_before,
         });

@@ -24,7 +24,7 @@ use licketysync_protocol::record::Record;
 use proptest::prelude::*;
 use serde_json::{Value, json};
 
-use super::kit::{DAY, Dev, T0, chunk, cleanup, converge, dev, forge, round, sealed_file};
+use super::kit::{DAY, Dev, T0, chunk, cleanup, converge, dev, forge, round, sealed_file, wid};
 use super::vectors::{check, h};
 use crate::SincePlan;
 
@@ -74,7 +74,7 @@ fn spread(n: usize) -> Vec<licketysync_keys::records::SignedRecord> {
             forge(
                 &p,
                 &[chunk(1)],
-                &sealed_file(&p, dev(0xd0), T0 + i as u64),
+                &sealed_file(&p, wid(0xd0), T0 + i as u64),
                 &[],
             )
         })
@@ -122,7 +122,7 @@ fn digests() -> Value {
     let mut y = Dev::sealed(0xa3);
     let mut at_tag = Vec::new();
     for i in 0..65u8 {
-        let mut m = sealed_file("one", dev(0x40 + i), T0);
+        let mut m = sealed_file("one", wid(0x40 + i), T0);
         m.plain_hashes = vec![vec![i; 32]];
         let r = forge("one", &[chunk(i)], &m, &[]);
         y.accept(&r).unwrap();
@@ -167,7 +167,7 @@ fn digests() -> Value {
     assert_eq!(y.ix.subtree(&full), vec![at_tag[7]]);
     out.push(json!({ "name": "a-128-nibble-prefix", "digest": h(y.ix.digest(&full).as_bytes()) }));
     // A cleanup's key: its record hash twice.
-    let c = cleanup(dev(0xd0), T0 + 50, &[(None, vec![RecordHash([0x42; 32])])]);
+    let c = cleanup(wid(0xd0), T0 + 50, &[(None, vec![RecordHash([0x42; 32])])]);
     y.accept(&c).unwrap();
     let mut ck = [0u8; 64];
     ck[..32].copy_from_slice(&c.hash().0);
@@ -189,7 +189,7 @@ fn digests() -> Value {
     let mut big = Dev::sealed(0xa5);
     let many: Vec<licketysync_keys::records::SignedRecord> = (0..8_000u32)
         .map(|i| {
-            let mut m = sealed_file("crowd", dev(0x77), T0 + u64::from(i));
+            let mut m = sealed_file("crowd", wid(0x77), T0 + u64::from(i));
             m.mtime_ns = i64::from(i);
             super::kit::unsigned("crowd", &[chunk(1)], &m, &[])
         })
@@ -220,7 +220,7 @@ fn digests() -> Value {
         .iter()
         .map(licketysync_keys::records::SignedRecord::hash)
         .collect();
-    let c = cleanup(dev(0xd0), T0 + 9_000, &[(None, all.clone())]);
+    let c = cleanup(wid(0xd0), T0 + 9_000, &[(None, all.clone())]);
     big.ix.s.trie.max_cost = crate::trie::Cost::default();
     let a = big.accept(&c).unwrap();
     assert_eq!(a.dropped.len(), 8_000, "one cleanup drops them all");
@@ -243,7 +243,7 @@ fn digests() -> Value {
     let before = z.root();
     z.accept(&records[3]).unwrap();
     assert_eq!(z.root(), reference(&keys_of(&z), &Prefix::ROOT), "a join");
-    let named = cleanup(dev(0xd0), T0 + 100, &[(None, vec![records[3].hash()])]);
+    let named = cleanup(wid(0xd0), T0 + 100, &[(None, vec![records[3].hash()])]);
     z.accept(&named).unwrap();
     assert!(!z.holds(&records[3].hash()));
     assert_eq!(
@@ -423,7 +423,7 @@ fn local_sequence() -> Value {
     assert_eq!(a.ix.record(&v3).unwrap().seq, n2 + 1);
     // A cleanup takes one too, is pushed with its through and served in a
     // Since reply.
-    let c = cleanup(dev(0xd0), T0, &[(None, vec![RecordHash([9; 32])])]);
+    let c = cleanup(wid(0xd0), T0, &[(None, vec![RecordHash([9; 32])])]);
     let held = a.accept(&c).unwrap();
     let seq = held.seq.unwrap();
     let pushes = a.ix.push_pages(&[c.hash()], DEFAULT_MESSAGE_SIZE);
@@ -636,14 +636,14 @@ proptest! {
         for (id, keep) in ops {
             let r = by_id.entry(id).or_insert_with(|| {
                 let p = if id < 40 { format!("p{id}") } else { "crowd".to_string() };
-                let mut m = sealed_file(&p, dev(id), T0 + u64::from(id));
+                let mut m = sealed_file(&p, wid(id), T0 + u64::from(id));
                 m.plain_hashes = vec![vec![id; 32]];
                 forge(&p, &[chunk(id)], &m, &[])
             }).clone();
             if keep {
                 x.accept(&r).unwrap();
             } else if x.holds(&r.hash()) {
-                let c = cleanup(dev(0xd0), T0 + 1_000 + u64::from(id), &[(None, vec![r.hash()])]);
+                let c = cleanup(wid(0xd0), T0 + 1_000 + u64::from(id), &[(None, vec![r.hash()])]);
                 x.accept(&c).unwrap();
             }
             let keyed = keys_of(&x);
@@ -680,7 +680,7 @@ proptest! {
 /// folder, cheap to build in a debug build.
 fn held_unsigned(d: &mut Dev, n: u32) -> Vec<RecordHash> {
     use prost::Message as _;
-    let base = forge("x", &[chunk(1)], &sealed_file("x", dev(0xd0), T0), &[]);
+    let base = forge("x", &[chunk(1)], &sealed_file("x", wid(0xd0), T0), &[]);
     let body = licketysync_protocol::messages::IndexRecord::decode(base.body()).unwrap();
     let mut out = Vec::new();
     for i in 0..n {
@@ -838,7 +838,7 @@ fn records_by_key_over_shared_tags_cleanups_and_changes() {
     use prost::Message as _;
     let mut d = Dev::sealed(0xa2);
     // 6 file IDs, 40 records each (one tag, many hashes), held directly.
-    let base = forge("x", &[chunk(1)], &sealed_file("x", dev(0xd0), T0), &[]);
+    let base = forge("x", &[chunk(1)], &sealed_file("x", wid(0xd0), T0), &[]);
     let body = licketysync_protocol::messages::IndexRecord::decode(base.body()).unwrap();
     let mut n = 0u32;
     let hold = |d: &mut Dev, tag: [u8; 32], i: u32| {
@@ -883,7 +883,7 @@ fn records_by_key_over_shared_tags_cleanups_and_changes() {
     // A few cleanups, held directly too.
     for i in 0..10u8 {
         let c = cleanup(
-            dev(0xd0),
+            wid(0xd0),
             T0 + u64::from(i),
             &[(None, vec![RecordHash([i; 32])])],
         );
@@ -1078,7 +1078,7 @@ fn subtree_pushes_pass_over_a_record_that_fits_no_page() {
 /// signing or verifying them: keys that differ only in their record hash.
 fn held_at_one_tag(d: &mut Dev, tag: [u8; 32], n: u32) -> Vec<RecordHash> {
     use prost::Message as _;
-    let base = forge("x", &[chunk(1)], &sealed_file("x", dev(0xd0), T0), &[]);
+    let base = forge("x", &[chunk(1)], &sealed_file("x", wid(0xd0), T0), &[]);
     let body = licketysync_protocol::messages::IndexRecord::decode(base.body()).unwrap();
     let mut out = Vec::new();
     for i in 0..n {

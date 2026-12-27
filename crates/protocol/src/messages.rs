@@ -364,15 +364,15 @@ pub struct SealedMeta {
     /// used for ordering.
     #[prost(uint64, tag = "7")]
     pub written_at: u64,
-    /// 32 bytes: the writer's device ID, as the signer claims it; with
+    /// 32 bytes: the writer ID the writer drew, as the signer claims it; with
     /// `counter`, the record's dot; never shown as an author.
     #[prost(bytes = "vec", tag = "8")]
-    pub device_id: Vec<u8>,
+    pub writer_id: Vec<u8>,
     /// The writer's counter: 1 to `MAX_COUNTER`.
     #[prost(uint64, tag = "9")]
     pub counter: u64,
     /// The version vector: at most `MAX_VECTOR_ENTRIES` entries, ascending by
-    /// `device_id`, no device twice, every counter below `counter`.
+    /// `writer_id`, none twice, every counter below `counter`.
     #[prost(message, repeated, tag = "10")]
     pub vector: Vec<VectorEntry>,
     /// A tombstone, or with `tree` a tree delete; the record then has no chunks.
@@ -389,7 +389,7 @@ pub struct SealedMeta {
 pub struct VectorEntry {
     /// 32 bytes.
     #[prost(bytes = "vec", tag = "1")]
-    pub device_id: Vec<u8>,
+    pub writer_id: Vec<u8>,
     /// 1 to `MAX_COUNTER`.
     #[prost(uint64, tag = "2")]
     pub counter: u64,
@@ -434,9 +434,9 @@ pub struct CleanupGroup {
 /// Inside a cleanup's `sealed`, visible to write and read holders only (4.4).
 #[derive(Clone, PartialEq, Eq, ::prost::Message)]
 pub struct CleanupMeta {
-    /// 32: the issuer's device ID, as the signer claims it.
+    /// 32: the issuer's writer ID, as the signer claims it.
     #[prost(bytes = "vec", tag = "1")]
-    pub device_id: Vec<u8>,
+    pub writer_id: Vec<u8>,
     /// The issuer's counter, by the writer's rule.
     #[prost(uint64, tag = "2")]
     pub counter: u64,

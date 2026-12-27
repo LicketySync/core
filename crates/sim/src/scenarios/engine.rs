@@ -113,7 +113,7 @@ use crate::member::{Action, Ledger, Member, Step, content, default_workload};
 use crate::network::{NetworkConfig, Partition};
 use crate::oracle::{self, Expect};
 use crate::rng::SimRng;
-use crate::scenario::{Fault, Outcome, Scenario, Sim};
+use crate::scenario::{Fault, Outcome, PutBack, Scenario, Sim};
 use crate::storage::{FailureMode, SimStorage};
 use crate::world::{MAIN, World};
 
@@ -1092,12 +1092,13 @@ fn pacing_expect(run: &Run) -> Result<(), String> {
 /// The path both clones write.
 pub const CLONE_PATH: &str = "clones/shared.txt";
 
-/// Six peers; 0 and 5 share a device seed and never meet. {0,1,2} are cut
-/// from {3,4,5} from 0.5 s to 20 s: both clones write [`CLONE_PATH`] at 1 s,
-/// 5 then its default workload and one more file, 0 its default workload at
-/// 9 s and one more file at about 31 s, and 5 one more at about 45 s. Each
-/// clone so receives, under its own device ID, a record above its high-water
-/// mark (0's of 9 s at 5, 5's of 45 s at 0): the own-ID hint at both.
+/// Six peers; 5 gets a copy of 0's disk at 0.9 s, its device seed with it, and
+/// the two never meet. {0,1,2} are cut from {3,4,5} from 0.5 s to 20 s: both
+/// clones write [`CLONE_PATH`] at 1 s, 5 then its default workload and one more
+/// file, 0 its default workload at 9 s and one more file at about 31 s, and 5
+/// one more at about 45 s. Each clone so receives records under the writer ID
+/// that both had, and goes on under one of its own (`protocol.md` 4.4, "Writer
+/// IDs" 3).
 fn clones(seed: u64) -> Run {
     let mut plan = Plan::new(6, SMALL_FILE).with_extra(clones_expect);
     plan.world = plan.world.clone_device(p(0), p(5));
@@ -1122,26 +1123,38 @@ fn clones(seed: u64) -> Run {
     zero.push(write(0, 41, "p0/after.txt", 50, Duration::from_secs(20)));
     plan.workloads.insert(p(5), five);
     plan.workloads.insert(p(0), zero);
+    let copied = Instant::from_millis(900);
     plan.build("engine-clones", seed, |s| {
         s.fault(Fault::Partition {
             partition: Partition::between(vec![p(0), p(1), p(2)], vec![p(3), p(4), p(5)]),
             from: Instant::from_millis(500),
             until: Instant::from_secs(20),
         })
+        .fault(Fault::BackUp {
+            peer: p(0),
+            at: copied,
+        })
+        .fault(Fault::PutBack {
+            peer: p(5),
+            of: p(0),
+            at: copied,
+            what: PutBack::Both,
+        })
+        .fault(Fault::Restart {
+            peer: p(5),
+            at: copied,
+        })
     })
 }
 
 fn clones_expect(run: &Run) -> Result<(), String> {
     let folder = run.folder();
-    let ahead = |peer: PeerId| {
-        run.ledger
-            .borrow()
-            .issues
-            .iter()
-            .any(|(w, i)| *w == peer && i.kind == IssueKind::OwnCounterAhead)
+    let writes_under = |peer: PeerId| {
+        let engine = run.sim.peer(peer).and_then(Member::engine);
+        engine.and_then(|e| e.writer_id(&folder))
     };
-    if !ahead(p(0)) || !ahead(p(5)) {
-        return Err("the clones did not both move their counters".to_owned());
+    if writes_under(p(0)) == writes_under(p(5)) {
+        return Err("the clones write under one ID".to_owned());
     }
     for (id, m) in run.sim.peers() {
         let e = m.engine().ok_or("no engine")?;
@@ -1976,7 +1989,7 @@ fn random_links_expect(run: &Run) -> Result<(), String> {
 pub type Builder = fn(u64) -> Run;
 
 /// Every engine scenario's name and builder.
-pub const ALL: [(&str, Builder); 37] = [
+pub const ALL: [(&str, Builder); 38] = [
     ("engine-clean", clean),
     ("engine-drops", drops),
     ("engine-drops-stress", drops_stress),
@@ -2002,6 +2015,7 @@ pub const ALL: [(&str, Builder); 37] = [
     ("engine-disk-random-links", disk_random_links),
     ("engine-person", person::person),
     ("engine-person-calm", person::calm),
+    ("engine-person-restored", person::restored),
     ("engine-watermark-offline", watermark::offline),
     ("engine-watermark-late", watermark::late),
     ("engine-watermark-two", watermark::two),

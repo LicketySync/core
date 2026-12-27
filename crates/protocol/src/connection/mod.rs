@@ -104,7 +104,7 @@ use crate::frame::{Frame, FrameDecoder, FrameError, FrameKind, MessageType};
 use crate::hello::{PeerHello, TranscriptHash, check_peer_hello};
 use crate::limits::{
     CHUNK_BUSY_BACKOFF, CLOSE_FLUSH, DEFAULT_MESSAGE_SIZE, DEFAULT_REQUESTS_IN_FLIGHT,
-    HELLO_NONCE_LEN, HELLO_TIMEOUT, IDLE_TIMEOUT, INDEX_REQUEST_MIN_INTERVAL,
+    FIRST_WRITE_WAIT, HELLO_NONCE_LEN, HELLO_TIMEOUT, IDLE_TIMEOUT, INDEX_REQUEST_MIN_INTERVAL,
     INDEX_RESYNC_INTERVAL, MAX_CHUNK_BUSY_BACKOFF, MAX_MESSAGE_SIZE, MAX_REQUESTS_IN_FLIGHT,
     MAX_SEND_QUEUE, MAX_UNSUPPORTED_TYPES, MIN_MESSAGE_SIZE, PRE_HELLO_LIMIT, PROOF_TIMEOUT,
     REPLY_PAGE_TIMEOUT, SEND_POLL_INTERVAL, STATUS_CHUNKS_INTERVAL, STATUS_INTERVAL,
@@ -161,6 +161,10 @@ pub struct Timing {
     /// between two rounds a change of the greatest watermark owes toward a
     /// peer that reports the sealed tier (4.5, "Round owed").
     pub watermark_interval: Duration,
+    /// `FIRST_WRITE_WAIT`: the longest a write holder's engine waits, after a
+    /// folder opens, for a round that ends caught up before it writes (4.4,
+    /// "The first write after a start").
+    pub first_write: Duration,
 }
 
 impl Timing {
@@ -180,6 +184,7 @@ impl Timing {
         send_poll: SEND_POLL_INTERVAL,
         watermark_check: WATERMARK_CHECK_INTERVAL,
         watermark_interval: WATERMARK_INTERVAL,
+        first_write: FIRST_WRITE_WAIT,
     };
 }
 

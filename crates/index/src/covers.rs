@@ -7,18 +7,18 @@
 //!
 //! A write holder may sign any number of concurrent records at one place, all
 //! of them held, and each record that arrives there is judged against them
-//! all. [`Covers`] keeps the entries of their vectors ordered by place, device
+//! all. [`Covers`] keeps the entries of their vectors ordered by place, writer
 //! and counter: a vector covers the dot `(d, c)` exactly when its entry for
 //! `d` is at least `c`, so one search finds a record that covers it.
 
 use std::collections::BTreeSet;
 
-use licketysync_keys::{DeviceId, RecordHash};
+use licketysync_keys::{RecordHash, WriterId};
 use licketysync_protocol::record::{Dot, Vector};
 
 /// The vector entries of records, each at a place `K`.
 #[derive(Clone, Debug)]
-pub(crate) struct Covers<K>(BTreeSet<(K, DeviceId, u64, RecordHash)>);
+pub(crate) struct Covers<K>(BTreeSet<(K, WriterId, u64, RecordHash)>);
 
 impl<K> Default for Covers<K> {
     fn default() -> Self {
@@ -35,13 +35,13 @@ impl<K: Copy + Ord> Covers<K> {
     pub(crate) fn insert(&mut self, place: K, hash: RecordHash, vector: &Vector) {
         let entries = vector.entries().iter();
         self.0
-            .extend(entries.map(|e| (place, e.device, e.counter, hash)));
+            .extend(entries.map(|e| (place, e.writer, e.counter, hash)));
     }
 
     /// Takes out what [`Self::insert`] added.
     pub(crate) fn remove(&mut self, place: K, hash: &RecordHash, vector: &Vector) {
         for e in vector.entries() {
-            self.0.remove(&(place, e.device, e.counter, *hash));
+            self.0.remove(&(place, e.writer, e.counter, *hash));
         }
     }
 
@@ -52,8 +52,8 @@ impl<K: Copy + Ord> Covers<K> {
         dot: &Dot,
         except: Option<&RecordHash>,
     ) -> Option<RecordHash> {
-        let least = (place, dot.device, dot.counter, RecordHash([0; 32]));
-        let most = (place, dot.device, u64::MAX, RecordHash([0xff; 32]));
+        let least = (place, dot.writer, dot.counter, RecordHash([0; 32]));
+        let most = (place, dot.writer, u64::MAX, RecordHash([0xff; 32]));
         self.0
             .range(least..=most)
             .map(|(_, _, _, hash)| *hash)

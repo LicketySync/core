@@ -5,7 +5,7 @@
 //! Judging a tree delete without a walk (`protocol.md` 4.4, "Judging a tree
 //! delete without a walk").
 //!
-//! A read or write holder keeps, per device ID, the applied records it holds
+//! A read or write holder keeps, per writer ID, the applied records it holds
 //! (live versions and tombstones, and tree deletes; not opaque records, nor
 //! cleanups, nor records kept only as bases) in a search tree ordered by path
 //! bytewise, then record hash, whose every node also keeps the least counter
@@ -13,7 +13,7 @@
 //! are those at `P` itself and the run from `P/` up to, not including, `P0`
 //! (`0` is the byte after `/`). A tree delete of `P` covers some held record
 //! exactly when, for some entry `(d, c)` of its vector, the least counter of
-//! device `d`'s records in those two runs is at most `c`: two queries per
+//! writer ID `d`'s records in those two runs is at most `c`: two queries per
 //! entry, each `O(log n)`, whatever lies beneath `P`. The records it covers
 //! are found by descending only into the parts of each run whose least
 //! counter is at most `c`, `O(log n)` per record found.
@@ -32,9 +32,9 @@ use std::collections::BTreeMap;
 use core::cmp::Ordering;
 use core::fmt;
 
-use licketysync_keys::{DeviceId, RecordHash};
+use licketysync_keys::{RecordHash, WriterId};
 
-/// One node: a held record of one device, by `(path, hash)`.
+/// One node: a held record of one writer, by `(path, hash)`.
 #[derive(Clone)]
 struct Node {
     path: Box<[u8]>,
@@ -279,10 +279,10 @@ fn runs(dir: &str) -> [Run<'_>; 2] {
     [Run::At(dir.as_bytes()), Run::Beneath(dir.as_bytes())]
 }
 
-/// The held applied records, per device, by path with least counters.
+/// The held applied records, per writer, by path with least counters.
 #[derive(Clone, Default)]
 pub(crate) struct ByPath {
-    trees: BTreeMap<DeviceId, Box<Node>>,
+    trees: BTreeMap<WriterId, Box<Node>>,
     /// The queries the tests count: two per vector entry at most.
     #[cfg(test)]
     pub(crate) queries: core::cell::Cell<usize>,
@@ -310,26 +310,26 @@ impl fmt::Debug for ByPath {
 }
 
 impl ByPath {
-    /// Adds a held applied record of `device` at `path`.
-    pub(crate) fn insert(&mut self, device: DeviceId, path: &[u8], hash: RecordHash, counter: u64) {
-        let root = self.trees.remove(&device);
-        self.trees.insert(device, insert(root, path, hash, counter));
+    /// Adds a held applied record of `writer` at `path`.
+    pub(crate) fn insert(&mut self, writer: WriterId, path: &[u8], hash: RecordHash, counter: u64) {
+        let root = self.trees.remove(&writer);
+        self.trees.insert(writer, insert(root, path, hash, counter));
     }
 
     /// Removes a record no longer held.
-    pub(crate) fn remove(&mut self, device: &DeviceId, path: &[u8], hash: &RecordHash) {
-        if let Some(root) = self.trees.remove(device)
+    pub(crate) fn remove(&mut self, writer: &WriterId, path: &[u8], hash: &RecordHash) {
+        if let Some(root) = self.trees.remove(writer)
             && let Some(rest) = remove(Some(root), path, hash)
         {
-            self.trees.insert(*device, rest);
+            self.trees.insert(*writer, rest);
         }
     }
 
-    /// Whether some record of `device` at or beneath `dir` has a counter of
+    /// Whether some record of `writer` at or beneath `dir` has a counter of
     /// at most `c`: two queries. Counters are at most `MAX_COUNTER`, below
     /// `u64::MAX`, which stands for an empty run.
-    pub(crate) fn any_at_most(&self, device: &DeviceId, dir: &str, c: u64) -> bool {
-        let root = self.trees.get(device).map(|b| &**b);
+    pub(crate) fn any_at_most(&self, writer: &WriterId, dir: &str, c: u64) -> bool {
+        let root = self.trees.get(writer).map(|b| &**b);
         let c = c.min(u64::MAX - 1);
         runs(dir).into_iter().any(|run| {
             let mut seen = 0;
@@ -344,10 +344,10 @@ impl ByPath {
         })
     }
 
-    /// The records of `device` at or beneath `dir` whose counter is at most
+    /// The records of `writer` at or beneath `dir` whose counter is at most
     /// `c`.
-    pub(crate) fn at_most(&self, device: &DeviceId, dir: &str, c: u64, out: &mut Vec<RecordHash>) {
-        if let Some(root) = self.trees.get(device) {
+    pub(crate) fn at_most(&self, writer: &WriterId, dir: &str, c: u64, out: &mut Vec<RecordHash>) {
+        if let Some(root) = self.trees.get(writer) {
             for run in runs(dir) {
                 collect(Some(root), run, c, out);
             }
@@ -356,7 +356,7 @@ impl ByPath {
 
     /// Every entry, in order, for the tests that compare it with a walk.
     #[cfg(test)]
-    pub(crate) fn entries(&self) -> Vec<(DeviceId, String, RecordHash, u64)> {
+    pub(crate) fn entries(&self) -> Vec<(WriterId, String, RecordHash, u64)> {
         let mut out = Vec::new();
         for (d, root) in &self.trees {
             let mut all = Vec::new();
@@ -369,9 +369,9 @@ impl ByPath {
         out
     }
 
-    /// The height of `device`'s tree, for the test of the AVL bound.
+    /// The height of `writer`'s tree, for the test of the AVL bound.
     #[cfg(test)]
-    pub(crate) fn height(&self, device: &DeviceId) -> u8 {
-        height(self.trees.get(device).map(|b| &**b))
+    pub(crate) fn height(&self, writer: &WriterId) -> u8 {
+        height(self.trees.get(writer).map(|b| &**b))
     }
 }

@@ -16,10 +16,10 @@
 use core::time::Duration;
 use std::collections::BTreeSet;
 
-use licketysync_index::PeerState;
+use licketysync_index::{ChangeSet, PeerState, StoredMeta};
 use licketysync_keys::chunk::{SealedChunk, seal_chunk};
 use licketysync_keys::records::SignedRecord;
-use licketysync_keys::{CipherHash, DeviceId, FolderId, RecordHash};
+use licketysync_keys::{CipherHash, FolderId, RecordHash, WriterId};
 use licketysync_protocol::connection::Timing;
 use licketysync_protocol::frame::{Frame, FrameKind, MessageType};
 use licketysync_protocol::limits::MAX_PATH_BYTES;
@@ -27,12 +27,12 @@ use licketysync_protocol::record::Kind;
 
 use crate::config::EngineConfig;
 use crate::disk::{Delay, DiskEvent, Outcome, Seen};
-use crate::inspect::Place;
+use crate::inspect::{FileView, Place};
 use crate::issues::{IssueClass, IssueKind, StoreFailureCause, Subject};
 use crate::place::FULL_RETRY;
 use crate::rules::{conflict, conflict_at, conflict_in, file, heads};
 use crate::runtime::{Instant, Peer, PeerId, Storage};
-use crate::store::{chunk_key, held_key};
+use crate::store::{chunk_key, held_key, stage_changes};
 use crate::sync::disk::copy_name;
 use crate::testkit::{Hold, Net, Upset, chunk_hash, config, folder_key, write_key};
 use crate::tests::{folder, pair, state, write};
@@ -1629,66 +1629,54 @@ fn a_conflict_at_a_path_of_4077_bytes_or_more_is_resolved_by_a_write() {
 #[test]
 fn a_conflict_copy_that_no_name_fits_is_never_replaced_unseen() {
     // Where not one character of a copy's last component fits beside its
-    // directories, the copy has no place on the disk, and it is counted.
-    // Another device's write over the conflict is not refused: it covers
-    // what is on its disk and leaves the copy a head, a conflict. The
-    // copy's own writer refuses every write of the path: its record would
-    // carry that device's later dot, by which any record built on it would
-    // cover the copy unseen (4.4, "Coverage"; "Why it is safe" 3). Once the
-    // other device deletes the path, the copy sits there on every disk, and
-    // its writer's next write covers it.
+    // directories, the copy has no place on the disk, and it is counted. A
+    // write over the conflict covers what is on its writer's disk and leaves
+    // the copy a head. The copy's own writer writes under a new ID: under the
+    // old one its record would carry a later counter, by which any record built
+    // on it would cover the copy unseen (4.4, "Writer IDs" 4). Once the path is
+    // deleted the copy sits there on every disk, and the next write covers it.
     let path = long_path(MAX_PATH_BYTES, "f.txt");
-    let (mut net, v2, mine) = conflict_at(&path);
-    let copy = file(&net, 0, &path).unwrap().conflict_copies[0];
-    let (author, other, shown) = if copy == v2 { (0, 1, mine) } else { (1, 0, v2) };
-    for i in 0..2 {
-        let f = file(&net, i, &path).unwrap();
-        assert_eq!(
-            f.bases,
-            vec![(Place::Path, shown)],
-            "node {i}: no copy slot"
-        );
-        assert!(
-            net.nodes[i].engine.counters().copies_unplaced > 0,
-            "node {i}"
-        );
-    }
-    let f = folder();
-    let refused = [
-        net.with(author, |e, cx| e.write_file(cx, f, &path, b"x", 9)),
-        net.with(author, |e, cx| e.mkdir(cx, f, &path, 9)),
-        net.with(author, |e, cx| e.rename(cx, f, &path, "short", 9)),
-        net.with(author, |e, cx| e.rename(cx, f, "short", &path, 9)),
-    ];
-    for r in refused {
-        assert_eq!(r, Err(crate::WriteFailure::OwnVersionNotOnDisk));
-    }
-    // Later than both heads by its time, so first in display order.
-    let v4 = net
-        .with(other, |e, cx| e.write_file(cx, f, &path, &[4u8; 2000], 10))
-        .unwrap();
-    net.advance(Duration::from_secs(5));
-    let mut both = vec![v4, copy];
-    both.sort_unstable();
-    for i in 0..2 {
-        let v = file(&net, i, &path).unwrap();
-        assert_eq!(heads(&v), both, "node {i}: the copy stays a head");
-        assert_eq!(v.conflict_copies, vec![copy], "node {i}: a conflict");
-        assert_eq!(net.nodes[i].engine.counters().internal_errors, 0);
-    }
-    net.with(other, |e, cx| e.delete(cx, f, &path, 11)).unwrap();
-    net.advance(Duration::from_secs(5));
-    for i in 0..2 {
-        let v = file(&net, i, &path).unwrap();
-        assert_eq!(v.current, Some(copy), "node {i}: the copy at the path");
-        assert_eq!(v.bases, vec![(Place::Path, copy)], "node {i}: on the disk");
-    }
-    let v6 = write(&mut net, author, &path, &[6u8; 10]).unwrap();
-    net.advance(Duration::from_secs(5));
-    for i in 0..2 {
-        let v = file(&net, i, &path).unwrap();
-        assert_eq!(v.current, Some(v6), "node {i}");
-        assert!(v.conflict_copies.is_empty(), "node {i}: resolved");
+    for by_author in [true, false] {
+        let (mut net, v2, mine) = conflict_at(&path);
+        let copy = file(&net, 0, &path).unwrap().conflict_copies[0];
+        let (author, shown) = if copy == v2 { (0, mine) } else { (1, v2) };
+        for i in 0..2 {
+            let f = file(&net, i, &path).unwrap();
+            assert_eq!(f.bases, [(Place::Path, shown)], "node {i}: no copy slot");
+            assert!(net.nodes[i].engine.counters().copies_unplaced > 0);
+        }
+        let writer = if by_author { author } else { 1 - author };
+        let before = writer_of(&net, writer);
+        let f = folder();
+        // Later than both heads by its time, so first in display order.
+        let v4 = net
+            .with(writer, |e, cx| e.write_file(cx, f, &path, &[4u8; 2000], 10))
+            .unwrap();
+        assert_eq!(writer_of(&net, writer) != before, by_author);
+        net.advance(Duration::from_secs(5));
+        let mut both = vec![v4, copy];
+        both.sort_unstable();
+        for i in 0..2 {
+            let v = file(&net, i, &path).unwrap();
+            assert_eq!(heads(&v), both, "node {i}: the copy stays a head");
+            assert_eq!(v.conflict_copies, [copy], "node {i}: a conflict");
+            assert_eq!(net.nodes[i].engine.counters().internal_errors, 0);
+        }
+        net.with(1 - writer, |e, cx| e.delete(cx, f, &path, 11))
+            .unwrap();
+        net.advance(Duration::from_secs(5));
+        for i in 0..2 {
+            let v = file(&net, i, &path).unwrap();
+            assert_eq!(v.current, Some(copy), "node {i}: the copy at the path");
+            assert_eq!(v.bases, [(Place::Path, copy)], "node {i}: on the disk");
+        }
+        let v6 = write(&mut net, author, &path, &[6u8; 10]).unwrap();
+        net.advance(Duration::from_secs(5));
+        for i in 0..2 {
+            let v = file(&net, i, &path).unwrap();
+            assert_eq!(v.current, Some(v6), "node {i}");
+            assert!(v.conflict_copies.is_empty(), "node {i}: resolved");
+        }
     }
 }
 
@@ -1708,8 +1696,8 @@ fn person_deletes(net: &mut Net, n: usize, path: &str) {
 #[test]
 fn a_file_deleted_over_a_version_of_this_devices_with_no_name_is_deleted_everywhere() {
     // The deletion was refused, and waited for ever: the file was gone here
-    // and stayed on the other device. Now it is a tree delete of the file's
-    // path, whose dot goes into no later write there, and the copy comes.
+    // and stayed on the other device. Now it goes under a new writer ID, and
+    // the copy comes.
     let path = long_path(MAX_PATH_BYTES, "f.txt");
     let (mut net, v2, _) = conflict_at(&path);
     let copy = file(&net, 0, &path).unwrap().conflict_copies[0];
@@ -1725,14 +1713,14 @@ fn a_file_deleted_over_a_version_of_this_devices_with_no_name_is_deleted_everywh
     let v4 = write(&mut net, author, &path, b"next").unwrap();
     net.advance(Duration::from_secs(5));
     for i in 0..2 {
-        assert_eq!(heads(&file(&net, i, &path).unwrap()), [v4], "node {i}");
+        assert_eq!(live(&file(&net, i, &path).unwrap()), [v4], "node {i}");
     }
 }
 
 /// Two nodes, a directory `d` of node 1's on both, and, on both, a file record
 /// at `path` under node 0's ID whose content nobody has.
 fn withheld_under_own_id(path: &str) -> Net {
-    let own = crafted_file_with_no_chunk(path, device_of(0), PLANTED + 1, 0, b"none");
+    let own = crafted_file_with_no_chunk(path, OWN, PLANTED + 1, 0, b"none");
     let mut net = Net::new(vec![key_config(0), key_config(1)]);
     for i in 0..2 {
         plant_files(&mut net, i, core::slice::from_ref(&own), &[]);
@@ -1747,11 +1735,9 @@ fn withheld_under_own_id(path: &str) -> Net {
 }
 
 #[test]
-fn a_refused_path_deleted_takes_no_file_beneath_it_that_was_still_to_come() {
-    // A tree delete of the refused `d/p` had node 1's later record of `d/p`
-    // itself in its vector, and covered `d/p/x`, whose content had not come.
-    // Once `d/p/x` came or was deleted too, nothing refused the deletion of
-    // `d/p` any more, yet it waited for the next start.
+fn a_directory_deleted_takes_no_file_beneath_it_that_was_still_to_come() {
+    // A tree delete of `d/p` had node 1's later record of `d/p` itself in its
+    // vector, and covered `d/p/x`, whose content had not come.
     for arrives in [true, false] {
         let mut net = withheld_under_own_id("d/p");
         let full = Upset::Says {
@@ -1769,7 +1755,6 @@ fn a_refused_path_deleted_takes_no_file_beneath_it_that_was_still_to_come() {
         let p = file(&net, 0, "d/p").unwrap();
         assert_eq!(p.bases.len(), 1, "the later record is on the disk");
         person_deletes(&mut net, 0, "d");
-        assert!(net.nodes[0].engine.local_changes_pending(), "refused");
         if !arrives {
             net.with(1, |e, cx| e.delete(cx, folder(), "d/p/x", 3))
                 .unwrap();
@@ -1779,18 +1764,18 @@ fn a_refused_path_deleted_takes_no_file_beneath_it_that_was_still_to_come() {
             let x = file(&net, i, "d/p/x");
             let here = x.is_some_and(|v| v.current.is_some());
             assert_eq!(here, arrives, "node {i}");
-            // The withheld version, and the directory while `d/p/x` needs it.
-            let p = heads(&file(&net, i, "d/p").unwrap());
-            assert_eq!(p.len(), 1 + usize::from(arrives), "node {i}");
+            // The withheld version, and no other: `d/p/x` needs no record of it.
+            let p = live(&file(&net, i, "d/p").unwrap());
+            assert_eq!(p.len(), 1, "node {i}");
         }
         assert!(!net.nodes[0].engine.local_changes_pending(), "{arrives}");
     }
 }
 
 #[test]
-fn what_was_in_a_directory_whose_own_deletion_is_refused_is_deleted() {
-    // The refusal, for node 0's later record of `d/b`, stopped before anything
-    // beneath was looked at.
+fn what_was_in_a_directory_with_a_version_no_disk_has_is_deleted_with_it() {
+    // The deletion was refused, for node 0's later record of `d/b`, before
+    // anything beneath was looked at.
     let mut net = withheld_under_own_id("d");
     write(&mut net, 0, "d/b", b"b").unwrap();
     write(&mut net, 1, "d/a", b"a").unwrap();
@@ -1803,18 +1788,18 @@ fn what_was_in_a_directory_whose_own_deletion_is_refused_is_deleted() {
             assert!(v.is_none_or(|v| v.current.is_none()), "node {i}: {path}");
         }
         let d = file(&net, i, "d").unwrap();
-        assert_eq!(heads(&d).len(), 2, "node {i}: refused");
+        assert_eq!(live(&d).len(), 1, "node {i}: the withheld version");
     }
 }
 
 #[test]
 fn a_file_deleted_after_a_restored_backup_takes_no_earlier_version_still_to_come() {
     // Node 0 wrote `x/a`, was restored from a backup, and wrote it again: the
-    // later record knows nothing of the earlier one, and a tree delete that
-    // joins the later one's dot covers the earlier one.
-    let own = device_of(0);
-    let lost = crafted_file_with_no_chunk("x/a", own, PLANTED + 1, 0, b"lost");
-    let (new, chunk) = crafted_file("x/a", own, PLANTED + 2, 1, b"new");
+    // later record knows nothing of the earlier one, and is under a new writer
+    // ID, so what covers it covers that alone.
+    let before = WriterId([0x12; 32]);
+    let lost = crafted_file_with_no_chunk("x/a", before, PLANTED + 1, 0, b"lost");
+    let (new, chunk) = crafted_file("x/a", OWN, PLANTED + 2, 1, b"new");
     let mut net = Net::new(vec![key_config(0), key_config(1)]);
     let records = [lost.clone(), new.clone()];
     for i in 0..2 {
@@ -1912,20 +1897,21 @@ fn a_directory_deleted_above_a_refused_path_never_takes_its_own_file_through_a_l
     }
 }
 
-/// Node `n`'s device ID, from its config's device seed.
-fn device_of(n: u8) -> DeviceId {
-    let c = config(n, vec![]);
-    licketysync_keys::device::DeviceKey::from_device_seed(&c.device_seed, c.signing)
-        .unwrap()
-        .device_id()
+/// The writer ID node `i` writes folder 1 under.
+fn writer_of(net: &Net, i: usize) -> WriterId {
+    let index = &net.nodes[i].engine.folders[&folder()].index;
+    index.writer_id().unwrap()
 }
 
-/// A file record of folder 1 at `path` by `device`, concurrent with every
+/// The writer ID of node 0 once files were planted there ([`plant_files`]).
+const OWN: WriterId = WriterId([0x11; 32]);
+
+/// A file record of folder 1 at `path` under `writer`, concurrent with every
 /// other (an empty vector), whose one chunk is sealed from `content`; and
 /// that sealed chunk.
 fn crafted_file(
     path: &str,
-    device: DeviceId,
+    writer: WriterId,
     counter: u64,
     mtime_ns: i64,
     content: &[u8],
@@ -1934,7 +1920,7 @@ fn crafted_file(
     let size = content.len() as u64;
     let record = signed_file(
         path,
-        (device, counter),
+        (writer, counter),
         mtime_ns,
         size,
         &sealed,
@@ -1947,7 +1933,7 @@ fn crafted_file(
 /// by a hash that no blob has.
 fn crafted_file_with_no_chunk(
     path: &str,
-    device: DeviceId,
+    writer: WriterId,
     counter: u64,
     mtime_ns: i64,
     content: &[u8],
@@ -1956,7 +1942,7 @@ fn crafted_file_with_no_chunk(
     let size = content.len() as u64;
     signed_file(
         path,
-        (device, counter),
+        (writer, counter),
         mtime_ns,
         size,
         &sealed,
@@ -1965,10 +1951,10 @@ fn crafted_file_with_no_chunk(
 }
 
 /// The signed file record of [`crafted_file`], of `size` bytes, by the
-/// device and counter of `dot`, its chunk named `cipher_hash`.
+/// writer ID and counter of `dot`, its chunk named `cipher_hash`.
 fn signed_file(
     path: &str,
-    dot: (DeviceId, u64),
+    dot: (WriterId, u64),
     mtime_ns: i64,
     size: u64,
     sealed: &SealedChunk,
@@ -1986,7 +1972,7 @@ fn signed_file(
             plain_hashes: vec![sealed.plain_hash],
             written_at: 0,
             dot: Dot {
-                device: dot.0,
+                writer: dot.0,
                 counter: dot.1,
             },
             vector: Vector::from_sorted(Vec::new()).unwrap(),
@@ -2005,7 +1991,7 @@ fn signed_file(
 
 /// Puts `records` and the blobs of `chunks` in node `i`'s committed store, as
 /// held there in folder 1, and restarts it as a write holder, its paths
-/// applied.
+/// applied; node 0 having written all that [`OWN`] did.
 fn plant_files(net: &mut Net, i: usize, records: &[SignedRecord], chunks: &[SealedChunk]) {
     let f = folder();
     let committed = &mut net.nodes[i].cx.storage.committed;
@@ -2014,6 +2000,24 @@ fn plant_files(net: &mut Net, i: usize, records: &[SignedRecord], chunks: &[Seal
         value.extend_from_slice(&r.to_bytes());
         committed.insert(crate::store::record_key(&f, &r.hash()), value);
     }
+    if i == 0 {
+        let meta = StoredMeta {
+            hw: PLANTED + 100,
+            next_seq: records.len() as u64 + 1,
+            epoch: 1,
+            last_signed_us: None,
+            writer: Some(OWN),
+            wrote: PLANTED + 100,
+        };
+        let meta = ChangeSet {
+            meta: Some(meta),
+            ..ChangeSet::default()
+        };
+        let storage = &mut net.nodes[i].cx.storage;
+        stage_changes(storage, &f, &meta).unwrap();
+        storage.commit().unwrap();
+    }
+    let committed = &mut net.nodes[i].cx.storage.committed;
     for c in chunks {
         committed.insert(chunk_key(&f, &c.cipher_hash), c.stored.clone());
         committed.insert(held_key(&f, &c.cipher_hash), Vec::new());
@@ -2030,8 +2034,8 @@ const PLANTED: u64 = 1_767_225_600_000_000;
 /// `s.txt`, found by trying times until the two records' hashes shared
 /// their first four bytes, and so their copy name. The other device's is the
 /// later, and so its copy the first in display order.
-const OWN_MTIME: i64 = 42_053;
-const OTHER_MTIME: i64 = 67_153;
+const OWN_MTIME: i64 = 45_660;
+const OTHER_MTIME: i64 = 59_942;
 
 /// Finds the two times above, which change with the folder key's suite:
 /// `cargo test -p licketysync-engine --lib times_that_give -- --ignored --nocapture`.
@@ -2041,8 +2045,8 @@ const OTHER_MTIME: i64 = 67_153;
 fn times_that_give_two_copies_one_name() {
     use std::collections::HashMap;
     use std::sync::atomic::Ordering::Relaxed;
-    let own = |time| crafted_file("s.txt", device_of(0), PLANTED + 2, time, b"one");
-    let other = |time| crafted_file("s.txt", DeviceId([0x77; 32]), PLANTED + 3, time, b"two");
+    let own = |time| crafted_file("s.txt", OWN, PLANTED + 2, time, b"one");
+    let other = |time| crafted_file("s.txt", WriterId([0x77; 32]), PLANTED + 3, time, b"two");
     let start = |(record, _): (SignedRecord, SealedChunk)| record.hash().0[..4].to_vec();
     let workers = std::thread::available_parallelism().map_or(1, usize::from);
     // By the first four bytes: node 0's time, and the other device's.
@@ -2082,15 +2086,15 @@ fn times_that_give_two_copies_one_name() {
 fn copies_sharing_a_name() -> (Net, RecordHash, RecordHash, RecordHash) {
     let (first, a) = crafted_file(
         "s.txt",
-        DeviceId([0x55; 32]),
+        WriterId([0x55; 32]),
         PLANTED + 1,
         1 << 30,
         b"first",
     );
-    let (own, b) = crafted_file("s.txt", device_of(0), PLANTED + 2, OWN_MTIME, b"one");
+    let (own, b) = crafted_file("s.txt", OWN, PLANTED + 2, OWN_MTIME, b"one");
     let (other, c) = crafted_file(
         "s.txt",
-        DeviceId([0x77; 32]),
+        WriterId([0x77; 32]),
         PLANTED + 3,
         OTHER_MTIME,
         b"two",
@@ -2112,17 +2116,11 @@ fn a_copy_of_this_devices_that_shares_its_name_with_an_earlier_copy_is_never_rep
     // The bug: two conflict copies of one path whose record hashes share
     // their first four bytes share one name, and so one slot, which went to
     // each in turn as the path was applied again. A write by the device that
-    // wrote one of them was refused only when its copy had no name: while
-    // the other held the slot it covered the first version and that copy,
-    // and left its own copy a head beside its new dot, by which any record
-    // built on that write could cover the copy unseen. The first copy in
-    // display order now has the slot, and a device whose own copy holds no
-    // slot refuses to write the path.
+    // wrote one of them covered the first version and the other copy, and left
+    // its own copy a head beside its new dot, by which any record built on that
+    // write could cover the copy unseen. The first copy in display order now
+    // has the slot, and the write goes under a new writer ID.
     let (mut net, first, other, own) = copies_sharing_a_name();
-    assert_eq!(
-        write(&mut net, 0, "s.txt", b"x"),
-        Err(WriteFailure::OwnVersionNotOnDisk)
-    );
     let name = copy_name("s.txt", &own).unwrap();
     let v = file(&net, 0, "s.txt").unwrap();
     assert_eq!(v.conflict_copies, vec![other, own]);
@@ -2131,7 +2129,27 @@ fn a_copy_of_this_devices_that_shares_its_name_with_an_earlier_copy_is_never_rep
         vec![(Place::Path, first), (Place::Copy(name), other)]
     );
     assert!(net.nodes[0].engine.counters().copies_unplaced > 0);
+    written_beside(&mut net, "s.txt", own);
     assert_eq!(net.nodes[0].engine.counters().internal_errors, 0);
+}
+
+/// The heads of `f` that are no deletions, by their hashes.
+fn live(f: &FileView) -> Vec<RecordHash> {
+    let live = f.heads.iter().filter(|h| !h.tombstone);
+    let live: BTreeSet<RecordHash> = live.map(|h| h.hash).collect();
+    live.into_iter().collect()
+}
+
+/// Node 0 writes `path`, where `own`, of its own, is not on its disk: under a
+/// new writer ID, `own` left a head beside the write.
+fn written_beside(net: &mut Net, path: &str, own: RecordHash) -> RecordHash {
+    let before = writer_of(net, 0);
+    let written = write(net, 0, path, b"x").unwrap();
+    assert_ne!(writer_of(net, 0), before);
+    let mut both = vec![own, written];
+    both.sort_unstable();
+    assert_eq!(live(&file(net, 0, path).unwrap()), both);
+    written
 }
 
 #[test]
@@ -2175,15 +2193,15 @@ fn every_device_gives_a_shared_copy_name_to_the_first_copy_in_display_order() {
 fn a_copy_of_this_devices_whose_content_is_not_on_the_disk_is_never_replaced_unseen() {
     // The same bug, for a copy of this device's whose chunk is not stored
     // here (one its store lost, coming back from a peer): it had a name but
-    // no slot, and a write here was not refused.
+    // no slot.
     let (first, a) = crafted_file(
         "t.txt",
-        DeviceId([0x55; 32]),
+        WriterId([0x55; 32]),
         PLANTED + 1,
         1 << 30,
         b"first",
     );
-    let (own, _) = crafted_file("t.txt", device_of(0), PLANTED + 2, 0, b"one");
+    let (own, _) = crafted_file("t.txt", OWN, PLANTED + 2, 0, b"one");
     let mut net = Net::new(vec![key_config(0)]);
     let (first, own) = {
         let hashes = (first.hash(), own.hash());
@@ -2197,22 +2215,19 @@ fn a_copy_of_this_devices_whose_content_is_not_on_the_disk_is_never_replaced_uns
         vec![(Place::Path, first)],
         "its chunk not stored: no slot"
     );
-    assert_eq!(
-        write(&mut net, 0, "t.txt", b"x"),
-        Err(WriteFailure::OwnVersionNotOnDisk)
-    );
+    written_beside(&mut net, "t.txt", own);
 }
 
 #[test]
 fn a_version_of_this_devices_shown_at_the_path_but_not_on_its_disk_is_never_replaced_unseen() {
-    // The bug: the refusal looked only at conflict copies. Node 0's V0
+    // The bug: only conflict copies were looked at. Node 0's V0
     // conflicts with node 1's V1, shown first; node 0 loses V0's chunk, and
     // node 2, which never had V0 on its disk, deletes the path, so V0 is
     // shown first on node 0 with its content on no disk there. Node 0's next
     // write went through: it covered the old base and left V0 a head beside
     // its new dot, and node 2's next write, built on node 0's, covered V0
-    // unseen on every device. Node 0 now refuses while a version of its own
-    // is a head at the path that is not on its disk, and V0 is kept.
+    // unseen on every device. Node 0 now writes under a new ID, and V0 is
+    // kept.
     let f = folder();
     let mut net = Net::new(vec![key_config(0), key_config(1), key_config(2)]);
     let v0 = net
@@ -2238,10 +2253,8 @@ fn a_version_of_this_devices_shown_at_the_path_but_not_on_its_disk_is_never_repl
     let v = file(&net, 0, "p.txt").unwrap();
     assert_eq!(v.current, Some(v0), "V0 shown on node 0");
     assert!(v.bases.iter().all(|(_, r)| *r != v0), "and not on its disk");
-    assert_eq!(
-        write(&mut net, 0, "p.txt", b"x"),
-        Err(WriteFailure::OwnVersionNotOnDisk)
-    );
+    written_beside(&mut net, "p.txt", v0);
+    net.advance(Duration::from_secs(5));
     write(&mut net, 2, "p.txt", b"y").unwrap();
     net.advance(Duration::from_secs(5));
     for i in [0, 2] {
@@ -2255,8 +2268,8 @@ fn a_version_of_this_devices_shown_first_and_off_its_disk_is_never_replaced_unse
     // The same bug, planted: node 0's own version is first in display order
     // and its chunk is not stored here (its store lost, the version coming
     // back from a peer).
-    let (other, a) = crafted_file("u.txt", DeviceId([0x55; 32]), PLANTED + 1, 0, b"other");
-    let (own, _) = crafted_file("u.txt", device_of(0), PLANTED + 2, 1 << 30, b"one");
+    let (other, a) = crafted_file("u.txt", WriterId([0x55; 32]), PLANTED + 1, 0, b"other");
+    let (own, _) = crafted_file("u.txt", OWN, PLANTED + 2, 1 << 30, b"one");
     let mut net = Net::new(vec![key_config(0)]);
     let own = {
         let hash = own.hash();
@@ -2269,19 +2282,18 @@ fn a_version_of_this_devices_shown_first_and_off_its_disk_is_never_replaced_unse
         v.bases.iter().all(|(_, r)| *r != own),
         "its chunk not stored"
     );
-    assert_eq!(
-        write(&mut net, 0, "u.txt", b"x"),
-        Err(WriteFailure::OwnVersionNotOnDisk)
-    );
+    written_beside(&mut net, "u.txt", own);
 }
 
 #[test]
 fn a_file_that_replaces_a_directory_takes_no_version_that_is_not_on_the_disk() {
-    // As above, beneath a directory whose place a file takes: no tombstone goes
-    // with the file's record to a path where this device's own version is on no
-    // disk here (`protocol.md` 4.4, "A tree delete").
-    let (other, a) = crafted_file("d/u.txt", DeviceId([0x55; 32]), PLANTED + 1, 0, b"other");
-    let (own, _) = crafted_file("d/u.txt", device_of(0), PLANTED + 2, 1 << 30, b"one");
+    // As above, beneath a directory whose place a file takes: the tombstone that
+    // goes with the file's record covers what was on the disk, and not this
+    // device's own version, which was on none (`protocol.md` 4.4, "A tree
+    // delete").
+    let (other, a) = crafted_file("d/u.txt", WriterId([0x55; 32]), PLANTED + 1, 0, b"other");
+    let (own, _) = crafted_file("d/u.txt", OWN, PLANTED + 2, 1 << 30, b"one");
+    let (of_other, of_own) = (other.hash(), own.hash());
     let mut net = Net::new(vec![key_config(0)]);
     plant_files(&mut net, 0, &[other], &[a]);
     net.advance(Duration::from_secs(5));
@@ -2289,15 +2301,15 @@ fn a_file_that_replaces_a_directory_takes_no_version_that_is_not_on_the_disk() {
     write(&mut net, 0, "d/v.txt", b"on the disk").unwrap();
     net.advance(Duration::from_secs(5));
     let u = file(&net, 0, "d/u.txt").unwrap();
-    let before = heads(&u);
-    assert_eq!(before.len(), 2);
+    assert_eq!(heads(&u).len(), 2);
     assert!(u.bases.iter().any(|(place, _)| *place == Place::Path));
     let f = net.nodes[0].engine.folders.get_mut(&folder()).unwrap();
     f.disk.replaced = Some("d".to_owned());
     f.disk.unseen.insert("d/u.txt".to_owned());
     write(&mut net, 0, "d", b"file").unwrap();
     assert!(file(&net, 0, "d/v.txt").unwrap().deleted);
-    assert_eq!(heads(&file(&net, 0, "d/u.txt").unwrap()), before);
+    let after = heads(&file(&net, 0, "d/u.txt").unwrap());
+    assert!(after.contains(&of_own) && !after.contains(&of_other));
     // It is not wanted back beneath the file.
     assert!(
         !net.nodes[0].engine.folders[&folder()]
@@ -2398,7 +2410,7 @@ fn a_twin_of_this_devices_on_its_disk_does_not_refuse_a_write_before_the_shown_o
 
 #[test]
 fn a_version_that_claims_this_devices_content_with_no_chunk_does_not_refuse_its_writes() {
-    // The same bug, by a write holder, under its own device ID: a version
+    // The same bug, by another write holder: a version
     // that claims node 0's content, later by its time, with a chunk that no
     // blob has, is shown and is on no disk. Node 0's own version, the path's
     // base, was taken for one off the disk, and node 0 was refused at the
@@ -2406,7 +2418,7 @@ fn a_version_that_claims_this_devices_content_with_no_chunk_does_not_refuse_its_
     let mut net = Net::new(vec![key_config(0), key_config(1)]);
     let mine = write(&mut net, 0, "t.txt", b"same").unwrap();
     let forged =
-        crafted_file_with_no_chunk("t.txt", DeviceId([0x66; 32]), PLANTED, 1 << 30, b"same");
+        crafted_file_with_no_chunk("t.txt", WriterId([0x66; 32]), PLANTED, 1 << 30, b"same");
     let shown = forged.hash();
     plant_files(&mut net, 1, &[forged], &[]);
     net.connect(0, 1);
@@ -2419,34 +2431,36 @@ fn a_version_that_claims_this_devices_content_with_no_chunk_does_not_refuse_its_
 }
 
 #[test]
-fn a_version_of_this_devices_whose_content_no_device_has_keeps_its_writes_refused() {
-    // A record under node 0's ID, its content withheld (here a chunk that no
-    // blob has): no device has that content, so no other device's write,
-    // later or earlier, nor its delete, covers the version, and node 0 stays
-    // refused at the path (4.4, "What becomes of a conflict copy"; TM-40).
+fn a_version_under_this_devices_id_whose_content_no_device_has_stops_no_write() {
+    // A record under node 0's writer ID, its content withheld (here a chunk
+    // that no blob has): no device has that content, so no write or delete
+    // covers the version, and node 0 writes there as ever, under a new ID
+    // (4.4, "Writer IDs" 3, 4; TM-40).
     let f = folder();
     let mut net = Net::new(vec![key_config(0), key_config(1)]);
-    let forged = crafted_file_with_no_chunk("z.txt", device_of(0), PLANTED, 5, b"one");
+    let claimed = writer_of(&net, 0);
+    let forged = crafted_file_with_no_chunk("z.txt", claimed, PLANTED, 5, b"one");
+    let hash = forged.hash();
     plant_files(&mut net, 1, &[forged], &[]);
     net.connect(0, 1);
     net.advance(Duration::from_secs(5));
-    let refused = |net: &mut Net, after: &str| {
-        assert_eq!(
-            write(net, 0, "z.txt", b"x"),
-            Err(WriteFailure::OwnVersionNotOnDisk),
-            "{after}"
-        );
-    };
-    refused(&mut net, "at first");
+    assert_ne!(writer_of(&net, 0), claimed);
     for (content, mtime) in [(&b"later"[..], 10), (&b"earlier"[..], 1)] {
-        net.with(1, |e, cx| e.write_file(cx, f, "z.txt", content, mtime))
-            .unwrap();
-        net.advance(Duration::from_secs(5));
-        refused(&mut net, "after another device's write");
+        for i in [0, 1] {
+            net.with(i, |e, cx| e.write_file(cx, f, "z.txt", content, mtime))
+                .unwrap();
+            net.advance(Duration::from_secs(5));
+        }
     }
     net.with(1, |e, cx| e.delete(cx, f, "z.txt", 2)).unwrap();
     net.advance(Duration::from_secs(5));
-    refused(&mut net, "after another device's delete");
+    let written = write(&mut net, 0, "z.txt", b"x").unwrap();
+    net.advance(Duration::from_secs(5));
+    for i in 0..2 {
+        let mut both = vec![hash, written];
+        both.sort_unstable();
+        assert_eq!(live(&file(&net, i, "z.txt").unwrap()), both, "node {i}");
+    }
 }
 
 /// Reports a file of `len` bytes at `path` on node 0's disk.
@@ -2481,46 +2495,34 @@ fn hand_over(net: &mut Net, bytes: &[u8]) -> Option<crate::LocalChange> {
 
 #[test]
 fn a_forged_version_of_this_devices_makes_it_look_at_no_file_again_and_again() {
-    // The bug: a head under this device's ID whose content never came refused
-    // even a file that had not changed, and each such path was looked at every
-    // five seconds for ever, one record of a write holder's a path (TM-22,
+    // The bug: a head under this device's writer ID whose content never came
+    // refused even a file that had not changed, and each such path was looked at
+    // every five seconds for ever, one record of a write holder's a path (TM-22,
     // TM-40).
     let (other, a) = crafted_file(
         "t.txt",
-        DeviceId([0x55; 32]),
+        WriterId([0x55; 32]),
         PLANTED + 1,
         1 << 30,
         b"first",
     );
-    let (own, b) = crafted_file("t.txt", device_of(0), PLANTED + 2, 0, b"one");
-    let mut net = Net::new(vec![key_config(0), key_config(1)]);
-    let records = [other, own];
-    plant_files(&mut net, 0, &records, core::slice::from_ref(&a));
-    plant_files(&mut net, 1, &records, &[a, b]);
+    let (own, _) = crafted_file("t.txt", OWN, PLANTED + 2, 0, b"one");
+    let hash = own.hash();
+    let mut net = Net::new(vec![key_config(0)]);
+    plant_files(&mut net, 0, &[other, own], &[a]);
     net.advance(Duration::ZERO);
     net.nodes[0].cx.files.by_hand = true;
     // The file as it is: no record, no refusal, nothing left to do.
     assert_eq!(found_on_disk(&mut net, "t.txt", 5), None);
     assert_eq!(hand_over(&mut net, b"first"), None);
     assert!(!net.nodes[0].engine.local_changes_pending());
-    // One the person changed waits, and asks for nothing meanwhile.
-    assert_eq!(found_on_disk(&mut net, "t.txt", 4), None);
-    let refused = hand_over(&mut net, b"mine").unwrap();
-    assert_eq!(refused.result, Err(WriteFailure::OwnVersionNotOnDisk));
     net.advance(Duration::from_secs(600));
     assert!(net.nodes[0].cx.files.asked.is_empty(), "no polling");
-    assert!(net.nodes[0].engine.local_changes_pending());
-    // Its content comes after all, and the change is taken up at once.
-    net.connect(0, 1);
-    net.advance(Duration::from_secs(70));
-    let asked: Vec<&str> = net.nodes[0]
-        .cx
-        .files
-        .asked
-        .iter()
-        .map(|(_, r)| r.action.name())
-        .collect();
-    assert_eq!(asked, ["look"]);
+    // One the person changed is written beside it.
+    assert_eq!(found_on_disk(&mut net, "t.txt", 4), None);
+    let written = hand_over(&mut net, b"mine").unwrap().result.unwrap();
+    let now = heads(&file(&net, 0, "t.txt").unwrap());
+    assert!(now.contains(&hash) && now.contains(&written));
 }
 
 #[test]
@@ -2545,111 +2547,6 @@ fn an_unchanged_file_is_not_sealed_and_its_stored_chunks_are_not_read() {
     let n = &net.nodes[0];
     let read = n.engine.read_file(&n.cx.storage, &folder(), &written);
     assert_eq!(read.unwrap(), content);
-}
-
-#[test]
-fn more_changes_that_wait_for_this_devices_own_versions_than_are_kept_are_all_written() {
-    // The bug: every such path was kept, however many a peer's forged records
-    // made wait (TM-22), and all were checked again at every change.
-    let paths = ["t0", "t1", "t2", "t3"];
-    assert!(paths.len() > crate::local::MAX_BLOCKED);
-    let mut net = Net::new(vec![key_config(0), key_config(1)]);
-    let (mut records, mut here, mut there) = (Vec::new(), Vec::new(), Vec::new());
-    for (n, path) in (0u64..).zip(paths) {
-        let of = |s: &str| format!("{s} of {path}").into_bytes();
-        let other = DeviceId([0x55; 32]);
-        // By turns, the one shown and the conflict copy.
-        let (one, two) = if n % 2 == 0 {
-            (1 << 30, 0)
-        } else {
-            (0, 1 << 30)
-        };
-        let (r, c) = crafted_file(path, other, PLANTED + 10 * n, one, &of("first"));
-        let (own, d) = crafted_file(path, device_of(0), PLANTED + 10 * n + 1, two, &of("own"));
-        records.extend([r, own]);
-        here.push(c.clone());
-        there.extend([c, d]);
-    }
-    plant_files(&mut net, 0, &records, &here);
-    plant_files(&mut net, 1, &records, &there);
-    net.advance(Duration::ZERO);
-    net.nodes[0].cx.files.by_hand = true;
-    for path in paths {
-        assert_eq!(found_on_disk(&mut net, path, 4), None);
-        let refused = hand_over(&mut net, b"mine").unwrap();
-        assert_eq!(refused.result, Err(WriteFailure::OwnVersionNotOnDisk));
-    }
-    net.advance(Duration::from_secs(600));
-    assert!(net.nodes[0].cx.files.asked.is_empty(), "no polling");
-    net.connect(0, 1);
-    net.advance(Duration::from_secs(70));
-    let mut written = std::collections::BTreeSet::new();
-    let mut copies = std::collections::BTreeSet::new();
-    let mut turns = 0;
-    loop {
-        let Some((ticket, request)) = net.nodes[0].cx.files.asked.pop_front() else {
-            if !net.nodes[0].engine.local_changes_pending() {
-                break;
-            }
-            // This disk keeps no file but the four: the others are found gone.
-            turns += 1;
-            assert!(turns < 9, "it comes to an end");
-            net.advance(crate::local::LOCAL_RETRY);
-            continue;
-        };
-        if let crate::disk::Action::Place { path, new, .. } = &request.action {
-            copies.insert(path.clone());
-            if let crate::disk::New::File { mode, .. } = new
-                && path.contains("(conflict")
-            {
-                assert_eq!(*mode, Some(0o600), "nobody knows its own");
-            }
-        }
-        let found = crate::disk::Found {
-            kind: Kind::File,
-            size: 4,
-            mtime_ns: 7,
-            mode: None,
-            stamp: crate::disk::Stamp([1; crate::disk::STAMP_LEN]),
-            id: None,
-        };
-        let outcome = match request.action {
-            crate::disk::Action::Look { path } if paths.contains(&path.as_str()) => {
-                crate::disk::Outcome::Seen(crate::disk::Seen::Here(found))
-            }
-            crate::disk::Action::Look { .. } => {
-                crate::disk::Outcome::Seen(crate::disk::Seen::Absent)
-            }
-            crate::disk::Action::Place { .. } => crate::disk::Outcome::Done(Some(found.stamp)),
-            crate::disk::Action::Read { .. } => crate::disk::Outcome::Bytes(b"mine".to_vec()),
-            crate::disk::Action::List { .. } => {
-                let found = paths.map(|path| (path.to_owned(), found)).to_vec();
-                crate::disk::Outcome::Listed(crate::disk::Page {
-                    found,
-                    ..Default::default()
-                })
-            }
-            _ => crate::disk::Outcome::Done(None),
-        };
-        let event = crate::disk::DiskEvent::Answer { ticket, outcome };
-        if let Some(change) = net.with(0, |e, cx| e.disk_event(cx, event)) {
-            // The content that came gets a copy name first.
-            if change.result == Err(WriteFailure::OwnVersionNotOnDisk) {
-                continue;
-            }
-            assert!(change.result.is_ok());
-            if paths.contains(&change.path.as_str()) {
-                written.insert(change.path);
-            }
-        }
-    }
-    assert!(written.iter().eq(paths.iter()), "{written:?}");
-    // This device's own versions are at their copy names, not the person's
-    // files replaced.
-    for path in paths {
-        let copy = format!("{path} (conflict");
-        assert!(copies.iter().any(|c| c.starts_with(&copy)), "{copies:?}");
-    }
 }
 
 #[test]

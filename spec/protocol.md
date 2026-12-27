@@ -978,19 +978,18 @@ from the vector, as in dotted version vectors (Preguiça, Baquero, Almeida, Font
 the scheme Riak recommends from release 2.0), so that a record's own counter says nothing about
 other records of its device that its writer never saw.
 
-- **Writer IDs** (to come; until then a device writes under its device ID, and refuses to write a
-  path while a version of its own there is not on its disk). A write holder writes in
-  a folder under a **writer ID**: 32 random bytes from the operating system's generator, kept in the
-  folder's index store, that say nothing of the device ID (`keys.md` §8.1). Where this section
-  speaks of a record's device, of a device's dot, counter or entry in a vector, it means the writer
-  ID. The device draws a new one, stored in the commit that first needs it, and never writes under
-  the old one again:
+- **Writer IDs.** A write holder writes in a folder under a **writer ID**: 32 random bytes from the
+  operating system's generator, kept in the folder's index store, that say nothing of the device ID
+  (`keys.md` §8.1). Where this section speaks of a record's device, of a device's dot, counter or
+  entry in a vector, it means the writer ID. The device draws a new one, stored in the commit that
+  first needs it, and never writes under the old one again:
   1. with a new index store (a folder added, or a store lost or rebuilt), and when opening the
      folder dropped a stored record or base that failed its check and that no earlier open dropped,
-     which the store notes until a good copy of the same hash is held again ("Opening a folder");
+     which the store notes until a good copy of the same hash is held again, or found its high-water
+     mark corrupt ("Opening a folder"), or below the greatest counter that it wrote (below);
   2. when it goes on with a folder whose marker's tag is not the store's (`threat-model.md` TM-35):
-     at once where any tag is taken there, else once the person joins the folder again, since until
-     then it is paused and nothing changes. The files or the store came from a backup, or the
+     at once where any tag is taken there, else (to come) once the person joins the folder again, since
+     until then it is paused and nothing changes. The files or the store came from a backup, or the
      directory is a copy. It then keeps no base and no archived version from before, so that its
      next write at a path covers nothing until a version held here is found, or put, on its disk
      there: files put back from a backup are not edits of the versions that the store remembers. A
@@ -1018,7 +1017,7 @@ other records of its device that its writer never saw.
   the oldest entry once there are 32 (pruning, below). By 3, one is drawn for nothing for a false
   cursor, or for an old record of the device's own that nothing held replaces any more: its deletion
   was forgotten, or its entry pruned ("Why it is safe" 5).
-- **The first write after a start** (to come). A whole computer set back at once, files and store
+- **The first write after a start.** A whole computer set back at once, files and store
   together, finds its tag right and learns from its peers alone that it went back. So after a folder
   opens, a write holder writes no record, cleanups included, until a round has ended caught up on
   some connection (4.5), or `FIRST_WRITE_WAIT` (1 minute, by the monotonic clock) has passed since
@@ -2586,7 +2585,7 @@ message FolderStatus {
   only after a peer sent the verification key (3.5), when a record shows that its store went back
   ("Durability before transmission", below),
   and when a peer asks with this
-  epoch and a `since` above its local sequence, which, to come, can also draw a new writer ID (4.4,
+  epoch and a `since` above its local sequence, which can also draw a new writer ID (4.4,
   "Writer IDs" 3). A peer's request
   forces this at most once per connection, and an open at most once, so that no peer can make a
   device change its epoch at the rate it can send requests. The pair (epoch, local sequence) names a
@@ -2953,8 +2952,7 @@ message FolderStatus {
   ones (4.4 step 7) included. A device whose writer ID a record shows to be ahead of its store, or
   to be used by another (4.4, "Writer IDs" 3: it was restored from a backup, its store lost or
   corrupted records of its own at rest, or a clone of it runs), draws a new writer ID and a new
-  index epoch in the commit that holds the record (to come; until then a record under its device ID
-  with a counter above its high-water mark draws the epoch and raises the issue, and the ID stays).
+  index epoch in the commit that holds the record.
   When the record gives the old ID a counter above every one that this store wrote under it, the
   device also raises an informational issue that names no one, which the engine words as a hint that
   the device was restored or cloned and that a cloned disk image must not run beside the device it
@@ -3103,7 +3101,7 @@ not the only way to build it.
    4.4 "The writer's rule"), is one commit: the record held (`e/r/<f>/<record hash>`, its envelope
    as received, with its local sequence number), every record it drops removed, the bases that
    change (4.4, "Bases"), the folder's metadata (high-water
-   mark, next local sequence number, index epoch and, to come, the writer ID and the greatest
+   mark, next local sequence number, index epoch, writer ID and the greatest
    counter written under it), any cleanup written with it, and the chunks it leaves unnamed added to
    a pending-free list, all staged together; nothing that carries the record is sent before that
    commit (4.5, "Durability before transmission"). Removing what a record covers is never staged
@@ -3308,8 +3306,8 @@ not the only way to build it.
 7. **Informational issues.** "Still waiting" is gone: no index record waits for another; only a
    cleanup group waits for its `because` record, held with its cleanup (4.4, "Cleanup"), and that
    raises no issue. "Own sequence ahead" becomes "own counter ahead": a record that gives this
-   device's writer ID a counter above every one its store wrote under it draws a new writer ID (to
-   come) and a new epoch, and raises the same informational issue, worded as a hint that the device
+   device's writer ID a counter above every one its store wrote under it draws a new writer ID and
+   a new epoch, and raises the same informational issue, worded as a hint that the device
    was restored or cloned (4.5). The engine raises no fast-clock issue: no rule measures a counter
    against a clock (4.4, "A fast clock carries forward").
 8. **The open-time report.** Every stored record, every base kept only as a base and every archived
@@ -3553,7 +3551,7 @@ not the only way to build it.
 | **Writer fault**: a seal that will not open, bad padding (non-zero, or past the least power of two that holds the metadata), malformed path, a path whose tag is not the record's `path_tag`, unknown kind, a directory with chunks, a file that is not a tombstone with `size > 0` and no chunks, a counter of 0 or above `MAX_COUNTER` (the counter ceiling), a cleanup's `forget_before` not below its counter, or hash-count mismatch (step 7 lists every check); a chunk with a correct ciphertext hash whose length, seal, padding, compression or plaintext hash fails, judged per record that names it | Issue naming the record, never a device; hold the record opaque (not applied; it covers nothing, goes only by a name, which the next write at its path gives it unless the fault is only an unknown kind, and moves neither the high-water mark nor the greatest watermark) or mark the chunk corrupt for that record; keep |
 | `CHUNK_BUSY` | An ordinary answer: the requester sends no chunk request on that connection for `CHUNK_BUSY_BACKOFF` (one timer per connection) and may ask other peers (4.6); keep |
 | `CHUNK_NOT_FOUND` | An ordinary answer: no state is kept for the hash; the pass to that peer goes on, and the requester asks other peers for the chunk; the next pass to that peer waits for a greater `chunks_stored` in its Status or a completed round with it, and at least 1 s (4.6); keep |
-| A record that shows that this device's store went back, or that another device writes under its writer ID (4.4, "Writer IDs" 3, which also takes a peer's cursor as a sign) | Hold and apply as any record; a new writer ID (to come) and a new index epoch; when it gives the old ID a counter above every one the store wrote under it, an informational issue naming no one (4.5, "Durability before transmission"); keep |
+| A record that shows that this device's store went back, or that another device writes under its writer ID (4.4, "Writer IDs" 3, which also takes a peer's cursor as a sign) | Hold and apply as any record; a new writer ID and a new index epoch; when it gives the old ID a counter above every one the store wrote under it, an informational issue naming no one (4.5, "Durability before transmission"); keep |
 | A device's next counter would pass `MAX_COUNTER` (4.4, "The counter ceiling") | Write nothing more in the folder; issue saying the folder must be shared again; keep syncing what others write |
 | **Library failure**: this device's own cryptography library cannot hold the peer's key or a folder's (3.5), or sign (it is out of memory) | In the handshake, and for the key of a `FolderKey`, `Close(UNSPECIFIED)`. In a write, a round's end or a watermark, nothing of it is kept: everything is signed before anything is staged, the write reports the failure, and the cleanups are tried again at the next round's end. A log line, naming no peer |
 | **Store failure**: this device's own index store cannot take a change whose record's signature verified, or a `FolderKey` that passed its check (3.5) (the disk is full, an I/O error) | Nothing of the change is kept (4.7 item 1: a store that cannot stage atomically may hold part of it until it is reopened, which repairs it; an atomic store's failed batch may be found whole at the next open, which checks it like any other); the folder pauses until its store takes records again (the engine's to detect), accepting none of its records meanwhile (each of them skipped: no cursor moves past it and no pass that skipped one is quiet, 4.5), so that no peer can make this device verify the same record again and again (TM-22); no round of the folder starts while it is paused; a store that cannot stage atomically is reopened before the folder resumes (4.7 item 1); on resuming, the device commits a verification key it was holding in memory (3.5), then owes each connection where the folder is open a round, which brings back the records it refused; issue naming the cause; keep |
@@ -3589,7 +3587,7 @@ not the only way to build it.
 | `MAX_VECTOR_ENTRIES` (entries in a record's vector, and records a write covers at once, 4.4) | 32 |
 | `MAX_COUNTER` (the counter ceiling: the largest counter, a fixed bound that reads no clock, 4.4) | 315 569 520 000 000 000 (10 000 years of microseconds after 1970) |
 | `CLOCK_FLOOR_MAX` (the most the clock floor of a new counter may be, 4.4) | 157 784 760 000 000 000 (5 000 years) |
-| `FIRST_WRITE_WAIT` (the longest a write holder waits, after a folder opens, for a round that ends caught up before it writes, by monotonic time, 4.4 "The first write after a start"; to come) | 1 min |
+| `FIRST_WRITE_WAIT` (the longest a write holder waits, after a folder opens, for a round that ends caught up before it writes, by monotonic time, 4.4 "The first write after a start") | 1 min |
 | `MARK_SLACK` (a stored high-water mark this far above what the records held and the clock floor justify is corrupt, 4.4 "Opening a folder") | 86 400 000 000 (1 day of microseconds) |
 | `TOMBSTONE_HORIZON` (the deletion horizon: how long a write holder holds a tombstone, tree delete or cleanup, by its wall clock since it arrived there, before it signs a watermark that expires it, 4.4; the same for every write holder) | 365 days |
 | `WATERMARK_CHECK_INTERVAL` (the longest a write holder goes between two checks for a watermark while a folder is open, by monotonic time; it also checks when the folder opens and when the device resumes from sleep, 4.4) | 1 hour |
@@ -3718,7 +3716,7 @@ outcome it reaches.
 frames, message bodies and its handshake state machine: items 1 to 5 and 10, and the decoder vectors
 of items 6, 8, 9, 11 and 12; and LAN discovery's codec, announcer and listener, in item 16. The
 **index** crate checks what a record does to a store: in item 6 each record's outcome (duplicate,
-expired, obsolete, held, replacing, opaque, a record under the device's own ID); item 7 (latest
+expired, obsolete, held, replacing, opaque, a record under the device's writer ID); item 7 (latest
 only, coverage, tree deletes, expiry by the watermark, heads and the property tests), but for its
 cases marked for the engine; in item 13 the candidate, the arrivals and the index by counter; in
 item 8 the set digests, their cache and serving; and in item 12 the sealed-peer rule and every
@@ -3835,7 +3833,7 @@ interval in section 5's constants is a vector.
    metadata: a path whose tag is not `path_tag`, a directory with one chunk, a file with `size` 5
    and no chunks, and a path that is not NFC (accepted, not a fault: a distinct path with a tag of
    its own); a forged record that would also be a writer fault (forged wins); a record under the
-   receiver's writer ID above every counter it wrote under it (to come, a new writer ID; a new
+   receiver's writer ID above every counter it wrote under it (a new writer ID, a new
    epoch, the informational issue); records whose counters lie a day, a year and 9 000
    years ahead of the receiver's clock, and one dated 1970 against a present clock (each held and
    applied as any record, no issue, no refusal, the connection open: no rule reads the clock); a
@@ -4010,9 +4008,9 @@ interval in section 5's constants is a vector.
    writer fault: covering nothing, raising no high-water mark), the same verdicts on two devices
    whose clocks differ by 10 000 years, and a device whose clock reads past `CLOCK_FLOOR_MAX` (its
    counters at `CLOCK_FLOOR_MAX`, or just above its high-water mark: applied everywhere).
-   **Writer IDs** (to come; the engine for the disk and the store): a store lost and made again, and
+   **Writer IDs** (the engine for the disk and the store): a store lost and made again, and
    a folder that goes on with another tag, at once (the store having no files of it) or joined again
-   (having some; a copy that only the archive has stays there past its retention) (a new ID each
+   (to come; having some; a copy that only the archive has stays there past its retention) (a new ID each
    time, and D's next write at a path beside the version V it had lost, never over it, on every
    device, after two more saves by others too); D's store and files set back together: V arriving
    with a counter above every one D wrote since (a new ID, a new epoch, the issue), V arriving after
@@ -4049,14 +4047,14 @@ interval in section 5's constants is a vector.
    that is here but wrong for it (V not here); V alone beneath a directory deleted elsewhere (the
    directory goes from the disk). Property tests (`proptest`) over random histories of writes (some
    made while a version of the path is still arriving), restores of store, files or both, files lost
-   from a disk (to come), directories made, deletes, tree deletes and renames by up to 64 devices,
+   from a disk, directories made, deletes, tree deletes and renames by up to 64 devices,
    twins among them, with random pruning, arrival orders, exchanges, watermarks signed by random
    write holders at random times, their clocks random, cleanups and replays of old records: (a) no
    record is dropped except by a record that knows it or a later record of its device at its path or
-   beneath the deleted directory (4.4 "Why it is safe" 3 and 6), and, to come, judged from the
+   beneath the deleted directory (4.4 "Why it is safe" 3 and 6), and, judged from the
    generated history rather than from what is held, none is dropped by a version not made from it
-   where every restore was noticed, but by a put-back (4.7 item 9), which replaces the one head it
-   was asked to; (b) no record covers a record that knows it (4.4 "Why it is safe" 4); (c) with
+   where every restore was noticed, but by a tree delete (8a) and, to come, by a put-back (4.7 item
+   9), which replaces the one head it was asked to; (b) no record covers a record that knows it (4.4 "Why it is safe" 4); (c) with
    pruning on, the records dropped are a subset of those dropped with pruning off, on the same
    history (5 and 7); (d) the live records, the expired ones, the heads and the records refused
    depend only on the records held: not on their order, nor on records held and dropped before, nor

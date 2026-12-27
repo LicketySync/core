@@ -20,8 +20,8 @@ use licketysync_protocol::limits::{MAX_CLEANUP_ENTRIES, TOMBSTONE_HORIZON};
 use serde_json::{Value, json};
 
 use super::kit::{
-    DAY, Dev, SEC, T0, chunk, cleanup, dev, forge, forged, garbage, round, sealed_file,
-    watermarked, write_key,
+    DAY, Dev, SEC, T0, chunk, cleanup, forge, forged, garbage, round, sealed_file, watermarked,
+    wid, write_key,
 };
 use super::vectors::{check, h};
 
@@ -128,7 +128,7 @@ fn groups() -> Value {
     let (mut d, [v1, _, _]) = three_versions();
     let v2 = d.put("other", 9);
     assert!(!d.ix.s.held[&v2].record.replaces().contains(&v1));
-    let c = cleanup(dev(0xd0), T0 + 10, &[(Some(v2), vec![v1])]);
+    let c = cleanup(wid(0xd0), T0 + 10, &[(Some(v2), vec![v1])]);
     let mut s = Dev::sealed(0xa2);
     s.take(&d, &[v1]);
     let a = s.accept(&c).unwrap();
@@ -152,7 +152,7 @@ fn groups() -> Value {
     d.put("t", 1);
     let t = d.delete("t");
     let c = cleanup(
-        dev(0xd0),
+        wid(0xd0),
         T0 + TOMBSTONE_HORIZON + 10 * SEC,
         &[(None, vec![t])],
     );
@@ -164,7 +164,7 @@ fn groups() -> Value {
     // A cleanup naming a record not held: nothing; the record refused when it
     // arrives later.
     let (d, [v1, _, _]) = three_versions();
-    let c = cleanup(dev(0xd0), T0 + 10, &[(None, vec![v1])]);
+    let c = cleanup(wid(0xd0), T0 + 10, &[(None, vec![v1])]);
     let mut s = Dev::sealed(0xa2);
     let a = s.accept(&c).unwrap();
     assert!(a.dropped.is_empty());
@@ -173,7 +173,7 @@ fn groups() -> Value {
     // A cleanup replayed after a later version of a named file was written:
     // the later version kept.
     let (mut d, [v1, _, v3]) = three_versions();
-    let c = cleanup(dev(0xd0), T0 + 3, &[(Some(v3), vec![v1])]);
+    let c = cleanup(wid(0xd0), T0 + 3, &[(Some(v3), vec![v1])]);
     let v4 = d.put("f", 4);
     let mut s = Dev::sealed(0xa2);
     s.take(&d, &[v4]);
@@ -181,8 +181,8 @@ fn groups() -> Value {
     assert!(s.holds(&v4));
     out.push(json!({ "name": "a-replay-after-a-later-version", "kept": h(&v4.0) }));
     // A later cleanup naming an earlier one: the earlier dropped.
-    let early = cleanup(dev(0xd0), T0 + 1, &[(None, vec![RecordHash([1; 32])])]);
-    let later = cleanup(dev(0xd0), T0 + 2, &[(None, vec![early.hash()])]);
+    let early = cleanup(wid(0xd0), T0 + 1, &[(None, vec![RecordHash([1; 32])])]);
+    let later = cleanup(wid(0xd0), T0 + 2, &[(None, vec![early.hash()])]);
     let mut s = Dev::sealed(0xa2);
     s.accept(&early).unwrap();
     let a = s.accept(&later).unwrap();
@@ -292,7 +292,7 @@ fn paging_at_the_real_bound() {
     let w = write_key();
     let signed = licketysync_protocol::record::CleanupDraft {
         dot: licketysync_protocol::record::Dot {
-            device: dev(0xd0),
+            writer: wid(0xd0),
             counter: T0,
         },
         forget_before: 0,
@@ -311,17 +311,17 @@ fn at_a_read_holder() -> Value {
     let (d, [v1, v2, _]) = three_versions();
     let mut r = Dev::reader(0xa1);
     r.take(&d, &[v2]);
-    let c = cleanup(dev(0xd0), T0 + 9, &[(Some(v2), vec![v1])]);
+    let c = cleanup(wid(0xd0), T0 + 9, &[(Some(v2), vec![v1])]);
     let a = r.accept(&c).unwrap();
     assert!(a.dropped.is_empty());
     out.push(json!({ "name": "names-what-its-vectors-replace", "dropped": 0 }));
     // A cleanup naming an opaque record: dropped.
-    let mut m = sealed_file("o", dev(0xe0), T0);
+    let mut m = sealed_file("o", wid(0xe0), T0);
     m.tree = true;
     let bad = forge("o", &[chunk(2)], &m, &[]);
     let mut r = Dev::reader(0xa1);
     r.accept(&bad).unwrap();
-    let c = cleanup(dev(0xd0), T0 + 9, &[(None, vec![bad.hash()])]);
+    let c = cleanup(wid(0xd0), T0 + 9, &[(None, vec![bad.hash()])]);
     let a = r.accept(&c).unwrap();
     assert_eq!(a.dropped, vec![bad.hash()]);
     out.push(json!({ "name": "names-an-opaque-record", "dropped": 1 }));
@@ -340,8 +340,8 @@ fn at_a_read_holder() -> Value {
 }
 
 fn one_dot_two_sealed_peers() -> Value {
-    let one = forge("dot", &[chunk(1)], &sealed_file("dot", dev(0xd0), 100), &[]);
-    let mut m = sealed_file("dot", dev(0xd0), 100);
+    let one = forge("dot", &[chunk(1)], &sealed_file("dot", wid(0xd0), 100), &[]);
+    let mut m = sealed_file("dot", wid(0xd0), 100);
     m.mtime_ns = 77;
     let other = forge("dot", &[chunk(2)], &m, &[]);
     let mut a = Dev::sealed(0xa2);
@@ -362,9 +362,9 @@ fn a_replaced_because() -> Value {
     // as a stale copy on a sealed holder, and judged by coverage on a read
     // holder.
     let (d, [v1, v2, _]) = three_versions();
-    let c = cleanup(dev(0xd0), T0 + 5, &[(Some(v2), vec![v1])]);
-    let mut later_v2 = sealed_file("f", dev(0xe0), T0 + 50);
-    later_v2.vector = vec![super::kit::entry(dev(0xd0), T0 + 1)];
+    let c = cleanup(wid(0xd0), T0 + 5, &[(Some(v2), vec![v1])]);
+    let mut later_v2 = sealed_file("f", wid(0xe0), T0 + 50);
+    later_v2.vector = vec![super::kit::entry(wid(0xd0), T0 + 1)];
     let over_v2 = forge("f", &[chunk(5)], &later_v2, &[v2]);
     let mut s = Dev::sealed(0xa2);
     s.take(&d, &[v2]);
@@ -398,8 +398,8 @@ pub(crate) fn cleanup_group_acts_only_while_its_because_is_held() -> Value {
     let t = d.delete("x");
     // The cleanup names the version because the tombstone; it lies above the
     // watermark that expires the tombstone, so it outlives it.
-    let c = cleanup(dev(0xd0), T0 + 100 * SEC, &[(Some(t), vec![f1])]);
-    let raise = watermarked(dev(0xd1), T0 + 200 * SEC, d.counter(&t), &[]);
+    let c = cleanup(wid(0xd0), T0 + 100 * SEC, &[(Some(t), vec![f1])]);
+    let raise = watermarked(wid(0xd1), T0 + 200 * SEC, d.counter(&t), &[]);
     // One held the because and the group, then the because expired.
     let mut one = Dev::reader(0xa1);
     one.take(&d, &[t]);
@@ -427,8 +427,8 @@ fn the_replayed_old_tombstone() -> Value {
     let v = d.put("z", 1);
     d.apply("z");
     let t = d.delete("z");
-    let case_c = cleanup(dev(0xd0), T0 + 10, &[(None, vec![t])]);
-    let away = cleanup(dev(0xd0), T0 + 11, &[(None, vec![case_c.hash()])]);
+    let case_c = cleanup(wid(0xd0), T0 + 10, &[(None, vec![t])]);
+    let away = cleanup(wid(0xd0), T0 + 11, &[(None, vec![case_c.hash()])]);
     let mut s = Dev::sealed(0xa2);
     s.take(&d, &[v]);
     s.accept(&case_c).unwrap();
@@ -453,7 +453,7 @@ fn the_replayed_old_tombstone() -> Value {
     // round's end, `because` empty (case (c)), under that watermark; the
     // sealed holder drops it, and the next round brings the version back.
     let mut w = Dev::writer(0xb0);
-    w.accept(&watermarked(dev(0xd1), T0 + 200 * SEC, d.counter(&t), &[]))
+    w.accept(&watermarked(wid(0xd1), T0 + 200 * SEC, d.counter(&t), &[]))
         .unwrap();
     w.take(&d, &[v]);
     let first = round(&mut w, &mut s);
@@ -485,7 +485,7 @@ fn a_write_holders_notes() -> Value {
     let (d, [v1, _, v3]) = three_versions();
     let mut w = Dev::writer(0xb0);
     w.take(&d, &[v3]);
-    let c = cleanup(dev(0xd0), T0 + 10, &[(Some(v3), vec![v1])]);
+    let c = cleanup(wid(0xd0), T0 + 10, &[(Some(v3), vec![v1])]);
     w.accept(&c).unwrap();
     let a = w.accept(&garbage(d.signed(&v1))).unwrap();
     assert_eq!(a.judgement, Judgement::Obsolete);
@@ -498,7 +498,7 @@ fn a_write_holders_notes() -> Value {
     let mut w = Dev::writer(0xb0);
     w.take(&d, &[v3]);
     let waits = cleanup(
-        dev(0xd0),
+        wid(0xd0),
         T0 + 10,
         &[(Some(RecordHash([0x77; 32])), vec![v1])],
     );
@@ -513,8 +513,8 @@ fn a_write_holders_notes() -> Value {
     out.push(json!({ "name": "named-in-a-group-that-waits-sc-2", "noted": false }));
     // A stale copy offered with a forged signature: closed.
     let mut w = Dev::writer(0xb1);
-    let mut m = sealed_file("f", dev(0xc0), T0 + 50);
-    m.vector = vec![super::kit::entry(dev(0xd0), T0 + 2)];
+    let mut m = sealed_file("f", wid(0xc0), T0 + 50);
+    m.vector = vec![super::kit::entry(wid(0xd0), T0 + 2)];
     let over = forge("f", &[chunk(7)], &m, &[]);
     w.accept(&over).unwrap();
     assert_eq!(
@@ -593,7 +593,7 @@ fn a_cleanup_group_acts_only_while_its_because_is_held() {
 fn a_signed_watermark_reports_the_paths_of_what_it_expires() {
     let mut w = Dev::writer(0xb0);
     let tree = |device: u8, counter: u64| {
-        let mut m = sealed_file("t", dev(device), counter);
+        let mut m = sealed_file("t", wid(device), counter);
         m.kind = 2;
         m.size = 0;
         m.plain_hashes.clear();

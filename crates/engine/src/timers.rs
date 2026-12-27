@@ -4,8 +4,9 @@
 
 //! The engine's timers: one id per purpose (a connection's wake-up, its send
 //! poll, the resume probe, the chunk patience, the deferred commit, the
-//! watermark check, the free tick, the local retry, the next walk), allocated from a counter
-//! that never repeats within an instance, and every id below [`HARNESS_TIMERS`].
+//! watermark check, the free tick, the local retry, the next walk, the first
+//! write), allocated from a counter that never repeats within an instance, and
+//! every id below [`HARNESS_TIMERS`].
 //!
 //! Ids of 2^63 and up belong to whatever wraps the engine (the simulator's
 //! workload, later the daemon's own timers): the engine never arms one and
@@ -57,6 +58,9 @@ pub(crate) enum Purpose {
     /// A path found gone is to be looked for again, or a folder walked
     /// (`crate::walks`).
     Walks,
+    /// A folder that opened has waited long enough for a round before its first
+    /// write (`crate::first_write`).
+    FirstWrite,
     /// Stored chunks wait to be judged for a version that names them
     /// (`crate::chunks`).
     ChunksDue,
@@ -78,6 +82,7 @@ impl Purpose {
             | Self::LossTick
             | Self::LocalRetry
             | Self::Walks
+            | Self::FirstWrite
             | Self::ChunksDue
             | Self::ChunksUnchecked => None,
         }

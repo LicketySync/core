@@ -96,7 +96,7 @@ mod tests {
     use core::time::Duration;
 
     use licketysync_keys::records::SignedRecord;
-    use licketysync_keys::{CipherHash, DeviceId, RecordHash};
+    use licketysync_keys::{CipherHash, RecordHash, WriterId};
     use licketysync_protocol::Cause;
     use licketysync_protocol::frame::MessageType;
     use licketysync_protocol::limits::{
@@ -339,9 +339,9 @@ mod tests {
     /// A wall-clock reading in microseconds, for crafted counters.
     const US: u64 = 1_767_225_600_000_000;
 
-    fn dot(device: u8, counter: u64) -> Dot {
+    fn dot(writer: u8, counter: u64) -> Dot {
         Dot {
-            device: DeviceId([device; 32]),
+            writer: WriterId([writer; 32]),
             counter,
         }
     }

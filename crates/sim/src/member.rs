@@ -18,7 +18,8 @@
 //! A member may be cut from some peers for the whole run ([`Member::cut`]):
 //! it never passes their connection to the engine, as if the two devices
 //! never met. The simulator's partitions need an end that the run waits for,
-//! and two clones that ever met would close for their equal device keys.
+//! and a computer and the copy of its disk that ever met would close for their
+//! equal device keys.
 //!
 //! The ledger maps every record hash a member wrote to the bytes it expects
 //! there, so that the oracle can check every reassembly, and records what an
@@ -142,6 +143,15 @@ pub struct Ledger {
     /// failed commit reached the disk (`FailureMode::PersistsThenFails`)
     /// leaves such a step done, which the next start finds.
     pub unconfirmed: BTreeSet<(PeerId, usize)>,
+}
+
+impl Ledger {
+    /// `peer`'s store is as it was once: its high-water mark is lower, and it
+    /// may give a counter again that only it knew.
+    pub fn put_back(&mut self, peer: PeerId) {
+        self.hw.remove(&peer);
+        self.counters.retain(|(of, _), _| *of != peer);
+    }
 }
 
 /// What a member has copied into the ledger so far.
@@ -344,7 +354,9 @@ impl Member {
                     .remove(&(self.peer, self.next));
                 self.advance(cx);
             }
-            Err(failure @ (WriteFailure::Paused | WriteFailure::Store(_))) => {
+            Err(
+                failure @ (WriteFailure::Paused | WriteFailure::Starting | WriteFailure::Store(_)),
+            ) => {
                 if matches!(failure, WriteFailure::Store(_)) {
                     self.ledger
                         .borrow_mut()
@@ -588,11 +600,7 @@ impl Peer for Member {
                         .unwrap_or_default();
                     self.record(&change.folder, &change.path, hash, bytes);
                 }
-                Err(
-                    WriteFailure::Paused
-                    | WriteFailure::Store(_)
-                    | WriteFailure::OwnVersionNotOnDisk,
-                ) => {}
+                Err(WriteFailure::Paused | WriteFailure::Store(_) | WriteFailure::Starting) => {}
                 Err(why) => self.refused(why),
             }
         }

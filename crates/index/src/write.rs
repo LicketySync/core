@@ -38,14 +38,14 @@ use core::time::Duration;
 
 use licketysync_keys::chunk::PlainHash;
 use licketysync_keys::records::SignedRecord;
-use licketysync_keys::{DeviceId, PathTag, RandomFill, RecordHash};
+use licketysync_keys::{DeviceId, PathTag, RandomFill, RecordHash, WriterId};
 use licketysync_protocol::limits::{MAX_COUNTER, MAX_REPLACES};
 use licketysync_protocol::record::{
     Applied, Chunk, CleanupDraft, Dot, DraftError, Group, IndexDraft, Kind, Meta, PathError,
     Record, Vector, WriterFault, check_path,
 };
 
-use crate::index::{Accepted, Index, Seq, Txn};
+use crate::index::{Accepted, Index, Seq, Txn, draw_writer_id};
 use crate::state::{BaseRecord, Noted};
 use crate::store::Place;
 use crate::views::{display_rank, same_content};
@@ -230,6 +230,11 @@ struct Plan {
     clears: Vec<(PathTag, Place)>,
     /// A tree delete's cleanup: what it covers at or beneath its directory.
     covers: Vec<RecordHash>,
+    /// A version live where it writes gives this device's writer ID a counter
+    /// above every one that `S`, or a tree delete's join, gives it: something
+    /// written after an earlier record of this device's that this one would
+    /// leave out (4.4, "Writer IDs" 4).
+    leaves_out: bool,
 }
 
 /// A batch signed whole, nothing of it staged yet.
@@ -275,11 +280,11 @@ fn twin_of(place: &Place, b: &RecordHash, bm: &Meta, h: &RecordHash, m: &Meta) -
 
 /// The join of dots and vectors: for each device, the greatest counter any
 /// gives it.
-fn join<'a>(metas: impl IntoIterator<Item = &'a Meta>) -> BTreeMap<DeviceId, u64> {
-    let mut out: BTreeMap<DeviceId, u64> = BTreeMap::new();
+fn join<'a>(metas: impl IntoIterator<Item = &'a Meta>) -> BTreeMap<WriterId, u64> {
+    let mut out: BTreeMap<WriterId, u64> = BTreeMap::new();
     for m in metas {
         for d in m.vector.entries().iter().chain(core::iter::once(&m.dot)) {
-            let e = out.entry(d.device).or_insert(0);
+            let e = out.entry(d.writer).or_insert(0);
             *e = (*e).max(d.counter);
         }
     }
@@ -291,7 +296,7 @@ fn join<'a>(metas: impl IntoIterator<Item = &'a Meta>) -> BTreeMap<DeviceId, u64
 fn tree_join(
     bases: &[((PathTag, Place), RecordHash, Meta)],
     twins: &[(PathTag, RecordHash, Meta)],
-) -> BTreeMap<DeviceId, u64> {
+) -> BTreeMap<WriterId, u64> {
     let bases = bases.iter().map(|(_, _, m)| m);
     join(bases.chain(twins.iter().map(|(_, _, m)| m)))
 }
@@ -336,16 +341,16 @@ fn tombstone_paths(
 /// # Errors
 /// [`WriteError::Draft`] with [`DraftError::VectorCounter`], unreachable.
 pub(crate) fn prune(
-    joined: &BTreeMap<DeviceId, u64>,
-    mandatory: &BTreeSet<DeviceId>,
+    joined: &BTreeMap<WriterId, u64>,
+    mandatory: &BTreeSet<WriterId>,
     cap: usize,
 ) -> Result<Vector, WriteError> {
-    let mut keep: BTreeSet<DeviceId> = mandatory
+    let mut keep: BTreeSet<WriterId> = mandatory
         .iter()
         .filter(|d| joined.contains_key(d))
         .copied()
         .collect();
-    let mut others: Vec<(Reverse<u64>, DeviceId)> = joined
+    let mut others: Vec<(Reverse<u64>, WriterId)> = joined
         .iter()
         .filter(|(d, _)| !keep.contains(d))
         .map(|(d, c)| (Reverse(*c), *d))
@@ -361,7 +366,7 @@ pub(crate) fn prune(
         .iter()
         .filter(|(d, _)| keep.contains(d))
         .map(|(d, c)| Dot {
-            device: *d,
+            writer: *d,
             counter: *c,
         })
         .collect();
@@ -422,7 +427,7 @@ impl Index {
         let bases = self.slots_beneath(dir);
         let joined = tree_join(&bases, &self.twins_beneath(&bases));
         let covers = |m: &Meta| {
-            let last = joined.get(&m.dot.device);
+            let last = joined.get(&m.dot.writer);
             last.is_some_and(|counter| *counter >= m.dot.counter)
         };
         joined.len() > self.bounds.vector || lacking.any(covers)
@@ -513,13 +518,13 @@ impl Txn<'_> {
         bases: Vec<Base>,
         twins: Vec<(RecordHash, Meta)>,
     ) -> Vec<(RecordHash, Meta)> {
-        let own = self.ix.own;
+        let own = self.ix.s.meta.writer;
         let mut s: Vec<(bool, RecordHash, Meta)> = bases
             .into_iter()
             .map(|(_, h, m)| (false, h, m))
             .chain(twins.into_iter().map(|(h, m)| (true, h, m)))
             .collect();
-        s.sort_by_key(|(twin, h, m)| (*twin, m.dot.device != own, display_rank(h, m)));
+        s.sort_by_key(|(twin, h, m)| (*twin, Some(m.dot.writer) != own, display_rank(h, m)));
         // One record in two slots (the path and a copy) is one member.
         s.dedup_by_key(|(_, h, _)| *h);
         s.truncate(self.ix.bounds.vector);
@@ -574,8 +579,9 @@ impl Txn<'_> {
     ) -> Result<Plan, WriteError> {
         let s = if s_empty { Vec::new() } else { self.s_at(&tag) };
         let joined = join(s.iter().map(|(_, m)| m));
-        let mandatory: BTreeSet<DeviceId> = s.iter().map(|(_, m)| m.dot.device).collect();
+        let mandatory: BTreeSet<WriterId> = s.iter().map(|(_, m)| m.dot.writer).collect();
         let vector = prune(&joined, &mandatory, self.ix.bounds.vector)?;
+        let leaves_out = self.leaves_out(&joined, |own| self.ix.s.given_at(&tag, own));
         let mut replaces: Vec<RecordHash> = s.iter().map(|(h, _)| *h).collect();
         let overflow = self.name_faults(&tag, &mut replaces);
         let mut noted = Vec::new();
@@ -614,7 +620,38 @@ impl Txn<'_> {
             noted,
             clears: Vec::new(),
             covers: Vec::new(),
+            leaves_out,
         })
+    }
+
+    /// Whether a record whose join, before it is pruned, is `joined` would
+    /// leave out something written after an earlier record of this device's:
+    /// `given` is the greatest counter that the versions live where it writes
+    /// give the writer ID. One that `S` holds gives no more than the join.
+    fn leaves_out(
+        &self,
+        joined: &BTreeMap<WriterId, u64>,
+        given: impl Fn(&WriterId) -> u64,
+    ) -> bool {
+        self.ix
+            .s
+            .meta
+            .writer
+            .is_some_and(|own| given(&own) > joined.get(&own).copied().unwrap_or(0))
+    }
+
+    /// The writer ID to sign under now: the one kept, or, where `fresh`, a new
+    /// one, which [`Self::set_writer_id`] keeps once everything is signed.
+    fn signing_id(&self, fresh: bool, rng: &mut RandomFill<'_>) -> WriterId {
+        let kept = self.ix.s.meta.writer.filter(|_| !fresh);
+        kept.unwrap_or_else(|| draw_writer_id(rng))
+    }
+
+    /// Keeps `id`, which the records about to be held were signed under.
+    fn signed_under(&mut self, id: WriterId) {
+        if self.ix.s.meta.writer != Some(id) {
+            self.set_writer_id(id);
+        }
     }
 
     /// What a tree delete at `dir` with `vector` covers at or beneath it: the
@@ -648,7 +685,7 @@ impl Txn<'_> {
     /// for bases and twins beneath it that the pruned vector misses; and its cleanup's names, every record at or beneath it held
     /// or kept as a base that it covers. A record at its own tag past those
     /// names goes if the vector covers it, and otherwise stays a head until
-    /// the next delete there (more than 32 device IDs at the directory
+    /// the next delete there (more than 32 writer IDs at the directory
     /// itself; a stated residual). The cap also keeps the names within
     /// `MAX_REPLACES` however many conflict copies sit at the directory's path
     /// (64 or more would make the directory undeletable from that device).
@@ -685,8 +722,10 @@ impl Txn<'_> {
                 .map(|(_, h, m)| (*h, m.clone()))
                 .collect(),
         );
-        let mandatory: BTreeSet<DeviceId> = named.iter().map(|(_, m)| m.dot.device).collect();
+        let mandatory: BTreeSet<WriterId> = named.iter().map(|(_, m)| m.dot.writer).collect();
         let vector = prune(&joined, &mandatory, self.ix.bounds.vector)?;
+        let given = |own: &WriterId| self.ix.s.given_at_or_beneath(&dir, own);
+        let leaves_out = self.leaves_out(&joined, given);
         let mut replaces: Vec<RecordHash> = named.into_iter().map(|(h, _)| h).collect();
         let overflow = self.name_faults(&tag, &mut replaces);
         let tomb_paths = tombstone_paths(&beneath, &twins, &vector, &dir);
@@ -703,6 +742,7 @@ impl Txn<'_> {
             noted: Vec::new(),
             clears,
             covers,
+            leaves_out,
         });
         for (path, kind) in tomb_paths {
             let t = self.tag(&path).ok_or(WriteError::NotWriteKey)?;
@@ -726,7 +766,10 @@ impl Txn<'_> {
     /// record's names), and makes each record the base of its path. An empty
     /// batch writes nothing: it signs no record, stages nothing and leaves the
     /// high-water mark as it was, the greatest counter of a record held or
-    /// written (4.4, "The writer's rule"), even at the counter ceiling.
+    /// written (4.4, "The writer's rule"), even at the counter ceiling. A batch
+    /// with a record that would leave out something written after an earlier
+    /// record of this device's goes under a new writer ID, stored with it
+    /// (4.4, "Writer IDs" 4).
     ///
     /// # Errors
     /// [`WriteError`]. Every record and cleanup of the batch is signed before
@@ -798,11 +841,12 @@ impl Txn<'_> {
 
     /// Gives the plans consecutive counters from one reading of `clock_us`,
     /// refusing a batch whose records and cleanups would pass `MAX_COUNTER`,
-    /// and signs each, checked as a reader would: the records with their
+    /// and signs each under `own`, checked as a reader would: the records with their
     /// plans, and the cleanups that go with them, whose counters follow. It
     /// stages nothing.
     fn sign_plans(
         &self,
+        own: WriterId,
         plans: Vec<Plan>,
         clock_us: u64,
         rng: &mut RandomFill<'_>,
@@ -839,7 +883,7 @@ impl Txn<'_> {
                 plain_hashes: plan.put.plain_hashes.clone(),
                 written_at: clock_us,
                 dot: Dot {
-                    device: self.ix.own,
+                    writer: own,
                     counter,
                 },
                 vector: plan.vector.clone(),
@@ -853,7 +897,7 @@ impl Txn<'_> {
             };
             let record = draft.sign(key, keys, rng).map_err(WriteError::Draft)?;
             let record = self.own_record(record)?;
-            cleanups.extend(cleanups_because(self.ix.own, record.hash(), &plan, per));
+            cleanups.extend(cleanups_because(own, record.hash(), &plan, per));
             signed.push((record, plan));
             counter += 1;
         }
@@ -892,7 +936,9 @@ impl Txn<'_> {
         clock_us: u64,
         rng: &mut RandomFill<'_>,
     ) -> Result<Written, WriteError> {
-        let batch = self.sign_plans(plans, clock_us, rng)?;
+        let own = self.signing_id(plans.iter().any(|p| p.leaves_out), rng);
+        let batch = self.sign_plans(own, plans, clock_us, rng)?;
+        self.signed_under(own);
         let mut written = Written::default();
         let mut out = Accepted::scratch();
         for (parsed, plan) in batch.records {
@@ -1112,8 +1158,9 @@ impl Txn<'_> {
             self.remove_notes(&moot);
             return Ok(Written::default());
         }
+        let own = self.signing_id(false, rng);
         let drafts = page_groups(
-            self.ix.own,
+            own,
             watermark,
             groups,
             self.ix.bounds.cleanup_entries,
@@ -1128,6 +1175,7 @@ impl Txn<'_> {
             return Err(WriteError::CounterExhausted);
         }
         let cleanups = self.sign_cleanups(drafts, first, rng)?;
+        self.signed_under(own);
         let mut written = Written::default();
         let mut out = Accepted::scratch();
         for record in cleanups {
@@ -1200,15 +1248,17 @@ impl Txn<'_> {
             .ix
             .next_counter(clock_us)
             .ok_or(WriteError::CounterExhausted)?;
+        let own = self.signing_id(false, rng);
         let draft = CleanupDraft {
             dot: Dot {
-                device: self.ix.own,
+                writer: own,
                 counter,
             },
             forget_before: candidate,
             groups: Vec::new(),
         };
         let record = self.sign_cleanup(&draft, rng)?;
+        self.signed_under(own);
         let mut written = Written::default();
         let mut out = Accepted::scratch();
         self.hold_own_cleanup(record, clock_us, rng, &mut written, &mut out);
@@ -1227,7 +1277,7 @@ impl Txn<'_> {
 /// records of at most `max_groups` groups and `per` names each, a group
 /// split where its names pass a record's.
 fn page_groups(
-    own: DeviceId,
+    own: WriterId,
     watermark: u64,
     groups: BTreeMap<Option<RecordHash>, Vec<RecordHash>>,
     per: usize,
@@ -1235,7 +1285,7 @@ fn page_groups(
 ) -> Vec<CleanupDraft> {
     let draft = |groups| CleanupDraft {
         dot: Dot {
-            device: own,
+            writer: own,
             counter: 0,
         },
         forget_before: watermark,
@@ -1276,13 +1326,13 @@ fn because_names(plan: &Plan) -> BTreeSet<RecordHash> {
 
 /// The cleanups `because` the record `hash` of `plan`, one per
 /// `MAX_CLEANUP_ENTRIES` names, their counters still to be given.
-fn cleanups_because(own: DeviceId, hash: RecordHash, plan: &Plan, per: usize) -> Vec<CleanupDraft> {
+fn cleanups_because(own: WriterId, hash: RecordHash, plan: &Plan, per: usize) -> Vec<CleanupDraft> {
     let names: Vec<RecordHash> = because_names(plan).into_iter().collect();
     page_names(&names, per)
         .into_iter()
         .map(|forget| CleanupDraft {
             dot: Dot {
-                device: own,
+                writer: own,
                 counter: 0,
             },
             forget_before: 0,

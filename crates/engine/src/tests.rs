@@ -305,39 +305,39 @@ fn a_misconfigured_folder_never_opens_on_a_connection() {
 
 #[test]
 fn undecodable_stored_bytes_are_counted_and_alone_make_the_folder_misconfigured() {
-    let mut storage = FakeStorage::default();
-    storage
-        .put(
-            &record_key(&folder(), &licketysync_keys::RecordHash([1; 32])),
-            b"\xff not a record",
-        )
-        .unwrap();
-    storage.commit().unwrap();
-    let net = engine_over(storage);
-    let e = &net.nodes[0].engine;
-    let v = e.folder(&folder()).unwrap();
-    assert_eq!(
-        v.state,
-        FolderState::Misconfigured {
-            dropped: 0,
-            undecodable: 1
-        }
-    );
-    assert_eq!(v.open.undecodable, 1);
-    let open = e
-        .issues()
-        .entries()
-        .map(|entry| &entry.issue)
-        .find(|i| i.kind == IssueKind::OpenReport)
-        .unwrap();
-    assert!(matches!(
-        open.subject,
-        Subject::Open {
-            undecodable: 1,
-            dropped: 0,
-            ..
-        }
-    ));
+    // A record, and the version that a file on the disk has.
+    for kind in *b"rs" {
+        let mut storage = FakeStorage::default();
+        let mut key = record_key(&folder(), &licketysync_keys::RecordHash([1; 32]));
+        key[2] = kind;
+        storage.put(&key, b"\xff not a record").unwrap();
+        storage.commit().unwrap();
+        let net = engine_over(storage);
+        let e = &net.nodes[0].engine;
+        let v = e.folder(&folder()).unwrap();
+        assert_eq!(
+            v.state,
+            FolderState::Misconfigured {
+                dropped: 0,
+                undecodable: 1
+            }
+        );
+        assert_eq!(v.open.undecodable, 1);
+        let open = e
+            .issues()
+            .entries()
+            .map(|entry| &entry.issue)
+            .find(|i| i.kind == IssueKind::OpenReport)
+            .unwrap();
+        assert!(matches!(
+            open.subject,
+            Subject::Open {
+                undecodable: 1,
+                dropped: 0,
+                ..
+            }
+        ));
+    }
 }
 
 #[test]

@@ -13,7 +13,7 @@
           "bases": [
             [
               "Path",
-              "b30afbe237ee050dfc2825cabe5530e046435fa1af3c3a39aa71a08ac8e34364"
+              "9ef961617fc35aaa15c5cf4cc7d795104e54acaef778aa18b6b73600d68370ed"
             ]
           ],
           "heads": [
@@ -21,7 +21,7 @@
               "content": "6a97db585b12891889a2378c677b9183c09540bbd514fe7b9b5fddd7447865b5",
               "deleted": false,
               "mtime_ns": 1767225612000000000,
-              "record": "b30afbe237ee050dfc2825cabe5530e046435fa1af3c3a39aa71a08ac8e34364",
+              "record": "9ef961617fc35aaa15c5cf4cc7d795104e54acaef778aa18b6b73600d68370ed",
               "size": 100
             }
           ],
@@ -34,19 +34,19 @@
       "last_signed_us": null,
       "losses": [
         {
-          "content": "549a357c911924b1e442ed6a4e021fea66a7003dd257ed7b4dbd43888ba453a6",
-          "record": "b21b6855e0ea1f60d0ed83515bc0bc5f66a82e15340a95641b4cf0d04d1979c1",
-          "view": "LossView { record: RecordHash(b21b6855e0ea1f60d0ed83515bc0bc5f66a82e15340a95641b4cf0d04d1979c1), by: Some(RecordHash(b30afbe237ee050dfc2825cabe5530e046435fa1af3c3a39aa71a08ac8e34364)), deleted: false, lost_us: 1767225612000000, counts: false, change: None }"
+          "content": "8d7274740a690c67c84e13ac1e5bb83d1b5661dd9bf17f848be258afe45c3af1",
+          "record": "50de186d4ebf2319422dcf437a43f8af3b37cfc63dde2a9eef63067f4d57064e",
+          "view": "LossView { record: RecordHash(50de186d4ebf2319422dcf437a43f8af3b37cfc63dde2a9eef63067f4d57064e), by: Some(RecordHash(cf39730ebfc4720021e2ba4b501e75d96e22ac0f324721b7fe07f77689f76813)), deleted: false, lost_us: 1767225608000000, counts: false, change: None }"
         },
         {
-          "content": "8d7274740a690c67c84e13ac1e5bb83d1b5661dd9bf17f848be258afe45c3af1",
-          "record": "c9e9a4d55ea2f86d9a7dd8553cdce118cb39d0ad8129dfc12e6d2ab286fb95ba",
-          "view": "LossView { record: RecordHash(c9e9a4d55ea2f86d9a7dd8553cdce118cb39d0ad8129dfc12e6d2ab286fb95ba), by: Some(RecordHash(b21b6855e0ea1f60d0ed83515bc0bc5f66a82e15340a95641b4cf0d04d1979c1)), deleted: false, lost_us: 1767225608000000, counts: false, change: None }"
+          "content": "549a357c911924b1e442ed6a4e021fea66a7003dd257ed7b4dbd43888ba453a6",
+          "record": "cf39730ebfc4720021e2ba4b501e75d96e22ac0f324721b7fe07f77689f76813",
+          "view": "LossView { record: RecordHash(cf39730ebfc4720021e2ba4b501e75d96e22ac0f324721b7fe07f77689f76813), by: Some(RecordHash(9ef961617fc35aaa15c5cf4cc7d795104e54acaef778aa18b6b73600d68370ed)), deleted: false, lost_us: 1767225612000000, counts: false, change: None }"
         }
       ],
       "records": [
-        "a7f856332f4af5bdc34dc93588b3e090b3ac195fc28f3c77c60fb60bfcc0f211",
-        "b30afbe237ee050dfc2825cabe5530e046435fa1af3c3a39aa71a08ac8e34364"
+        "9ef961617fc35aaa15c5cf4cc7d795104e54acaef778aa18b6b73600d68370ed",
+        "d37f1a6a5773a17177aabe217f769f4b306466e301f464843c18c76afc868409"
       ],
       "tier": "Read",
       "watermark": 0

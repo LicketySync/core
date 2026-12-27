@@ -132,6 +132,16 @@ impl SimStorage {
         self.projected_size = self.committed_size;
     }
 
+    /// What `backup` had committed takes the place of all that is here.
+    pub fn put_back(&mut self, backup: &Self) {
+        self.staged.clear();
+        self.limbo = None;
+        self.refusing = false;
+        self.committed.clone_from(&backup.committed);
+        self.committed_size = backup.committed_size;
+        self.projected_size = self.committed_size;
+    }
+
     /// The committed entries, as a restart would find them.
     #[must_use]
     pub const fn committed(&self) -> &BTreeMap<Vec<u8>, Vec<u8>> {

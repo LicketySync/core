@@ -27,8 +27,13 @@
 //!   file ID and place (the path itself or one of its conflict copies on the
 //!   disk), the record that is the base there;
 //! - the folder's metadata: the high-water mark, the next local sequence
-//!   number, the index epoch and, at a write holder that has signed a
-//!   watermark in the folder, the wall clock's reading when it last did;
+//!   number, the index epoch and, at a write holder, its writer ID with the
+//!   greatest counter it wrote under it (4.4, "Writer IDs") and, once it has
+//!   signed a watermark in the folder, the wall clock's reading when it last
+//!   did;
+//! - the hash of each record or base that an open dropped, until a good copy
+//!   is held again, so that only the first open to drop it draws a new writer
+//!   ID;
 //! - the per-peer state.
 //!
 //! Everything else (the live sets, the names and groups, heads, set digests,
@@ -40,9 +45,10 @@
 //!
 //! # A store that cannot stage atomically
 //!
-//! It writes, in this order, the records a change puts, then the metadata
-//! (the next local sequence number and the high-water mark) with the base
-//! slots, then the removals, so that a crash after the records never leaves a
+//! It writes, in this order, a new writer ID, the records a change puts, then
+//! the metadata (the next local sequence number, the high-water mark and the
+//! greatest counter written under the writer ID) with the base slots, then the
+//! removals, so that a crash after the records never leaves a
 //! path's base on an older version than its newest applied record. A crash
 //! between them leaves records that another stored record replaces; the next
 //! open drops them and numbers on from the greatest stored local sequence,
@@ -53,12 +59,12 @@
 //! later commit writes, which the next open checks) and resumes without it
 //! (4.7 item 1).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use core::fmt;
 
 use licketysync_keys::records::SignedRecord;
-use licketysync_keys::{CipherHash, DeviceId, PathTag, RecordHash};
+use licketysync_keys::{CipherHash, DeviceId, PathTag, RecordHash, WriterId};
 
 /// Why the store did not take a change. Nothing was persisted, and the
 /// transaction is to be dropped, which undoes it in memory.
@@ -111,6 +117,11 @@ pub struct StoredMeta {
     /// `WATERMARK_INTERVAL` counts from it (4.4, "When a write holder signs
     /// one"). `None` before its first.
     pub last_signed_us: Option<u64>,
+    /// At a write holder, the writer ID it writes under (4.4, "Writer IDs");
+    /// `None` at a read or sealed holder.
+    pub writer: Option<WriterId>,
+    /// The greatest counter this store wrote under `writer`; 0 for none.
+    pub wrote: u64,
 }
 
 /// What this device keeps for one peer of a folder (`protocol.md` 4.5,
@@ -150,8 +161,14 @@ pub struct Stored {
     pub meta: Option<StoredMeta>,
     /// The per-peer state.
     pub peers: Vec<(DeviceId, PeerState)>,
-    /// Entries a store that keeps bytes found it could no longer decode (a
-    /// phase 1 store); counted in the open's report.
+    /// The records and bases that an earlier open dropped, each until a good
+    /// copy is held again.
+    pub failed: Vec<RecordHash>,
+    /// The records and bases a store that keeps bytes could no longer decode,
+    /// by the hash each was stored under; counted in the open's report, and
+    /// dropped as one that fails its check.
+    pub unreadable: Vec<RecordHash>,
+    /// Any other entry it could no longer decode; counted in the open's report.
     pub undecodable: usize,
 }
 
@@ -182,6 +199,9 @@ pub struct ChangeSet {
     pub bases: Vec<(BaseSlot, Option<RecordHash>)>,
     /// The folder's metadata, when it changed.
     pub meta: Option<StoredMeta>,
+    /// The records and bases that an open dropped, by hash: `true` for one to
+    /// note, `false` for one whose note goes, a good copy being held.
+    pub failed: Vec<(RecordHash, bool)>,
     /// Per-peer states set, or `None` for one dropped.
     pub peers: Vec<(DeviceId, Option<PeerState>)>,
     /// Chunk hashes that no held record names any more.
@@ -199,6 +219,7 @@ impl ChangeSet {
             && self.base_only_remove.is_empty()
             && self.bases.is_empty()
             && self.meta.is_none()
+            && self.failed.is_empty()
             && self.peers.is_empty()
     }
 }
@@ -248,6 +269,7 @@ pub struct MemoryStore {
     base_only: BTreeMap<RecordHash, SignedRecord>,
     bases: BTreeMap<BaseSlot, RecordHash>,
     meta: Option<StoredMeta>,
+    failed: BTreeSet<RecordHash>,
     peers: BTreeMap<DeviceId, PeerState>,
     /// How the next commits go.
     pub mode: Commit,
@@ -331,6 +353,13 @@ impl MemoryStore {
                 None => self.bases.remove(slot),
             };
         }
+        for (hash, noted) in &changes.failed {
+            if *noted {
+                self.failed.insert(*hash);
+            } else {
+                self.failed.remove(hash);
+            }
+        }
         for (peer, state) in &changes.peers {
             match state {
                 Some(s) => self.peers.insert(*peer, *s),
@@ -359,6 +388,8 @@ impl Store for MemoryStore {
             bases: self.bases.iter().map(|(s, h)| (s.clone(), *h)).collect(),
             meta: self.meta,
             peers: self.peers.iter().map(|(d, s)| (*d, *s)).collect(),
+            failed: self.failed.iter().copied().collect(),
+            unreadable: Vec::new(),
             undecodable: 0,
         })
     }

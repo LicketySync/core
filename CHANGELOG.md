@@ -28,6 +28,29 @@ changed and why.
     other choice, but the checks build with every feature and without a page. Every other build still
     has none and says so. `ci/check-dep-info.sh` takes files packed with gzip under the target
     directory, which can hold no Rust source as they are not UTF-8 (TM-7).
+- Engine, index, protocol: a device that was put back from a backup, or a copy of one, writes under a
+  new random ID once it finds that out, and what it lost stands beside what it saves (`protocol.md`
+  §4.4, "Writer IDs", TM-41). Until now it numbered its versions on, so that a file it saved could
+  replace a version it no longer knew, on every device; and where it did notice, it refused to save
+  that file as long as nobody had the lost version. No save is refused for that any more.
+  - A record carries the ID that a device has in the folder, no longer its device ID. The store keeps
+    it with the greatest counter written under it. A new one comes with a new store, one that lost or
+    damaged records, a folder that goes on with the tag of another, a record or a cursor from a peer
+    that this store cannot have led to, and before a write that would skip a version of its own.
+  - After a start, a device that can write records nothing for up to a minute, until it has heard
+    from a peer what there is (`FIRST_WRITE_WAIT`). What a person changes meanwhile stays as it is on
+    the disk, and is recorded right after. A folder just added does not wait.
+  - The metadata inside records names its fields `writer_id`, on the wire as before. The engine's
+    store has the ID in `e/m/` and a new row, `e/n/<folder>/<record>`, for each record found damaged,
+    so that only the first start after that draws an ID. No store or folder of before is read rightly
+    by this build; the test version stays, since no version was published. The vectors, the kept
+    samples of the engine's stores and the list of numbers are written anew.
+  - A conflict copy whose permissions this device does not know is readable by its owner alone. Until
+    now only a copy of the device's own version was, and after a restore it cannot tell which those are.
+  - The simulator can put a device's store, files or both back from a backup, and the lost-file test
+    does so at random (`engine-person-restored`). A property test judges by the history alone that no
+    version is replaced by one that was not made from it. That one fails without the new IDs, and the
+    lost-file test without the wait after a start.
 - Releases: what is left to do by hand after GitHub's build has scripts, so that it is short and a
   slip stops it. Until now a draft could be neither compared, signed nor published (TM-29).
   - `packaging/compare_release.py` builds a version again on another computer and compares every file.
@@ -239,7 +262,7 @@ changed and why.
   a minute for a connection and fail (11 of 8,000 runs, 12 at a time). The node dialed from the port it
   listens on, which another program may have in use too; the dial then failed at once and nothing
   came. It dials from a new port now, as LAN discovery does. A longer deadline would not have helped.
-- Specs: a device that was restored from a backup goes on under a new writer ID, before it is built
+- Specs: a device that was restored from a backup goes on under a new writer ID
   (`protocol.md` §4.4, "Writer IDs" and "Why it is safe" 3 and 8; TM-40, TM-41). It used to number
   its versions on under its old ID, so a file it saved could count as made after a version it no
   longer knew, and replace it. Where it noticed, it refused to save that file instead, for ever when

@@ -10,7 +10,7 @@ use core::fmt;
 
 use licketysync_keys::sealed_meta::RecordKeys;
 use licketysync_keys::{
-    DeviceId, FolderId, FolderKey, FolderVerifier, PathTag, RandomFill, RecordHash, Tier,
+    DeviceId, FolderId, FolderKey, FolderVerifier, PathTag, RandomFill, RecordHash, Tier, WriterId,
 };
 use licketysync_protocol::Cause;
 use licketysync_protocol::connection::{Judgement, NoteBudget};
@@ -20,7 +20,7 @@ use licketysync_protocol::limits::{
 };
 use licketysync_protocol::record::{Applied, Record, Verdict, WriterFault};
 
-use crate::state::{Held, Note, Noted, Replacer, State, Undo};
+use crate::state::{Held, Note, Noted, Replacer, Says, State, Undo};
 use crate::store::{ChangeSet, PeerState, Stored, StoredMeta};
 
 /// Where a record held gets its local sequence number.
@@ -30,8 +30,7 @@ pub(crate) enum Seq<'b, 'r> {
     /// The next number, for a record from a peer; the randomness draws an
     /// epoch should one be drawn.
     Next(&'b mut RandomFill<'r>),
-    /// The next number, for a record this device wrote: it is no record
-    /// "under its own ID above its mark".
+    /// The next number, for a record this device wrote: it draws no writer ID.
     Own(&'b mut RandomFill<'r>),
 }
 
@@ -85,7 +84,6 @@ pub struct Index {
     pub(crate) verifier: FolderVerifier,
     /// `rk`, `tk` and the folder ID, at a read or write holder.
     pub(crate) keys: Option<RecordKeys>,
-    pub(crate) own: DeviceId,
     pub(crate) s: State,
     pub(crate) bounds: Bounds,
 }
@@ -107,6 +105,13 @@ pub(crate) fn draw_epoch(rng: &mut RandomFill<'_>) -> u64 {
     let mut b = [0u8; 8];
     rng(&mut b);
     u64::from_le_bytes(b).max(1)
+}
+
+/// A new writer ID, through the caller's randomness (4.4, "Writer IDs").
+pub(crate) fn draw_writer_id(rng: &mut RandomFill<'_>) -> WriterId {
+    let mut id = WriterId([0; 32]);
+    rng(&mut id.0);
+    id
 }
 
 /// The folder key does not know the folder's verification key (`keys.md` 1.4),
@@ -220,8 +225,8 @@ pub struct Accepted {
     pub paths: Vec<String>,
     /// Whether what the folder wants of chunks changed.
     pub chunks_changed: bool,
-    /// A record under this device's own ID above its high-water mark: the
-    /// mark rose to it, and a new epoch was drawn.
+    /// It gives this device's writer ID a counter above every one that this
+    /// store wrote under it: a new writer ID and a new epoch were drawn.
     pub own_ahead: bool,
     /// A writer fault, held opaque; the issue names the record by its hash.
     pub writer_fault: Option<WriterFault>,
@@ -327,7 +332,8 @@ impl Pending<'_> {
 
 impl Index {
     /// A new, empty index for a folder whose store is being made: the first
-    /// epoch is drawn, the next local sequence number is 1 (4.5). The change
+    /// epoch is drawn, and at a write holder its writer ID (4.4, "Writer IDs"
+    /// 1), and the next local sequence number is 1 (4.5). The change
     /// set holds that metadata, for the engine to persist when it creates the
     /// store.
     ///
@@ -335,15 +341,16 @@ impl Index {
     /// [`NoVerifyingKey`].
     pub fn create(
         key: FolderKey,
-        own: DeviceId,
         rng: &mut RandomFill<'_>,
     ) -> Result<(Self, ChangeSet), NoVerifyingKey> {
-        let mut ix = Self::empty(key, own)?;
+        let mut ix = Self::empty(key)?;
         ix.s.meta = StoredMeta {
             hw: 0,
             next_seq: 1,
             epoch: draw_epoch(rng),
             last_signed_us: None,
+            writer: ix.writer().then(|| draw_writer_id(rng)),
+            wrote: 0,
         };
         let changes = ChangeSet {
             meta: Some(ix.s.meta),
@@ -352,12 +359,11 @@ impl Index {
         Ok((ix, changes))
     }
 
-    fn empty(key: FolderKey, own: DeviceId) -> Result<Self, NoVerifyingKey> {
+    fn empty(key: FolderKey) -> Result<Self, NoVerifyingKey> {
         Ok(Self {
             verifier: key.verifier().ok_or(NoVerifyingKey)?.clone(),
             keys: key.record_keys(),
             key,
-            own,
             s: State::default(),
             bounds: Bounds::SPEC,
         })
@@ -394,10 +400,11 @@ impl Index {
         self.verifier.folder_id()
     }
 
-    /// This device's ID.
+    /// The writer ID this device writes under in the folder (4.4, "Writer
+    /// IDs"); `None` at a read or sealed holder.
     #[must_use]
-    pub fn own(&self) -> DeviceId {
-        self.own
+    pub fn writer_id(&self) -> Option<WriterId> {
+        self.s.meta.writer
     }
 
     /// This device's tier for the folder.
@@ -500,32 +507,33 @@ impl Index {
     /// against `clock_us`: a store far ahead of the clock opens like any
     /// other. At a write holder, each stored arrival is read back as it was
     /// stored, checked against nothing, and one the store lacks takes
-    /// `clock_us` (4.4, "Arrivals when a folder opens").
+    /// `clock_us` (4.4, "Arrivals when a folder opens"); and a new writer ID
+    /// is drawn when the open dropped a record or base that no earlier open
+    /// dropped, found the high-water mark corrupt or found no writer ID (4.4,
+    /// "Writer IDs" 1).
     ///
     /// # Errors
     /// [`NoVerifyingKey`]: nothing stored was judged.
     pub fn open(
         key: FolderKey,
-        own: DeviceId,
         stored: Stored,
         clock_us: u64,
         rng: &mut RandomFill<'_>,
     ) -> Result<(Self, OpenReport), NoVerifyingKey> {
         let threads = std::thread::available_parallelism().map_or(1, usize::from);
-        Self::open_with_threads(key, own, stored, clock_us, rng, threads)
+        Self::open_with_threads(key, stored, clock_us, rng, threads)
     }
 
     /// [`Index::open`] on at most `threads` verifying threads: the result is
     /// the same on any number.
     pub(crate) fn open_with_threads(
         key: FolderKey,
-        own: DeviceId,
         stored: Stored,
         clock_us: u64,
         rng: &mut RandomFill<'_>,
         threads: usize,
     ) -> Result<(Self, OpenReport), NoVerifyingKey> {
-        let empty = Self::empty(key, own)?;
+        let empty = Self::empty(key)?;
         Ok(crate::open::open(empty, stored, clock_us, rng, threads))
     }
 }
@@ -592,6 +600,39 @@ impl Txn<'_> {
             ..self.ix.s.meta
         };
         self.ix.s.set_meta(meta, Some(&mut self.undo));
+    }
+
+    /// Draws a new writer ID at a write holder, whose next record is the first
+    /// under it (4.4, "Writer IDs"): for a peer's `since` above the local
+    /// sequence, which the caller lets do so once each time the folder opens,
+    /// and for the rules that draw one inside the index.
+    pub fn draw_writer_id(&mut self, rng: &mut RandomFill<'_>) {
+        if self.ix.writer() {
+            let id = draw_writer_id(rng);
+            self.set_writer_id(id);
+        }
+    }
+
+    /// Writes from now on under `id`, which nothing was written under yet.
+    pub(crate) fn set_writer_id(&mut self, id: WriterId) {
+        let meta = StoredMeta {
+            writer: Some(id),
+            wrote: 0,
+            ..self.ix.s.meta
+        };
+        self.ix.s.set_meta(meta, Some(&mut self.undo));
+    }
+
+    /// The folder goes on with files or a store that came from elsewhere (4.4,
+    /// "Writer IDs" 2): a new writer ID, and no base of before is kept, so
+    /// that this device's next write at a path covers nothing until a version
+    /// held is found, or put, on its disk there.
+    pub fn start_afresh(&mut self, rng: &mut RandomFill<'_>) {
+        self.draw_writer_id(rng);
+        let slots: Vec<_> = self.ix.s.bases.keys().cloned().collect();
+        for slot in slots {
+            self.ix.s.set_base(slot, None, None, Some(&mut self.undo));
+        }
     }
 
     /// The next local sequence number, renumbering every record held afresh
@@ -738,7 +779,9 @@ impl Txn<'_> {
     /// Step 6 for a record verified (or written here, or replayed at open):
     /// drops what it replaces, holds it unless something held replaces it
     /// (giving it back, with what replaces it), lets the groups whose
-    /// `because` it is apply, and, for an applied record held, raises the
+    /// `because` it is apply, draws a new writer ID and epoch for one from a
+    /// peer that shows this device's writer ID used by another store (4.4,
+    /// "Writer IDs" 3), and, for an applied record held, raises the
     /// high-water mark and, for a cleanup whose watermark raises the greatest
     /// watermark held, expires what that passes (but at open, whose replay
     /// expires once at its end). At a write holder an applied tombstone, tree
@@ -755,11 +798,19 @@ impl Txn<'_> {
         out: &mut Accepted,
     ) -> Result<u64, Box<(Record, Replacer)>> {
         let hash = record.hash();
+        // What it says of this device's writer ID, read before it is held.
+        let own = self.ix.s.meta.writer;
+        let says = verdict.as_ref().and_then(Says::of);
+        let said = own
+            .zip(says)
+            .map(|(own, says)| (says.under(&own), says.gives(&own)));
         for h in replaces {
             self.drop_record(h, out);
         }
         let applied = verdict.as_ref().and_then(|v| v.as_ref().ok()).cloned();
         if let Some(rep) = self.ix.s.replacer(&record, applied.as_ref()) {
+            // It draws no writer ID, whatever it says of this device's: only what
+            // is held does, and what replaced it was judged when it came.
             return Err(Box::new((record, rep)));
         }
         let (seq, rng, own_write, replay) = match seq {
@@ -793,20 +844,30 @@ impl Txn<'_> {
         self.apply_groups_because(&hash, out);
         if let Some(app) = applied {
             let counter = app.dot().counter;
-            let meta = self.ix.s.meta;
-            if counter > meta.hw {
-                if !own_write && app.dot().device == self.ix.own && self.ix.key_holder() {
-                    out.own_ahead = true;
-                    out.rows.push(Cause::OwnCounterAhead);
-                    if let Some(r) = rng {
-                        self.redraw_epoch(r);
-                    }
-                }
-                let meta = StoredMeta {
-                    hw: counter,
-                    ..self.ix.s.meta
-                };
-                self.ix.s.set_meta(meta, Some(&mut self.undo));
+            let before = self.ix.s.meta;
+            let meta = StoredMeta {
+                hw: before.hw.max(counter),
+                wrote: if own_write {
+                    before.wrote.max(counter)
+                } else {
+                    before.wrote
+                },
+                ..before
+            };
+            self.ix.s.set_meta(meta, Some(&mut self.undo));
+        }
+        // A record from a peer that this store cannot have written, or that
+        // knows one it did not write: the store went back, or another device
+        // writes under the same ID (4.4, "Writer IDs" 3).
+        if let (Some(rng), Some((under, gives))) = (rng, said) {
+            let ahead = gives > self.ix.s.meta.wrote;
+            if ahead {
+                out.own_ahead = true;
+                out.rows.push(Cause::OwnCounterAhead);
+            }
+            if ahead || under {
+                self.draw_writer_id(rng);
+                self.redraw_epoch(rng);
             }
         }
         // What a rise of the greatest watermark expires goes in this commit;

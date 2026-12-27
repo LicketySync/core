@@ -8,8 +8,8 @@
 //!
 //! The engine stores no key (`keys.md` 8.2: phase 0), so the factory builds
 //! every secret afresh from here at each start and restart. Two peers may be
-//! given one device seed, as if one had been restored from a backup of the
-//! other (the `engine-clones` scenario).
+//! given one device seed, for one that gets a copy of the other's disk (the
+//! `engine-clones` scenario).
 
 use std::collections::BTreeMap;
 

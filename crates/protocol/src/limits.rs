@@ -263,6 +263,10 @@ pub const WATERMARK_CHECK_INTERVAL: Duration = Duration::from_secs(3_600);
 /// greatest watermark owes toward a peer that reports the sealed tier (4.5,
 /// "Round owed"). One day.
 pub const WATERMARK_INTERVAL: Duration = Duration::from_secs(86_400);
+/// `FIRST_WRITE_WAIT`: the longest a write holder waits, after a folder
+/// opens, for a round that ends caught up before it writes, by monotonic time
+/// (4.4, "The first write after a start").
+pub const FIRST_WRITE_WAIT: Duration = Duration::from_secs(60);
 /// How often a connection that waits on the transport's send queue (queued
 /// frames waiting for room, or a request whose departure from the queue starts
 /// its reply deadline) asks to be called again, since the transport drains
@@ -335,6 +339,7 @@ mod tests {
         assert_eq!(PEER_NAMES_WINDOW, 2_592_000_000_000);
         assert_eq!(WATERMARK_CHECK_INTERVAL.as_secs(), 3_600);
         assert_eq!(WATERMARK_INTERVAL.as_secs(), 86_400);
+        assert_eq!(FIRST_WRITE_WAIT.as_secs(), 60);
         assert_eq!(MAX_REPLACES, 64);
         assert_eq!(MAX_CLEANUP_ENTRIES, 16_384);
         assert_eq!(MAX_CLEANUP_GROUPS, 1_024);

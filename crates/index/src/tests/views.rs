@@ -13,7 +13,7 @@
 use licketysync_keys::{CipherHash, RecordHash, Tier};
 use licketysync_protocol::record::{Kind, WriterFault};
 
-use super::kit::{Dev, T0, chunk, dev, forge, sealed_file, tombstone};
+use super::kit::{Dev, T0, chunk, dev, forge, sealed_file, tombstone, wid};
 use crate::{BaseError, Change, Place, Store};
 
 const TIERS: [Tier; 3] = [Tier::Write, Tier::Read, Tier::Sealed];
@@ -21,7 +21,7 @@ const TIERS: [Tier; 3] = [Tier::Write, Tier::Read, Tier::Sealed];
 /// A writer fault the next write at its path names: a tree delete without
 /// `deleted` (`TreeWithoutDeleted`), with one chunk, by another device.
 fn opaque_at(path: &str, n: u8) -> licketysync_keys::records::SignedRecord {
-    let mut m = sealed_file(path, dev(0xe0), T0 + 5);
+    let mut m = sealed_file(path, wid(0xe0), T0 + 5);
     m.tree = true;
     forge(path, &[chunk(n)], &m, &[])
 }
@@ -371,7 +371,7 @@ fn a_tree_delete_takes_a_version_unseen_only_through_a_later_record_of_its_devic
     assert!(!takes(&b, "d"), "all is on its disk");
     // Two records under one dot, as a cloned disk image can write.
     for (path, n) in [("e/p", 4), ("e/q", 5)] {
-        let meta = sealed_file(path, dev(0xe0), T0 + 5);
+        let meta = sealed_file(path, wid(0xe0), T0 + 5);
         b.accept(&forge(path, &[chunk(n)], &meta, &[])).unwrap();
     }
     b.apply("e/p");

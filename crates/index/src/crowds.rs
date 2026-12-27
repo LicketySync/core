@@ -15,7 +15,7 @@
 
 use std::collections::BTreeSet;
 
-use licketysync_keys::{DeviceId, PathTag, RecordHash};
+use licketysync_keys::{PathTag, RecordHash, WriterId};
 use licketysync_protocol::record::{Dot, Meta, Vector};
 
 use crate::covers::Covers;
@@ -24,20 +24,20 @@ use crate::covers::Covers;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Crowds {
     covers: Covers<PathTag>,
-    dots: BTreeSet<(PathTag, DeviceId, u64, RecordHash)>,
+    dots: BTreeSet<(PathTag, WriterId, u64, RecordHash)>,
 }
 
 impl Crowds {
     pub(crate) fn insert(&mut self, tag: &PathTag, hash: &RecordHash, meta: &Meta) {
         self.covers.insert(*tag, *hash, &meta.vector);
         self.dots
-            .insert((*tag, meta.dot.device, meta.dot.counter, *hash));
+            .insert((*tag, meta.dot.writer, meta.dot.counter, *hash));
     }
 
     pub(crate) fn remove(&mut self, tag: &PathTag, hash: &RecordHash, meta: &Meta) {
         self.covers.remove(*tag, hash, &meta.vector);
         self.dots
-            .remove(&(*tag, meta.dot.device, meta.dot.counter, *hash));
+            .remove(&(*tag, meta.dot.writer, meta.dot.counter, *hash));
     }
 
     /// A version at `tag` whose vector covers `dot`.
@@ -53,8 +53,8 @@ impl Crowds {
         vector: &Vector,
     ) -> impl Iterator<Item = RecordHash> {
         vector.entries().iter().flat_map(move |e| {
-            let least = (tag, e.device, 0, RecordHash([0; 32]));
-            let most = (tag, e.device, e.counter, RecordHash([0xff; 32]));
+            let least = (tag, e.writer, 0, RecordHash([0; 32]));
+            let most = (tag, e.writer, e.counter, RecordHash([0xff; 32]));
             self.dots.range(least..=most).map(|(_, _, _, hash)| *hash)
         })
     }

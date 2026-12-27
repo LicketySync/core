@@ -36,7 +36,7 @@ use licketysync_keys::records::SignedRecord;
 use licketysync_keys::secret::{DeviceSeed, WriteSecret};
 use licketysync_keys::suite::sizes::ML_DSA_65_SIG;
 use licketysync_keys::{
-    DeviceId, FolderId, FolderVerifier, RecordHash, SetDigest, Signing, Suite, WriteKey,
+    DeviceId, FolderId, FolderVerifier, RecordHash, SetDigest, Signing, Suite, WriteKey, WriterId,
 };
 
 use prost::Message as _;
@@ -148,7 +148,7 @@ pub(crate) fn meta(path: &str, writer: u8, counter: u64) -> Meta {
         plain_hashes: vec![],
         written_at: 0,
         dot: Dot {
-            device: DeviceId([writer; 32]),
+            writer: WriterId([writer; 32]),
             counter,
         },
         vector: Vector::default(),
@@ -210,7 +210,7 @@ pub(crate) fn cleanup(
 ) -> SignedRecord {
     CleanupDraft {
         dot: Dot {
-            device: DeviceId([writer; 32]),
+            writer: WriterId([writer; 32]),
             counter,
         },
         forget_before: 0,

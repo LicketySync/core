@@ -547,7 +547,7 @@ impl Parse for VectorEntry {
         while let Some((field, wt)) = r.next_tag()? {
             seen.check(field, &[1, 2])?;
             match field {
-                1 => m.device_id = to_vec(r.bytes(wt, field, "vector.device_id", usize::MAX)?),
+                1 => m.writer_id = to_vec(r.bytes(wt, field, "vector.writer_id", usize::MAX)?),
                 2 => m.counter = r.uint64(wt, field)?,
                 _ => r.skip(wt)?,
             }
@@ -586,7 +586,7 @@ impl Parse for SealedMeta {
                     &mut m.plain_hashes,
                 )?,
                 7 => m.written_at = r.uint64(wt, field)?,
-                8 => m.device_id = to_vec(r.bytes(wt, field, "device_id", usize::MAX)?),
+                8 => m.writer_id = to_vec(r.bytes(wt, field, "writer_id", usize::MAX)?),
                 9 => m.counter = r.uint64(wt, field)?,
                 10 => {
                     let sub = r.bytes(wt, field, "vector", usize::MAX)?;
@@ -615,7 +615,7 @@ impl Parse for CleanupMeta {
         while let Some((field, wt)) = r.next_tag()? {
             seen.check(field, &[1, 2, 3])?;
             match field {
-                1 => m.device_id = to_vec(r.bytes(wt, field, "device_id", usize::MAX)?),
+                1 => m.writer_id = to_vec(r.bytes(wt, field, "writer_id", usize::MAX)?),
                 2 => m.counter = r.uint64(wt, field)?,
                 3 => m.forget_before = r.uint64(wt, field)?,
                 _ => r.skip(wt)?,

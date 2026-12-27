@@ -95,7 +95,7 @@ pub mod words;
 pub use aead::{AeadError, SealError};
 pub use folder::{FolderKey, FolderVerifier, ReadKey, SealedKey, WriteKey};
 pub use handshake::Role;
-pub use ids::{CipherHash, DeviceId, FolderId, PathTag, RecordHash, SetDigest};
+pub use ids::{CipherHash, DeviceId, FolderId, PathTag, RecordHash, SetDigest, WriterId};
 pub use records::{RecordType, SignedRecord};
 pub use rng::RandomFill;
 pub use secret::{DataKey, WriteSecret};

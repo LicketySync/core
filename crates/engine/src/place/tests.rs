@@ -28,6 +28,7 @@ use crate::walks::APART;
 
 mod entries;
 mod familiar;
+mod first_write;
 mod gone;
 
 /// The paths and bytes of some files.
@@ -466,7 +467,7 @@ fn the_copy_of_a_private_file_is_private_and_is_forgotten_once_gone() {
         let copy = copy.unwrap();
         if on_disk(&net, &copy) != file(b"mine") {
             let theirs = *files(&mut net).mode(folder(), &copy);
-            assert_eq!(theirs, None, "the system's default");
+            assert_eq!(theirs, Some(0o600), "nobody knows what theirs has");
             continue;
         }
         assert_eq!(*files(&mut net).mode(folder(), &copy), private);
@@ -1576,17 +1577,6 @@ fn what_a_change_left_is_forgotten_once_its_base_says_so() {
     f.disk.left.insert("a".to_owned(), plain);
     report(&mut net, "a");
     assert!(of(&net).left.is_empty());
-    settled(&net);
-}
-
-/// Kept, it would give the next version of the path a copy name again.
-#[test]
-fn a_path_whose_version_is_in_place_has_none_set_aside_any_more() {
-    let mut net = pair(1);
-    let f = net.nodes[1].engine.folders.get_mut(&folder()).unwrap();
-    f.disk.aside.insert("a".to_owned());
-    send(&mut net, "a", b"one");
-    assert!(of(&net).aside.is_empty());
     settled(&net);
 }
 

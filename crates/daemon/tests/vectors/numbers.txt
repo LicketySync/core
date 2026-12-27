@@ -67,12 +67,12 @@ SealedMeta.mtime_ns: int64, tag = "4"
 SealedMeta.mode: uint32, tag = "5"
 SealedMeta.plain_hashes: bytes = "vec", repeated, tag = "6"
 SealedMeta.written_at: uint64, tag = "7"
-SealedMeta.device_id: bytes = "vec", tag = "8"
+SealedMeta.writer_id: bytes = "vec", tag = "8"
 SealedMeta.counter: uint64, tag = "9"
 SealedMeta.vector: message, repeated, tag = "10"
 SealedMeta.deleted: bool, tag = "11"
 SealedMeta.tree: bool, tag = "12"
-VectorEntry.device_id: bytes = "vec", tag = "1"
+VectorEntry.writer_id: bytes = "vec", tag = "1"
 VectorEntry.counter: uint64, tag = "2"
 CleanupRecord.suite: uint32, tag = "1"
 CleanupRecord.record_type: uint32, tag = "2"
@@ -81,7 +81,7 @@ CleanupRecord.groups: message, repeated, tag = "4"
 CleanupRecord.sealed: bytes = "vec", tag = "5"
 CleanupGroup.because: bytes = "vec", tag = "1"
 CleanupGroup.forget: bytes = "vec", repeated, tag = "2"
-CleanupMeta.device_id: bytes = "vec", tag = "1"
+CleanupMeta.writer_id: bytes = "vec", tag = "1"
 CleanupMeta.counter: uint64, tag = "2"
 CleanupMeta.forget_before: uint64, tag = "3"
 IndexRequest.folder_id: bytes = "vec", tag = "1"
@@ -247,6 +247,7 @@ engine new versions: b"e/d/"
 engine large changes: b"e/q/"
 engine time that ran: b"e/y/"
 engine trust: b"e/v/"
+engine dropped rows: b"e/n/"
 engine marker tags: b"e/u/"
 engine verification keys: b"e/k/"
 engine probe: b"e/probe"
@@ -395,10 +396,10 @@ NONCE: 24
 TAG: 16
 
 [layouts]
-engine numbers: fn encode_meta(m: &StoredMeta) -> Vec<u8> { [m.hw, m.next_seq, m.epoch] .iter() .chain(m.last_signed_us.as_ref()) .flat_map(|n| n.to_be_bytes()) .collect() }
+engine numbers: fn encode_meta(m: &StoredMeta) -> Vec<u8> { let mut out = [m.hw, m.next_seq, m.epoch].map(u64::to_be_bytes).concat(); if let Some(writer) = &m.writer { out.extend_from_slice(writer.as_bytes()); out.extend_from_slice(&m.wrote.to_be_bytes()); } out.extend(m.last_signed_us.into_iter().flat_map(u64::to_be_bytes)); out }
 engine peer: fn encode_peer(p: &PeerState) -> Vec<u8> { let mut out: Vec<u8> = [ p.epoch, p.cursor, p.round_ended_us, p.names_window_us, p.names, ] .iter() .flat_map(|n| n.to_be_bytes()) .collect(); out.push(u8::from(p.caught_up)); out }
 engine slot: fn slot_key(folder: &FolderId, tag: &PathTag, place: &Place) -> Vec<u8> { let mut id = tag.as_bytes().to_vec(); match place { Place::Path => id.push(0), Place::Copy(name) => { id.push(1); id.extend_from_slice(name.as_bytes()); } } key_of(SLOTS, folder, &id) }
-engine changes: pub(crate) fn stage_changes( storage: &mut dyn Storage, folder: &FolderId, changes: &ChangeSet, ) -> Result<(), StorageError> { for (record, seq) in &changes.put { let mut value = seq.to_be_bytes().to_vec(); value.extend_from_slice(&record.to_bytes()); storage.put(&record_key(folder, &record.hash()), &value)?; } for (hash, arrival) in &changes.arrivals { storage.put( &key_of(ARRIVALS, folder, hash.as_bytes()), &arrival.to_be_bytes(), )?; } for record in &changes.base_only_put { storage.put( &key_of(BASE_ONLY, folder, record.hash().as_bytes()), &record.to_bytes(), )?; } if let Some(meta) = &changes.meta { storage.put(&meta_key(folder), &encode_meta(meta))?; } for ((tag, place), record) in &changes.bases { let key = slot_key(folder, tag, place); match record { Some(h) => storage.put(&key, h.as_bytes())?, None => storage.delete(&key)?, } } for (device, state) in &changes.peers { let key = key_of(PEERS, folder, device.as_bytes()); match state { Some(p) => storage.put(&key, &encode_peer(p))?, None => storage.delete(&key)?, } } for hash in &changes.freed { storage.put(&free_key(folder, hash), &[])?; } for hash in &changes.remove { storage.delete(&record_key(folder, hash))?; storage.delete(&key_of(ARRIVALS, folder, hash.as_bytes()))?; } for hash in &changes.base_only_remove { storage.delete(&key_of(BASE_ONLY, folder, hash.as_bytes()))?; } Ok(()) }
+engine changes: pub(crate) fn stage_changes( storage: &mut dyn Storage, folder: &FolderId, changes: &ChangeSet, ) -> Result<(), StorageError> { for (record, seq) in &changes.put { let mut value = seq.to_be_bytes().to_vec(); value.extend_from_slice(&record.to_bytes()); storage.put(&record_key(folder, &record.hash()), &value)?; } for (hash, arrival) in &changes.arrivals { storage.put( &key_of(ARRIVALS, folder, hash.as_bytes()), &arrival.to_be_bytes(), )?; } for record in &changes.base_only_put { storage.put( &key_of(BASE_ONLY, folder, record.hash().as_bytes()), &record.to_bytes(), )?; } if let Some(meta) = &changes.meta { storage.put(&meta_key(folder), &encode_meta(meta))?; } for (hash, noted) in &changes.failed { let key = key_of(DROPPED, folder, hash.as_bytes()); if *noted { storage.put(&key, &[])?; } else { storage.delete(&key)?; } } for ((tag, place), record) in &changes.bases { let key = slot_key(folder, tag, place); match record { Some(h) => storage.put(&key, h.as_bytes())?, None => storage.delete(&key)?, } } for (device, state) in &changes.peers { let key = key_of(PEERS, folder, device.as_bytes()); match state { Some(p) => storage.put(&key, &encode_peer(p))?, None => storage.delete(&key)?, } } for hash in &changes.freed { storage.put(&free_key(folder, hash), &[])?; } for hash in &changes.remove { storage.delete(&record_key(folder, hash))?; storage.delete(&key_of(ARRIVALS, folder, hash.as_bytes()))?; } for hash in &changes.base_only_remove { storage.delete(&key_of(BASE_ONLY, folder, hash.as_bytes()))?; } Ok(()) }
 engine marker tags: fn encode(&self) -> Vec<u8> { let tags = self.tag.iter().chain(&self.next); tags.flat_map(|tag| tag.0).collect() }
 engine loss, start: fn head(flags: u16, at: &Moment, since: Since) -> Vec<u8> { let mut row = vec![FORMAT]; row.extend_from_slice(&flags.to_be_bytes()); put_moment(&mut row, at); let since = match since { Since::LongAgo | Since::NotYet => 0, Since::At(wall) => wall, }; row.extend_from_slice(&since.to_be_bytes()); row }
 engine loss, twice: fn twice(row: &[u8]) -> Vec<u8> { [row, row].concat() }

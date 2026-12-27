@@ -155,17 +155,17 @@ fn every_message_round_trips() {
         mode: 0o644,
         plain_hashes: vec![vec![1; 32]],
         written_at: 77,
-        device_id: vec![2; 32],
+        writer_id: vec![2; 32],
         counter: 5,
         vector: vec![VectorEntry {
-            device_id: vec![3; 32],
+            writer_id: vec![3; 32],
             counter: 4,
         }],
         deleted: true,
         tree: true,
     });
     round_trip(&CleanupMeta {
-        device_id: vec![2; 32],
+        writer_id: vec![2; 32],
         counter: 9,
         forget_before: 8,
     });
@@ -894,7 +894,7 @@ fn cleanup_record_step_one() {
     };
     assert!(CleanupGroup::parse(&many.encode_to_vec()).is_err());
     round_trip(&VectorEntry {
-        device_id: vec![1; 7],
+        writer_id: vec![1; 7],
         counter: 9,
     });
     // The same name in two groups, and an empty group beside a full one,
@@ -1267,10 +1267,10 @@ fn sealed_meta_is_lax_where_step_seven_judges() {
     // of any size: step 7's writer faults, not malformed here.
     let lax = SealedMeta {
         path: "p".repeat(crate::limits::MAX_PATH_BYTES + 1),
-        device_id: vec![2; 31],
+        writer_id: vec![2; 31],
         counter: 0,
         vector: vec![VectorEntry {
-            device_id: vec![1; 3],
+            writer_id: vec![1; 3],
             counter: 0,
         }],
         ..SealedMeta::default()
@@ -1280,7 +1280,7 @@ fn sealed_meta_is_lax_where_step_seven_judges() {
     let long = SealedMeta {
         vector: (0..40u8)
             .map(|i| VectorEntry {
-                device_id: vec![i; 32],
+                writer_id: vec![i; 32],
                 counter: 1,
             })
             .collect(),
@@ -1306,7 +1306,7 @@ fn sealed_meta_is_lax_where_step_seven_judges() {
     assert!(SealedMeta::parse(&body).is_err());
     // CleanupMeta: lax on its sizes too.
     round_trip(&CleanupMeta {
-        device_id: vec![1; 5],
+        writer_id: vec![1; 5],
         counter: 0,
         forget_before: 7,
     });

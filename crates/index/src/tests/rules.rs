@@ -14,7 +14,7 @@ use licketysync_protocol::exchange::Prefix;
 use licketysync_protocol::limits::{MAX_COUNTER, MAX_REPLACES, TOMBSTONE_HORIZON};
 use licketysync_protocol::record::{PathError, Record};
 
-use super::kit::{DAY, Dev, Rng, SEC, T0, cleanup, dev, file, forge, round, sealed_file};
+use super::kit::{DAY, Dev, Rng, SEC, T0, cleanup, dev, file, forge, round, sealed_file, wid};
 use licketysync_protocol::connection::ReconcileServe;
 
 use crate::{Change, Place, StoredMeta, WriteError};
@@ -327,7 +327,7 @@ fn a_tree_delete_names_the_shared_writer_faults_at_its_tag() {
     let mut w = Dev::writer(0xa0);
     w.mkdir("d");
     w.put("d/x", 1);
-    let mut m = sealed_file("d", dev(0xe0), T0 + 5);
+    let mut m = sealed_file("d", wid(0xe0), T0 + 5);
     m.kind = 2;
     m.size = 0;
     m.plain_hashes = vec![];
@@ -373,7 +373,7 @@ fn a_tree_delete_names_the_shared_faults_at_its_tag_up_to_max_replaces_and_its_c
     w.apply_all();
     let mut faults = Vec::new();
     for i in 0..70u64 {
-        let mut m = sealed_file("d", dev(0xe0), T0 + 10 + i);
+        let mut m = sealed_file("d", wid(0xe0), T0 + 10 + i);
         m.kind = 2;
         m.size = 0;
         m.plain_hashes = vec![];
@@ -500,7 +500,7 @@ fn the_rounds_end_drops_a_note_named_already_or_replaced_by_nothing() {
     let mut w = Dev::writer(0xa0);
     w.take(&d, &[v3]);
     assert!(w.accept(d.signed(&v1)).unwrap().noted);
-    let c = cleanup(dev(0xd0), T0 + 10, &[(Some(v3), vec![v1])]);
+    let c = cleanup(wid(0xd0), T0 + 10, &[(Some(v3), vec![v1])]);
     w.accept(&c).unwrap();
     let end = w.end_round();
     assert!(!end.cleanup, "not named again");
@@ -509,7 +509,7 @@ fn the_rounds_end_drops_a_note_named_already_or_replaced_by_nothing() {
     let mut w = Dev::writer(0xa0);
     w.take(&d, &[v3]);
     assert!(w.accept(d.signed(&v1)).unwrap().noted);
-    let gone = cleanup(dev(0xd0), T0 + 20, &[(None, vec![v3])]);
+    let gone = cleanup(wid(0xd0), T0 + 20, &[(None, vec![v3])]);
     w.accept(&gone).unwrap();
     assert!(!w.holds(&v3), "the covering version forgotten");
     let end = w.end_round();
@@ -526,7 +526,7 @@ fn a_waiting_group_applies_when_its_because_arrives() {
         let mut w = Dev::writer(0xd0);
         let x = w.put("x", 1);
         let b = w.put("other", 2);
-        let c = cleanup(dev(0xd0), T0 + 10, &[(Some(b), vec![x])]);
+        let c = cleanup(wid(0xd0), T0 + 10, &[(Some(b), vec![x])]);
         let mut s = Dev::new(tier, 0xa2);
         s.take(&w, &[x]);
         s.accept(&c).unwrap();
@@ -830,7 +830,7 @@ fn an_expired_tree_delete_is_judged_before_what_it_replaces() {
     // A watermark at the tree delete's counter.
     let counter = d.counter(&old.hash());
     r.accept(&super::kit::watermarked(
-        dev(0xe1),
+        wid(0xe1),
         counter + 10,
         counter,
         &[],
@@ -1243,8 +1243,8 @@ fn a_file_at_a_tree_deletes_path_covering_its_dot_does_not_refuse_it() {
     let x = w.put("d/x", 1);
     let tree = w.tree_delete("d").records[0].0;
     let covered = w.counter(&tree);
-    let mut meta = sealed_file("d", dev(0xe0), covered + 1);
-    meta.vector = vec![entry(w.id(), covered)];
+    let mut meta = sealed_file("d", wid(0xe0), covered + 1);
+    meta.vector = vec![entry(w.wid(), covered)];
     let e = forge("d", &[chunk(7)], &meta, &[]);
     let mut r = Dev::reader(0xa1);
     r.take(&w, &[x]);

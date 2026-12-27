@@ -110,7 +110,7 @@ impl Engine {
                 continue;
             };
             f.losses.filled(&record, wall);
-            let (slots, _) = slots(&f.index, &f.book, &f.disk.aside, path);
+            let (slots, _) = slots(&f.index, &f.book, path);
             for slot in slots.iter().filter(|s| !s.settled()) {
                 f.disk.take_up(slot);
             }

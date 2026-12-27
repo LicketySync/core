@@ -11,10 +11,10 @@
 //! checked (and a sealed holder keeps none); per-peer state past its horizon
 //! goes; the result is the same on any number of verifying threads.
 
-use licketysync_keys::{DeviceId, FolderKey, RecordHash, Tier};
+use licketysync_keys::{FolderKey, RecordHash, Tier};
 use licketysync_protocol::limits::{MARK_SLACK, MAX_COUNTER, PEER_STATE_HORIZON};
 
-use super::kit::{DAY, Dev, T0, cleanup, dev, flipped_body, folder_key};
+use super::kit::{DAY, Dev, T0, cleanup, dev, flipped_body, folder_key, wid};
 use crate::{Change, Commit, Index, MemoryStore, Place, Store, StoreError, StoredMeta};
 
 /// Everything the index persists or derives from what it persists, as text:
@@ -61,7 +61,7 @@ fn busy() -> Dev {
     let v2 = e.put("e", 8);
     d.take(&e, &[v2]);
     let c = cleanup(
-        dev(0xe0),
+        wid(0xe0),
         T0 + 100,
         &[(None, vec![licketysync_keys::RecordHash([3; 32])])],
     );
@@ -267,7 +267,7 @@ fn a_lost_next_sequence_number_and_epoch_are_rebuilt() {
         s
     };
     let mut rng = super::kit::Rng(5);
-    let (ix, report) = Index::open(folder_key(Tier::Write), d.id(), stored, d.clock, &mut |b| {
+    let (ix, report) = Index::open(folder_key(Tier::Write), stored, d.clock, &mut |b| {
         rng.fill(b);
     })
     .unwrap();
@@ -304,7 +304,6 @@ fn open_is_the_same_on_any_number_of_threads() {
         let mut rng = super::kit::Rng(1);
         let (ix, report) = Index::open_with_threads(
             folder_key(Tier::Write),
-            d.id(),
             stored,
             d.clock,
             &mut |b| rng.fill(b),
@@ -373,13 +372,9 @@ fn open_changed(d: &Dev, change: impl FnOnce(&mut crate::Stored)) -> (Index, cra
     let mut stored = d.store.load().unwrap();
     change(&mut stored);
     let mut rng = d.rng.clone();
-    Index::open(
-        folder_key(d.ix.tier()),
-        d.ix.own(),
-        stored,
-        d.clock,
-        &mut |b| rng.fill(b),
-    )
+    Index::open(folder_key(d.ix.tier()), stored, d.clock, &mut |b| {
+        rng.fill(b);
+    })
     .unwrap()
 }
 
@@ -390,17 +385,16 @@ fn a_key_without_its_verification_key_opens_nothing() {
     for tier in [Tier::Read, Tier::Sealed] {
         let bare = || FolderKey::from_payload(tier, &folder_key(tier).payload()).unwrap();
         let mut fill = |b: &mut [u8]| b.fill(1);
-        let own = DeviceId([1; 32]);
         assert_eq!(
-            Index::create(bare(), own, &mut fill).err(),
+            Index::create(bare(), &mut fill).err(),
             Some(crate::NoVerifyingKey)
         );
-        let opened = Index::open(bare(), own, crate::Stored::default(), 0, &mut fill);
+        let opened = Index::open(bare(), crate::Stored::default(), 0, &mut fill);
         assert_eq!(opened.err(), Some(crate::NoVerifyingKey));
         let mut key = bare();
         let vk = *folder_key(Tier::Write).verifier().unwrap().verifying_key();
         key.learn_verifying_key(&vk).unwrap();
-        assert!(Index::create(key, own, &mut fill).is_ok());
+        assert!(Index::create(key, &mut fill).is_ok());
     }
     assert_ne!(crate::NoVerifyingKey.to_string(), "");
 }
@@ -743,7 +737,11 @@ fn an_open_with_entries_the_store_could_not_decode_draws_a_new_epoch_once() {
         report.epoch_redrawn && report.dropped.len() == 1,
         "{report:?}"
     );
+    let mut rng = d.rng.clone();
+    let writer = crate::index::draw_writer_id(&mut |x| rng.fill(x));
+    let first = crate::index::draw_epoch(&mut |x| rng.fill(x));
     assert_eq!(ix.epoch(), first, "drawn once");
+    assert_eq!(ix.writer_id(), Some(writer), "a new writer ID, drawn once");
 }
 
 /// `MAX_LOCAL_SEQ` itself is a local sequence number (4.5: "at most
@@ -843,7 +841,6 @@ fn the_open_verifies_signatures_across_the_threads_it_is_given() {
         let mut rng = super::kit::Rng(1);
         let (ix, report) = Index::open_with_threads(
             folder_key(Tier::Write),
-            d.id(),
             stored.clone(),
             d.clock,
             &mut |b| rng.fill(b),

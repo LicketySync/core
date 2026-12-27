@@ -39,15 +39,15 @@
 
 use std::collections::BTreeSet;
 
-use licketysync_index::{Index, OpenReport};
-use licketysync_keys::{CipherHash, FolderId, FolderKey};
+use licketysync_index::{Index, OpenReport, Stored};
+use licketysync_keys::{CipherHash, FolderId, FolderKey, RandomFill};
 use licketysync_protocol::proof::FolderCredential;
 
 use crate::chunks::ChunkBook;
 use crate::engine::Engine;
 use crate::entries::{self, Kept};
 use crate::familiar::{self, Tags};
-use crate::folder::{Folder, FolderState, Health, OpenChanges, OpenCounts, Transitions};
+use crate::folder::{Folder, FolderState, Health, OpenChanges, OpenCounts, Transitions, Writing};
 use crate::issues::{Issue, IssueKind, Subject, open_subject};
 use crate::losses::Losses;
 use crate::runtime::Context;
@@ -77,6 +77,33 @@ fn orphans<'a>(
 ) -> impl Iterator<Item = CipherHash> + 'a {
     let named = |c: &CipherHash| index.names_chunk(c) || losses.names(c);
     stored.iter().filter(move |c| !named(c)).copied()
+}
+
+/// The index of `key`'s folder from what is `stored`, with a new epoch where
+/// the folder's key was `learned`, or a new one; `None` where its verification
+/// key is not known.
+fn index_of(
+    key: FolderKey,
+    stored: Option<Stored>,
+    clock_us: u64,
+    learned: bool,
+    fill: &mut RandomFill<'_>,
+) -> Option<(Index, OpenReport)> {
+    let Some(stored) = stored else {
+        let (index, changes) = Index::create(key, fill).ok()?;
+        let mut report = OpenReport::default();
+        report.changes = changes;
+        return Some((index, report));
+    };
+    let (mut index, mut report) = Index::open(key, stored, clock_us, fill).ok()?;
+    if learned {
+        let mut txn = index.begin();
+        txn.redraw_epoch(fill);
+        let (drawn, pending) = txn.finish();
+        pending.commit();
+        report.changes.meta = drawn.meta;
+    }
+    Some((index, report))
 }
 
 impl Engine {
@@ -131,34 +158,20 @@ impl Engine {
             health = Health::Unreadable;
             <(Loaded, BTreeSet<_>, Kept, Tags)>::default()
         });
-        let returned =
-            loaded.stored.records.len() + loaded.stored.base_only.len() + loaded.stored.undecodable;
+        let returned = loaded.stored.records.len()
+            + loaded.stored.base_only.len()
+            + loaded.stored.undecodable
+            + loaded.stored.unreadable.len();
         let mut pending_free = loaded.pending_free;
+        let existed = loaded.existed;
         let fill = &mut |b: &mut [u8]| cx.fill_random(b);
-        let mut report = OpenReport::default();
-        let (index, changes) = if loaded.existed {
-            let opened = Index::open(key, self.own, loaded.stored, clock_us, fill);
-            let Ok((mut index, found)) = opened else {
-                // Its verification key is known.
-                self.counters.bug();
-                return;
-            };
-            report = found;
-            if learned {
-                let mut txn = index.begin();
-                txn.redraw_epoch(&mut |b: &mut [u8]| cx.fill_random(b));
-                let (drawn, pending) = txn.finish();
-                pending.commit();
-                report.changes.meta = drawn.meta;
-            }
-            (index, core::mem::take(&mut report.changes))
-        } else {
-            let Ok(created) = Index::create(key, self.own, fill) else {
-                self.counters.bug();
-                return;
-            };
-            created
+        let stored = existed.then_some(loaded.stored);
+        let Some((index, mut report)) = index_of(key, stored, clock_us, learned, fill) else {
+            // Its verification key is known.
+            self.counters.bug();
+            return;
         };
+        let changes = core::mem::take(&mut report.changes);
         let mut open = counts(&report);
         let mut losses = Losses::default();
         if health == Health::Usable && record_keys.is_some() {
@@ -193,6 +206,10 @@ impl Engine {
         // What a base names was verified before it was put on the disk.
         let in_place = index.bases_beneath("").map(|(.., hash)| *hash).collect();
         let generation = entries::draw(cx);
+        // 4.4, "The first write after a start".
+        let wait = self.settings.timing.first_write;
+        let waits = existed && tier == licketysync_keys::Tier::Write && !wait.is_zero();
+        let from = waits.then(|| cx.now().saturating_add(wait));
         let mut check_from = [0; 32];
         check_from[..8].copy_from_slice(&generation.to_be_bytes());
         let book = ChunkBook::new(stored_chunks).with_in_place(in_place, CipherHash(check_from));
@@ -220,8 +237,14 @@ impl Engine {
                 open_changes,
                 check_due: tier == licketysync_keys::Tier::Write && health == Health::Usable,
                 signed_at: None,
+                writing: Writing {
+                    from,
+                    ..Writing::default()
+                },
+                made_now: !existed,
             },
         );
+        self.arm_first_writes(cx);
         self.walk_all(id);
         self.made_before(id);
         let familiar = self.opened(id, tags);

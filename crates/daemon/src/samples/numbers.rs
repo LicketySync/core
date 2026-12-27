@@ -90,6 +90,7 @@ const CONSTANTS: &[(&str, &str, &str)] = &[
     ("engine large changes", "engine/src/store.rs", "LARGE"),
     ("engine time that ran", "engine/src/store.rs", "RAN"),
     ("engine trust", "engine/src/store.rs", "TRUST"),
+    ("engine dropped rows", "engine/src/store.rs", "DROPPED"),
     ("engine marker tags", "engine/src/store.rs", "TAGS"),
     (
         "engine verification keys",

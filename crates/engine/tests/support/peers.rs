@@ -32,7 +32,7 @@ use licketysync_keys::records::SignedRecord;
 use licketysync_keys::secret::{DeviceSeed, WriteSecret};
 use licketysync_keys::suite::sizes::ML_DSA_65_SIG;
 use licketysync_keys::{
-    CipherHash, DeviceId, FolderId, FolderKey, RecordHash, Signing, Suite, WriteKey,
+    CipherHash, FolderId, FolderKey, RecordHash, Signing, Suite, WriteKey, WriterId,
 };
 use licketysync_protocol::connection::{
     ChunkAnswer, Config, Connection, Event, Judgement, Keys, Output, Tick,
@@ -184,7 +184,7 @@ const CLOCK_US: u64 = 1_767_225_600_000_000;
 /// `path`, replacing nothing.
 pub(crate) fn signed(
     key: &WriteKey,
-    writer: DeviceId,
+    writer: WriterId,
     counter: u64,
     path: &str,
     chunks: Vec<Chunk>,
@@ -200,10 +200,7 @@ pub(crate) fn signed(
             mode: 0,
             plain_hashes: plain,
             written_at: 0,
-            dot: Dot {
-                device: writer,
-                counter,
-            },
+            dot: Dot { writer, counter },
             vector: Vector::default(),
             deleted: false,
             tree: false,
@@ -266,7 +263,7 @@ impl Adversary {
         let libp2p = Libp2pIdentity::from_device_seed(&s).public_key();
         let folder = folder_a.folder_id();
         let a = write_key(FOLDER_A);
-        let me = device.device_id();
+        let me = WriterId(*device.device_id().as_bytes());
         let mut adv = Self {
             device,
             libp2p,
@@ -291,7 +288,7 @@ impl Adversary {
     }
 
     /// Builds the records and chunks of the attack.
-    fn prepare(&mut self, a: &WriteKey, me: DeviceId) {
+    fn prepare(&mut self, a: &WriteKey, me: WriterId) {
         let keys = a.chunk_keys();
         match self.attack {
             Attack::FlippedBody => {
@@ -404,7 +401,7 @@ impl Adversary {
 
     /// The records and chunks of the attacks that pair a record with a
     /// chunk nobody else has (beside `prepare`, which would grow too long).
-    fn prepare_more(&mut self, a: &WriteKey, me: DeviceId) {
+    fn prepare_more(&mut self, a: &WriteKey, me: WriterId) {
         let keys = a.chunk_keys();
         match self.attack {
             Attack::CorruptBesideOpaque => {
@@ -666,11 +663,11 @@ impl Adversary {
                     return;
                 };
                 self.fired.insert(peer);
-                let (device, counter) = (m.dot.device, m.dot.counter);
-                let twin = signed(&a, device, counter, &m.path, vec![], vec![], 0);
+                let (writer, counter) = (m.dot.writer, m.dot.counter);
+                let twin = signed(&a, writer, counter, &m.path, vec![], vec![], 0);
                 let ahead = signed(
                     &a,
-                    device,
+                    writer,
                     counter + 10_000_000,
                     "adv/as-member-0.txt",
                     vec![],
@@ -682,12 +679,12 @@ impl Adversary {
                     .records
                     .extend([twin.hash(), ahead.hash()]);
                 for p in self.open.clone() {
-                    self.push(cx, p, &[twin.clone(), ahead.clone()]);
+                    self.push(cx, p, &[ahead.clone(), twin.clone()]);
                 }
             }
             Attack::ExpiredTreeDelete { forged } if !self.fired.contains(&peer) => {
                 self.fired.insert(peer);
-                let me = self.device.device_id();
+                let me = WriterId(*self.device.device_id().as_bytes());
                 let counter = CLOCK_US - TOMBSTONE_HORIZON - 10 * 86_400_000_000;
                 let r = IndexDraft {
                     meta: Meta {
@@ -699,7 +696,7 @@ impl Adversary {
                         plain_hashes: Vec::new(),
                         written_at: 0,
                         dot: Dot {
-                            device: me,
+                            writer: me,
                             counter,
                         },
                         vector: Vector::default(),
@@ -718,7 +715,7 @@ impl Adversary {
                 };
                 let watermark = CleanupDraft {
                     dot: Dot {
-                        device: me,
+                        writer: me,
                         counter: counter + 1,
                     },
                     forget_before: counter,

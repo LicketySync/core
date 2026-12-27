@@ -84,10 +84,10 @@ impl Rig {
         Self::of(1)
     }
 
-    fn of(device: u8) -> Self {
-        let mut fill = |b: &mut [u8]| b.fill(9);
-        let own = DeviceId([device; 32]);
-        let (index, _) = Index::create(folder_key(1, 1), own, &mut fill).unwrap();
+    /// One whose writer ID is all `writer`.
+    fn of(writer: u8) -> Self {
+        let mut fill = |b: &mut [u8]| b.fill(writer);
+        let (index, _) = Index::create(folder_key(1, 1), &mut fill).unwrap();
         assert_eq!(index.key().tier(), Tier::Write);
         Self {
             index,
@@ -282,7 +282,7 @@ impl Rig {
             let record = Record::parse(signed, txn.index().verifier()).unwrap();
             let mut rng = |b: &mut [u8]| b.fill(9);
             let mut arrival = Accept {
-                peer: from.index.own(),
+                peer: DeviceId(*from.index.writer_id().unwrap().as_bytes()),
                 notes: &mut notes,
                 clock_us: clock.0,
                 rng: &mut rng,

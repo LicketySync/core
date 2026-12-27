@@ -21,7 +21,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use licketysync_keys::{DeviceId, RecordHash};
+use licketysync_keys::{RecordHash, WriterId};
 use licketysync_protocol::record::{Applied, Dot, Kind, Meta, Record};
 use proptest::prelude::*;
 
@@ -94,6 +94,62 @@ enum Op {
     Check {
         dev: u8,
     },
+    /// A backup of a writer's store, over its last one.
+    BackUp {
+        dev: u8,
+    },
+    /// What a writer has is put back from its backup, and it finds out before
+    /// it writes: its folder goes on afresh, or the last record it signed since
+    /// comes to it.
+    PutBack {
+        dev: u8,
+        what: Back,
+    },
+    /// The file a writer has at a path is lost, and what was there is no base
+    /// any more.
+    Lose {
+        dev: u8,
+        path: u8,
+    },
+}
+
+/// What is put back from a backup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Back {
+    Store,
+    Files,
+    Both,
+}
+
+fn back() -> impl Strategy<Value = Back> {
+    prop_oneof![Just(Back::Store), Just(Back::Files), Just(Back::Both)]
+}
+
+/// A history in which stores and files are put back, each noticed, and files
+/// are lost.
+fn restored() -> impl Strategy<Value = Vec<Op>> {
+    let step = prop_oneof![
+        3 => op().prop_map(|op| vec![op]),
+        1 => any::<u8>().prop_map(|dev| vec![Op::BackUp { dev }]),
+        2 => (any::<u8>(), back()).prop_map(|(dev, what)| vec![Op::PutBack { dev, what }]),
+        1 => (any::<u8>(), 0u8..5).prop_map(|(dev, path)| vec![Op::Lose { dev, path }]),
+        // What a restore loses: a version of the device's own that others
+        // have, and what it then writes at the same path, twice, since the
+        // second can seem to follow what was lost ("Why it is safe" 8).
+        2 => (any::<u8>(), 0u8..5, 0..CONTENTS, back(), any::<u8>()).prop_map(
+            |(dev, path, content, what, other)| vec![
+                Op::Write { dev, path, content },
+                Op::BackUp { dev },
+                Op::Write { dev, path, content: (content + 1) % CONTENTS },
+                Op::Round { a: dev, b: other },
+                Op::PutBack { dev, what },
+                Op::Edit { dev, path, content: (content + 2) % CONTENTS },
+                Op::Edit { dev, path, content },
+                Op::Round { a: dev, b: other },
+            ]
+        ),
+    ];
+    proptest::collection::vec(step, 1..10).prop_map(|steps| steps.concat())
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -301,6 +357,12 @@ struct World {
     /// The writes made with a twin on the disk where they wrote (the
     /// histories meet twins).
     twinned: usize,
+    /// What each record was made from: the versions on its writer's disk where
+    /// it wrote, and what those were made from.
+    made: BTreeMap<RecordHash, BTreeSet<RecordHash>>,
+    /// Each writer's backup: its store, what it knew and how many records
+    /// were signed by then.
+    backups: BTreeMap<usize, (crate::MemoryStore, BTreeSet<RecordHash>, usize)>,
 }
 
 impl World {
@@ -326,6 +388,71 @@ impl World {
             unexplained: Vec::new(),
             pruned: 0,
             twinned: 0,
+            made: BTreeMap::new(),
+            backups: BTreeMap::new(),
+        }
+    }
+
+    /// Writer `i` goes on with a folder whose tag is not its store's.
+    fn goes_on(&mut self, i: usize) {
+        let before = self.devs[i].wid();
+        let Dev { ix, store, rng, .. } = &mut self.devs[i];
+        let mut txn = ix.begin();
+        txn.start_afresh(&mut |b| rng.fill(b));
+        let (changes, pending) = txn.finish();
+        crate::Store::commit(store, &changes).unwrap();
+        pending.commit();
+        assert_ne!(self.devs[i].wid(), before);
+    }
+
+    /// The file at `path` on writer `i`'s disk is lost.
+    fn lose(&mut self, i: usize, path: &str) {
+        let Dev { ix, store, .. } = &mut self.devs[i];
+        let mut txn = ix.begin();
+        for (place, _) in txn.index().bases(path) {
+            txn.set_base(path, place, None).unwrap();
+        }
+        let (changes, pending) = txn.finish();
+        crate::Store::commit(store, &changes).unwrap();
+        pending.commit();
+    }
+
+    /// What of writer `i`'s has a dot among `of`, and what that was made from.
+    fn made_from(&self, i: usize, of: &[Dot]) -> BTreeSet<RecordHash> {
+        let s = &self.devs[i].ix.s;
+        let hashes = s.held.keys().chain(s.base_only.keys());
+        let mut out = BTreeSet::new();
+        for h in hashes.filter(|h| s.base_meta(h).is_some_and(|m| of.contains(&m.dot))) {
+            out.insert(*h);
+            out.extend(self.made.get(h).into_iter().flatten().copied());
+        }
+        out
+    }
+
+    /// The store of writer `i` is put back from its backup, and it finds out.
+    fn put_back(&mut self, i: usize, what: Back) {
+        let Some((store, seen, signed)) = self.backups.get(&i).cloned() else {
+            return;
+        };
+        if what == Back::Files {
+            self.goes_on(i);
+            return;
+        }
+        self.devs[i].store = store;
+        let bounds = self.devs[i].ix.bounds;
+        self.devs[i].reopen();
+        self.devs[i].ix.bounds = bounds;
+        self.seen[i] = seen;
+        let before = self.devs[i].wid();
+        if what == Back::Store {
+            self.goes_on(i);
+            return;
+        }
+        let under = |h: &&RecordHash| self.dot(h).is_some_and(|d| d.writer == before);
+        let last = self.order[signed..].iter().rfind(under).copied();
+        if let Some(last) = last {
+            self.accept(i, last);
+            assert_ne!(self.devs[i].wid(), before, "it did not find out");
         }
     }
 
@@ -367,6 +494,11 @@ impl World {
             .filter_map(|(h, r)| Some((*h, r.meta()?.clone())))
             .collect();
         let (mut bases, twins) = on_disk(&self.devs[i]);
+        let on_it: Vec<Dot> = bases.iter().chain(&twins).map(|m| m.dot).collect();
+        let on_it: Vec<(Dot, BTreeSet<RecordHash>)> = on_it
+            .into_iter()
+            .map(|dot| (dot, self.made_from(i, &[dot])))
+            .collect();
         let Ok(w) = self.devs[i].write(changes) else {
             return;
         };
@@ -382,7 +514,14 @@ impl World {
         };
         self.twinned += usize::from(twins.iter().any(at));
         bases.extend(twins);
+        let from: BTreeSet<RecordHash> = bases
+            .iter()
+            .zip(&on_it)
+            .filter(|(m, _)| at(m))
+            .flat_map(|(_, (_, made))| made.iter().copied())
+            .collect();
         for (h, _) in &w.records {
+            self.made.insert(*h, from.clone());
             let s = self.devs[i].signed(h).clone();
             self.archive.insert(*h, s);
             self.order.push(*h);
@@ -420,7 +559,7 @@ impl World {
                 let ok = bases.iter().filter(there).any(|b| {
                     b.dot == m.dot
                         || b.vector.covers(&m.dot)
-                        || (b.dot.device == m.dot.device && b.dot.counter >= m.dot.counter)
+                        || (b.dot.writer == m.dot.writer && b.dot.counter >= m.dot.counter)
                 });
                 if !ok {
                     self.k_failures.push(format!("{u:?} at {}", m.path));
@@ -579,6 +718,13 @@ impl World {
                 let (written, _) = self.devs[i].check(None);
                 self.signed(i, written);
             }
+            Op::BackUp { dev } => {
+                let i = pick(dev, w);
+                let kept = (self.devs[i].store.clone(), self.seen[i].clone());
+                self.backups.insert(i, (kept.0, kept.1, self.order.len()));
+            }
+            Op::PutBack { dev, what } => self.put_back(pick(dev, w), what),
+            Op::Lose { dev, path } => self.lose(pick(dev, w), PATHS[usize::from(path)]),
         }
     }
 
@@ -671,7 +817,7 @@ impl World {
         let Some(m) = self.index_meta(h) else {
             return; // a cleanup: no vector
         };
-        let mut full: BTreeMap<DeviceId, u64> = BTreeMap::new();
+        let mut full: BTreeMap<WriterId, u64> = BTreeMap::new();
         let from = bases.iter().filter(|b| {
             if m.tree {
                 b.path == m.path || b.path.starts_with(&format!("{}/", m.path))
@@ -681,13 +827,13 @@ impl World {
         });
         for b in from {
             for d in b.vector.entries().iter().chain(core::iter::once(&b.dot)) {
-                let e = full.entry(d.device).or_insert(0);
+                let e = full.entry(d.writer).or_insert(0);
                 *e = (*e).max(d.counter);
             }
         }
         let mut failures = Vec::new();
         for e in m.vector.entries() {
-            if full.get(&e.device).is_none_or(|c| *c < e.counter) {
+            if full.get(&e.writer).is_none_or(|c| *c < e.counter) {
                 failures.push(format!("{h:?} at {}: {e:?} beyond the full join", m.path));
             }
         }
@@ -735,7 +881,7 @@ impl World {
             k.contains(&u)
                 || k.iter().any(|x| {
                     self.index_meta(x).is_some_and(|xm| {
-                        xm.dot.device == ud.device
+                        xm.dot.writer == ud.writer
                             && xm.dot.counter > ud.counter
                             && (xm.path == um.path
                                 || rm.is_some_and(|rm| {
@@ -753,6 +899,22 @@ impl World {
         // By a cleanup's group: its because (any record that names u in a
         // group).
         self.named_by_a_group(&u, knows_it)
+    }
+
+    /// Property (a) judged from the history alone: a live version went by a
+    /// record made from it, or by a cleanup group whose `because` was; or by a
+    /// tree delete whose writer had it, short of 4.4's "Why it is safe" 8a.
+    fn made_from_it(&self, d: &Drop) -> bool {
+        let u = d.dropped;
+        if self.index_meta(&u).is_none_or(|m| m.deleted) {
+            return true;
+        }
+        let made = |r: &RecordHash| {
+            let tree = self.index_meta(r).is_some_and(|m| m.tree);
+            let from = if tree { &self.knows } else { &self.made };
+            from.get(r).is_some_and(|k| k.contains(&u))
+        };
+        d.by.iter().any(made) || self.named_by_a_group(&u, made)
     }
 
     /// Whether a cleanup of the history names `u` in a group whose
@@ -1188,6 +1350,24 @@ proptest! {
 }
 
 proptest! {
+    // A loss takes two writes at one path after a restore: more cases than the
+    // others need, so that some run meets one.
+    #![proptest_config(super::proptest_config(100))]
+
+    /// (a) judged from the history, not from what the devices hold: where
+    /// every store put back from a backup was noticed before the next write
+    /// (4.4, "Writer IDs"), no version goes by one that was not made from it.
+    #[test]
+    fn no_version_goes_by_one_not_made_from_it_a(ops in restored(), cap in prop_oneof![Just(2usize), Just(3), Just(32)]) {
+        let w = run(&ops, WRITERS, cap);
+        prop_assert!(w.unexplained.is_empty(), "{:#?}", w.unexplained);
+        for d in w.drops.iter().filter(|d| !d.sealed) {
+            prop_assert!(w.made_from_it(d), "(a) {d:?}");
+        }
+    }
+}
+
+proptest! {
     #![proptest_config(super::proptest_config(12))]
 
     /// (i) two records with one dot are both held on every tier, and two
@@ -1347,7 +1527,6 @@ fn store_matches(d: &Dev) -> Result<(), String> {
     let mut rng = d.rng.clone();
     let (ix, report) = crate::Index::open(
         super::kit::folder_key(d.ix.tier()),
-        d.id(),
         stored,
         d.clock,
         &mut |b| rng.fill(b),
@@ -1520,16 +1699,16 @@ proptest! {
         prop_assert!(fails.is_empty(), "{:#?}", fails);
     }
 
-    /// Pruning at the real cap: the mandatory devices' entries kept, then the
-    /// greatest counters, the smaller device ID first; counters unchanged.
+    /// Pruning at the real cap: the mandatory writer IDs' entries kept, then the
+    /// greatest counters, the smaller writer ID first; counters unchanged.
     #[test]
     fn pruning_keeps_the_mandatory_then_the_greatest(
         entries in proptest::collection::btree_map(any::<u8>(), 1u64..50, 0..64),
         mand in proptest::collection::btree_set(any::<u8>(), 0..32),
     ) {
-        use licketysync_keys::DeviceId;
-        let joined: BTreeMap<DeviceId, u64> = entries.iter().map(|(d, c)| (DeviceId([*d; 32]), *c)).collect();
-        let mandatory: BTreeSet<DeviceId> = mand.iter().map(|d| DeviceId([*d; 32])).collect();
+        use licketysync_keys::WriterId;
+        let joined: BTreeMap<WriterId, u64> = entries.iter().map(|(d, c)| (WriterId([*d; 32]), *c)).collect();
+        let mandatory: BTreeSet<WriterId> = mand.iter().map(|d| WriterId([*d; 32])).collect();
         let v = crate::write::prune(&joined, &mandatory, 32).unwrap();
         let present = mandatory.iter().filter(|d| joined.contains_key(d)).count();
         prop_assert_eq!(v.len(), joined.len().min(32.max(present)));
@@ -1537,15 +1716,15 @@ proptest! {
             prop_assert_eq!(v.get(d), joined[d], "mandatory kept");
         }
         for e in v.entries() {
-            prop_assert_eq!(Some(&e.counter), joined.get(&e.device));
+            prop_assert_eq!(Some(&e.counter), joined.get(&e.writer));
         }
-        let kept: BTreeSet<DeviceId> = v.entries().iter().map(|e| e.device).collect();
+        let kept: BTreeSet<WriterId> = v.entries().iter().map(|e| e.writer).collect();
         for (d, c) in &joined {
             if kept.contains(d) || mandatory.contains(d) {
                 continue;
             }
-            for e in v.entries().iter().filter(|e| !mandatory.contains(&e.device)) {
-                prop_assert!((e.counter, core::cmp::Reverse(e.device)) > (*c, core::cmp::Reverse(*d)), "a dropped entry outranks a kept one");
+            for e in v.entries().iter().filter(|e| !mandatory.contains(&e.writer)) {
+                prop_assert!((e.counter, core::cmp::Reverse(e.writer)) > (*c, core::cmp::Reverse(*d)), "a dropped entry outranks a kept one");
             }
         }
     }

@@ -67,7 +67,7 @@
 //!   committed index, pushes after the commit, a reset that draws an epoch
 //!   only once that epoch is committed.
 
-mod commit;
+pub(crate) mod commit;
 pub(crate) mod disk;
 mod exchange;
 mod serve;

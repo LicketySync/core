@@ -15,7 +15,7 @@ use licketysync_protocol::connection::Judgement;
 use licketysync_protocol::record::{Dot, Record};
 use proptest::prelude::*;
 
-use super::kit::{Dev, T0, dev, entry, folder_key, forge, sealed_file, unsigned, write_key};
+use super::kit::{Dev, T0, entry, folder_key, forge, sealed_file, unsigned, wid, write_key};
 use crate::state::{CROWD, Held, State};
 
 fn held(signed: SignedRecord, seq: u64) -> Held {
@@ -31,8 +31,8 @@ fn held(signed: SignedRecord, seq: u64) -> Held {
 
 /// A version, or a tree delete, of `path` with this dot and vector.
 fn version(path: &str, dot: (u8, u64), vector: &[(u8, u64)], tree: bool) -> SignedRecord {
-    let mut meta = sealed_file(path, dev(dot.0), dot.1);
-    meta.vector = vector.iter().map(|(d, c)| entry(dev(*d), *c)).collect();
+    let mut meta = sealed_file(path, wid(dot.0), dot.1);
+    meta.vector = vector.iter().map(|(d, c)| entry(wid(*d), *c)).collect();
     if tree {
         (meta.tree, meta.deleted, meta.kind) = (true, true, 2);
         (meta.size, meta.plain_hashes) = (0, vec![]);
@@ -84,7 +84,7 @@ proptest! {
         let mut now: Vec<Held> = Vec::new();
         let check = |state: &State, now: &[Held]| {
             for (dot, over) in &probes {
-                let dot = Dot { device: dev(dot.0), counter: dot.1 };
+                let dot = Dot { writer: wid(dot.0), counter: dot.1 };
                 let over: Vec<(u8, u64)> = over.iter().map(|(d, c)| (*d, *c)).collect();
                 let probe = held(version("d", (9, 100), &over, false), 0);
                 let meta = probe.meta().unwrap();
@@ -150,8 +150,8 @@ fn a_record_costs_the_same_however_many_versions_its_path_has() {
             d.ix.s.hold(held(r, i + 1), None);
         }
         let signed = |device: u8, counter, over: &[(u8, u64)]| {
-            let mut meta = sealed_file("f", dev(device), counter);
-            meta.vector = over.iter().map(|(d, c)| entry(dev(*d), *c)).collect();
+            let mut meta = sealed_file("f", wid(device), counter);
+            meta.vector = over.iter().map(|(d, c)| entry(wid(*d), *c)).collect();
             forge("f", &[super::kit::chunk(1)], &meta, &[])
         };
         for (what, record, judged, left) in [

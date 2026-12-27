@@ -20,13 +20,13 @@ use licketysync_protocol::record::Applied;
 use proptest::prelude::*;
 
 use super::kit::{
-    DAY, Dev, SEC, T0, chunk, cleanup, dev, forge, round, sealed_file, watermarked, write_key,
+    DAY, Dev, SEC, T0, chunk, cleanup, dev, forge, round, sealed_file, watermarked, wid, write_key,
 };
 use crate::Store as _;
 
 /// A tombstone by `device` at `counter`, forged.
 fn tombstone_at(path: &str, device: u8, counter: u64) -> licketysync_keys::records::SignedRecord {
-    let mut m = sealed_file(path, dev(device), counter);
+    let mut m = sealed_file(path, wid(device), counter);
     m.deleted = true;
     m.size = 0;
     m.plain_hashes.clear();
@@ -117,10 +117,10 @@ fn old_and_young_are_judged_without_overflow() {
 /// passes a tombstone, a tree delete or a cleanup with a `because` signs.
 #[test]
 fn a_check_signs_only_past_a_deletion_or_a_cleanup_with_a_because() {
-    let watermark_only = watermarked(dev(0xd1), T0 + 10, 5, &[]);
-    let case_c = cleanup(dev(0xd1), T0 + 11, &[(None, vec![RecordHash([7; 32])])]);
+    let watermark_only = watermarked(wid(0xd1), T0 + 10, 5, &[]);
+    let case_c = cleanup(wid(0xd1), T0 + 11, &[(None, vec![RecordHash([7; 32])])]);
     let case_b = cleanup(
-        dev(0xd1),
+        wid(0xd1),
         T0 + 12,
         &[(Some(RecordHash([8; 32])), vec![RecordHash([9; 32])])],
     );
@@ -159,7 +159,7 @@ fn a_candidate_at_or_below_the_greatest_watermark_signs_nothing() {
     w.accept(&u).unwrap();
     w.clock = T0 + TOMBSTONE_HORIZON;
     // The candidate is u's counter; a watermark there already: nothing.
-    w.accept(&watermarked(dev(0xd2), T0 + 20, T0 + 4, &[]))
+    w.accept(&watermarked(wid(0xd2), T0 + 20, T0 + 4, &[]))
         .unwrap();
     assert!(!w.holds(&t.hash()) && !w.holds(&u.hash()));
     assert_eq!(w.check(None).0.watermark, None);
@@ -247,7 +247,7 @@ fn read_and_sealed_holders_sign_nothing_and_keep_no_arrival() {
     w.accept(&t).unwrap();
     assert_eq!(w.store.arrival(&t.hash()), Some(T0 + 7), "kept, persisted");
     // A version keeps none.
-    let v = forge("v", &[chunk(1)], &sealed_file("v", dev(0xd1), T0 + 4), &[]);
+    let v = forge("v", &[chunk(1)], &sealed_file("v", wid(0xd1), T0 + 4), &[]);
     w.accept(&v).unwrap();
     assert_eq!(w.store.arrival(&v.hash()), None);
 }
@@ -289,10 +289,10 @@ fn arrivals_are_read_back_at_open_and_a_missing_one_takes_the_opens_reading() {
     let mut x = Dev::writer(0xa1);
     x.clock = T0;
     x.accept(&u).unwrap();
-    let w1 = watermarked(dev(0xd2), T0 + 50, T0 + 4, &[]);
+    let w1 = watermarked(wid(0xd2), T0 + 50, T0 + 4, &[]);
     x.accept(&w1).unwrap();
     assert!(!x.holds(&u.hash()));
-    let away = cleanup(dev(0xd3), T0 + 60, &[(None, vec![w1.hash()])]);
+    let away = cleanup(wid(0xd3), T0 + 60, &[(None, vec![w1.hash()])]);
     x.clock = T0 + 30 * DAY;
     x.accept(&away).unwrap();
     x.accept(&u).unwrap();
@@ -331,15 +331,15 @@ fn a_rise_that_expires_a_record_and_a_fall_owe_rounds() {
         m
     };
     // A rise below the tombstone: nothing expired, no round owed.
-    let low = watermarked(dev(0xd2), T0 + 20, T0 + 2, &[]);
+    let low = watermarked(wid(0xd2), T0 + 20, T0 + 2, &[]);
     assert!(!moved(&mut x, &low));
     assert_eq!(x.ix.watermark(), T0 + 2);
     // A rise past it: expired, a round owed.
-    let high = watermarked(dev(0xd2), T0 + 21, T0 + 3, &[]);
+    let high = watermarked(wid(0xd2), T0 + 21, T0 + 3, &[]);
     assert!(moved(&mut x, &high));
     assert!(!x.holds(&t.hash()));
     // A fall: the cleanup that carries H named away.
-    let away = cleanup(dev(0xd3), T0 + 22, &[(None, vec![high.hash()])]);
+    let away = cleanup(wid(0xd3), T0 + 22, &[(None, vec![high.hash()])]);
     assert!(moved(&mut x, &away));
     assert_eq!(x.ix.watermark(), T0 + 2);
     // The deletion is expired no longer: held when offered again.
@@ -351,7 +351,7 @@ fn a_rise_that_expires_a_record_and_a_fall_owe_rounds() {
 #[test]
 fn every_cleanup_carries_the_greatest_watermark_held() {
     let mut w = Dev::writer(0xa0);
-    w.accept(&watermarked(dev(0xd2), T0 + 2, T0 + 1, &[]))
+    w.accept(&watermarked(wid(0xd2), T0 + 2, T0 + 1, &[]))
         .unwrap();
     assert_eq!(w.ix.watermark(), T0 + 1);
     w.put("m/f", 1);
@@ -385,7 +385,7 @@ fn every_cleanup_carries_the_greatest_watermark_held() {
 #[test]
 fn a_forgotten_record_above_the_rounds_watermark_is_dropped_unnamed() {
     let t = tombstone_at("t", 0xd1, T0 + 3);
-    let high = watermarked(dev(0xd2), T0 + 21, T0 + 3, &[]);
+    let high = watermarked(wid(0xd2), T0 + 21, T0 + 3, &[]);
     let mut w = Dev::writer(0xa0);
     w.accept(&high).unwrap();
     let a = w.accept(&t).unwrap();
@@ -398,7 +398,7 @@ fn a_forgotten_record_above_the_rounds_watermark_is_dropped_unnamed() {
     let end = named.end_round();
     assert!(end.cleanup);
     // H falls before the round's end: the note is dropped, unnamed.
-    let away = cleanup(dev(0xd3), T0 + 22, &[(None, vec![high.hash()])]);
+    let away = cleanup(wid(0xd3), T0 + 22, &[(None, vec![high.hash()])]);
     w.accept(&away).unwrap();
     assert_eq!(w.ix.watermark(), 0);
     let end = w.end_round();
@@ -412,7 +412,7 @@ fn a_forgotten_record_above_the_rounds_watermark_is_dropped_unnamed() {
 #[test]
 fn the_cleanup_carrying_h_lost_at_rest_comes_back_from_a_peer() {
     let t = tombstone_at("t", 0xd1, T0 + 3);
-    let high = watermarked(dev(0xd2), T0 + 21, T0 + 3, &[]);
+    let high = watermarked(wid(0xd2), T0 + 21, T0 + 3, &[]);
     let mut x = Dev::reader(0xa1);
     let mut peer = Dev::reader(0xa2);
     for d in [&mut x, &mut peer] {
@@ -436,7 +436,7 @@ fn the_cleanup_carrying_h_lost_at_rest_comes_back_from_a_peer() {
 #[test]
 fn a_replayed_old_deletion_is_named_under_the_watermark_held() {
     let t = tombstone_at("t", 0xd1, T0 + 3);
-    let high = watermarked(dev(0xd2), T0 + 21, T0 + 3, &[]);
+    let high = watermarked(wid(0xd2), T0 + 21, T0 + 3, &[]);
     let mut w = Dev::writer(0xa0);
     w.accept(&high).unwrap();
     assert!(w.accept(&t).unwrap().noted);
@@ -462,12 +462,12 @@ fn a_replayed_old_deletion_is_named_under_the_watermark_held() {
 fn a_check_signs_nothing_in_a_transaction_that_signed_a_cleanup() {
     // A stale copy to name at the round's end: a version the held
     // tombstone covers.
-    let old = forge("t", &[chunk(1)], &sealed_file("t", dev(0xd1), T0 + 1), &[]);
-    let mut covering = sealed_file("t", dev(0xd1), T0 + 3);
+    let old = forge("t", &[chunk(1)], &sealed_file("t", wid(0xd1), T0 + 1), &[]);
+    let mut covering = sealed_file("t", wid(0xd1), T0 + 3);
     covering.deleted = true;
     covering.size = 0;
     covering.plain_hashes.clear();
-    covering.vector = vec![super::kit::entry(dev(0xd1), T0 + 1)];
+    covering.vector = vec![super::kit::entry(wid(0xd1), T0 + 1)];
     let tomb = forge("t", &[], &covering, &[]);
     let mut x = Dev::writer(0xa1);
     x.accept(&tomb).unwrap();
@@ -494,17 +494,17 @@ fn a_check_signs_nothing_in_a_transaction_that_signed_a_cleanup() {
 /// and falls once neither is.
 #[test]
 fn h_stays_while_any_cleanup_carrying_it_is_held() {
-    let w1 = watermarked(dev(0xd1), T0 + 30, T0 + 10, &[]);
-    let w2 = watermarked(dev(0xd2), T0 + 31, T0 + 10, &[]);
+    let w1 = watermarked(wid(0xd1), T0 + 30, T0 + 10, &[]);
+    let w2 = watermarked(wid(0xd2), T0 + 31, T0 + 10, &[]);
     let mut x = Dev::reader(0xa1);
     x.accept(&w1).unwrap();
     x.accept(&w2).unwrap();
     assert_eq!(x.ix.watermark(), T0 + 10);
-    x.accept(&cleanup(dev(0xd4), T0 + 50, &[(None, vec![w1.hash()])]))
+    x.accept(&cleanup(wid(0xd4), T0 + 50, &[(None, vec![w1.hash()])]))
         .unwrap();
     assert!(!x.holds(&w1.hash()) && x.holds(&w2.hash()));
     assert_eq!(x.ix.watermark(), T0 + 10, "the other still carries it");
-    x.accept(&cleanup(dev(0xd5), T0 + 51, &[(None, vec![w2.hash()])]))
+    x.accept(&cleanup(wid(0xd5), T0 + 51, &[(None, vec![w2.hash()])]))
         .unwrap();
     assert!(!x.holds(&w2.hash()));
     assert_eq!(x.ix.watermark(), 0, "none carries it");
@@ -521,7 +521,7 @@ fn the_open_expires_once_every_stored_record_is_in_whatever_their_order() {
     let v = d.put("t", 1);
     d.apply("t");
     let t = d.delete("t");
-    let w = watermarked(dev(0xd1), T0 + 500 * SEC, d.counter(&t), &[]);
+    let w = watermarked(wid(0xd1), T0 + 500 * SEC, d.counter(&t), &[]);
     let records = [d.signed(&v).clone(), d.signed(&t).clone(), w.clone()];
     let mut held = Vec::new();
     for order in [[0, 1, 2], [1, 2, 0]] {
@@ -535,7 +535,6 @@ fn the_open_expires_once_every_stored_record_is_in_whatever_their_order() {
         let mut rng = x.rng.clone();
         let (ix, _) = crate::Index::open(
             super::kit::folder_key(x.ix.tier()),
-            x.ix.own(),
             stored,
             x.clock,
             &mut |b| rng.fill(b),
@@ -571,9 +570,9 @@ proptest! {
             let n = u8::try_from(i).unwrap();
             let r = match kind {
                 0 => tombstone_at(&format!("t{i}"), 0xd1, *counter),
-                1 => forge(&format!("v{i}"), &[chunk(n)], &sealed_file(&format!("v{i}"), dev(0xd1), *counter), &[]),
-                2 => cleanup(dev(0xd1), *counter, &[(None, vec![RecordHash([n; 32])])]),
-                _ => cleanup(dev(0xd1), *counter, &[(Some(RecordHash([n; 32])), vec![RecordHash([n.wrapping_add(100); 32])])]),
+                1 => forge(&format!("v{i}"), &[chunk(n)], &sealed_file(&format!("v{i}"), wid(0xd1), *counter), &[]),
+                2 => cleanup(wid(0xd1), *counter, &[(None, vec![RecordHash([n; 32])])]),
+                _ => cleanup(wid(0xd1), *counter, &[(Some(RecordHash([n; 32])), vec![RecordHash([n.wrapping_add(100); 32])])]),
             };
             w.clock = *arrived * TOMBSTONE_HORIZON;
             w.accept(&r).unwrap();

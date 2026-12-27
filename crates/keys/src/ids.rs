@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Public identifiers: folder and device IDs, record and chunk hashes, path
+//! Public identifiers: folder, device and writer IDs, record and chunk hashes, path
 //! tags (file IDs) and set digests, 32 bytes each. All are public values and
 //! compare with `==` (`suites.md` 4.2: path tags and set digests included).
 //! The derivations themselves are with the keys they come from:
@@ -71,6 +71,12 @@ id32! {
     /// sequence a device's records belong to (section 5.3), never shown as an
     /// author.
     DeviceId
+}
+id32! {
+    /// A writer ID: 32 random bytes that a folder's index store draws, under
+    /// which a device counts what it writes in that folder (`protocol.md` 4.4,
+    /// "Writer IDs"). It names no device and is no key.
+    WriterId
 }
 id32! {
     /// A record's hash: `H("licketysync/v1/hash/record", body)` (section 5.1).

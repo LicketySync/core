@@ -156,6 +156,10 @@ pub enum EventKind {
     FilesWork,
     /// The power failed: the peer's files lost what was not synced.
     PowerCut,
+    /// The peer's store and files were kept, for a backup.
+    BackedUp,
+    /// The peer's store, files or both are a backup's from now on.
+    PutBack,
     /// The peer's watcher fails from now on.
     WatchFails,
     /// The peer's watcher works again, and a walk reports what it missed.
@@ -223,6 +227,8 @@ impl fmt::Display for TraceEvent {
             EventKind::FilesFail => f.write_str("files fail"),
             EventKind::FilesWork => f.write_str("files work"),
             EventKind::PowerCut => f.write_str("power cut"),
+            EventKind::BackedUp => f.write_str("backed up"),
+            EventKind::PutBack => f.write_str("put back"),
             EventKind::WatchFails => f.write_str("watcher fails"),
             EventKind::WatchWorks => f.write_str("watcher works"),
             EventKind::DiskAsk(what) => write!(f, "asks the disk to {what}"),
@@ -364,6 +370,8 @@ impl TraceEvent {
             EventKind::FilesFail => h.write(&[28]),
             EventKind::FilesWork => h.write(&[29]),
             EventKind::PowerCut => h.write(&[30]),
+            EventKind::BackedUp => h.write(&[36]),
+            EventKind::PutBack => h.write(&[37]),
             EventKind::DiskAsk(what) => {
                 h.write(&[31]);
                 h.write_bytes(what.as_bytes());
@@ -587,6 +595,8 @@ mod tests {
             EventKind::FilesFail,
             EventKind::FilesWork,
             EventKind::PowerCut,
+            EventKind::BackedUp,
+            EventKind::PutBack,
             EventKind::WatchFails,
             EventKind::WatchWorks,
             EventKind::DiskAsk("look"),

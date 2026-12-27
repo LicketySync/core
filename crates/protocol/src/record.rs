@@ -42,7 +42,7 @@ use licketysync_keys::records::{RecordType, SignRecordError, SignedRecord};
 use licketysync_keys::sealed_meta::{MetaError, RecordKeys};
 use licketysync_keys::sig::SignError;
 use licketysync_keys::{
-    CipherHash, DeviceId, FolderId, FolderVerifier, PathTag, RandomFill, RecordHash, WriteKey,
+    CipherHash, FolderId, FolderVerifier, PathTag, RandomFill, RecordHash, WriteKey, WriterId,
 };
 use prost::Message as _;
 
@@ -351,54 +351,54 @@ impl Record {
     }
 }
 
-/// A record's dot: the device that wrote it, as the signer claims it, and its
-/// counter (4.4, "Dots and counters").
+/// A record's dot: the writer ID it was written under, as the signer claims it,
+/// and its counter (4.4, "Dots and counters").
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Dot {
-    /// The writer's device ID.
-    pub device: DeviceId,
+    /// The writer ID the writer drew.
+    pub writer: WriterId,
     /// 1 to `MAX_COUNTER`.
     pub counter: u64,
 }
 
 /// A version vector (4.4): at most `MAX_VECTOR_ENTRIES` entries, ascending by
-/// device ID, each device once, each counter at least 1. A device absent
+/// writer ID, each once, each counter at least 1. One absent
 /// counts 0.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Vector(Vec<Dot>);
 
 impl Vector {
-    /// A vector of `entries`, which must be ascending by device ID, each
-    /// device once, each counter at least 1; `None` otherwise. Its length is
+    /// A vector of `entries`, which must be ascending by writer ID, each
+    /// once, each counter at least 1; `None` otherwise. Its length is
     /// not bounded here: a writer prunes before it signs, and a reader's
     /// step 7 refuses more than 32.
     #[must_use]
     pub fn from_sorted(entries: Vec<Dot>) -> Option<Self> {
         let ascending = entries
             .windows(2)
-            .all(|w| matches!(w, [a, b] if a.device < b.device));
+            .all(|w| matches!(w, [a, b] if a.writer < b.writer));
         (ascending && entries.iter().all(|d| d.counter >= 1)).then_some(Self(entries))
     }
 
-    /// The counter the vector gives `device`, 0 when absent.
+    /// The counter the vector gives `writer`, 0 when absent.
     #[must_use]
-    pub fn get(&self, device: &DeviceId) -> u64 {
+    pub fn get(&self, writer: &WriterId) -> u64 {
         self.0
-            .binary_search_by(|d| d.device.cmp(device))
+            .binary_search_by(|d| d.writer.cmp(writer))
             .ok()
             .and_then(|i| self.0.get(i))
             .map_or(0, |d| d.counter)
     }
 
     /// Whether the vector covers a record whose dot is `dot`:
-    /// `vector[dot.device] ≥ dot.counter` (4.4, "Coverage"). One entry is
+    /// `vector[dot.writer] ≥ dot.counter` (4.4, "Coverage"). One entry is
     /// read, never the whole vector.
     #[must_use]
     pub fn covers(&self, dot: &Dot) -> bool {
-        self.get(&dot.device) >= dot.counter
+        self.get(&dot.writer) >= dot.counter
     }
 
-    /// The entries, ascending by device ID.
+    /// The entries, ascending by writer ID.
     #[must_use]
     pub fn entries(&self) -> &[Dot] {
         &self.0
@@ -506,7 +506,7 @@ impl Meta {
 /// A cleanup's opened metadata (4.4, `CleanupMeta`), checked by step 7.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CleanupSeal {
-    /// The issuer's device ID, as the signer claims it, and its counter.
+    /// The issuer's dot: its writer ID, as the signer claims it, and its counter.
     pub dot: Dot,
     /// The watermark it carries (4.4, "Expiry by the watermark"): 0 for
     /// none, else below the dot's counter.
@@ -663,8 +663,8 @@ pub enum WriterFault {
     Path(PathError),
     /// The path's tag is not the record's `path_tag`.
     PathTag,
-    /// `device_id` is not 32 bytes: its length.
-    DeviceId(usize),
+    /// `writer_id` is not 32 bytes: its length.
+    WriterId(usize),
     /// `counter` is 0 or above `MAX_COUNTER`.
     Counter(u64),
     /// A cleanup's `forget_before` is not below its counter: no watermark of
@@ -677,15 +677,15 @@ pub enum WriterFault {
     },
     /// The vector has more than `MAX_VECTOR_ENTRIES` entries.
     VectorLength,
-    /// A vector entry's `device_id` is not 32 bytes: its length.
-    VectorDevice(usize),
+    /// A vector entry's `writer_id` is not 32 bytes: its length.
+    VectorWriter(usize),
     /// A vector entry's counter is 0.
     VectorCounterZero,
     /// A vector entry's counter is not below the record's.
     VectorCounterNotBelow,
-    /// The vector is not ascending by device ID.
+    /// The vector is not ascending by writer ID.
     VectorOrder,
-    /// The vector names a device twice.
+    /// The vector names a writer ID twice.
     VectorDuplicate,
     /// `tree` without `deleted`.
     TreeWithoutDeleted,
@@ -706,8 +706,25 @@ pub enum WriterFault {
     FileWithoutChunks,
     /// A `kind` this release does not know. The one fault that is not
     /// shared: the record may be a newer release's version, which this
-    /// release never names (4.4, "A newer release's version").
-    Kind(u32),
+    /// release never names (4.4, "A newer release's version"). What it says of
+    /// writer IDs still counts (4.4, "Writer IDs").
+    Kind(Box<Newer>),
+}
+
+/// What this release reads of a record whose `kind` it does not know: the
+/// parts whose checks of step 7 it passed before that one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Newer {
+    /// The kind on the wire.
+    pub kind: u32,
+    /// The path, of the grammar and under the record's own tag.
+    pub path: String,
+    /// The record's dot.
+    pub dot: Dot,
+    /// Its vector.
+    pub vector: Vector,
+    /// Whether it says that it is a deletion.
+    pub deleted: bool,
 }
 
 impl WriterFault {
@@ -726,7 +743,7 @@ impl fmt::Display for WriterFault {
             Self::Meta(e) => write!(f, "sealed metadata does not parse: {e}"),
             Self::Path(e) => write!(f, "{e}"),
             Self::PathTag => f.write_str("the path's tag is not the record's path tag"),
-            Self::DeviceId(n) => write!(f, "a device ID of {n} bytes"),
+            Self::WriterId(n) => write!(f, "a writer ID of {n} bytes"),
             Self::Counter(n) => write!(f, "counter {n} is out of range"),
             Self::Watermark {
                 forget_before,
@@ -736,13 +753,13 @@ impl fmt::Display for WriterFault {
                 "a watermark of {forget_before}, not below the cleanup's counter {counter}"
             ),
             Self::VectorLength => write!(f, "a vector of more than {MAX_VECTOR_ENTRIES} entries"),
-            Self::VectorDevice(n) => write!(f, "a vector entry's device ID of {n} bytes"),
+            Self::VectorWriter(n) => write!(f, "a vector entry's writer ID of {n} bytes"),
             Self::VectorCounterZero => f.write_str("a vector entry with counter 0"),
             Self::VectorCounterNotBelow => {
                 f.write_str("a vector entry whose counter is not below the record's")
             }
-            Self::VectorOrder => f.write_str("a vector not ascending by device ID"),
-            Self::VectorDuplicate => f.write_str("a vector naming one device twice"),
+            Self::VectorOrder => f.write_str("a vector not ascending by writer ID"),
+            Self::VectorDuplicate => f.write_str("a vector naming one writer ID twice"),
             Self::TreeWithoutDeleted => f.write_str("a tree delete that is not deleted"),
             Self::DeletedWithChunks => f.write_str("a deletion with chunks"),
             Self::TreeKindOrSize => f.write_str("a tree delete that is not a directory of size 0"),
@@ -751,24 +768,24 @@ impl fmt::Display for WriterFault {
             }
             Self::DirectoryWithChunks => f.write_str("a directory with chunks"),
             Self::FileWithoutChunks => f.write_str("a non-empty file without chunks"),
-            Self::Kind(k) => write!(f, "kind {k} is not known"),
+            Self::Kind(newer) => write!(f, "kind {} is not known", newer.kind),
         }
     }
 }
 
 impl std::error::Error for WriterFault {}
 
-/// The dot of opened metadata: a 32-byte device ID and a counter from 1 to
+/// The dot of opened metadata: a 32-byte writer ID and a counter from 1 to
 /// `MAX_COUNTER`.
-fn dot_of(device_id: &[u8], counter: u64) -> Result<Dot, WriterFault> {
-    let device = DeviceId::from_slice(device_id).ok_or(WriterFault::DeviceId(device_id.len()))?;
+fn dot_of(writer_id: &[u8], counter: u64) -> Result<Dot, WriterFault> {
+    let writer = WriterId::from_slice(writer_id).ok_or(WriterFault::WriterId(writer_id.len()))?;
     if !(1..=MAX_COUNTER).contains(&counter) {
         return Err(WriterFault::Counter(counter));
     }
-    Ok(Dot { device, counter })
+    Ok(Dot { writer, counter })
 }
 
-/// The vector's checks of step 7, in order: its length, each entry's device ID
+/// The vector's checks of step 7, in order: its length, each entry's writer ID
 /// and counter (at least 1, below the record's), then its order.
 fn vector_of(entries: &[VectorEntry], own: u64) -> Result<Vector, WriterFault> {
     if entries.len() > MAX_VECTOR_ENTRIES {
@@ -776,8 +793,8 @@ fn vector_of(entries: &[VectorEntry], own: u64) -> Result<Vector, WriterFault> {
     }
     let mut out = Vec::with_capacity(entries.len());
     for e in entries {
-        let device = DeviceId::from_slice(&e.device_id)
-            .ok_or(WriterFault::VectorDevice(e.device_id.len()))?;
+        let writer = WriterId::from_slice(&e.writer_id)
+            .ok_or(WriterFault::VectorWriter(e.writer_id.len()))?;
         if e.counter == 0 {
             return Err(WriterFault::VectorCounterZero);
         }
@@ -785,13 +802,13 @@ fn vector_of(entries: &[VectorEntry], own: u64) -> Result<Vector, WriterFault> {
             return Err(WriterFault::VectorCounterNotBelow);
         }
         out.push(Dot {
-            device,
+            writer,
             counter: e.counter,
         });
     }
     for w in out.windows(2) {
         if let [a, b] = w {
-            match a.device.cmp(&b.device) {
+            match a.writer.cmp(&b.writer) {
                 core::cmp::Ordering::Less => {}
                 core::cmp::Ordering::Equal => return Err(WriterFault::VectorDuplicate),
                 core::cmp::Ordering::Greater => return Err(WriterFault::VectorOrder),
@@ -815,7 +832,7 @@ fn open_index(
     if keys.path_tag(&m.path) != *path_tag {
         return Err(WriterFault::PathTag);
     }
-    let dot = dot_of(&m.device_id, m.counter)?;
+    let dot = dot_of(&m.writer_id, m.counter)?;
     let vector = vector_of(&m.vector, m.counter)?;
     if m.tree && !m.deleted {
         return Err(WriterFault::TreeWithoutDeleted);
@@ -832,7 +849,15 @@ fn open_index(
             hashes: m.plain_hashes.len(),
         });
     }
-    let kind = Kind::from_wire(m.kind).ok_or(WriterFault::Kind(m.kind))?;
+    let Some(kind) = Kind::from_wire(m.kind) else {
+        return Err(WriterFault::Kind(Box::new(Newer {
+            kind: m.kind,
+            path: m.path,
+            dot,
+            vector,
+            deleted: m.deleted,
+        })));
+    };
     if !m.deleted {
         match kind {
             Kind::Directory if !chunks.is_empty() => return Err(WriterFault::DirectoryWithChunks),
@@ -873,7 +898,7 @@ fn open_index(
 fn open_cleanup(keys: &RecordKeys, sealed: &[u8]) -> Result<CleanupSeal, WriterFault> {
     let plain = keys.open_cleanup_meta(sealed).map_err(WriterFault::Seal)?;
     let m = CleanupMeta::parse(&plain).map_err(WriterFault::Meta)?;
-    let dot = dot_of(&m.device_id, m.counter)?;
+    let dot = dot_of(&m.writer_id, m.counter)?;
     if m.forget_before >= dot.counter {
         return Err(WriterFault::Watermark {
             forget_before: m.forget_before,
@@ -898,7 +923,7 @@ pub enum DraftError {
     Replaces(usize),
     /// More than `MAX_VECTOR_ENTRIES` vector entries.
     Vector(usize),
-    /// A vector entry for one device twice.
+    /// A vector entry for one writer ID twice.
     VectorDuplicate,
     /// A vector entry whose counter is 0 or not below the record's.
     VectorCounter,
@@ -938,7 +963,7 @@ impl fmt::Display for DraftError {
             Self::WrongKeys => f.write_str("record keys of another folder"),
             Self::Replaces(n) => write!(f, "{n} names, over {MAX_REPLACES}"),
             Self::Vector(n) => write!(f, "{n} vector entries, over {MAX_VECTOR_ENTRIES}"),
-            Self::VectorDuplicate => f.write_str("a vector naming one device twice"),
+            Self::VectorDuplicate => f.write_str("a vector naming one writer ID twice"),
             Self::VectorCounter => f.write_str("a vector entry not below the record's counter"),
             Self::Counter(n) => write!(f, "counter {n} is out of range"),
             Self::Watermark {
@@ -980,7 +1005,7 @@ pub struct IndexDraft {
 /// repeat.
 #[derive(Clone, Debug)]
 pub struct CleanupDraft {
-    /// The issuer's device ID and counter.
+    /// The issuer's dot: its writer ID and counter.
     pub dot: Dot,
     /// The watermark: the greatest the writer holds, or the one it signs
     /// now; 0 for none, else below the dot's counter (4.4, "Expiry by the
@@ -1027,7 +1052,7 @@ fn as_reader_would(
 }
 
 impl IndexDraft {
-    /// The vector sorted ascending by device ID (`keys.md` 5.2 rule 5) and
+    /// The vector sorted ascending by writer ID (`keys.md` 5.2 rule 5) and
     /// checked as a reader's step 7 checks it.
     fn vector_entries(&self) -> Result<Vec<VectorEntry>, DraftError> {
         let mut entries = self.meta.vector.entries().to_vec();
@@ -1037,7 +1062,7 @@ impl IndexDraft {
         }
         if entries
             .windows(2)
-            .any(|w| matches!(w, [a, b] if a.device == b.device))
+            .any(|w| matches!(w, [a, b] if a.writer == b.writer))
         {
             return Err(DraftError::VectorDuplicate);
         }
@@ -1050,7 +1075,7 @@ impl IndexDraft {
         Ok(entries
             .iter()
             .map(|d| VectorEntry {
-                device_id: d.device.0.to_vec(),
+                writer_id: d.writer.0.to_vec(),
                 counter: d.counter,
             })
             .collect())
@@ -1059,7 +1084,7 @@ impl IndexDraft {
     /// Seals the metadata under the folder's record keys and `aad = folder_id
     /// || path_tag`, with 24 fresh bytes from `rng`, encodes the body
     /// canonically (`keys.md` 5.2: `replaces` ascending without repeats, the
-    /// vector ascending by device ID) and signs it with the folder key under
+    /// vector ascending by writer ID) and signs it with the folder key under
     /// `sig/index`. The result passes a reader's steps 1 and 7 (it goes
     /// through both before it is returned): a draft whose metadata fails a
     /// check of step 7 is refused with that fault.
@@ -1102,7 +1127,7 @@ impl IndexDraft {
                 .map(|h| h.0.to_vec())
                 .collect(),
             written_at: self.meta.written_at,
-            device_id: self.meta.dot.device.0.to_vec(),
+            writer_id: self.meta.dot.writer.0.to_vec(),
             counter: self.meta.dot.counter,
             vector,
             deleted: self.meta.deleted,
@@ -1178,7 +1203,7 @@ impl CleanupDraft {
             return Err(DraftError::Names(names));
         }
         let meta = CleanupMeta {
-            device_id: self.dot.device.0.to_vec(),
+            writer_id: self.dot.writer.0.to_vec(),
             counter: self.dot.counter,
             forget_before: self.forget_before,
         }

@@ -65,11 +65,10 @@ pub enum IssueKind {
     /// Every chunk of the file verified, but their plaintext lengths do not
     /// sum to the record's size (4.6; spec confirm 5d78a87).
     SizeMismatch,
-    /// A record under this device's own ID with a counter above its
-    /// high-water mark: the mark rose to it and a new epoch was drawn (4.5,
-    /// "Durability before transmission"). A hint, naming no one: this device
-    /// was restored from a backup, or a cloned disk image runs beside it
-    /// (`keys.md` 8.1).
+    /// A record that gives this device's writer ID a counter above every one it
+    /// wrote: a new writer ID and a new epoch were drawn (4.4, "Writer IDs"). A
+    /// hint, naming no one: this device was restored from a backup, or a cloned
+    /// disk image runs beside it (`keys.md` 8.1).
     OwnCounterAhead,
     /// The open dropped stored records, met bytes that do not decode, found
     /// the high-water mark corrupt, numbered the records afresh or dropped a
@@ -290,9 +289,8 @@ pub struct Counters {
     /// Conflict copies with no place on the disk, counted each time their
     /// path is applied: no name fits beside their path, or a copy before
     /// them in display order has their name. A write at the path leaves such
-    /// a copy a head, a conflict, and its own writer refuses to write there
-    /// (4.4, "What becomes of a conflict copy";
-    /// `WriteFailure::OwnVersionNotOnDisk`).
+    /// a copy a head, a conflict, and one of its own writer's goes under a new
+    /// writer ID (4.4, "What becomes of a conflict copy", "Writer IDs" 4).
     pub copies_unplaced: u64,
     /// Files a scan found whose reading the disk refused
     /// (`IssueKind::DiskRefused`).

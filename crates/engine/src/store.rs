@@ -19,7 +19,8 @@
 //! | `e/a/<f>/<record hash>` | at a write holder, the arrival of a tombstone, tree delete or cleanup held (8 bytes, microseconds since the Unix epoch), outside its envelope (`protocol.md` 4.4, "Arrival"); removed with its record |
 //! | `e/b/<f>/<record hash>` | a record kept only as a base: its envelope |
 //! | `e/s/<f>/<path tag><place>` | a base slot: the record hash there; `<place>` is `0` for the path itself, or `1` and the copy's name |
-//! | `e/m/<f>` | the folder's metadata: high-water mark, next local sequence number, index epoch (8 bytes each), then, once this device has signed a watermark in the folder, the wall clock's reading when it last did (8 bytes) |
+//! | `e/m/<f>` | the folder's metadata: high-water mark, next local sequence number, index epoch (8 bytes each), then, at a write holder, its writer ID (32 bytes) and the greatest counter written under it (8 bytes) (`protocol.md` 4.4, "Writer IDs"), then, once this device has signed a watermark in the folder, the wall clock's reading when it last did (8 bytes) |
+//! | `e/n/<f>/<record hash>` | empty: a record or base that an open dropped, until a good copy is held again. For a row whose key ends in no hash, the first 32 bytes of what it ends in, filled up with zeros |
 //! | `e/p/<f>/<device ID>` | the per-peer state: epoch, cursor, when the last round ended, the names window and its count (8 bytes each), caught up (1 byte) |
 //! | `e/c/<f>/<cipher hash>` | a stored chunk blob (`nonce \|\| ciphertext`) |
 //! | `e/h/<f>/<cipher hash>` | empty: marks a stored chunk, so a start scans these keys and not the blobs |
@@ -57,7 +58,7 @@ use std::collections::BTreeSet;
 
 use licketysync_index::{ChangeSet, PeerState, Place, Stored, StoredMeta};
 use licketysync_keys::records::SignedRecord;
-use licketysync_keys::{CipherHash, DeviceId, FolderId, PathTag, RecordHash};
+use licketysync_keys::{CipherHash, DeviceId, FolderId, PathTag, RecordHash, WriterId};
 
 use crate::runtime::{Storage, StorageError};
 
@@ -71,6 +72,8 @@ const BASE_ONLY: &[u8] = b"e/b/";
 const SLOTS: &[u8] = b"e/s/";
 /// The prefix of every folder's metadata.
 const META: &[u8] = b"e/m/";
+/// The prefix of every record or base that an open dropped.
+const DROPPED: &[u8] = b"e/n/";
 /// The prefix of every per-peer state.
 const PEERS: &[u8] = b"e/p/";
 /// The prefix of every stored chunk blob.
@@ -206,20 +209,30 @@ fn u64_at(bytes: &[u8], i: usize) -> Option<u64> {
 }
 
 fn encode_meta(m: &StoredMeta) -> Vec<u8> {
-    [m.hw, m.next_seq, m.epoch]
-        .iter()
-        .chain(m.last_signed_us.as_ref())
-        .flat_map(|n| n.to_be_bytes())
-        .collect()
+    let mut out = [m.hw, m.next_seq, m.epoch].map(u64::to_be_bytes).concat();
+    if let Some(writer) = &m.writer {
+        out.extend_from_slice(writer.as_bytes());
+        out.extend_from_slice(&m.wrote.to_be_bytes());
+    }
+    out.extend(m.last_signed_us.into_iter().flat_map(u64::to_be_bytes));
+    out
 }
 
 fn decode_meta(bytes: &[u8]) -> Option<StoredMeta> {
-    let last_signed_us = match bytes.len() {
-        24 => None,
-        32 => Some(u64_at(bytes, 3)?),
+    // With no writer ID and with one, each with and without the last reading.
+    let (writer, signed) = match bytes.len() {
+        24 => (false, None),
+        32 => (false, Some(3)),
+        64 => (true, None),
+        72 => (true, Some(8)),
         _ => return None,
     };
+    let last_signed_us = signed.and_then(|i| u64_at(bytes, i));
+    let wrote = writer.then(|| u64_at(bytes, 7)).flatten().unwrap_or(0);
+    let writer = writer.then(|| bytes.get(24..56).and_then(WriterId::from_slice));
     Some(StoredMeta {
+        writer: writer.flatten(),
+        wrote,
         hw: u64_at(bytes, 0)?,
         next_seq: u64_at(bytes, 1)?,
         epoch: u64_at(bytes, 2)?,
@@ -273,10 +286,20 @@ pub(crate) fn suffix<'a>(key: &'a [u8], start: &[u8]) -> Option<&'a [u8]> {
     key.get(start.len()..)
 }
 
+/// The record hash that `key` ends in after `start`; of one that ends in none,
+/// what stands for it, the same at every start.
+fn hash_in(key: &[u8], start: &[u8]) -> RecordHash {
+    let mut hash = [0; 32];
+    let end = suffix(key, start).unwrap_or_default();
+    hash.iter_mut().zip(end).for_each(|(to, from)| *to = *from);
+    RecordHash(hash)
+}
+
 /// Everything committed (and staged) under the folder's prefixes, for
 /// [`licketysync_index::Index::open`]. An entry that does not decode, a
-/// record whose key is not its hash included, is counted in
-/// `Stored::undecodable` and left out (gap G6).
+/// record whose key is not its hash included, is left out and counted in
+/// `Stored::undecodable`, or, a record or base, named in `Stored::unreadable`
+/// (gap G6).
 ///
 /// # Errors
 /// The storage's own error when it cannot be read.
@@ -292,7 +315,7 @@ pub(crate) fn load(storage: &dyn Storage, folder: &FolderId) -> Result<Loaded, S
             .filter(|r| suffix(&key, &start) == Some(r.hash().as_bytes().as_slice()));
         match (record, u64_at(&value, 0)) {
             (Some(r), Some(seq)) => out.stored.records.push((r, seq)),
-            _ => bad += 1,
+            _ => out.stored.unreadable.push(hash_in(&key, &start)),
         }
     }
     let start = prefix(ARRIVALS, folder);
@@ -315,7 +338,7 @@ pub(crate) fn load(storage: &dyn Storage, folder: &FolderId) -> Result<Loaded, S
             .filter(|r| suffix(&key, &start) == Some(r.hash().as_bytes().as_slice()))
         {
             Some(r) => out.stored.base_only.push(r),
-            None => bad += 1,
+            None => out.stored.unreadable.push(hash_in(&key, &start)),
         }
     }
     let start = prefix(SLOTS, folder);
@@ -339,6 +362,14 @@ pub(crate) fn load(storage: &dyn Storage, folder: &FolderId) -> Result<Loaded, S
         out.existed = true;
         match decode_meta(&bytes) {
             Some(m) => out.stored.meta = Some(m),
+            None => bad += 1,
+        }
+    }
+    let start = prefix(DROPPED, folder);
+    for (key, _) in storage.scan(&start)? {
+        out.existed = true;
+        match suffix(&key, &start).and_then(RecordHash::from_slice) {
+            Some(h) => out.stored.failed.push(h),
             None => bad += 1,
         }
     }
@@ -415,6 +446,14 @@ pub(crate) fn stage_changes(
     }
     if let Some(meta) = &changes.meta {
         storage.put(&meta_key(folder), &encode_meta(meta))?;
+    }
+    for (hash, noted) in &changes.failed {
+        let key = key_of(DROPPED, folder, hash.as_bytes());
+        if *noted {
+            storage.put(&key, &[])?;
+        } else {
+            storage.delete(&key)?;
+        }
     }
     for ((tag, place), record) in &changes.bases {
         let key = slot_key(folder, tag, place);
@@ -499,7 +538,10 @@ mod tests {
                 next_seq: 3,
                 epoch: 9,
                 last_signed_us: Some(12),
+                writer: Some(WriterId([8; 32])),
+                wrote: 6,
             }),
+            failed: vec![(RecordHash([2; 32]), true)],
             peers: vec![(
                 DeviceId([5; 32]),
                 Some(PeerState {
@@ -540,6 +582,7 @@ mod tests {
         assert_eq!(bases, want);
         assert_eq!(loaded.stored.meta, c.meta);
         assert_eq!(loaded.stored.arrivals, c.arrivals);
+        assert_eq!(loaded.stored.failed, [RecordHash([2; 32])]);
         assert_eq!(
             loaded.stored.peers,
             vec![(c.peers[0].0, c.peers[0].1.unwrap())]
@@ -560,6 +603,7 @@ mod tests {
             base_only_remove: vec![c.base_only_put[0].hash()],
             bases: vec![(c.bases[1].0.clone(), None)],
             peers: vec![(c.peers[0].0, None)],
+            failed: vec![(RecordHash([2; 32]), false)],
             ..ChangeSet::default()
         };
         stage_changes(&mut s, &f, &later).unwrap();
@@ -577,7 +621,10 @@ mod tests {
         assert!(loaded.stored.base_only.is_empty());
         assert_eq!(loaded.stored.bases.len(), 1);
         assert!(loaded.stored.peers.is_empty());
-        assert_eq!(loaded.stored.undecodable, 2);
+        assert!(loaded.stored.failed.is_empty());
+        let unreadable = [RecordHash([0; 32]), RecordHash([1; 32])];
+        assert_eq!(loaded.stored.unreadable, unreadable);
+        assert_eq!(loaded.stored.undecodable, 0);
         assert_eq!(load(&s, &FolderId([7; 32])).unwrap().stored.undecodable, 1);
     }
 
@@ -615,8 +662,9 @@ mod tests {
     #[test]
     fn every_kind_of_entry_that_does_not_decode_is_counted_once() {
         // Gap G6: an entry that does not decode is counted in
-        // `Stored::undecodable` and left out, whatever its kind; one of each
-        // kind counts one each, alone or all together.
+        // `Stored::undecodable`, or named in `Stored::unreadable`, and left out,
+        // whatever its kind; one of each kind counts one each, alone or all
+        // together.
         let f = FolderId([9; 32]);
         let mut slot = [4u8; 32].to_vec();
         slot.push(2); // a place that is neither the path (0) nor a copy (1)
@@ -629,6 +677,7 @@ mod tests {
             (meta_key(&f), b"short".to_vec()),
             (key_of(ARRIVALS, &f, &[6; 32]), b"short".to_vec()),
             (key_of(ARRIVALS, &f, b"short"), [0u8; 8].to_vec()),
+            (key_of(DROPPED, &f, b"short"), Vec::new()),
             (key_of(PEERS, &f, &[5; 32]), peer),
             (key_of(FREES, &f, b"short"), Vec::new()),
         ];
@@ -640,20 +689,35 @@ mod tests {
             s.commit().unwrap();
             load(&s, &f).unwrap()
         };
+        let counted = |l: &Loaded| l.stored.undecodable + l.stored.unreadable.len();
         for entry in &bad {
             let loaded = load_of(core::slice::from_ref(entry));
-            assert_eq!(loaded.stored.undecodable, 1, "{:?}", entry.0);
+            assert_eq!(counted(&loaded), 1, "{:?}", entry.0);
+            assert!(loaded.stored.failed.is_empty());
             assert!(loaded.stored.records.is_empty() && loaded.stored.base_only.is_empty());
             assert!(loaded.stored.bases.is_empty() && loaded.stored.peers.is_empty());
             assert!(loaded.stored.meta.is_none() && loaded.pending_free.is_empty());
         }
-        assert_eq!(load_of(&bad).stored.undecodable, bad.len());
-        // Metadata of 24 bytes (no watermark signed yet) and 32 (the last
-        // signing's reading) decode; any other length does not.
-        for (len, decodes) in [(24, true), (32, true), (33, false), (31, false)] {
+        let all = load_of(&bad);
+        assert_eq!(counted(&all), bad.len());
+        // A record whose key ends in no hash has one all the same.
+        let odd = |end: &[u8]| {
+            let row = (key_of(RECORDS, &f, end), b"x".to_vec());
+            load_of(&[row]).stored.unreadable
+        };
+        let mut short = [0; 32];
+        short[..5].copy_from_slice(b"short");
+        assert_eq!(odd(b"short"), [RecordHash(short)]);
+        assert_eq!(odd(&[7; 40]), [RecordHash([7; 32])]);
+        // Metadata decodes with no writer ID and with one, each before and
+        // after a watermark was signed; of any other length it does not.
+        let whole = [24, 32, 64, 72];
+        for (len, decodes) in (0..80).map(|n| (n, whole.contains(&n))) {
             let loaded = load_of(&[(meta_key(&f), vec![0u8; len])]);
             assert_eq!(loaded.stored.meta.is_some(), decodes, "{len}");
             assert_eq!(loaded.stored.undecodable, usize::from(!decodes), "{len}");
+            let writer = loaded.stored.meta.and_then(|m| m.writer);
+            assert_eq!(writer.is_some(), len == 64 || len == 72, "{len}");
         }
     }
 
@@ -705,7 +769,8 @@ mod tests {
         for (kind, row) in others {
             let loaded = load_of(&[free.clone(), row]);
             assert!(loaded.existed, "a bad {kind} row");
-            assert_eq!(loaded.stored.undecodable, 1, "a bad {kind} row");
+            let bad = loaded.stored.undecodable + loaded.stored.unreadable.len();
+            assert_eq!(bad, 1, "a bad {kind} row");
             assert_eq!(loaded.pending_free.len(), 1, "a bad {kind} row");
         }
     }

@@ -23,9 +23,9 @@
 //!   hashes share their first four bytes), the first in display order has
 //!   the slot, on every device alike. A copy with no slot has no place on
 //!   the disk, and one that no name fits or whose name another has is
-//!   counted (`copies_unplaced`): a write leaves it a head, and its own
-//!   writer refuses to write the path (`WriteFailure::OwnVersionNotOnDisk`),
-//!   as it does while any version of its own there is not on its disk.
+//!   counted (`copies_unplaced`): a write leaves it a head, and one of its own
+//!   writer goes under a new writer ID (4.4, "Writer IDs" 4), as it does while
+//!   any version of its own there is not on its disk.
 //!   A directory above the path that is deleted gets no tree delete that would
 //!   cover the copy (`Index::tree_delete_takes_unseen`), which no device had on
 //!   its disk (4.4, "Why it is safe" 8a);
@@ -264,10 +264,6 @@ pub(crate) struct OnDisk {
     /// those that a listing, a report or a look has missed since.
     /// Bounded by the paths held.
     pub(crate) unsure: BTreeSet<String>,
-    /// Paths where a file a person changed is in the way of a version of this
-    /// device's own, which goes to its copy name for that
-    /// (`Engine::set_aside`).
-    pub(crate) aside: BTreeSet<String>,
     /// Files whose bases say they are here and that nothing was seen of since
     /// something hid them, or ever (`crate::entries`). Bounded by the bases.
     pub(crate) unseen: BTreeSet<String>,
@@ -296,12 +292,7 @@ pub(crate) struct OnDisk {
 
 /// The slots of `path` (module documentation), and the number of its conflict
 /// copies that have no place on the disk.
-pub(crate) fn slots(
-    index: &Index,
-    book: &ChunkBook,
-    aside: &BTreeSet<String>,
-    path: &str,
-) -> (Vec<Slot>, u64) {
+pub(crate) fn slots(index: &Index, book: &ChunkBook, path: &str) -> (Vec<Slot>, u64) {
     let mut bases: BTreeMap<Place, Version> = BTreeMap::new();
     for (place, _) in index.bases(path) {
         if let Some(b) = index.base(path, place.clone()) {
@@ -330,7 +321,7 @@ pub(crate) fn slots(
                 BTreeMap::from([(Place::Path, removed)])
             });
         } else if !view.heads.is_empty() {
-            unplaced = heads_now(index, book, &view, aside.contains(path), &mut now);
+            unplaced = heads_now(index, book, &view, &mut now);
         }
     }
     let places: BTreeSet<Place> = bases.keys().chain(now.keys()).cloned().collect();
@@ -349,7 +340,6 @@ fn heads_now(
     index: &Index,
     book: &ChunkBook,
     view: &PathView,
-    aside: bool,
     now: &mut BTreeMap<Place, Version>,
 ) -> u64 {
     // `None` while its content is not all here: some chunk it names is not
@@ -370,7 +360,6 @@ fn heads_now(
         })
     };
     let first = view.heads.first();
-    let shown = now.get(&Place::Path).map(|v| v.record);
     if let Some(version) = first.and_then(arrived) {
         now.insert(Place::Path, version);
     }
@@ -388,13 +377,6 @@ fn heads_now(
             }
             _ => bump(&mut unplaced),
         }
-    }
-    if aside
-        && let Some(first) = first
-        && shown != Some(first.hash)
-        && let Some(name) = copy_name(&view.path, &first.hash)
-    {
-        names.entry(name).or_insert(first);
     }
     // A copy slot goes only once it no longer holds the copy it is for,
     // whether or not that copy's chunks are stored now (one forgotten after
@@ -429,11 +411,8 @@ fn apply_path(
     {
         counters.paths_applied += 1;
     }
-    let (slots, unplaced) = slots(txn.index(), book, &disk.aside, path);
+    let (slots, unplaced) = slots(txn.index(), book, path);
     counters.copies_unplaced = counters.copies_unplaced.saturating_add(unplaced);
-    if slots.iter().any(|s| s.place == Place::Path && s.settled()) {
-        disk.aside.remove(path);
-    }
     if disk.copies.contains_key(path) {
         // The conflict copy of this name may have waited for it.
         disk.due.insert(path.to_owned());

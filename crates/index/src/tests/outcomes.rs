@@ -21,8 +21,8 @@ use prost::Message as _;
 use serde_json::{Value, json};
 
 use super::kit::{
-    Dev, SEC, T0, chunk, cleanup, dev, entry, forge, forged, garbage, judgement, row, sealed_file,
-    watermarked,
+    Dev, SEC, T0, chunk, cleanup, entry, forge, forged, garbage, judgement, row, sealed_file,
+    watermarked, wid,
 };
 use super::vectors::{check, h};
 use crate::{Accepted, Change};
@@ -143,8 +143,8 @@ fn vector_outcomes() {
     // covering nothing, replaced only by a name; the issue names the record.
     {
         let bad = {
-            let mut m = sealed_file("docs/f", dev(0xd0), T0);
-            m.vector = vec![entry(dev(0xd1), T0)];
+            let mut m = sealed_file("docs/f", wid(0xd0), T0);
+            m.vector = vec![entry(wid(0xd1), T0)];
             forge("docs/f", &[chunk(1)], &m, &[])
         };
         let mut w = Dev::writer(0xa0);
@@ -169,35 +169,37 @@ fn vector_outcomes() {
         );
     }
 
-    // A record under this device's own ID above its high-water mark: held,
-    // the mark raised to it, a new epoch, the informational row; one at the
-    // mark: nothing.
+    // A record under this device's writer ID above every counter it wrote:
+    // held, the mark raised to it, a new writer ID and epoch, the
+    // informational row; one more under the ID it gave up: nothing.
     {
         let mut w = Dev::writer(0xa0);
         w.put("docs/mine", 1);
-        let hw = w.ix.hw();
+        let (old, hw) = (w.wid(), w.ix.hw());
         let epoch = w.ix.epoch();
         let ahead = forge(
             "docs/other",
             &[chunk(2)],
-            &sealed_file("docs/other", w.id(), hw + 5),
+            &sealed_file("docs/other", old, hw + 5),
             &[],
         );
         let a = w.accept(&ahead).unwrap();
         assert!(a.own_ahead && a.rows.contains(&Cause::OwnCounterAhead));
         assert_eq!(w.ix.hw(), hw + 5);
         assert_ne!(w.ix.epoch(), epoch, "a new epoch");
-        let at = forge(
+        let new = w.wid();
+        assert_ne!(new, old, "a new writer ID");
+        let more = forge(
             "docs/third",
             &[chunk(3)],
-            &sealed_file("docs/third", w.id(), hw + 5),
+            &sealed_file("docs/third", old, hw + 9),
             &[],
         );
-        let b = w.accept(&at).unwrap();
-        assert!(!b.own_ahead);
+        let b = w.accept(&more).unwrap();
+        assert!(!b.own_ahead && w.wid() == new);
         case(
-            "own-device-id-above-and-at-the-high-water-mark",
-            "a record under this device's ID five above its mark, then one at the mark",
+            "own-writer-id-above-every-counter-written",
+            "a record under this device's writer ID five above every counter it wrote, then one more under that ID",
             vec![accepted(&a), accepted(&b)],
         );
     }
@@ -208,7 +210,7 @@ fn vector_outcomes() {
     // microsecond ahead, and the counter ceiling itself: all held.
     {
         let mut w = Dev::writer(0xa0);
-        let far = dev(0xf1);
+        let far = wid(0xf1);
         let steps: Vec<Value> = [
             ("docs/behind", 1),
             ("docs/ahead", T0 + TOMBSTONE_HORIZON + 1),
@@ -244,9 +246,9 @@ fn vector_outcomes() {
     // passes it; one whose watermark equals its counter is a writer fault,
     // held opaque, its watermark counting for nothing.
     {
-        let only = watermarked(dev(0xd2), T0 + 20, T0 + 10, &[]);
-        let none = watermarked(dev(0xd2), T0 + 5, 0, &[]);
-        let fault = watermarked(dev(0xd2), T0 + 30, T0 + 30, &[]);
+        let only = watermarked(wid(0xd2), T0 + 20, T0 + 10, &[]);
+        let none = watermarked(wid(0xd2), T0 + 5, 0, &[]);
+        let fault = watermarked(wid(0xd2), T0 + 30, T0 + 30, &[]);
         let mut steps = Vec::new();
         for mut x in [Dev::writer(0xa0), Dev::reader(0xa1), Dev::sealed(0xa2)] {
             let key_holder = x.ix.tier() != licketysync_keys::Tier::Sealed;
@@ -295,15 +297,15 @@ fn vector_outcomes() {
         let good = forge(
             "docs/s",
             &[chunk(1)],
-            &sealed_file("docs/s", dev(0xd0), 10),
+            &sealed_file("docs/s", wid(0xd0), 10),
             &[],
         );
-        let mut m = sealed_file("docs/s", dev(0xe0), 20);
-        m.vector = vec![entry(dev(0xd0), 20)];
+        let mut m = sealed_file("docs/s", wid(0xe0), 20);
+        m.vector = vec![entry(wid(0xd0), 20)];
         let bad = forge("docs/s", &[chunk(2)], &m, &[]);
-        let mut cover = sealed_file("docs/s", dev(0xd0), 30);
-        cover.vector = vec![entry(dev(0xd0), 10), entry(dev(0xe0), 20)];
-        cover.vector.sort_by(|a, b| a.device_id.cmp(&b.device_id));
+        let mut cover = sealed_file("docs/s", wid(0xd0), 30);
+        cover.vector = vec![entry(wid(0xd0), 10), entry(wid(0xe0), 20)];
+        cover.vector.sort_by(|a, b| a.writer_id.cmp(&b.writer_id));
         let later = forge("docs/s", &[chunk(3)], &cover, &[]);
         for mut x in [Dev::writer(0xa0), Dev::reader(0xa1)] {
             let order: [&licketysync_keys::records::SignedRecord; 2] = if first_bad {
@@ -417,7 +419,7 @@ fn vector_outcomes() {
     // A tree delete of kind 1, and one of size 5: shared writer faults, held
     // opaque, named by the next write at the path, which every tier drops.
     {
-        let mut m1 = sealed_file("docs", dev(0xd0), 10);
+        let mut m1 = sealed_file("docs", wid(0xd0), 10);
         m1.deleted = true;
         m1.tree = true;
         m1.size = 0;
@@ -456,7 +458,7 @@ fn vector_outcomes() {
     // only once the signature verifies, so it is forged that closes, at every
     // tier, and nothing is staged.
     {
-        let mut m = sealed_file("docs/faulty", dev(0xd0), 12);
+        let mut m = sealed_file("docs/faulty", wid(0xd0), 12);
         m.tree = true;
         let faulty = forged(&forge("docs/faulty", &[chunk(4)], &m, &[]));
         for mut x in [Dev::writer(0xa0), Dev::reader(0xa1), Dev::sealed(0xa2)] {
@@ -474,7 +476,7 @@ fn vector_outcomes() {
     // A cleanup is held at every tier; at a sealed holder its counter is not
     // read.
     {
-        let c = cleanup(dev(0xd0), T0, &[(None, vec![RecordHash([7; 32])])]);
+        let c = cleanup(wid(0xd0), T0, &[(None, vec![RecordHash([7; 32])])]);
         let mut s = Dev::sealed(0xa3);
         let a = s.accept(&c).unwrap();
         assert_eq!(a.judgement, Judgement::Held);
@@ -508,20 +510,20 @@ fn an_opaque_record_moves_neither_the_mark_nor_the_greatest_watermark() {
     let t = w.delete("t");
     let t_counter = w.counter(&t);
     let hw = w.ix.hw();
-    let mut m = sealed_file("x", w.id(), hw + 10);
+    let mut m = sealed_file("x", w.wid(), hw + 10);
     m.tree = true;
     let bad = forge("x", &[chunk(1)], &m, &[]);
     let a = w.accept(&bad).unwrap();
     assert_eq!(a.judgement, Judgement::HeldOpaque);
     assert!(!a.own_ahead);
     assert_eq!(w.ix.hw(), hw);
-    let c = watermarked(dev(0xd2), t_counter, t_counter, &[]);
+    let c = watermarked(wid(0xd2), t_counter, t_counter, &[]);
     let a = w.accept(&c).unwrap();
     assert_eq!(a.judgement, Judgement::HeldOpaque);
     assert_eq!((w.ix.hw(), w.ix.watermark()), (hw, 0));
     assert!(w.holds(&t), "the tombstone not expired");
     // The same watermark one below its own counter passes the tombstone.
-    let c = watermarked(dev(0xd2), t_counter + 1, t_counter, &[]);
+    let c = watermarked(wid(0xd2), t_counter + 1, t_counter, &[]);
     let a = w.accept(&c).unwrap();
     assert_eq!(a.judgement, Judgement::Held);
     assert_eq!(a.dropped, vec![t]);
@@ -542,9 +544,9 @@ fn a_stale_copy_is_verified_before_it_is_noted() {
     // copy is D's v2, which W holds covered by a third record that does not
     // name it.
     w.accept(e.signed(&e2)).unwrap();
-    let mut m = sealed_file("docs/a", dev(0xc0), T0 + 50);
-    m.vector = vec![entry(d.id(), T0 + 1), entry(e.id(), T0 + 2)];
-    m.vector.sort_by(|a, b| a.device_id.cmp(&b.device_id));
+    let mut m = sealed_file("docs/a", wid(0xc0), T0 + 50);
+    m.vector = vec![entry(d.wid(), T0 + 1), entry(e.wid(), T0 + 2)];
+    m.vector.sort_by(|a, b| a.writer_id.cmp(&b.writer_id));
     let over = forge("docs/a", &[chunk(4)], &m, &[e2]);
     w.accept(&over).unwrap();
     // v2 is covered by `over` (d: T0 + 1) and named by nothing W holds.
@@ -567,7 +569,7 @@ fn a_stale_copy_is_verified_before_it_is_noted() {
 fn a_deletion_or_cleanup_at_the_greatest_watermark_expires_and_one_above_it_does_not() {
     let h = T0 + 100;
     let deletion = |path: &str, counter: u64, tree: bool| {
-        let mut m = sealed_file(path, dev(2), counter);
+        let mut m = sealed_file(path, wid(2), counter);
         m.deleted = true;
         m.size = 0;
         m.plain_hashes.clear();
@@ -578,7 +580,7 @@ fn a_deletion_or_cleanup_at_the_greatest_watermark_expires_and_one_above_it_does
         forge(path, &[], &m, &[])
     };
     for mut x in [Dev::reader(0xa1), Dev::writer(0xa0)] {
-        let w = watermarked(dev(1), h + 50, h, &[]);
+        let w = watermarked(wid(1), h + 50, h, &[]);
         assert_eq!(x.judge(&w), Ok(Judgement::Held));
         assert_eq!(x.ix.watermark(), h);
         for (name, at, above) in [
@@ -594,8 +596,8 @@ fn a_deletion_or_cleanup_at_the_greatest_watermark_expires_and_one_above_it_does
             ),
             (
                 "cleanup",
-                cleanup(dev(3), h, &[(None, vec![RecordHash([7; 32])])]),
-                cleanup(dev(3), h + 1, &[(None, vec![RecordHash([8; 32])])]),
+                cleanup(wid(3), h, &[(None, vec![RecordHash([7; 32])])]),
+                cleanup(wid(3), h + 1, &[(None, vec![RecordHash([8; 32])])]),
             ),
         ] {
             let judged = if x.ix.key().write_key().is_some() {
@@ -608,7 +610,7 @@ fn a_deletion_or_cleanup_at_the_greatest_watermark_expires_and_one_above_it_does
             assert_eq!(x.judge(&above), Ok(Judgement::Held), "a {name} above H");
             assert!(x.holds(&above.hash()), "and kept");
         }
-        let version = forge("v", &[chunk(1)], &sealed_file("v", dev(4), h - 1), &[]);
+        let version = forge("v", &[chunk(1)], &sealed_file("v", wid(4), h - 1), &[]);
         assert_eq!(x.judge(&version), Ok(Judgement::Held), "a version below H");
     }
 }
@@ -624,8 +626,8 @@ fn a_deletion_or_cleanup_at_the_greatest_watermark_expires_and_one_above_it_does
 /// tier, so a copy with a garbage signature is judged obsolete, not forged.
 #[test]
 fn a_cleanup_a_held_cleanup_forgets_that_forgets_nothing_held_is_obsolete_unverified() {
-    let c1 = cleanup(dev(1), T0 + 10, &[(None, vec![RecordHash([7; 32])])]);
-    let c2 = cleanup(dev(1), T0 + 20, &[(None, vec![c1.hash()])]);
+    let c1 = cleanup(wid(1), T0 + 10, &[(None, vec![RecordHash([7; 32])])]);
+    let c2 = cleanup(wid(1), T0 + 20, &[(None, vec![c1.hash()])]);
     for mut x in [Dev::writer(0xa0), Dev::reader(0xa1), Dev::sealed(0xa2)] {
         assert_eq!(x.judge(&c2), Ok(Judgement::Held));
         let a = x.accept(&garbage(&c1));
@@ -645,8 +647,8 @@ fn a_cleanup_a_held_cleanup_forgets_that_forgets_nothing_held_is_obsolete_unveri
 fn a_cleanup_a_held_cleanup_forgets_still_drops_what_its_own_groups_forget() {
     let mut d = Dev::writer(0xd0);
     let v = d.put("f", 1);
-    let c1 = cleanup(dev(1), T0 + 10, &[(None, vec![v])]);
-    let c2 = cleanup(dev(1), T0 + 20, &[(None, vec![c1.hash()])]);
+    let c1 = cleanup(wid(1), T0 + 10, &[(None, vec![v])]);
+    let c2 = cleanup(wid(1), T0 + 20, &[(None, vec![c1.hash()])]);
     for mut x in [Dev::writer(0xa0), Dev::reader(0xa1), Dev::sealed(0xa2)] {
         x.take(&d, &[v]);
         assert_eq!(x.judge(&c2), Ok(Judgement::Held));
@@ -667,14 +669,14 @@ fn a_cleanup_a_held_cleanup_forgets_still_drops_what_its_own_groups_forget() {
 /// heads; V by device 3 covers U, and W names V.
 #[test]
 fn a_version_a_held_record_names_still_drops_the_versions_at_its_tag_it_covers() {
-    let u = forge("f", &[chunk(1)], &sealed_file("f", dev(1), T0), &[]);
-    let mut mv = sealed_file("f", dev(3), T0 + 3);
-    mv.vector = vec![entry(dev(1), T0)];
+    let u = forge("f", &[chunk(1)], &sealed_file("f", wid(1), T0), &[]);
+    let mut mv = sealed_file("f", wid(3), T0 + 3);
+    mv.vector = vec![entry(wid(1), T0)];
     let v = forge("f", &[chunk(3)], &mv, &[]);
     let w = forge(
         "f",
         &[chunk(2)],
-        &sealed_file("f", dev(2), T0 + 5),
+        &sealed_file("f", wid(2), T0 + 5),
         &[v.hash()],
     );
     for mut x in [Dev::writer(0xa0), Dev::reader(0xa1)] {
@@ -705,12 +707,12 @@ fn a_version_covered_at_its_tag_is_obsolete_unverified_whatever_it_covers_beneat
         plain_hashes: vec![],
         ..sealed_file("a", device, counter)
     };
-    let u = forge("a/x", &[chunk(1)], &sealed_file("a/x", dev(1), T0), &[]);
-    let mut mv = directory(dev(3), T0 + 5);
-    mv.vector = vec![entry(dev(1), T0)];
+    let u = forge("a/x", &[chunk(1)], &sealed_file("a/x", wid(1), T0), &[]);
+    let mut mv = directory(wid(3), T0 + 5);
+    mv.vector = vec![entry(wid(1), T0)];
     let v = forge("a", &[], &mv, &[]);
-    let mut md = directory(dev(2), T0 + 10);
-    md.vector = vec![entry(dev(3), T0 + 5)];
+    let mut md = directory(wid(2), T0 + 10);
+    md.vector = vec![entry(wid(3), T0 + 5)];
     let d = forge("a", &[], &md, &[]);
     let mut x = Dev::reader(0xa1);
     assert_eq!(x.judge(&u), Ok(Judgement::Held));

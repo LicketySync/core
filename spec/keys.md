@@ -686,10 +686,10 @@ An index record's body, and a cleanup's, are `protocol.md` §4.4's. Any write ho
 "licketysync/v1/sig/cleanup", body)`; every peer, sealed ones included, verifies them with
 `folder_vk`, and nothing in them is charged to anyone until that signature has verified; their
 sealed metadata is §3.4's. The `writer_id` inside a record's seal is the random ID that the device
-which wrote it uses in this folder (`protocol.md` §4.4, "Writer IDs"; to come, its device ID until
-then), as the signer claims it, and nothing proves it: every write holder signs with the same key.
-With the record's `counter` it is the record's dot, which orders that device's records and which
-other records' vectors name (`protocol.md` §4.4); it is never shown as the record's author. Two
+which wrote it uses in this folder (`protocol.md` §4.4, "Writer IDs"), as the signer claims it, and
+nothing proves it: every write holder signs with the same key. With the record's `counter` it is the
+record's dot, which orders that device's records and which other records' vectors name
+(`protocol.md` §4.4); it is never shown as the record's author. Two
 records with one dot are concurrent versions (`protocol.md` §4.4); nothing in a record says which
 person made it.
 
@@ -904,16 +904,16 @@ keeps it in its key store (§8.2). From it:
   announcements across days and folders, which the threat model lists ("What stays visible").
 
 The device ID is proven only at the handshake (the DeviceProof). Inside a
-folder, records carry a writer ID instead (§5.3; to come), so they do not tell which device ID wrote
+folder, records carry a writer ID instead (§5.3), so they do not tell which device ID wrote
 them. A device seed belongs to one device: two devices with one seed (a disk image cloned with its
 key store, or one seed given to machines that can run at the same time) are one device to their
 peers. Cloned with the index store too, they write under one writer ID until either holds a record
-of the other's (to come; for good until then), and an edit made from what either wrote meanwhile can
-replace a concurrent edit of the other at the same path, the replaced file going to the archive
-(`protocol.md` §4.4, "Why it is safe" 8b). A seed may pass from one machine to its successor only
-when the two never run at once. The engine raises a hint when a record shows that another store
-wrote under its writer ID (`protocol.md` §4.5, "Durability before transmission"), and an image meant
-for cloning carries no key store. A device's counters
+of the other's, and an edit made from what either wrote meanwhile can replace a concurrent edit of
+the other at the same path, the replaced file going to the archive (`protocol.md` §4.4, "Why it is
+safe" 8b). A seed may pass from one machine to its successor only when the two never run at once.
+The engine raises a hint when a record shows that another store wrote under its writer ID
+(`protocol.md` §4.5, "Durability before transmission"), and an image meant for cloning carries no
+key store. A device's counters
 follow its clock and rise past every counter it has seen; one whose next counter would pass
 `MAX_COUNTER`, the fixed ceiling 10 000 years after 1970 (`protocol.md` §4.4, "The counter
 ceiling"), can write nothing more in that folder, and a new device seed

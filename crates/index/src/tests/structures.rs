@@ -10,7 +10,7 @@
 
 use std::collections::BTreeSet;
 
-use licketysync_keys::{DeviceId, RecordHash};
+use licketysync_keys::{RecordHash, WriterId};
 use licketysync_protocol::limits::MAX_PATH_BYTES;
 use licketysync_protocol::record::{Dot, Vector};
 use proptest::prelude::*;
@@ -40,8 +40,8 @@ fn beneath(path: &str, dir: &str) -> bool {
     path == dir || path.strip_prefix(dir).is_some_and(|r| r.starts_with('/'))
 }
 
-fn dev(n: u8) -> DeviceId {
-    DeviceId([n; 32])
+fn wid(n: u8) -> WriterId {
+    WriterId([n; 32])
 }
 
 proptest! {
@@ -57,21 +57,21 @@ proptest! {
         probes in proptest::collection::vec((0u8..3, dirs(), 0u64..45), 1..20),
     ) {
         let mut ix = ByPath::default();
-        let mut held: BTreeSet<(DeviceId, String, RecordHash, u64)> = BTreeSet::new();
+        let mut held: BTreeSet<(WriterId, String, RecordHash, u64)> = BTreeSet::new();
         for (add, d, pi, h, c) in ops {
             // A record is at one path: its hash names the path too.
             let p = PATHS[pi].to_string();
             let mut hb = [h; 32];
             hb[0] = u8::try_from(pi).unwrap();
             let hash = RecordHash(hb);
-            let existing = held.iter().find(|(dd, pp, hh, _)| *dd == dev(d) && *pp == p && *hh == hash).cloned();
+            let existing = held.iter().find(|(dd, pp, hh, _)| *dd == wid(d) && *pp == p && *hh == hash).cloned();
             if add {
                 if let Some(e) = existing {
                     held.remove(&e);
                     ix.remove(&e.0, e.1.as_bytes(), &e.2);
                 }
-                held.insert((dev(d), p.clone(), hash, c));
-                ix.insert(dev(d), p.as_bytes(), hash, c);
+                held.insert((wid(d), p.clone(), hash, c));
+                ix.insert(wid(d), p.as_bytes(), hash, c);
             } else if let Some(e) = existing {
                 held.remove(&e);
                 ix.remove(&e.0, e.1.as_bytes(), &e.2);
@@ -79,25 +79,25 @@ proptest! {
             for (pd, dir, c) in &probes {
                 let want: BTreeSet<RecordHash> = held
                     .iter()
-                    .filter(|(d, p, _, k)| *d == dev(*pd) && beneath(p, dir) && *k <= *c)
+                    .filter(|(d, p, _, k)| *d == wid(*pd) && beneath(p, dir) && *k <= *c)
                     .map(|(_, _, h, _)| *h)
                     .collect();
                 let mut got = Vec::new();
-                ix.at_most(&dev(*pd), dir, *c, &mut got);
+                ix.at_most(&wid(*pd), dir, *c, &mut got);
                 let got_set: BTreeSet<RecordHash> = got.iter().copied().collect();
                 prop_assert_eq!(got.len(), got_set.len(), "each once");
                 prop_assert_eq!(&got_set, &want, "at {} for {} at most {}", dir, pd, c);
                 ix.queries.set(0);
-                prop_assert_eq!(ix.any_at_most(&dev(*pd), dir, *c), !want.is_empty());
+                prop_assert_eq!(ix.any_at_most(&wid(*pd), dir, *c), !want.is_empty());
                 prop_assert!(ix.queries.get() <= 2, "two queries at most");
             }
-            let ours: BTreeSet<(DeviceId, String, RecordHash, u64)> = ix.entries().into_iter().collect();
+            let ours: BTreeSet<(WriterId, String, RecordHash, u64)> = ix.entries().into_iter().collect();
             prop_assert_eq!(&ours, &held);
             for d in 0..3 {
-                let n = held.iter().filter(|e| e.0 == dev(d)).count();
+                let n = held.iter().filter(|e| e.0 == wid(d)).count();
                 // An AVL tree of n nodes is at most 1.44 log2(n + 2) high.
                 let bound = 1.45 * f64::from(u32::try_from(n + 2).unwrap()).log2() + 1.0;
-                prop_assert!(f64::from(ix.height(&dev(d))) <= bound, "AVL height");
+                prop_assert!(f64::from(ix.height(&wid(d))) <= bound, "AVL height");
             }
         }
     }
@@ -132,11 +132,11 @@ fn hold_and_drop_staying_avl(ix: &mut ByPath, ops: &[(bool, u16)]) -> BTreeSet<u
     for (step, &(hold, k)) in ops.iter().enumerate() {
         let (path, hash) = numbered(k);
         if hold && held.insert(k) {
-            ix.insert(dev(1), path.as_bytes(), hash, u64::from(k) + 1);
+            ix.insert(wid(1), path.as_bytes(), hash, u64::from(k) + 1);
         } else if !hold && held.remove(&k) {
-            ix.remove(&dev(1), path.as_bytes(), &hash);
+            ix.remove(&wid(1), path.as_bytes(), &hash);
         }
-        let (height, bound) = (ix.height(&dev(1)), avl_max_height(held.len()));
+        let (height, bound) = (ix.height(&wid(1)), avl_max_height(held.len()));
         assert!(
             height <= bound,
             "step {step} ({}{k}): {} records {height} high, an AVL tree of as many at most {bound}",
@@ -237,7 +237,7 @@ fn the_trees_by_path_stay_avl_trees_through_each_rebalancing_case() {
         let mut ix = ByPath::default();
         let held = hold_and_drop_staying_avl(&mut ix, &steps(order));
         assert_eq!(held.len(), 6, "{case}");
-        assert_eq!(ix.height(&dev(1)), 3, "{case}: six records three high");
+        assert_eq!(ix.height(&wid(1)), 3, "{case}: six records three high");
     }
 }
 
@@ -286,21 +286,21 @@ fn a_query_counts_every_node_it_reads() {
             let (path, counter) = records[i];
             let mut h = [0u8; 32];
             h[0] = u8::try_from(i).unwrap();
-            ix.insert(dev(1), path.as_bytes(), RecordHash(h), counter);
+            ix.insert(wid(1), path.as_bytes(), RecordHash(h), counter);
         }
-        assert_eq!(ix.height(&dev(1)), 2, "{order:?}");
+        assert_eq!(ix.height(&wid(1)), 2, "{order:?}");
         ix.queries.set(0);
         ix.visited.set(0);
-        assert!(!ix.any_at_most(&dev(1), "d", 10), "{order:?}");
+        assert!(!ix.any_at_most(&wid(1), "d", 10), "{order:?}");
         assert_eq!(ix.queries.get(), 2, "{order:?}: both runs");
         let visited = ix.visited.get();
         assert!(
             (5..=6).contains(&visited),
             "{order:?}: {visited} nodes read, at least the five any search reads"
         );
-        // A device with nothing reads nothing; the count goes on from 0.
+        // A writer ID with nothing reads nothing; the count goes on from 0.
         ix.visited.set(0);
-        assert!(!ix.any_at_most(&dev(2), "d", u64::MAX));
+        assert!(!ix.any_at_most(&wid(2), "d", u64::MAX));
         assert_eq!(ix.visited.get(), 0);
     }
 }
@@ -341,11 +341,11 @@ proptest! {
             let entries = (0..3).map(|d| (d, u64::from(hash.0[0] + 2 * hash.0[1] + d) % 5));
             let entries = entries.filter(|(_, c)| *c > 0);
             Vector::from_sorted(
-                entries.map(|(d, counter)| Dot { device: dev(d), counter }).collect(),
+                entries.map(|(d, counter)| Dot { writer: wid(d), counter }).collect(),
             )
             .unwrap()
         };
-        let dot = Dot { device: dev(dot.0), counter: dot.1 };
+        let dot = Dot { writer: wid(dot.0), counter: dot.1 };
         let mut dirs = Dirs::default();
         let mut held: BTreeSet<(&str, RecordHash)> = BTreeSet::new();
         for (hold, di, n) in ops {
@@ -404,17 +404,17 @@ fn the_index_by_path_is_balanced_for_records_in_path_order() {
         let mut h = [0u8; 32];
         h[..4].copy_from_slice(&i.to_be_bytes());
         ix.insert(
-            dev(1),
+            wid(1),
             format!("d/{i:08}").as_bytes(),
             RecordHash(h),
             u64::from(i) + 1,
         );
     }
-    assert!(ix.height(&dev(1)) <= 21, "height {}", ix.height(&dev(1)));
+    assert!(ix.height(&wid(1)) <= 21, "height {}", ix.height(&wid(1)));
     ix.queries.set(0);
-    assert!(!ix.any_at_most(&dev(1), "e", u64::MAX));
-    assert!(ix.any_at_most(&dev(1), "d", 1));
-    assert!(!ix.any_at_most(&dev(2), "d", u64::MAX), "another device");
+    assert!(!ix.any_at_most(&wid(1), "e", u64::MAX));
+    assert!(ix.any_at_most(&wid(1), "d", 1));
+    assert!(!ix.any_at_most(&wid(2), "d", u64::MAX), "another writer ID");
     assert_eq!(
         ix.queries.get(),
         6,
@@ -433,7 +433,7 @@ fn the_ancestor_lookup_of_a_4096_byte_path_walks_it_once() {
     assert_eq!(path.len(), MAX_PATH_BYTES);
     let parts: Vec<&str> = path.split('/').collect();
     let dot = Dot {
-        device: dev(1),
+        writer: wid(1),
         counter: 5,
     };
     let vector = Vector::from_sorted(vec![dot]).unwrap();
