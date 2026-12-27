@@ -34,7 +34,7 @@ zeroize = "1"
 # link, the effective user, core dumps off, and a session of the service's own.
 rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "process", "stdio", "termios"] }
 # Signals held back and waited for, as in the daemon, which says why.
-nix = { version = "0.30.1", default-features = false, features = ["signal"] }
+nix = { version = "0.32.0", default-features = false, features = ["signal"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 # A terminal to type into.

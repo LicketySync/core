@@ -70,7 +70,7 @@ rustix = { version = "1.1.6", default-features = false, features = ["std", "fs",
 # very file that was checked (process: fexecve), and the home directory that
 # the system names for the account (user). The release that rtnetlink,
 # beneath net, has in Cargo.lock already, so that there is one nix.
-nix = { version = "0.30.1", default-features = false, features = ["process", "pthread", "signal", "user"] }
+nix = { version = "0.32.0", default-features = false, features = ["process", "pthread", "signal", "user"] }
 
 [dev-dependencies]
 # The folder the `folder_open` measurement makes, on Windows too.
@@ -90,7 +90,7 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 
 # The network namespaces of the network's test.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-nix = { version = "0.30.1", default-features = false, features = ["sched"] }
+nix = { version = "0.32.0", default-features = false, features = ["sched"] }
 
 [lints]
 workspace = true
