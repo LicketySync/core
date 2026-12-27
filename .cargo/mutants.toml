@@ -30,6 +30,7 @@ cap_lints = true
 # /proc (every system but Linux and Android: no limit is known).
 exclude_globs = [
   "crates/fs/src/resolver/windows.rs",
+  "crates/fs/src/resolver/windows/changes.rs",
   "crates/fs/src/resolver/windows/write.rs",
   "crates/fs/src/resolver/walk.rs",
   "crates/fs/src/watch/other.rs",

@@ -170,9 +170,8 @@ and to CI, and here only when it starts a group. The groups:
    every action in the workflows pinned by commit
    (`ci/test-pinned-actions.sh`, `ci/pinned-actions.sh`); the tests of group
    1's two checks (`ci/test-toolchains.sh`, `ci/test-check-pins.sh`); the
-   line-ending attributes of the test vectors and fuzz seeds
-   (`ci/test-vector-line-endings.sh`); the scripts the weekly and nightly
-   workflows run, on stand-ins for their tools
+   line-ending attributes (`ci/test-vector-line-endings.sh`); the scripts the
+   weekly and nightly workflows run, on stand-ins for their tools
    (`ci/test-mutants.sh`, `ci/test-fuzz-targets.sh`); the test of group 4's
    first check (`ci/test-check-wasm-bindgen.sh`); and the
    download helper with the check that nothing downloads without it
@@ -576,8 +575,9 @@ semgrep (`pipx install semgrep==<SEMGREP>`), and on Linux x86-64 nfpm
 the gate but are pinned the same way, so that a surviving mutant, a fuzz crash
 or a careful finding reproduces locally with the same tool (`ci/mutants.sh
 <k>/<n> <budget>` runs one shard of the mutants as the weekly job does: each
-mutant's tests limited to twice the unmutated tree's test time, at least
-300 s, and on Linux each test process under the job's caps on memory and file
+mutant's tests end at the first failure, a test that hangs fails after three
+minutes, all of them have twice the unmutated tree's test time, at least 300 s,
+and on Linux each test process under the job's caps on memory and file
 size). Every cargo-mutants run in this tree, by hand too, caps rustc's lints
 (`.cargo/mutants.toml` says why), so that a mutant that only leaves something
 unused is tested, not counted unviable. `ci/test-mutants.sh` also needs

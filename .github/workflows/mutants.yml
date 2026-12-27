@@ -22,43 +22,52 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # cargo-mutants in shards: one run of all the mutants (1,661 with the
-  # protocol and index crates, about 50 s each on a runner) needs some 23
-  # hours, past GitHub's 6 h job limit. The matrix below makes one job per
-  # shard; its length is the number of shards, and the shard each job runs is
-  # its index (strategy.job-index of strategy.job-total), so only the count
-  # matters. Mutants are dealt round-robin, which spreads the slow ones; each
-  # shard has about 204 mutants (3,269 in all, with the engine crate), 40 to 65
-  # minutes. The shard stops after 180 minutes (ci/mutants.sh, which then fails
-  # and says so) and the job after 210, well inside the 6 h limit; when a shard
-  # nears its budget, add shards.
+  # The shards this week's mutants need, at most 160 each, so that the run
+  # grows with the code: with 16 shards whatever their number, a week in which
+  # it nearly doubled (4,037 to 7,675) sent every shard past its budget (run
+  # 51986954381).
+  shards:
+    name: count the mutants
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      list: ${{ steps.count.outputs.list }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: 1.100.1
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-mutants@27.1.0
+          fallback: none
+      - id: count
+        run: |
+          set -euo pipefail
+          list=$(ci/mutants.sh --shards 160)
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+
+  # cargo-mutants in shards, one job each, since one run of all the mutants
+  # takes days. The shard each job runs is its index (strategy.job-index of
+  # strategy.job-total). Mutants are dealt round-robin, which spreads the slow
+  # ones: an engine mutant builds for about 60 s on a runner, the others for
+  # less. The shard stops after 180 minutes (ci/mutants.sh, which then fails
+  # and says so) and the job after 210, well inside GitHub's 6 h limit; when
+  # shards near their budget, lower the number of mutants above.
   #
   # Every build caps the lints (.cargo/mutants.toml says why), so the mutants
-  # that only left something unused, which would count unviable for one failed
-  # build each (about 1 s), are tested. Without the cap a run of 3,296 mutants,
-  # 1,400 of them unviable, took 38 to 87 minutes a shard, 107 minutes in all.
-  # With the cap, the keys crate's unviable whole-body replacements built 158
-  # times in 296 and its other unviable mutants 1 in 10 (measured). At those
-  # rates, and with every unviable guard replacement or field deletion building
-  # (as did all 6 of an index sample that were unviable without the cap: 4
-  # guards, 2 field deletions), some 730 of the 1,400 are tested: engine 199,
-  # index 188, protocol 184, keys 159. Each then costs what a tested mutant of
-  # its crate did without the cap on average, hangs included (engine 57 s,
-  # index and protocol 22 s, keys 5 s), instead of its second: about 5.4 hours
-  # more over the run, 20 minutes a shard on average. Shard by shard, from each
-  # one's own unviable mutants, that is 57 to 104 minutes, about two and a half
-  # hours in all. Were all 1,400 tested, the slowest shard would take about 120
-  # minutes. Either way each shard keeps an hour of its 180 minutes in hand (a
-  # mutant that hangs costs its build and its test limit, twice its shard's
-  # baseline test time and at least 300 s: under 10 minutes), so the 16 shards,
-  # the budget and timeout-minutes stay.
+  # that only left something unused, which would count unviable, are tested.
   #
   # Each mutant's tests may run for twice the time the unmutated tree's took in
   # that shard, and at least 300 s (ci/mutants.sh says why); the unmutated
   # tree's have no limit but the budget: at worst, if they hang, every shard
-  # spends its whole 180 minutes and then fails.
+  # spends its whole 180 minutes and then fails. The first failing test ends a
+  # mutant's run, and a single test that hangs fails after three minutes
+  # (.config/nextest.toml).
   #
-  # Each test process runs under caps on its memory (6 GiB of heap and other
+  # Each test process runs under caps on its memory (3 GiB of heap and other
   # private data) and on the size of each file it writes (1 GiB), which
   # ci/mutants.sh sets and explains. Without them 3 to 5 shards died in each
   # run ("The runner has received a shutdown signal"), and a dead runner
@@ -76,17 +85,17 @@ jobs:
   # unmutated tree does not build or its tests fail, when it runs past its
   # budget, or on any cargo-mutants error.
   mutants:
+    needs: shards
     name: cargo-mutants (keys, protocol, index, engine, fs), shard ${{ strategy.job-index }} of ${{ strategy.job-total }}
     runs-on: ubuntu-latest
     timeout-minutes: 210
     strategy:
       fail-fast: false
       # 12 shards at a time, so that a run leaves runners for CI and the
-      # nightly; the other 4 start as the first finish (about two and a half
-      # hours in all, above).
+      # nightly.
       max-parallel: 12
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        shard: ${{ fromJSON(needs.shards.outputs.list) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -98,7 +107,7 @@ jobs:
       # deps job).
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
-          tool: cargo-mutants@27.1.0
+          tool: cargo-mutants@27.1.0,cargo-nextest@0.9.154
           fallback: none
       # The fs crate's namespace tests (a bind mount and a casefold tmpfs
       # beneath a root, under unshare -Urm) need unprivileged user namespaces,

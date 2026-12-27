@@ -719,9 +719,13 @@ fn the_second_listing_does_not_wait_for_a_long_file_to_be_written() {
     write(&mut net, 0, "a", &crate::testkit::noise(9, 300_000)).unwrap();
     net.settle();
     let asked = |net: &mut Net| files(net).asked.front().map(|(_, r)| r.action.name());
-    while asked(&mut net) != Some("fill") {
+    for _ in 0..100 {
+        if asked(&mut net) == Some("fill") {
+            break;
+        }
         step(&mut net);
     }
+    assert_eq!(asked(&mut net), Some("fill"));
     net.advance(APART);
     step(&mut net);
     assert_eq!(asked(&mut net), Some("list"));

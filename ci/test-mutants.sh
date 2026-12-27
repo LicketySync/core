@@ -8,9 +8,8 @@
 # signal comes and records SIGINT, or, as cargo-mutants does, times the
 # unmutated tree's tests by its arguments, or runs the unmutated tree's tests
 # and then each mutant's (a stand-in test process, `hog`, that asks for a
-# little less or a little more than a cap; a test binary's, a doc-test's run
-# on its own, or a crate's merged doc-tests')
-# through the host's runner, logs them as cargo-mutants, cargo and rustdoc do,
+# little less or a little more than a cap)
+# through the host's runner, logs them as cargo-mutants and nextest do,
 # and counts the mutant caught or missed. For the listing and the run alike it
 # records whether cargo-mutants 27.1.0 would cap the lints, by its rules: a
 # --cap-lints on its command line, else cap_lints in its config file (the
@@ -120,6 +119,7 @@ early=
 [ -z "${FAKE_HANG:-}" ] || trap 'early=1' INT
 printf '%s\n' "$*" >> args
 printf '%s\n' "${RUSTC_WRAPPER-unset}" >> wrapper
+printf '%s\n' "${NEXTEST_PROFILE-unset}" >> profile
 # Whether cargo-mutants 27.1.0 caps the lints (src/main.rs, src/options.rs,
 # src/config.rs). It reads its config file first, whatever the command line
 # says of the cap: the file --config names, none with --no-config, or else
@@ -177,6 +177,7 @@ esac
 cap=${cap:-$in_file}
 echo "cap_lints=$cap" >> lints
 if [ "$2" = --list ]; then
+  [ -z "${FAKE_COUNT:-}" ] || seq "$FAKE_COUNT"
   printf '%b' "${FAKE_LIST:-}"
   exit "${FAKE_LIST_EXIT:-0}"
 fi
@@ -210,7 +211,7 @@ if [ -n "${FAKE_BASELINE:-}" ]; then
     shift
   done
   if [ -n "$explicit" ] && [ "$FAKE_BASELINE" -gt "$explicit" ]; then
-    echo "ERROR cargo test failed in an unmutated tree, so no mutants were tested"
+    echo "ERROR cargo nextest failed in an unmutated tree, so no mutants were tested"
     exit 4
   fi
   [ -n "$explicit" ] || awk -v b="$FAKE_BASELINE" -v m="$multiplier" -v f="$floor" \
@@ -245,47 +246,32 @@ fi
 [ -z "${FAKE_PLANT:-}" ] || printf 'MAP_PRIVATE = MAP_NORESERVE = 0\ndef mmap(*args, **kwargs):\n    pass\n' > mmap.py
 # run_tests <log> <test command>: append to the log a test command's output
 # and, when it fails, the failure, and return its status. It runs through the
-# runner, as cargo test starts a test binary and rustdoc a doc-test (the runner
-# split on whitespace, as cargo splits it; nothing when unset). A failure ends
-# the log as cargo 1.99 reports a test binary's: the signal (a shell's status
-# 128 + n), named for SIGABRT but not for SIGXFSZ, or the exit status; for a
-# command that starts with "doc ", as rustdoc 1.99 reports a doc-test that
-# runs on its own (unmerged), the signal by number and name; and for one that
-# starts with "merged ", as cargo and rustdoc 1.99 report a crate's merged
-# doc-tests (edition 2024), which run as one process, with no signal at all.
+# runner, as nextest starts each test (the runner split on whitespace; nothing
+# when unset). A failure ends the log as nextest 0.9.154 reports it, in colour
+# when CARGO_TERM_COLOR asks for it: a signal
+# (a shell's status 128 + n) by its name for SIGABRT, but by its number for
+# SIGXFSZ.
 run_tests() {
-  local log=$1 test=$2 doc='' rc=0 why
-  case ${test%% *} in
-    doc | merged)
-      doc=${test%% *}
-      test=${test#* }
-      ;;
-  esac
-  # shellcheck disable=SC2086 # split on purpose, as cargo splits them
+  local log=$1 test=$2 rc=0 why
+  # shellcheck disable=SC2086 # split on purpose, as nextest splits them
   $runner $test >> "$log" 2>&1 || rc=$?
-  if [ "$rc" = 0 ]; then
-    return 0
-  elif [ "$doc" = merged ]; then
-    echo "error: doctest failed, to rerun pass \`--doc\`" >> "$log"
-  elif [ -n "$doc" ]; then
-    why="exit status: $rc"
-    [ "$rc" -le 128 ] || why="signal: $((rc - 128)) (SIG$(kill -l "$rc"))"
-    echo "Test executable failed ($why)." >> "$log"
+  [ "$rc" != 0 ] || return 0
+  if [ "$rc" = 134 ]; then
+    why="     SIGABRT"
+  elif [ "$rc" -gt 128 ]; then
+    why="ABORT SIG $((rc - 128))"
   else
-    if [ "$rc" = 134 ]; then
-      why="signal: 6, SIGABRT: process abort signal"
-    elif [ "$rc" -gt 128 ]; then
-      why="signal: $((rc - 128))"
-    else
-      why="exit status: $rc"
-    fi
-    echo "  process didn't exit successfully: \`$runner $test\` ($why)" >> "$log"
+    why="        FAIL"
   fi
+  if [ "${CARGO_TERM_COLOR:-}" = always ]; then
+    why=$'\e[31;1m'$why$'\e[0m'
+  fi
+  echo "$why [   0.077s] (1/1) stand-in $test" >> "$log"
   return "$rc"
 }
 if [ -n "${FAKE_BASELINE_TESTS:-}" ]; then
   # The unmutated tree's tests, a test command a line, each run whether or not
-  # the one before failed (as rustdoc runs every unmerged doc-test), logged as
+  # the one before failed (as tests that run side by side do), logged as
   # cargo-mutants does (baseline.log, its first line "*** baseline"); when any
   # fails, no mutant is tested.
   printf '\n*** baseline\n' > mutants.out/log/baseline.log
@@ -294,7 +280,7 @@ if [ -n "${FAKE_BASELINE_TESTS:-}" ]; then
     run_tests mutants.out/log/baseline.log "$test" || failed=1
   done <<< "$FAKE_BASELINE_TESTS"
   if [ "$failed" = 1 ]; then
-    echo "ERROR cargo test failed in an unmutated tree, so no mutants were tested"
+    echo "ERROR cargo nextest failed in an unmutated tree, so no mutants were tested"
     exit 4
   fi
 fi
@@ -354,7 +340,17 @@ else:
     sys.exit(code)
 PY
 EOF
-chmod +x "$tmp/bin/cargo" "$tmp/bin/rustc" "$tmp/bin/hog"
+# A test process past the profile's limit, which nextest reports so and kills.
+cat > "$tmp/bin/slow" << 'EOF'
+#!/usr/bin/env bash
+if [ "${CARGO_TERM_COLOR:-}" = always ]; then
+  printf '\033[31;1m     TIMEOUT\033[0m [ 180.002s] (1/1) stand-in slow\n'
+else
+  echo "     TIMEOUT [ 180.002s] (1/1) stand-in slow"
+fi
+exit 1
+EOF
+chmod +x "$tmp/bin/cargo" "$tmp/bin/rustc" "$tmp/bin/hog" "$tmp/bin/slow"
 PATH="$tmp/bin:$PATH"
 tmo=/usr/bin/timeout # as ci/mutants.sh finds it
 [ -x "$tmo" ] || tmo=timeout
@@ -548,7 +544,7 @@ case_ "killed by a signal" 1 1/16 180m "" FAKE_EXIT=137
 # past its budget fails with its findings so far.
 case_ "the shard runs past its budget (run 39755196041)" 1 2/16 1s \
   "  $m1
-::error title=cargo-mutants shard 2/16::stopped after 1s, before the shard finished: give mutants.yml more shards, or see the timeouts listed above" \
+::error title=cargo-mutants shard 2/16::stopped after 1s, before the shard finished: lower the mutants of a shard in mutants.yml, or see the slow ones listed above" \
   FAKE_HANG=1 FAKE_MISSED="$m1\n"
 case_ "k must be below n" 1 16/16 180m ""
 case_ "a shard without n" 1 3 180m ""
@@ -558,7 +554,7 @@ case_ "a budget without a unit" 1 3/16 180 ""
 # test process fails, and its mutant is caught and counted as stopped by a
 # cap; one just under a cap passes; one that fails an assertion is caught but
 # not by a cap.
-caps="prlimit --data=6442450944 --fsize=1073741824 --core=0 --"
+caps="prlimit --data=3221225472 --fsize=1073741824 --core=0 --"
 r1='crates/protocol/src/connection/mod.rs:934:13: replace < with > in Connection::has_room'
 r2='crates/engine/src/stand_in.rs:1:1: a mutant whose tests write a file of 1 GiB and 1 byte'
 c1='crates/index/src/trie.rs:80:9: replace Trie::len -> usize with 0'
@@ -570,8 +566,8 @@ case_ "a test process past a cap fails, its mutant caught by a cap (run 42399213
   $m1
   $m2
 ::notice title=cargo-mutants shard 7/16::2 missed, 0 timed out; reported, not failing, until the backlog is cleared in phase 1" \
-  FAKE_TESTS="$r1|hog memory $((6442450944 + (64 << 20)))
-$m1|hog memory $((6442450944 - (256 << 20)))
+  FAKE_TESTS="$r1|hog memory $((3221225472 + (64 << 20)))
+$m1|hog memory $((3221225472 - (256 << 20)))
 $r2|hog file 1073741825
 $m2|hog file 1073741824
 $c1|false"
@@ -592,7 +588,7 @@ case_ "an aarch64 Linux host has the caps too" 0 5/16 180m \
 == cargo-mutants shard 5/16: 1 caught, 0 missed, 0 timed out, 0 unviable
 == 1 of the caught were stopped by a cap (memory or file size)
 == every mutant of this shard was caught" \
-  FAKE_HOST=aarch64-unknown-linux-gnu FAKE_TESTS="$r1|hog memory $((6442450944 + (64 << 20)))"
+  FAKE_HOST=aarch64-unknown-linux-gnu FAKE_TESTS="$r1|hog memory $((3221225472 + (64 << 20)))"
 case_ "a macOS host runs the tests uncapped, and says so" 0 5/16 180m \
   "== the test processes run uncapped: prlimit is Linux only, and the host is aarch64-apple-darwin
 == every mutant of this shard was caught" \
@@ -622,23 +618,17 @@ case_ "the budget runs out before cargo-mutants has started its work" 1 2/16 1s 
 case_ "a module where the tests run cannot replace Python's own (python3 -I)" 0 8/16 180m \
   "== cargo-mutants shard 8/16: 1 caught, 0 missed, 0 timed out, 0 unviable
 == 1 of the caught were stopped by a cap (memory or file size)" \
-  FAKE_PLANT=1 FAKE_TESTS="$r1|hog memory $((6442450944 + (64 << 20)))"
-# rustdoc reports a doc-test that runs on its own (unmerged) killed by
-# SIGXFSZ by the signal's name as well as its number (cargo, by the number
-# only); both count.
-r3='crates/keys/src/stand_in.rs:1:1: a mutant whose doc-test writes a file of 1 GiB and 1 byte'
-case_ "a doc-test past a cap: its mutant caught by a cap" 0 9/16 180m \
+  FAKE_PLANT=1 FAKE_TESTS="$r1|hog memory $((3221225472 + (64 << 20)))"
+case_ "a mutant caught by a test past its limit is counted (run 52051569031)" 0 9/16 180m \
   "== cargo-mutants shard 9/16: 2 caught, 0 missed, 0 timed out, 0 unviable
-== 2 of the caught were stopped by a cap (memory or file size)" \
-  FAKE_TESTS="$r3|doc hog file 1073741825
-$r1|doc hog memory $((6442450944 + (64 << 20)))"
-# A crate's merged doc-tests (edition 2024) run as one process, and one past
-# the file cap leaves no sign: its mutant is caught, not counted capped (the
-# known gap ci/mutants.sh states).
-case_ "merged doc-tests past the file cap: caught, not counted capped" 0 14/16 180m \
-  "== cargo-mutants shard 14/16: 1 caught, 0 missed, 0 timed out, 0 unviable
-== 0 of the caught were stopped by a cap (memory or file size)" \
-  FAKE_TESTS="$r3|merged hog file 1073741825"
+== 1 of the caught had a test run past its limit" \
+  FAKE_TESTS="$t1|slow
+$c1|false"
+case_ "GitHub's CARGO_TERM_COLOR=always hides no sign (run 52051569031)" 0 9/16 180m \
+  "== 1 of the caught were stopped by a cap (memory or file size)
+== 1 of the caught had a test run past its limit" \
+  CARGO_TERM_COLOR=always FAKE_TESTS="$t1|slow
+$r2|hog file 1073741825"
 # Only caught mutants count: a passing test process can print the sign (a
 # test of the message itself), and the baseline's log can carry it (below).
 case_ "a missed mutant whose log carries a cap's sign is not counted" 0 10/16 180m \
@@ -651,15 +641,15 @@ $c1|false"
 case_ "the unmutated tree's tests past the data cap: the error names it" 1 11/16 180m \
   "== cargo-mutants shard 11/16: 0 caught, 0 missed, 0 timed out, 0 unviable
 == 0 of the caught were stopped by a cap (memory or file size)
-::error title=cargo-mutants shard 11/16::the unmutated tree does not build or its tests fail (mutants.out/log/baseline.log); a test process of the unmutated tree went past the data cap (6 GiB), set in ci/mutants.sh" \
-  FAKE_BASELINE_TESTS="hog memory $((6442450944 + (64 << 20)))"
+::error title=cargo-mutants shard 11/16::the unmutated tree does not build or its tests fail (mutants.out/log/baseline.log); a test process of the unmutated tree went past the data cap (3 GiB), set in ci/mutants.sh" \
+  FAKE_BASELINE_TESTS="hog memory $((3221225472 + (64 << 20)))"
 case_ "the unmutated tree's tests past the file cap: the error names it" 1 12/16 180m \
   "::error title=cargo-mutants shard 12/16::the unmutated tree does not build or its tests fail (mutants.out/log/baseline.log); a test process of the unmutated tree went past the file-size cap (1 GiB), set in ci/mutants.sh" \
   FAKE_BASELINE_TESTS="hog file 1073741825"
-case_ "the unmutated tree's doc-tests past both caps: the error names both" 1 13/16 180m \
-  "::error title=cargo-mutants shard 13/16::the unmutated tree does not build or its tests fail (mutants.out/log/baseline.log); a test process of the unmutated tree went past the data cap (6 GiB) and the file-size cap (1 GiB), set in ci/mutants.sh" \
-  FAKE_BASELINE_TESTS="doc hog memory $((6442450944 + (64 << 20)))
-doc hog file 1073741825"
+case_ "the unmutated tree's tests past both caps: the error names both" 1 13/16 180m \
+  "::error title=cargo-mutants shard 13/16::the unmutated tree does not build or its tests fail (mutants.out/log/baseline.log); a test process of the unmutated tree went past the data cap (3 GiB) and the file-size cap (1 GiB), set in ci/mutants.sh" \
+  FAKE_BASELINE_TESTS="hog memory $((3221225472 + (64 << 20)))
+hog file 1073741825"
 
 # Builds go through sccache when it is installed, the listing's and the run's
 # (ci/rustc-wrapper.sh), unless LICKETYSYNC_SCCACHE=0; a stand-in sccache is
@@ -732,13 +722,51 @@ fi
 
 # What reaches cargo-mutants, and what reaches the job summary.
 picked="--package licketysync-keys --package licketysync-protocol --package licketysync-index --package licketysync-engine --package licketysync-fs --no-shuffle --sharding round-robin --shard 3/16"
-if [ "$(cat "$tmp/1/args")" = "mutants --list $picked"$'\n'"mutants $picked --timeout-multiplier 2 --minimum-test-timeout 300 --caught --unviable" ]; then
+if [ "$(cat "$tmp/1/args")" = "mutants --list $picked"$'\n'"mutants $picked --test-tool nextest --timeout-multiplier 2 --minimum-test-timeout 300 --caught --unviable" ]; then
   echo "ok   cargo-mutants lists, then tests, the five crates' shard, each mutant's limit twice the baseline's, at least 300 s, and every outcome printed"
 else
   echo "FAIL cargo-mutants arguments:"
   sed 's/^/  | /' "$tmp/1/args"
   fails=$((fails + 1))
 fi
+# The run's tests go by the nextest profile that ends at the first failure and
+# stops a test that hangs; nextest refuses a profile that its file lacks.
+if [ "$(tail -n 1 "$tmp/1/profile")" = mutants ] &&
+  python3 -I -c '
+import sys, tomllib
+p = tomllib.load(open(sys.argv[1], "rb"))["profile"]["mutants"]
+ok = p["fail-fast"] == {"max-fail": 1, "terminate": "immediate"}
+ok = ok and p["slow-timeout"]["period"] == "60s" and p["slow-timeout"]["terminate-after"] == 3
+# Four tests at the data cap (3 GiB) fit in a runner of 16 GiB.
+ok = ok and p["test-threads"] == 4
+sys.exit(not ok)' "$(dirname "$config")/../.config/nextest.toml"; then
+  echo "ok   a mutant's tests end at the first failure, and one that hangs fails"
+else
+  echo "FAIL the nextest profile of the run: $(cat "$tmp/1/profile")"
+  fails=$((fails + 1))
+fi
+# shards_ <name> <expected exit> <mutants a shard> <expected standard output>
+# <VAR=value>...: ci/mutants.sh --shards.
+shards_() {
+  local name=$1 want=$2 most=$3 list=$4 got rc=0
+  shift 4
+  mkdir -p "$tmp/shards"
+  got=$(env "$@" "$script" --shards "$most" "$tmp/shards" 2> "$tmp/shards/err") || rc=$?
+  if [ "$rc" = "$want" ] && [ "$got" = "$list" ]; then
+    echo "ok   $name"
+  else
+    echo "FAIL $name: exit $rc, expected $want; printed [$got], expected [$list]"
+    sed 's/^/  | /' "$tmp/shards/err"
+    fails=$((fails + 1))
+  fi
+}
+shards_ "one shard for as many mutants as one takes" 0 3 "[0]" FAKE_COUNT=3
+shards_ "one mutant more is another shard" 0 3 "[0,1]" FAKE_COUNT=4
+shards_ "more mutants, more shards (run 51986954381)" 0 1000 "[0,1,2,3,4,5,6,7]" FAKE_COUNT=7675
+shards_ "no more shards than a matrix takes" 1 1 "" FAKE_COUNT=257
+shards_ "no mutants listed" 1 160 ""
+shards_ "no shards when the listing fails" 1 160 "" FAKE_COUNT=200 FAKE_LIST_EXIT=1
+shards_ "no shards of no mutants" 1 0 "" FAKE_COUNT=3
 # Cargo.toml denies the dead_code and unused lints: without the cap, a mutant
 # that only leaves something unused does not build and is counted unviable,
 # never tested (.cargo/mutants.toml says more).
@@ -763,7 +791,7 @@ else
   sed 's/^/  | /' "$tmp/12/mutants.out/caught.txt"
   fails=$((fails + 1))
 fi
-if grep -qxF "3 caught, 2 missed, 0 timed out, 0 unviable (exit 2); 2 of the caught were stopped by a cap (memory or file size)." "$tmp/12/summary"; then
+if grep -qxF "3 caught, 2 missed, 0 timed out, 0 unviable (exit 2); 2 of the caught were stopped by a cap (memory or file size); 0 of the caught had a test run past its limit." "$tmp/12/summary"; then
   echo "ok   the job summary counts the mutants stopped by a cap"
 else
   echo "FAIL the job summary of case 12:"
@@ -783,7 +811,7 @@ else
   fails=$((fails + 1))
 fi
 if [ ! -s "$tmp/16/runner" ] && ! grep -q "runs under\|by a cap" "$tmp/16/out" \
-  && grep -qxF "0 caught, 0 missed, 0 timed out, 0 unviable (exit 0)." "$tmp/16/summary"; then
+  && grep -qxF "0 caught, 0 missed, 0 timed out, 0 unviable (exit 0); 0 of the caught had a test run past its limit." "$tmp/16/summary"; then
   echo "ok   on macOS no runner is set and nothing is said of caps"
 else
   echo "FAIL case 16 set a runner or spoke of caps:"

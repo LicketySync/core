@@ -64,6 +64,20 @@ changed and why.
 - Service: when devices nearby cannot be looked for, an issue says so, for example when a VPN or a
   firewall on this device blocks the local network. Until now only the log did. It comes when nothing
   could be sent on any network for a minute, so that a change of networks shows nothing.
+- CI: the weekly mutation test finishes again. With 7,675 mutants, up from 4,037 a week before, and an
+  engine whose tests take longer, all 16 shards ran out of their three hours, and only engine mutants
+  had been tested.
+  - The first failing test ends a mutant's run, and a test that hangs fails after three minutes: the
+    tests run under nextest, with a profile of its own. Under `cargo test` 129 engine mutants hung for
+    five minutes each, though 107 of them had failed a test already. nextest runs no doc-tests, so what
+    only a doc-test catches now needs a test. Four tests run at once, so each may take 3 GiB of
+    memory and no longer 6.
+  - The number of shards follows from the number of mutants, at most 160 each. A larger fixed number was
+    the other choice; it would be outgrown too.
+  - One engine test waited without end for a step that a broken engine never takes. It gives up after 100.
+- Repository: text files have LF on every system. Git for Windows gave them CRLF, and a test of the
+  firewall commands that reads a packaging file failed there. The gate now checks a checkout as Windows
+  makes it.
 - Service, command line and page: when the service cannot use the network, an issue says so, with a way
   to try again at once. Until now only its log did, and a folder seemed to wait for other devices.
   - It is tried again by itself after 10 seconds and then ever more rarely, down to every 5 minutes;

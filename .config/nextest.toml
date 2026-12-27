@@ -1,0 +1,14 @@
+# cargo-nextest's settings. Only the mutation test has a profile of its own;
+# the gate and CI use nextest's defaults.
+
+# For ci/mutants.sh, which sets NEXTEST_PROFILE: one failing test is all it
+# takes to catch a mutant, so the first ends the run, the tests still running
+# with it. A test that hangs, as one that waits for something the mutant never
+# does, fails after three minutes: its mutant is caught, and costs no more.
+# The slowest test of the unmutated tree, which has the same limit, takes
+# under 90 s on four cores.
+# Four at once on any machine, for the memory cap in ci/mutants.sh.
+[profile.mutants]
+test-threads = 4
+fail-fast = { max-fail = 1, terminate = "immediate" }
+slow-timeout = { period = "60s", terminate-after = 3, grace-period = "0s" }

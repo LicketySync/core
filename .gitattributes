@@ -1,3 +1,7 @@
+# Every other text file has LF on every system, whatever core.autocrlf says:
+# Git for Windows sets it to true, and a test that reads a file of the
+# repository then finds CRLF (packaging/linux/nfpm.yaml in run 52049484567).
+* text=auto eol=lf
 # Test vectors and fuzz seeds are data that tests compare, and fuzzers read,
 # byte for byte, so git must never change their line endings. Unsetting `text`
 # turns end-of-line conversion off for these paths on checkout and on commit,

@@ -164,7 +164,7 @@ need_line() {
     exit 1
   fi
 }
-need_tool cargo-nextest "$CARGO_NEXTEST" "cargo-nextest@$CARGO_NEXTEST" $wf/ci.yml
+need_tool cargo-nextest "$CARGO_NEXTEST" "cargo-nextest@$CARGO_NEXTEST" $wf/ci.yml $wf/mutants.yml
 need_tool cargo-llvm-cov "$CARGO_LLVM_COV" "cargo-llvm-cov@$CARGO_LLVM_COV" $wf/ci.yml
 need_tool cargo-udeps "$CARGO_UDEPS" "cargo-udeps@$CARGO_UDEPS" $wf/ci.yml
 need_tool cargo-deny "$CARGO_DENY" "cargo-deny@$CARGO_DENY" $wf/ci.yml $wf/release.yml

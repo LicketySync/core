@@ -9,7 +9,9 @@
 # as on Windows, this checks that every such file git tracks checks out exactly
 # as staged, and that every such file in the working tree (untracked ones that
 # .gitignore does not exclude included) would be committed exactly as it is;
-# then that the patterns reach paths that do not exist yet and nothing else.
+# that no other text file gets a CR on checkout either (a test that reads one
+# failed on Windows alone, run 52049484567); then that the patterns reach paths
+# that do not exist yet and nothing else.
 # Run by gate.sh and CI. Exit 1 if any check fails.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -45,6 +47,31 @@ if [ "$checked_out" -eq 0 ] || [ "$committed" -eq 0 ]; then
   fail "no test vectors or fuzz seeds found (tracked: $checked_out, in the tree: $committed)"
 else
   echo "ok   $checked_out tracked vectors and seeds check out unchanged, $committed would commit unchanged"
+fi
+
+tree=$(mktemp -d)
+trap 'rm -rf "$tree"' EXIT
+"${windows[@]}" checkout-index --all --prefix="$tree/"
+texts=0
+while IFS=$'\t' read -r -d '' ends path; do
+  case $ends in
+    i/lf*) ;;
+    *attr/-text*) continue ;;
+    i/crlf* | i/mixed*)
+      fail "$path: committed with CRLF"
+      continue
+      ;;
+    *) continue ;;
+  esac
+  texts=$((texts + 1))
+  if grep -q $'\r' "$tree/$path"; then
+    fail "$path: a checkout with core.autocrlf=true gives it CRLF"
+  fi
+done < <(git ls-files -z --eol)
+if [ "$texts" -eq 0 ]; then
+  fail "no text files found"
+else
+  echo "ok   $texts text files looked at for a CR"
 fi
 
 # attr <unset|set-or-unspecified> <path>...: the `text` attribute of each path,
