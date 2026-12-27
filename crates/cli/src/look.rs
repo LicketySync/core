@@ -19,8 +19,8 @@ use licketysync_api::route::{
 };
 use licketysync_api::service::{KeyStoreState, UpdateState};
 use licketysync_api::settings::{SettingId, SettingLevel, Settings};
-use licketysync_api::texts::keep_note;
-use licketysync_api::{Empty, ErrorCode, Page, body};
+use licketysync_api::texts::{FOLDERS_NOT_CHECKED, keep_note};
+use licketysync_api::{Empty, Page, body};
 use serde_json::{Value, json};
 
 use crate::app::App;
@@ -410,6 +410,13 @@ impl<D: Dial, C: Console> App<D, C> {
         let number = id.to_string();
         let parts = [number.as_str(), action.as_str()];
         let answer = self.confirmed::<RunAction>(&parts, make).await?;
+        if action == Action::Retry {
+            let (issues, ..) = self.list_issues(None).await?;
+            if issues.iter().any(|issue| issue.id == id) {
+                self.finish(&answer, "Tried again, but the issue is still there.")?;
+                return Err(Failure::Found);
+            }
+        }
         self.finish(&answer, "Done.")
     }
 
@@ -448,15 +455,7 @@ impl<D: Dial, C: Console> App<D, C> {
 
     /// `doctor`, with the firewall that runs on this computer.
     pub(crate) async fn doctor(&mut self, firewall: Option<Firewall>) -> Result<(), Failure> {
-        // Where nothing looks for issues yet, the settings file can be wrong
-        // all the same.
-        let blind = match self.client.call::<RunChecks>(&[], &Empty {}).await {
-            Ok(_) => None,
-            Err(Failure::Refused { error, raw }) if error.code == ErrorCode::NotSupported => {
-                Some(Failure::Refused { error, raw })
-            }
-            Err(failure) => return Err(failure),
-        };
+        self.client.call::<RunChecks>(&[], &Empty {}).await?;
         let settings = self.client.call::<GetSettings>(&[], &()).await?;
         // Nothing listens for others while finding them is off.
         let lan = settings.value.connectivity.iter().any(|setting| {
@@ -464,40 +463,29 @@ impl<D: Dial, C: Console> App<D, C> {
         });
         let firewall = firewall.filter(|_| lan);
         let wrong = settings.value.file_problem().is_some();
-        let looks = blind.is_none();
-        if let Some(blind) = blind.filter(|_| !wrong) {
-            if !self.json {
-                self.look_at_firewall(firewall)?;
-                self.look_at_file(&settings.value)?;
-            }
-            return Err(blind);
-        }
         if self.json {
-            let (mut whole, mut issues) = (json!({}), 0);
-            if looks {
-                (_, issues, whole) = self.list_issues(None).await?;
-            }
+            let (_, issues, mut whole) = self.list_issues(None).await?;
             if let Some(whole) = whole.as_object_mut() {
                 whole.insert("settings_file".to_owned(), settings_file(&settings.raw));
                 let firewall = firewall.map(
                     |firewall| json!({ "name": firewall.name(), "command": firewall.command() }),
                 );
                 whole.insert("firewall".to_owned(), json!(firewall));
+                whole.insert("folders_checked".to_owned(), json!(false));
             }
             self.print_value(&whole)?;
             return found(wrong || issues != 0);
         }
         self.look_at_firewall(firewall)?;
         self.look_at_file(&settings.value)?;
-        if !looks {
-            self.say("")?;
-            self.say("This version cannot look for other problems yet.")?;
-            return found(wrong);
-        }
         if wrong {
             self.say("")?;
         }
         let issues = self.issues(false).await?;
+        if issues {
+            self.say("")?;
+        }
+        self.say(FOLDERS_NOT_CHECKED)?;
         found(wrong || issues)
     }
 }

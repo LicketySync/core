@@ -5,6 +5,16 @@ changed and why.
 
 ## Unreleased
 
+- Service, command line and page: when the service cannot use the network, an issue says so, with a way
+  to try again at once. Until now only its log did, and a folder seemed to wait for other devices.
+  - It is tried again by itself after 10 seconds and then ever more rarely, down to every 5 minutes;
+    before, every 10 seconds for ever. The issue goes once the network has worked for a second, since
+    some failures come only after the start.
+  - `licketysync doctor` and the page's “Check now” work: they look at the settings file, try a
+    failed network again and wait for the outcome. Until now both failed with “not supported”, and
+    `doctor` showed a wrong settings file at most. As no files sync yet, they say that folders are
+    not checked.
+  - `licketysync issues run NUMBER retry` says whether it helped, and ends with exit code 1 if not.
 - Service and packages: the web page is inside the program, so LicketySync on Linux is one file that
   runs from anywhere. Until now the page lay beside it in `licketysync-page/`, and a program that was
   copied without it, or with one from another version, had none.

@@ -33,8 +33,8 @@ use licketysync_api::settings::{
     SettingLevel, SettingState, Settings, SettingsFile, Setup, SwitchSetting, TextSetting,
 };
 use licketysync_api::texts::{
-    ADVANCED_NAME, ARCHIVE_NAME, ARCHIVE_OFF, BRAKE_NAME, DEVICE_NAME, ONLY_WHEN_OPENED,
-    OPENS_AGAIN, SIGN_IN_NAME, SIGN_IN_QUESTION, keep_note,
+    ADVANCED_NAME, ARCHIVE_NAME, ARCHIVE_OFF, BRAKE_NAME, DEVICE_NAME, FOLDERS_NOT_CHECKED,
+    ONLY_WHEN_OPENED, OPENS_AGAIN, SIGN_IN_NAME, SIGN_IN_QUESTION, keep_note,
 };
 use licketysync_api::{ApiError, ErrorCode, Secret, limits};
 use serde_json::{Value, json};
@@ -1482,56 +1482,47 @@ async fn status_says_what_to_do_about_the_settings_file() {
     has_all(&out, &["managed in /c/settings.ini", "settings reload"]);
 }
 
+/// What `doctor` says when all is well, as far as it looks.
+fn nothing_found() -> String {
+    format!("No issues found.\n{FOLDERS_NOT_CHECKED}")
+}
+
 #[tokio::test]
 async fn doctor_tells_of_the_settings_file() {
     let none = || json!({ "items": [], "count": 0 });
     let wrong = || json!(wrong_file(SettingState::Default));
-    // A service that looks for issues, and one that does not yet.
-    let looks = Fake::default()
-        .on("POST /checks", json!({}))
-        .on("GET /issues?top=20", none())
-        .on("GET /issues", none())
-        .with_settings(wrong());
-    let blind = Fake::default()
-        .fail("POST /checks", ErrorCode::NotSupported)
-        .with_settings(wrong());
-    for fake in [&looks, &blind] {
-        let ran = run(fake, Lines::default(), &["doctor"]).await;
-        assert_eq!(ran.code(), 1);
-        has_all(&ran.console.out(), &WRONG);
-        // The look at the file comes first.
-        assert_eq!(fake.seen()[0].route, "POST /checks");
-        let ran = run(fake, Lines::default(), &["doctor", "--json"]).await;
-        assert_eq!(ran.code(), 1);
-        let answer: Value = serde_json::from_str(&ran.console.out()).unwrap();
-        assert_eq!(answer["settings_file"]["problem"]["line"], 7);
-    }
+    let looks = |settings| {
+        Fake::default()
+            .on("POST /checks", json!({}))
+            .on("GET /issues?top=20", none())
+            .on("GET /issues", none())
+            .with_settings(settings)
+    };
+    let fake = looks(wrong());
+    let ran = run(&fake, Lines::default(), &["doctor"]).await;
+    assert_eq!(ran.code(), 1);
+    has_all(&ran.console.out(), &WRONG);
+    // The look at the file comes first.
+    assert_eq!(fake.seen()[0].route, "POST /checks");
+    let ran = run(&fake, Lines::default(), &["doctor", "--json"]).await;
+    assert_eq!(ran.code(), 1);
+    let answer: Value = serde_json::from_str(&ran.console.out()).unwrap();
+    assert_eq!(answer["settings_file"]["problem"]["line"], 7);
     let mut managed = filed(SettingState::Default);
     managed.file.as_mut().unwrap().managed = true;
     for (settings, parts) in [
         (changed_file(), &CHANGED[..]),
         (managed, &["managed in /c/settings.ini"]),
     ] {
-        let looks = Fake::default()
-            .on("POST /checks", json!({}))
-            .on("GET /issues?top=20", none())
-            .with_settings(json!(settings));
-        let blind = Fake::default()
-            .fail("POST /checks", ErrorCode::NotSupported)
-            .with_settings(json!(settings));
-        for (fake, code) in [(looks, 0), (blind, 1)] {
-            let ran = run(&fake, Lines::default(), &["doctor"]).await;
-            assert_eq!(ran.code(), code);
-            has_all(&ran.console.out(), parts);
-        }
+        let ran = run(&looks(json!(settings)), Lines::default(), &["doctor"]).await;
+        assert_eq!(ran.code(), 0);
+        has_all(&ran.console.out(), parts);
     }
-    // One that cannot look does not say that all is well.
-    let blind = Fake::default()
-        .fail("POST /checks", ErrorCode::NotSupported)
-        .with_settings(json!(filed(SettingState::Default)));
-    let ran = run(&blind, Lines::default(), &["doctor"]).await;
-    assert_eq!(ran.code(), 1);
-    assert_eq!(ran.console.out(), "");
+    // It does not say that all is well where nothing looked.
+    let well = looks(json!(filed(SettingState::Default)));
+    let ran = run(&well, Lines::default(), &["doctor"]).await;
+    assert_eq!(ran.code(), 0);
+    assert_eq!(ran.console.out(), nothing_found());
     let fails = Fake::default()
         .fail("POST /checks", ErrorCode::Internal)
         .with_settings(wrong());
@@ -1543,33 +1534,24 @@ async fn doctor_tells_of_the_settings_file() {
 /// issue; and with the finding off it stops nothing.
 #[tokio::test]
 async fn doctor_names_the_firewall_and_what_opens_it() {
-    let service = |settings: Settings, checks: u16| {
+    let service = |settings: Settings| {
         let none = || json!({ "items": [], "count": 0 });
-        let checked = if checks == 200 {
-            json!({})
-        } else {
-            json!(ApiError::new(ErrorCode::NotSupported))
-        };
         Fake::default()
-            .with("POST /checks", checks, checked)
+            .on("POST /checks", json!({}))
             .on("GET /issues?top=20", none())
             .on("GET /issues", none())
             .with_settings(json!(settings))
     };
-    let blind = ErrorCode::NotSupported.status();
     for firewall in [Firewall::Ufw, Firewall::Firewalld] {
         let desk = || Desk {
             firewall: Some(firewall),
             ..Desk::default()
         };
-        for (checks, code) in [(200, 0), (blind, 1)] {
-            let fake = service(settings(SettingState::Default), checks);
-            let ran = run_on(&fake, Lines::default(), desk(), &["doctor"]).await;
-            assert_eq!(ran.code(), code);
-            let command = format!("\n  {}\n", firewall.command());
-            has_all(&ran.console.out(), &[firewall.name(), &command]);
-        }
-        let fake = service(settings(SettingState::Default), 200);
+        let fake = service(settings(SettingState::Default));
+        let ran = run_on(&fake, Lines::default(), desk(), &["doctor"]).await;
+        assert_eq!(ran.code(), 0);
+        let command = format!("\n  {}\n", firewall.command());
+        has_all(&ran.console.out(), &[firewall.name(), &command]);
         let ran = run_on(&fake, Lines::default(), desk(), &["doctor", "--json"]).await;
         assert_eq!(ran.code(), 0);
         let answer: Value = serde_json::from_str(&ran.console.out()).unwrap();
@@ -1579,17 +1561,17 @@ async fn doctor_names_the_firewall_and_what_opens_it() {
             SettingState::Unconfirmed,
             SettingState::At(SettingLevel::Off),
         ] {
-            let fake = service(settings(off), 200);
+            let fake = service(settings(off));
             let ran = run_on(&fake, Lines::default(), desk(), &["doctor"]).await;
-            assert_eq!(ran.console.out(), "No issues found.");
+            assert_eq!(ran.console.out(), nothing_found());
         }
         // Only the finding decides, not what else may connect.
         let mut others = settings(SettingState::Default);
         let off = SettingState::At(SettingLevel::Off);
         others.connectivity[0] = connectivity(SettingId::LanDiscovery, off);
-        let fake = service(others, 200);
+        let fake = service(others);
         let ran = run_on(&fake, Lines::default(), desk(), &["doctor"]).await;
-        assert_eq!(ran.console.out(), "No issues found.");
+        assert_eq!(ran.console.out(), nothing_found());
     }
 }
 
@@ -2044,11 +2026,17 @@ async fn doctor_checks_first_and_its_exit_code_says_what_it_found() {
         assert!(out.contains(part), "{part} in {out}");
     }
     assert!(!out.contains("other"));
+    // It is no part of the last issue.
+    assert!(
+        out.ends_with(&format!("\n\n{FOLDERS_NOT_CHECKED}")),
+        "{out}"
+    );
 
     let ran = run(&fake, Lines::default(), &["doctor", "--json"]).await;
     assert_eq!(ran.code(), 1);
     let answer: Value = serde_json::from_str(&ran.console.out()).unwrap();
     assert_eq!(answer["items"], json!([issue()]));
+    assert_eq!(answer["folders_checked"], json!(false));
 
     // Where nothing is archived, a version left out is gone.
     let mut without = detail(7, "/a/Photos");
@@ -2073,10 +2061,7 @@ async fn doctor_checks_first_and_its_exit_code_says_what_it_found() {
         .on("POST /checks", json!({}))
         .on("GET /issues?top=20", json!({ "items": [], "count": 0 }));
     let ran = run(&well, Lines::default(), &["doctor"]).await;
-    assert_eq!(
-        (ran.code(), ran.console.out()),
-        (0, "No issues found.".to_owned())
-    );
+    assert_eq!((ran.code(), ran.console.out()), (0, nothing_found()));
 }
 
 #[tokio::test]
@@ -2098,6 +2083,23 @@ async fn an_issues_action_runs_with_its_choices() {
         fake.bodies(undo)[1],
         json!({ "paths": ["a", "b"], "confirm": "c" })
     );
+}
+
+#[tokio::test]
+async fn a_retry_says_whether_it_helped() {
+    let line = ["issues", "run", "3", "retry"];
+    let mut other = issue();
+    other["id"] = json!(4);
+    for (left, code, words) in [
+        (issue(), 1, "Tried again, but the issue is still there."),
+        (other, 0, "Done."),
+    ] {
+        let fake = Fake::default()
+            .on("POST /issues/3/actions/retry", json!({}))
+            .on("GET /issues", json!({ "items": [left], "count": 1 }));
+        let ran = run(&fake, Lines::default(), &line).await;
+        assert_eq!((ran.code(), ran.console.out()), (code, words.to_owned()));
+    }
 }
 
 #[tokio::test]

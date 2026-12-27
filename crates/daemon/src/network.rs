@@ -22,13 +22,16 @@ mod devices;
 mod session;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) mod tests;
+mod trouble;
 mod wanted;
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr};
+use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -51,18 +54,17 @@ use licketysync_net::sync;
 use licketysync_protocol::channel::Channel;
 use licketysync_protocol::lan::{DialEnd, Ports, SYNC_PORT, Standing};
 use licketysync_protocol::limits::MAX_OPEN_FOLDERS_PER_CONNECTION;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::api::Changes;
 use crate::clock::{Clock, Random};
-use crate::syncing::{OpenFolders, SeenDevice, Syncing, UpdateNeeded};
+use crate::syncing::{OpenFolders, Problem, SeenDevice, Syncing, UpdateNeeded};
 use devices::Devices;
 use session::{Report, Start};
+use trouble::{SETTLING, Trouble};
 use wanted::{Device, Wanted};
 
-/// How long a network that did not start is left alone.
-const RETRY: Duration = Duration::from_secs(10);
 /// How long this process's own last sockets may take to free the port, and
 /// how often it is tried meanwhile.
 const FREEING: Duration = Duration::from_secs(1);
@@ -97,6 +99,11 @@ struct Shared {
     parts: Parts,
     wanted: watch::Sender<Arc<Wanted>>,
     devices: Mutex<Devices>,
+    /// Never locked by who holds `devices`.
+    trouble: Mutex<Trouble>,
+    /// Somebody new waits for the network that failed to be tried again.
+    again: Notify,
+    listen: Box<Listen>,
     task: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -111,10 +118,18 @@ impl Network {
     /// inside a Tokio runtime.
     #[must_use]
     pub fn start(parts: Parts) -> Self {
+        Self::start_with(parts, Box::new(listen))
+    }
+
+    /// The same, listening with `listen`.
+    fn start_with(parts: Parts, listen: Box<Listen>) -> Self {
         let shared = Arc::new(Shared {
             parts,
             wanted: watch::Sender::default(),
             devices: Mutex::default(),
+            trouble: Mutex::default(),
+            again: Notify::new(),
+            listen,
             task: Mutex::default(),
         });
         let task = tokio::spawn(run(shared.clone()));
@@ -188,6 +203,23 @@ impl Syncing for Network {
         let now = self.0.parts.clock.total();
         self.0.devices().dismiss_update(number, now)
     }
+
+    fn problems(&self) -> Vec<Problem> {
+        lock(&self.0.trouble)
+            .problem()
+            .cloned()
+            .into_iter()
+            .collect()
+    }
+
+    fn look_again(&self) -> Receiver<()> {
+        let mut trouble = lock(&self.0.trouble);
+        let hears = trouble.wait_for_retry();
+        if trouble.problem().is_some() {
+            self.0.again.notify_one();
+        }
+        hears
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -224,6 +256,50 @@ impl Shared {
         }
     }
 
+    /// The network failed. Gives how long to leave it alone.
+    fn failed(&self) -> Duration {
+        let clock = &self.parts.clock;
+        let number = || self.devices().issue_number();
+        let pause = lock(&self.trouble).failed(number, clock.total(), clock.wall());
+        self.issues_changed(None);
+        pause
+    }
+
+    /// Until somebody waits for the network to be tried again.
+    async fn asked_again(&self) {
+        // One wake-up may be left from a request that the last try answered.
+        while !lock(&self.trouble).is_waited_for() {
+            self.again.notified().await;
+        }
+    }
+
+    /// What comes of `run`, a network that counts as working once it has gone on
+    /// for a while.
+    async fn settle(&self, run: impl Future<Output = Result<(), String>>) -> Result<(), String> {
+        let mut run = pin!(run);
+        tokio::select! {
+            ended = &mut run => return ended,
+            () = self.parts.clock.wait(SETTLING) => self.works(),
+        }
+        run.await
+    }
+
+    /// The network works.
+    fn works(&self) {
+        let is_news = lock(&self.trouble).works(self.parts.clock.total());
+        if is_news {
+            self.issues_changed(None);
+        }
+    }
+
+    /// Nothing needs the network.
+    fn not_needed(&self) {
+        let is_news = lock(&self.trouble).not_needed();
+        if is_news {
+            self.issues_changed(None);
+        }
+    }
+
     /// Says that the issues changed, and those of these folders.
     fn issues_changed(&self, folders: impl IntoIterator<Item = FolderRef>) {
         self.parts.changes.mark(Changed::Issues, None);
@@ -249,10 +325,11 @@ async fn run(shared: Arc<Shared>) {
     loop {
         let now = wanted.borrow_and_update().clone();
         if now.stopped {
-            return;
+            return shared.not_needed();
         }
         let device = now.device.clone().filter(|_| !now.announced.is_empty());
         let Some(device) = device else {
+            shared.not_needed();
             // The sender lasts as long as `shared`.
             let _ = wanted.changed().await;
             continue;
@@ -260,7 +337,7 @@ async fn run(shared: Arc<Shared>) {
         let trouble = match Node::start(&shared, device, wanted.clone(), ran).await {
             Ok(mut node) => {
                 ran = true;
-                let ended = node.run().await;
+                let ended = shared.settle(node.run()).await;
                 node.leave(ended.is_ok()).await;
                 match ended {
                     Ok(()) => {
@@ -272,14 +349,20 @@ async fn run(shared: Arc<Shared>) {
             }
             Err(trouble) => trouble,
         };
-        // Once, not every ten seconds.
-        if said.as_ref() != Some(&trouble) {
+        // Once for each issue, which sends the person to the log, and each cause.
+        let is_new = lock(&shared.trouble).problem().is_none();
+        if is_new || said.as_ref() != Some(&trouble) {
             (shared.parts.log)(&format!("no devices can be found: {trouble}"));
             said = Some(trouble);
         }
+        let pause = shared.failed();
         tokio::select! {
-            () = shared.parts.clock.wait(RETRY) => {}
-            _ = wanted.changed() => wanted.mark_changed(),
+            () = shared.parts.clock.wait(pause) => lock(&shared.trouble).waited(true),
+            () = shared.asked_again() => lock(&shared.trouble).waited(false),
+            _ = wanted.changed() => {
+                lock(&shared.trouble).waited(false);
+                wanted.mark_changed();
+            }
         }
     }
 }
@@ -336,6 +419,9 @@ struct Node<'a> {
 
 /// The QUIC and the TCP listener, each with its port once known.
 type Listeners = [(ListenerId, u16); 2];
+
+/// [`listen`], or a test's own.
+type Listen = dyn Fn(&Device, u16) -> Result<(Swarm, Listeners), String> + Send + Sync;
 
 /// A swarm that listens on `port`, or on ports the system picks when it is 0.
 fn listen(device: &Device, port: u16) -> Result<(Swarm, Listeners), String> {
@@ -399,12 +485,12 @@ impl<'a> Node<'a> {
         let clock = &shared.parts.clock;
         let end = clock.total().saturating_add(FREEING);
         let (swarm, listeners) = loop {
-            match listen(&device, SYNC_PORT) {
+            match (shared.listen)(&device, SYNC_PORT) {
                 Ok(listening) => break listening,
                 // The connections of the last node may still hold the port.
                 Err(_) if ran && clock.total() < end => clock.wait(TRY_AGAIN).await,
                 // Another program has it.
-                Err(_) => break listen(&device, 0)?,
+                Err(_) => break (shared.listen)(&device, 0)?,
             }
         };
         let now = wanted.borrow_and_update().clone();

@@ -589,6 +589,13 @@ test("a list of places that cannot be read is not an empty one", async (t) => {
   assert.ok(!(await page.run(`return document.body.innerText`)).includes("No folders in here"));
 });
 
+test("Check now works with the real service and says what it leaves out", async (t) => {
+  const { page } = await signedIn(t, "--real");
+  await page.run(`location.hash = "#/issues"`);
+  await page.click("Check now");
+  await page.says("Checked. LicketySync cannot check your folders for problems yet");
+});
+
 test("the same words said twice stay as long as the second time asks", async (t) => {
   const { service, page } = await signedIn(t);
   await page.run(`location.hash = "#/issues"`);

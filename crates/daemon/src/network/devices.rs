@@ -27,8 +27,8 @@ pub(super) struct Devices {
     /// How many were ever kept.
     count: u64,
     known: BTreeMap<DeviceId, Device>,
-    /// How many updates were ever needed.
-    old_count: u64,
+    /// The number of the last issue.
+    issues: u64,
     /// The devices whose version cannot talk to this one.
     old: BTreeMap<Who, Old>,
 }
@@ -176,11 +176,11 @@ impl Devices {
         if self.old.get(&who).is_some_and(|old| old.is_over(now)) {
             self.old.remove(&who);
         }
-        let count = &mut self.old_count;
+        let issues = &mut self.issues;
         let old = self.old.entry(who).or_insert_with(|| {
-            *count += 1;
+            *issues += 1;
             Old {
-                number: *count,
+                number: *issues,
                 peer: *peer,
                 folder,
                 count: 0,
@@ -198,6 +198,12 @@ impl Devices {
             .dismissed
             .filter(|d| !d.is_for_a_day || now.saturating_sub(d.at) < DAY);
         (!was_shown && old.is_shown()).then_some(old.folder)
+    }
+
+    /// The number of a new issue that is not about a device.
+    pub(super) const fn issue_number(&mut self) -> u64 {
+        self.issues += 1;
+        self.issues
     }
 
     /// When the next of the updates needed is over.

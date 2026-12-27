@@ -596,6 +596,10 @@ pub fn in_quotes(name: &str) -> String {
     quoted
 }
 
+/// What a look for issues leaves out, as long as no files sync.
+pub const FOLDERS_NOT_CHECKED: &str = "LicketySync cannot check your folders for problems yet, only \
+                                       its network and its settings file.";
+
 /// The message of [`IssueCode::UpdateNeeded`] about the device that calls
 /// itself `name`, or about one that is not known.
 #[must_use]
@@ -648,6 +652,10 @@ impl IssueCode {
                 "This folder may not sync with one of your devices, because the two share very \
                  many folders."
             }
+            Self::NetworkFailed => {
+                "LicketySync cannot use the network, so this device and your other devices do not \
+                 find each other."
+            }
             Self::FolderWornOut => "This device can send no more changes to this folder.",
             Self::Other => "Something is wrong that this version does not know.",
         }
@@ -697,6 +705,10 @@ impl IssueCode {
             }
             Self::TooManyFolders => {
                 "Unlink folders you no longer need, or put several into one folder."
+            }
+            Self::NetworkFailed => {
+                "Nothing now: LicketySync keeps trying. If this stays, restart this device. The \
+                 log of the service says what went wrong."
             }
             Self::FolderWornOut => {
                 "Unlink the folder, which keeps its files, then add the same place as a new \

@@ -417,11 +417,41 @@ fn undone(e: KeyStoreError) -> ApiError {
     }
 }
 
+/// An issue about nothing in particular, in the code's own words: how often and
+/// when last it was `seen`, and what can be done.
+fn new_issue(number: u64, code: IssueCode, seen: (u64, u64), action: Action) -> Issue {
+    Issue {
+        id: IssueId(number),
+        code,
+        message: code.message().to_owned(),
+        fix: code.fix().to_owned(),
+        page: code.page().to_owned(),
+        count: seen.0,
+        last_seen: seen.1,
+        r#ref: None,
+        path: None,
+        peer: None,
+        actions: vec![action],
+        versions: None,
+    }
+}
+
+/// How long a look for problems may take (§9). What is wrong still stands
+/// after that.
+const LOOKING: Duration = Duration::from_secs(10);
+
 fn not_yet<T>() -> Answer<T> {
     Err(ErrorCode::NotSupported.into())
 }
 
 impl Registry {
+    /// Tries again now what is wrong with what syncs the folders, and waits
+    /// until that is over.
+    fn try_again(&self) {
+        // It never sends: the sender goes, or the time is over.
+        let _ = self.parts.syncing.look_again().recv_timeout(LOOKING);
+    }
+
     /// Opens the registry in the service's data directory.
     ///
     /// # Errors
@@ -1304,23 +1334,23 @@ impl Backend for Registry {
                 .device
                 .map(|(device, name)| PeerName { device, name });
             let name = peer.as_ref().and_then(|peer| peer.name.as_deref());
-            let code = IssueCode::UpdateNeeded;
-            let issue = Issue {
-                id: IssueId(needed.number),
-                code,
-                message: update_needed(name),
-                fix: code.fix().to_owned(),
-                page: code.page().to_owned(),
-                count: needed.count,
-                last_seen: needed.last_seen,
-                r#ref: Some(needed.folder),
-                path: None,
-                peer,
-                actions: vec![Action::Dismiss],
-                versions: None,
-            };
+            let mut issue = new_issue(
+                needed.number,
+                IssueCode::UpdateNeeded,
+                (needed.count, needed.last_seen),
+                Action::Dismiss,
+            );
+            issue.message = update_needed(name);
+            issue.r#ref = Some(needed.folder);
+            issue.peer = peer;
             (needed.number, issue)
         });
+        let problems = self.parts.syncing.problems().into_iter();
+        let all = all.chain(problems.map(|problem| {
+            let seen = (problem.count, problem.last_seen);
+            let issue = new_issue(problem.number, problem.code, seen, Action::Retry);
+            (problem.number, issue)
+        }));
         Ok(issues(all.collect(), query))
     }
 
@@ -1332,6 +1362,13 @@ impl Backend for Registry {
         _: &Confirming,
     ) -> Answer<Done> {
         let syncing = &self.parts.syncing;
+        if syncing.problems().iter().any(|p| p.number == issue.0) {
+            if action != Action::Retry {
+                return Err(ErrorCode::NotOffered.into());
+            }
+            self.try_again();
+            return Ok(Done {});
+        }
         let needed = syncing.updates_needed().into_iter();
         let mut needed = needed.filter(|needed| needed.number == issue.0);
         let folder = needed.next().ok_or(ErrorCode::NotFound)?.folder;
@@ -1349,13 +1386,13 @@ impl Backend for Registry {
     fn run_checks(&self) -> Answer<Done> {
         // A settings file that is not right shows with the settings, until it
         // is; an edit of a right one counts from the next reload, as it says.
-        let _turn = self.settling();
+        let turn = self.settling();
         let looked = self.look_at_settings();
         if looked.standing.trouble.is_some() || self.state().standing.trouble.is_some() {
             self.take_in(looked);
         }
-        // Nothing looks for other problems yet, and nobody is told that all is
-        // well.
-        not_yet()
+        drop(turn);
+        self.try_again();
+        Ok(Done {})
     }
 }

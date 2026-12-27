@@ -65,6 +65,8 @@ words! {
         DeviceCopied = "device-copied",
         /// Too many folders are open with one device.
         TooManyFolders = "too-many-folders",
+        /// The service cannot use the network.
+        NetworkFailed = "network-failed",
         /// The folder takes no more changes from this device.
         FolderWornOut = "folder-worn-out",
     }
@@ -115,6 +117,7 @@ impl IssueCode {
             | Self::StoredFileDamaged
             | Self::DeviceCopied
             | Self::TooManyFolders
+            | Self::NetworkFailed
             | Self::Other => Urgency::Here,
             Self::FileDamaged
             | Self::ChangeUnreadable

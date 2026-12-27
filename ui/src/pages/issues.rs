@@ -14,7 +14,7 @@ use licketysync_api::issues::{
 use licketysync_api::limits::FIRST_ENTRIES;
 use licketysync_api::peers::PeerName;
 use licketysync_api::route::{GetFolder, Query, RunAction, RunChecks};
-use licketysync_api::texts::{in_quotes, keep_note};
+use licketysync_api::texts::{FOLDERS_NOT_CHECKED, in_quotes, keep_note};
 
 use crate::app::{App, Doing, Feed};
 use crate::browser;
@@ -34,7 +34,7 @@ pub fn Issues() -> impl IntoView {
             let (none, empty) = (Query::default(), Empty::default());
             app.link.call::<RunChecks>(&[], &none, &empty).await?;
             app.issues.refresh();
-            app.say("Checked.");
+            app.say(format!("Checked. {FOLDERS_NOT_CHECKED}"));
             Ok(())
         });
     };
@@ -343,7 +343,11 @@ fn IssueAction(
             // It leaves the list when the problem is gone.
             app.issues.refresh();
             if done?.is_some() {
-                app.say("Done.");
+                app.say(if action == Action::Retry {
+                    "Tried again. If it helped, the issue is gone."
+                } else {
+                    "Done."
+                });
             }
             Ok(())
         });

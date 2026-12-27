@@ -643,7 +643,9 @@ say the same.
 folder's `ref`, path or peer it concerns, and `actions`. One problem is one issue, however many
 files it touches (§7.4 lists them); only conflicts have an issue for each path. An issue goes away
 when its problem does. `licketysync doctor` reads the same list after `POST /checks`, which looks for
-problems now and answers when it has finished. On Linux, while devices on the network may be found,
+problems now, trying again at once whatever failed, and answers when it has finished (§9). Until files
+sync it looks at the settings file and the network alone, and `doctor` and the page say so (with
+`--json`, `folders_checked` is `false`). On Linux, while devices on the network may be found,
 `doctor` also names a ufw or firewalld that runs and the command that lets them in, with `--json` as
 `firewall` (`null` when there is none to name). That is no issue, since only an administrator can see
 whether they are let in already.
@@ -665,7 +667,7 @@ person must see (TM-22, TM-35):
 
 | Action | For |
 | --- | --- |
-| `retry` | Any issue the service retries by itself: now instead |
+| `retry` | Any issue the service retries by itself: now instead. It answers when that is over (§9), and the issue is gone if it worked; `licketysync issues run` looks, and ends with exit code 1 if it is still there |
 | `put-back` | A large change (`protocol.md` §4.7 item 9), whole or for the `paths` in the body: puts back what it took. Only with the write key |
 | `delete-kept` † | A large change: deletes what this device keeps of it, for good |
 | `keep` with `versions`, `keep-all` | A conflict, whose issue lists the path's versions: a number, device, time and size for each |
@@ -683,6 +685,12 @@ makes every other a file of its own. `keep` puts the first chosen version at the
 way, then deletes, as the person's own deletion, each copy that was not chosen and the copy of the
 version now at the path; their contents go to the archive. Neither is offered without the write key,
 or while a version is not on this disk.
+
+`network-failed` is one issue of the whole service, with no `ref`: a folder needs the network, and
+the service cannot listen or draw random bytes, say. It tries again after 10 s and waits twice as
+long each time, up to 5 minutes; from 10 s again once the network has worked for 5 minutes, or when
+a person or a change of the folders or settings had it tried sooner. The issue is gone once the
+network has worked for a second, or when no folder needs it. The cause is only in the service's log.
 
 `update-needed` names the device if it opened a folder since the service started, and else stands
 once for each folder. It goes away when the device opens a folder again, or after a day in which it
@@ -716,6 +724,7 @@ under §3.3's referrer policy, which §3.2 refuses.
 | `licketysync open` waiting for the service | 15 s |
 | `licketysync stop` and `licketysync restart` waiting for the service | 30 s |
 | Taking a service that left its token for gone | 12 s for `licketysync stop`, 1 s for `licketysync open` |
+| Looking for problems, or trying one again (§7.5) | 10 s; what is still under way then goes on, and its issue stays until it is over |
 | Looking for an update | every 15 s; the service restarts by itself once it has been still for 30 s |
 | Looking whether a keyring is open by now (`keys.md` §8.2) | every 12 s while one keeps the key store locked |
 | systemd answering (§7.1.1) | 20 s in all; 5 s for `licketysync open` |

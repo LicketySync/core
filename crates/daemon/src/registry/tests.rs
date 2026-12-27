@@ -16,6 +16,7 @@ use std::collections::hash_map::RandomState;
 use std::os::unix::fs::DirBuilderExt;
 use std::sync::Barrier;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 use licketysync_api::Secret;
 use licketysync_api::folders::{ConsequenceKind, DirectoryRefusal, SetBrake};
@@ -35,7 +36,7 @@ use crate::keystore::tests::FakePlatform;
 use crate::keystore::{NoPlatformKeys, PlatformKeys};
 use crate::prompt::Outcome;
 use crate::prompt::testing::FakePrompt;
-use crate::syncing::{SeenDevice, SharedFolder, UpdateNeeded};
+use crate::syncing::{Problem, SeenDevice, SharedFolder, UpdateNeeded};
 
 /// What a sync part was told last: each folder's number, its key's tier,
 /// whether it has its verification key, whether it is paused, and its
@@ -54,6 +55,11 @@ struct Recorder {
     seen: Arc<Mutex<Vec<SeenDevice>>>,
     /// The same for the updates needed.
     updates: Arc<Mutex<Vec<UpdateNeeded>>>,
+    /// The same for what is wrong, which is over once it was tried again.
+    problems: Arc<Mutex<Vec<Problem>>>,
+    /// What keeps a look from being over, once one was asked for.
+    looking: Arc<Mutex<Option<Sender<()>>>>,
+    looks_long: Arc<AtomicBool>,
 }
 
 impl Syncing for Recorder {
@@ -70,6 +76,26 @@ impl Syncing for Recorder {
         let before = updates.len();
         updates.retain(|update| update.number != number);
         updates.len() < before
+    }
+
+    fn problems(&self) -> Vec<Problem> {
+        self.problems.lock().unwrap().clone()
+    }
+
+    /// Answers a little later, from another thread.
+    fn look_again(&self) -> Receiver<()> {
+        let (told, hears) = channel();
+        if self.looks_long.load(Ordering::SeqCst) {
+            *self.looking.lock().unwrap() = Some(told);
+            return hears;
+        }
+        let problems = self.problems.clone();
+        std::thread::spawn(move || {
+            std::thread::yield_now();
+            problems.lock().unwrap().clear();
+            drop(told);
+        });
+        hears
     }
 
     fn open(&self, open: OpenFolders) {
@@ -1490,6 +1516,71 @@ fn a_device_that_needs_an_update_is_an_issue_until_it_is_dismissed() {
 }
 
 #[test]
+fn what_is_wrong_with_the_network_is_an_issue_that_can_be_tried_again() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    let photos = rig.add(&registry, &rig.ask("Photos", None)).unwrap();
+    let issues = || registry.issues(&Query::default()).unwrap().items;
+    let failed = Problem {
+        number: 4,
+        code: IssueCode::NetworkFailed,
+        count: 2,
+        last_seen: 9,
+    };
+    let fails = || *rig.sync.problems.lock().unwrap() = vec![failed.clone()];
+    fails();
+    let [issue] = issues().try_into().unwrap();
+    assert_eq!(
+        (issue.id, issue.code),
+        (IssueId(4), IssueCode::NetworkFailed)
+    );
+    assert_eq!((issue.count, issue.last_seen), (2, 9));
+    assert_eq!(issue.message, IssueCode::NetworkFailed.message());
+    assert_eq!(issue.fix, IssueCode::NetworkFailed.fix());
+    assert_eq!(
+        (issue.page, issue.r#ref),
+        ("network-failed".to_owned(), None)
+    );
+    assert_eq!(issue.actions, [Action::Retry]);
+    // It is no folder's.
+    assert_eq!(registry.folder(photos).unwrap().folder.issues, 0);
+
+    let run = |action| {
+        let confirming = rig.confirming(None);
+        registry.run_action(IssueId(4), action, &RunAction::default(), &confirming)
+    };
+    assert_eq!(code(run(Action::Dismiss)), Some(ErrorCode::NotOffered));
+    assert_eq!(issues().len(), 1);
+    // Both answer once it was tried.
+    run(Action::Retry).unwrap();
+    assert_eq!(issues(), []);
+    fails();
+    registry.run_checks().unwrap();
+    assert_eq!(issues(), []);
+    assert_eq!(code(run(Action::Retry)), Some(ErrorCode::NotFound));
+}
+
+/// Else each change of a setting would wait for it.
+#[test]
+fn a_look_for_problems_holds_up_no_change_of_the_settings() {
+    assert_eq!(LOOKING, Duration::from_secs(10), "local-api.md §9");
+    let rig = Rig::new();
+    let registry = rig.open();
+    rig.sync.looks_long.store(true, Ordering::SeqCst);
+    std::thread::scope(|scope| {
+        let check = scope.spawn(|| registry.run_checks());
+        while rig.sync.looking.lock().unwrap().is_none() {
+            assert!(!check.is_finished());
+            std::thread::yield_now();
+        }
+        let is_free = registry.settling.try_lock().is_ok();
+        *rig.sync.looking.lock().unwrap() = None;
+        check.join().unwrap().unwrap();
+        assert!(is_free);
+    });
+}
+
+#[test]
 fn what_syncs_hears_of_every_change_to_the_name_and_the_switches() {
     let rig = Rig::new();
     let registry = rig.open();
@@ -1733,7 +1824,7 @@ fn a_reload_takes_an_edit_in_and_tells_of_it_until_it_was_seen() {
     std::fs::write(&file, &edit).unwrap();
     let old = registry.settings().unwrap();
     // A look for problems leaves an edit that is right for the reload.
-    assert_eq!(code(registry.run_checks()), Some(ErrorCode::NotSupported));
+    registry.run_checks().unwrap();
     assert_eq!(registry.settings().unwrap(), old);
     assert!(is_told(&registry, || {
         registry.reload_settings().unwrap();

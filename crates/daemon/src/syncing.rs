@@ -5,8 +5,10 @@
 //! Where the folders and their keys meet what syncs them.
 
 use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, channel};
 
 use licketysync_api::folders::FolderRef;
+use licketysync_api::issues::IssueCode;
 use licketysync_api::peers::Connection;
 use licketysync_keys::secret::DeviceSeed;
 use licketysync_keys::{FolderKey, Tier};
@@ -84,6 +86,19 @@ pub struct UpdateNeeded {
     pub last_seen: u64,
 }
 
+/// Something that is wrong with what syncs the folders itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    /// Its number, as long as it stands; never one of an [`UpdateNeeded`].
+    pub number: u64,
+    /// What is wrong.
+    pub code: IssueCode,
+    /// How often it was found.
+    pub count: u64,
+    /// When last, in milliseconds since 1970.
+    pub last_seen: u64,
+}
+
 /// What syncs the folders.
 pub trait Syncing: Send + Sync + 'static {
     /// These folders, with these keys, are open, and no others. Called with
@@ -101,6 +116,15 @@ pub trait Syncing: Send + Sync + 'static {
     /// Takes the one of this number off that list; `false` if there is none.
     /// It must neither wait nor call back.
     fn dismiss_update(&self, number: u64) -> bool;
+
+    /// What is wrong now, and tried again by itself. It must neither wait nor
+    /// call back.
+    fn problems(&self) -> Vec<Problem>;
+
+    /// Tries again now whatever is wrong. The receiver's sender goes once that
+    /// is over, whatever came of it; at once if nothing is wrong. It must
+    /// neither wait nor call back.
+    fn look_again(&self) -> Receiver<()>;
 }
 
 /// Folders are kept with their keys, and wait.
@@ -120,5 +144,13 @@ impl Syncing for NotSyncing {
 
     fn dismiss_update(&self, _: u64) -> bool {
         false
+    }
+
+    fn problems(&self) -> Vec<Problem> {
+        Vec::new()
+    }
+
+    fn look_again(&self) -> Receiver<()> {
+        channel().1
     }
 }

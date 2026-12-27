@@ -19,9 +19,11 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::Command;
 use std::sync::mpsc as threads;
+use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
 use std::task::{Context, Poll, ready};
 
 use futures::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
+use licketysync_api::issues::IssueCode;
 use licketysync_keys::device::Libp2pIdentity;
 use licketysync_keys::secret::DeviceSeed;
 use licketysync_keys::{FolderKey, Suite, Tier, WriteKey, WriteSecret};
@@ -640,6 +642,300 @@ async fn an_unlinked_folder_takes_its_devices_along_and_the_page_is_told() {
     let told = changes.during(|| network.open(open(1, "", vec![paused(2)])));
     assert_eq!(network.seen().len(), 0);
     assert_eq!(told, [(Changed::Peers, Some(number(1)))]);
+    network.stop().await;
+}
+
+/// A network that fails as long as it is told to, and never opens a socket.
+/// Gives what it logged too.
+fn failing_network(
+    clock: &ManualClock,
+    changes: &Changes,
+) -> (Network, Arc<AtomicBool>, Arc<Mutex<Vec<String>>>) {
+    let fails = Arc::new(AtomicBool::new(true));
+    let logged = Arc::new(Mutex::new(Vec::new()));
+    let (is_failing, log) = (fails.clone(), logged.clone());
+    let parts = Parts {
+        changes: changes.clone(),
+        clock: Arc::new(clock.clone()),
+        random: Arc::new(CountingRandom::default()),
+        log: Box::new(move |line| log.lock().unwrap().push(line.to_owned())),
+    };
+    let listen = move |device: &Device, _| {
+        if is_failing.load(Ordering::Relaxed) {
+            return Err("no sockets".to_owned());
+        }
+        Ok((
+            swarm(device),
+            [(ListenerId::next(), 0), (ListenerId::next(), 0)],
+        ))
+    };
+    let network = Network::start_with(parts, Box::new(listen));
+    (network, fails, logged)
+}
+
+/// One that listens nowhere.
+fn swarm(device: &Device) -> Swarm {
+    node::build(&device.identity, &Limits::default()).unwrap()
+}
+
+/// What `test` gives, unless something never comes.
+async fn in_time<T>(test: impl Future<Output = T>) -> T {
+    tokio::time::timeout(DEADLINE, test).await.unwrap()
+}
+
+/// Until whoever looks for problems is told that it is over.
+async fn over(looked: Receiver<()>) {
+    let told = tokio::task::spawn_blocking(move || looked.recv_timeout(DEADLINE));
+    assert_eq!(told.await.unwrap(), Err(RecvTimeoutError::Disconnected));
+}
+
+/// How often the network failed, as its issue says.
+fn failures(network: &Network) -> Option<u64> {
+    let problems = network.problems();
+    assert!(problems.len() <= 1);
+    problems.first().map(|problem| {
+        assert_eq!(
+            (problem.number, problem.code),
+            (1, IssueCode::NetworkFailed)
+        );
+        problem.count
+    })
+}
+
+#[tokio::test]
+async fn a_network_that_fails_is_one_issue_until_it_works() {
+    let (clock, changes) = (ManualClock::new(), Changes::new());
+    let (network, fails, logged) = failing_network(&clock, &changes);
+    let seconds = Duration::from_secs;
+    assert_eq!(failures(&network), None);
+    network.open(open(1, "", vec![folder(1, Tier::Write)]));
+    in_time(clock.until_waited_for(seconds(10))).await;
+    assert_eq!(failures(&network), Some(1));
+    clock.advance(seconds(10));
+    in_time(clock.until_waited_for(seconds(20))).await;
+    assert_eq!(failures(&network), Some(2));
+
+    // Asked to look, it does not wait, and says when it has looked.
+    // However many ask at once, it looks once, and then waits no longer than
+    // at first.
+    let looks = [network.look_again(), network.look_again()];
+    in_time(clock.until_waited_for(seconds(10))).await;
+    for looked in looks {
+        assert_eq!(looked.try_recv(), Err(TryRecvError::Disconnected));
+    }
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(failures(&network), Some(3));
+    assert_eq!(
+        *logged.lock().unwrap(),
+        ["no devices can be found: no sockets"]
+    );
+
+    // That it starts is not enough: it has to go on.
+    fails.store(false, Ordering::Relaxed);
+    let looked = network.look_again();
+    in_time(clock.until_waited_for(SETTLING)).await;
+    assert_eq!(looked.try_recv(), Err(TryRecvError::Empty));
+    assert_eq!(failures(&network), Some(3));
+    clock.advance(SETTLING);
+    over(looked).await;
+    assert_eq!(failures(&network), None);
+    // With nothing wrong there is nothing to wait for.
+    let looked = network.look_again();
+    assert_eq!(looked.try_recv(), Err(TryRecvError::Disconnected));
+    network.stop().await;
+}
+
+/// The bug: each change of a setting made the next pause twice as long.
+#[tokio::test]
+async fn changes_of_the_folders_do_not_make_the_network_wait_longer() {
+    let (clock, changes) = (ManualClock::new(), Changes::new());
+    let (network, ..) = failing_network(&clock, &changes);
+    for change in 1..=5 {
+        network.open(open(1, "", vec![folder(1, Tier::Write)]));
+        in_time(async {
+            while failures(&network) != Some(change) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        in_time(clock.until_waited_for(Duration::from_secs(10))).await;
+    }
+    network.stop().await;
+}
+
+/// The bug: a request answered while the network settled had the next failure
+/// tried again at once.
+#[tokio::test]
+async fn a_request_that_was_answered_is_not_answered_again() {
+    let (clock, changes) = (ManualClock::new(), Changes::new());
+    let (network, _, _) = failing_network(&clock, &changes);
+    // Its own task finds that no folder needs the network, and rests.
+    tokio::task::yield_now().await;
+    network.0.failed();
+    let looked = network.look_again();
+    network.0.failed();
+    assert_eq!(looked.try_recv(), Err(TryRecvError::Disconnected));
+    let again = tokio::time::timeout(Duration::ZERO, network.0.asked_again());
+    assert!(again.await.is_err());
+    let _looked = network.look_again();
+    in_time(network.0.asked_again()).await;
+    network.stop().await;
+}
+
+#[tokio::test]
+async fn a_network_that_no_folder_needs_has_no_issue() {
+    let (clock, changes) = (ManualClock::new(), Changes::new());
+    let (network, _, logged) = failing_network(&clock, &changes);
+    network.open(open(1, "", vec![folder(1, Tier::Write)]));
+    in_time(clock.until_waited_for(Duration::from_secs(10))).await;
+    assert_eq!(failures(&network), Some(1));
+    let looked = network.look_again();
+    network.open(open(1, "", vec![paused(1)]));
+    over(looked).await;
+    // The look may have been over before the pause was seen.
+    in_time(async {
+        while failures(&network).is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    // Another issue sends the person to the log again, where the same cause
+    // may be long gone.
+    assert_eq!(logged.lock().unwrap().len(), 1);
+    network.open(open(1, "", vec![folder(1, Tier::Write)]));
+    in_time(async {
+        while network.problems().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert_eq!(logged.lock().unwrap().len(), 2);
+    network.stop().await;
+}
+
+/// The bug: that it started ended the issue, so each try made a new one.
+#[tokio::test]
+async fn a_network_that_starts_and_then_fails_keeps_its_one_issue() {
+    let clock = ManualClock::new();
+    let parts = Parts {
+        changes: Changes::new(),
+        clock: Arc::new(clock.clone()),
+        random: Arc::new(CountingRandom::default()),
+        log: Box::new(|_| ()),
+    };
+    let listen = |device: &Device, _| {
+        let mut swarm = swarm(device);
+        let loopback = Multiaddr::from(IpAddr::from(Ipv4Addr::LOCALHOST));
+        let listener = swarm.listen_on(loopback.with(Protocol::Tcp(0))).unwrap();
+        swarm.remove_listener(listener);
+        Ok((swarm, [(listener, 0), (listener, 0)]))
+    };
+    let network = Network::start_with(parts, Box::new(listen));
+    network.open(open(1, "", vec![folder(1, Tier::Write)]));
+    for (count, pause) in [(1, 10), (2, 20), (3, 40)] {
+        let pause = Duration::from_secs(pause);
+        in_time(clock.until_waited_for(pause)).await;
+        assert_eq!(failures(&network), Some(count));
+        clock.advance(pause);
+    }
+    network.stop().await;
+}
+
+#[tokio::test]
+async fn a_network_that_fails_after_it_worked_is_told_of() {
+    assert_eq!(SETTLING, Duration::from_secs(1), "local-api.md §7.5");
+    let clock = ManualClock::new();
+    let (network, ..) = failing_network(&clock, &Changes::new());
+    tokio::task::yield_now().await;
+    network.0.failed();
+    let (fail, failure) = tokio::sync::oneshot::channel();
+    let run = network.0.settle(async { failure.await.unwrap() });
+    let later = async {
+        clock.until_waited_for(SETTLING).await;
+        clock.advance(SETTLING);
+        while failures(&network).is_some() {
+            tokio::task::yield_now().await;
+        }
+        fail.send(Err("gone".to_owned())).unwrap();
+    };
+    let (ended, ()) = in_time(async { tokio::join!(run, later) }).await;
+    assert_eq!(ended, Err("gone".to_owned()));
+    network.stop().await;
+}
+
+/// Time asleep counts, as it does for the pauses.
+#[tokio::test]
+async fn a_network_that_worked_for_five_minutes_starts_anew() {
+    let clock = ManualClock::new();
+    let (network, ..) = failing_network(&clock, &Changes::new());
+    tokio::task::yield_now().await;
+    let second = Duration::from_secs(1);
+    clock.suspend(300 * second);
+    for (worked, pause) in [(299, 20), (300, 10)] {
+        network.0.failed();
+        lock(&network.0.trouble).waited(true);
+        network.0.works();
+        clock.suspend(worked * second);
+        assert_eq!(network.0.failed(), pause * second, "local-api.md §7.5");
+        network.0.not_needed();
+    }
+    network.stop().await;
+}
+
+/// Else the request would keep its place while the service stops.
+#[tokio::test]
+async fn a_service_that_stops_lets_go_of_who_waits_for_the_network() {
+    let clock = ManualClock::new();
+    let (network, fails, _) = failing_network(&clock, &Changes::new());
+    network.open(open(1, "", vec![folder(1, Tier::Write)]));
+    in_time(clock.until_waited_for(Duration::from_secs(10))).await;
+    fails.store(false, Ordering::Relaxed);
+    let looked = network.look_again();
+    in_time(clock.until_waited_for(SETTLING)).await;
+    assert_eq!(looked.try_recv(), Err(TryRecvError::Empty));
+    network.stop().await;
+    assert_eq!(looked.try_recv(), Err(TryRecvError::Disconnected));
+}
+
+/// The page asks for the issues again only when it is told to.
+#[tokio::test]
+async fn the_page_is_told_when_the_network_fails_and_when_it_works() {
+    let changes = Changes::new();
+    let (network, ..) = failing_network(&ManualClock::new(), &changes);
+    let issues = [(Changed::Issues, None)];
+    assert_eq!(
+        changes.during(|| {
+            network.0.failed();
+        }),
+        issues
+    );
+    assert_eq!(
+        changes.during(|| {
+            network.0.failed();
+        }),
+        issues
+    );
+    assert_eq!(changes.during(|| network.0.works()), issues);
+    assert_eq!(changes.during(|| network.0.works()), []);
+    network.0.failed();
+    assert_eq!(changes.during(|| network.0.not_needed()), issues);
+    assert_eq!(changes.during(|| network.0.not_needed()), []);
+    network.stop().await;
+}
+
+/// An issue is asked for by its number alone.
+#[tokio::test]
+async fn no_two_issues_have_the_same_number() {
+    let (network, ..) = failing_network(&ManualClock::new(), &Changes::new());
+    network.open(open(1, "", vec![paused(1)]));
+    let there = Libp2pIdentity::from_device_seed(&DeviceSeed::from_bytes([2; 32]));
+    let there = licketysync_net::identity::peer_id(&there).unwrap();
+    network.0.update_needed(&there, [id(1)].iter());
+    network.0.failed();
+    assert_eq!(network.updates_needed()[0].number, 1);
+    assert_eq!(network.problems()[0].number, 2);
     network.stop().await;
 }
 
