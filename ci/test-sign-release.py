@@ -11,6 +11,7 @@ import io
 import json
 import os
 import re
+import signal
 import struct
 import subprocess
 import sys
@@ -26,6 +27,7 @@ import publish_release  # noqa: E402
 import release  # noqa: E402
 import sign_release  # noqa: E402
 
+IN_MEMORY = sign_release.MEMORY
 PASSPHRASE = "aaaaa-bbbbb-ccccc-ddddd"
 VERSION = "0.1.0"
 TAG = "v0.1.0"
@@ -35,7 +37,7 @@ DEB = "licketysync_0.1.0-1_amd64.deb"
 # Every program that the scripts start but git and the ones that build, by the name
 # it is started with. It writes down its words in $STATE/said. BREAK names what
 # goes wrong. Run in this process: a Python of its own for each takes half a minute.
-PROGRAMS = "minisign", "gpg", "gpgconf", "rpmsign", "rpmkeys", "gh"
+PROGRAMS = "minisign", "keepassxc-cli", "gpg", "gpgconf", "rpmsign", "rpmkeys", "gh"
 STAND_IN = compile(
     r"""
 import base64, hashlib, json, os, shutil, sys
@@ -61,6 +63,8 @@ def minisign():
         print("minisign 0.12" if wrong == "old minisign" else "minisign 2.0.1")
     elif "-G" in words:
         first, again = sys.stdin.read().splitlines()
+        if "/memory/" not in after("-s"):
+            fail("a secret key on a disk")
         kind = "Ed" if "-E" in words else "SL"
         put(after("-p"), "untrusted comment: a key\n" + base64.b64encode(kind.encode() + bytes(40)).decode() + "\n")
         put(after("-s"), f"{kind} {first}")
@@ -75,6 +79,39 @@ def minisign():
             fail("verification failed")
         print(comment)
 
+def keepassxc_cli():
+    if words == ["--version"]:
+        return
+    command, *rest = words
+    if os.environ["QT_QPA_PLATFORM"] != "offscreen" or "--quiet" in words:
+        fail("no reason is given, or a screen is looked for")
+    if wrong == "full disk" and command == "attachment-import":
+        put(next(it for it in rest if it.endswith(".kdbx")), "")  # and no failure
+        return
+    if command == "db-create":
+        if "--set-password" not in rest:
+            fail("no password")
+        first, again = sys.stdin.read().splitlines()
+        put(rest[-1], json.dumps([first, None, {}]))
+        return
+    path = next(it for it in rest if it.endswith(".kdbx"))
+    if not get(path):
+        fail("not a database")
+    passphrase, entry, files = json.loads(get(path))
+    if sys.stdin.read() != passphrase + "\n":
+        fail("Invalid credentials were provided")
+    if command == "add":
+        entry = rest[-1]
+    elif rest[-3] != entry:
+        fail("no such entry")
+    elif command == "attachment-import":
+        if rest[-2] in files and "--force" not in rest:
+            fail("already exists")
+        files[rest[-2]] = get(rest[-1]) + "x" * (wrong == "bad database" and rest[-2] == "signed")
+    elif command == "attachment-export":
+        put(rest[-1], "" if wrong == "full memory" and rest[-2] == "signed" else files[rest[-2]])
+    put(path, json.dumps([passphrase, entry, files]))
+
 def gpg():
     home = after("--homedir") if "--homedir" in words else os.environ.get("GNUPGHOME")
     if words == ["--version"]:
@@ -87,23 +124,29 @@ def gpg():
         if wrong == "gpg":
             fail("no key")
         put(home + "/secret", sys.stdin.read())
+    elif "--export-secret-keys" in words:
+        if sys.stdin.read() != get(home + "/secret"):
+            fail("bad passphrase")
+        put(after("--output"), get(home + "/secret"))
+    elif "--import" in words:
+        put(home + "/secret", get(words[-1]))
     elif "--export" in words:
         put(after("--output"), "an OpenPGP key")
     elif "--detach-sign" in words:
         if sys.stdin.read() != get(home + "/secret"):
             fail("bad passphrase")
-        put(home + "/unlocked", "")
+        put(state + "/agent", "")
 
 def gpgconf():
     if words != ["--kill", "gpg-agent"]:
         fail(words)
-    if os.path.exists(os.environ["GNUPGHOME"] + "/unlocked"):
-        os.remove(os.environ["GNUPGHOME"] + "/unlocked")
+    if os.path.exists(state + "/agent"):
+        os.remove(state + "/agent")
 
 def rpmsign():
     if words == ["--version"]:
         return
-    if not os.path.exists(os.environ["GNUPGHOME"] + "/unlocked") or not any("AB" * 20 in it for it in words):
+    if not os.path.exists(state + "/agent") or not any("AB" * 20 in it for it in words):
         fail("no key")
     data = get(words[-1], "rb")
     # A header that begins at 96 with one entry and eight bytes becomes one with two and 16.
@@ -174,7 +217,7 @@ def gh():
     elif words[1] != "view":
         fail(words)
 
-globals()[name]()
+globals()[name.replace("-", "_")]()
 """,
     "stand-in",
     "exec",
@@ -219,8 +262,15 @@ class Base(unittest.TestCase):
             "GIT_CONFIG_GLOBAL": "/dev/null",
             "GIT_CONFIG_NOSYSTEM": "1",
         }
+        self.addCleanup(os.umask, os.umask(0o022))
+        os.mkdir(self.path("memory"))
+        self.addCleanup(lambda: self.assertEqual(os.listdir(self.path("memory")), []))
         # None of what the person has set, as GNUPGHOME.
-        for patch in mock.patch.dict(os.environ, environment, clear=True), mock.patch("subprocess.run", run):
+        for patch in (
+            mock.patch.dict(os.environ, environment, clear=True),
+            mock.patch("subprocess.run", run),
+            mock.patch.object(sign_release, "MEMORY", self.path("memory")),
+        ):
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -283,7 +333,11 @@ class Base(unittest.TestCase):
 
     def new_keys(self):
         with mock.patch.object(sign_release, "draw", return_value=PASSPHRASE):
-            self.quietly(sign_release.new_keys, self.path("keys"), passphrases=[PASSPHRASE])
+            self.quietly(sign_release.new_keys, self.path("keys.kdbx"), self.path("public"), passphrases=[PASSPHRASE])
+
+    def attached(self):
+        """What the database holds, by name."""
+        return json.loads(self.read("keys.kdbx"))[2]
 
     def compared(self, commit, files=None, since="none"):
         """What the comparison hands on; the code to type."""
@@ -297,7 +351,7 @@ class Base(unittest.TestCase):
         return sign_release.code(text)
 
     def sign(self, code, passphrase=PASSPHRASE, **more):
-        words = [self.path(name) for name in ("keys", "compared", "signed")]
+        words = [self.path(name) for name in ("keys.kdbx", "compared", "signed")]
         return self.quietly(sign_release.sign, *words, typed=[code], passphrases=[passphrase], **more)
 
 
@@ -460,13 +514,20 @@ class Sign(Base):
         self.code = self.compared(self.COMMIT)
 
     def not_signed(self, why, code=None, **more):
+        before = self.attached()
         self.refused(why, self.sign, code or self.code, **more)
-        self.assertFalse(os.path.exists(self.path("signed")))
-        self.assertFalse(os.path.exists(self.path("keys/signed")))
-        self.assertFalse(os.path.exists(self.path("keys/gnupg/unlocked")))
+        self.assertEqual([it for it in os.listdir(self.top) if it.startswith("signed")], [])
+        self.assertEqual(self.attached(), before)
+        self.assertFalse(os.path.exists(self.path("keys.kdbx.new")))
+        self.assertFalse(os.path.exists(self.path("state/agent")))
+
+    def signed_before(self, line):
+        passphrase, entry, files = json.loads(self.read("keys.kdbx"))
+        files["signed"] += line
+        self.write("keys.kdbx", json.dumps([passphrase, entry, files]))
 
     def check(self):
-        return sign_release.check(self.path("keys/public"), self.path("signed"))
+        return sign_release.check(self.path("public"), self.path("signed"))
 
     def test_what_was_compared_is_signed(self):
         self.sign(self.code.upper())
@@ -476,7 +537,7 @@ class Sign(Base):
         changed = {name for name in before.keys() & after.keys() if before[name] != after[name]}
         self.assertEqual(changed, {name for name in before if name.endswith(".rpm")})
         self.assertEqual(self.check()[:2], (VERSION, self.COMMIT))
-        self.assertFalse(os.path.exists(self.path("keys/gnupg/unlocked")))
+        self.assertFalse(os.path.exists(self.path("state/agent")))
         # What people run on it.
         subprocess.run(["sha256sum", "--check", "--strict", "--quiet", "SHA256SUMS"], cwd=self.path("signed"), check=True)
 
@@ -489,7 +550,8 @@ class Sign(Base):
     def test_another_code_or_passphrase_signs_nothing(self):
         for code in "", "0000 0000 0000 0000 0000", self.code[:-1]:
             self.not_signed("do not sign them", code or " ")
-        self.not_signed("bad passphrase", passphrase="another one, also long")
+        self.not_signed("Invalid credentials", passphrase="another one, also long")
+        self.refused("is not a KeePass database", sign_release.sign, self.path("public"), self.path("compared"), self.path("signed"))
 
     def test_files_other_than_the_compared_ones_are_not_signed(self):
         name = self.path("compared", DEB)
@@ -529,35 +591,96 @@ class Sign(Base):
         self.sign(self.code)
         os.rename(self.path("signed"), self.path("first"))
         self.assertIn("Signed before with these keys: 0.1.0\n", self.sign(self.code))
-        self.assertEqual(len(self.read("keys/signed").splitlines()), 1)
+        self.assertRegex(self.attached()["signed"], f"^# .*\n0.1.0 {self.COMMIT} {self.code}\n$")
         os.rename(self.path("signed"), self.path("second"))
         code = self.compared("f" * 40)
         self.refused("other files were signed as 0.1.0", self.sign, code)
 
     def test_commits_that_a_foreign_tag_would_hide_are_not_signed(self):
         first, bad = "a" * 40, "b" * 40
-        self.not_signed("never signed here", self.compared(self.COMMIT, since=bad))
-        self.write("keys/signed", f"0.0.9 {first} code\n")
-        self.refused(f"new commits since {bad}, which was never signed", self.sign, self.compared(self.COMMIT, since=bad))
+        self.not_signed("which is not among", self.compared(self.COMMIT, since=bad))
+        self.signed_before(f"0.0.9 {first} {'0000 ' * 4}0000\n")
+        self.refused(f"new commits since {bad}, which is not among", self.sign, self.compared(self.COMMIT, since=bad))
         self.refused("knew no version before this one", self.sign, self.compared(self.COMMIT, since="none"))
         self.sign(self.compared(self.COMMIT, since=first))
 
     def test_nothing_of_anyones_is_replaced(self):
         self.write("signed/mine", "")
-        with self.assertRaises(FileExistsError):
-            self.sign(self.code)
-        with self.assertRaises(FileExistsError):
-            self.new_keys()
+        self.refused("signed is there already", self.sign, self.code)
         self.assertEqual(self.files("signed"), {"mine": b""})
-        self.check_keys_are_there()
-
-    def check_keys_are_there(self):
-        self.assertTrue(os.path.exists(self.path("keys/licketysync.key")))
+        keys = self.read("keys.kdbx")
+        self.refused("keys.kdbx is there already", self.new_keys)
+        self.assertEqual(self.read("keys.kdbx"), keys)
+        os.rename(self.path("keys.kdbx"), self.path("away"))
+        self.refused("public is there already", self.new_keys)
+        self.assertFalse(os.path.exists(self.path("keys.kdbx")))
 
     def test_an_rpm_that_is_not_signed_well_stops_it(self):
         self.not_signed("has changed more than its signature", wrong="rpmsign")
         for wrong in "rpmkeys", "bad", "other key":
             self.not_signed("has no good signature", wrong=wrong)
+
+    def test_a_signature_that_the_database_did_not_note_is_not_handed_on(self):
+        self.not_signed("does not hold signed as it was written", wrong="bad database")
+
+    def test_a_full_disk_does_not_take_the_keys(self):
+        self.not_signed("not a database", wrong="full disk")
+        with mock.patch("shutil.copyfileobj", side_effect=OSError("no space")), self.assertRaisesRegex(OSError, "no space"):
+            self.sign(self.code)
+        self.assertEqual([it for it in os.listdir(self.top) if it.startswith(("signed", "keys"))], ["keys.kdbx"])
+        self.sign(self.code)
+
+        os.rename(self.path("signed"), self.path("first"))
+        for left in "keys.kdbx.new", "signed.unfinished":
+            self.write(left, "")
+            self.refused(f"{left} is from a run that was cut off", self.sign, self.code)
+            os.remove(self.path(left))
+
+    def test_what_was_signed_has_its_name_only_once_the_database_knows(self):
+        def replace(*_):
+            self.assertFalse(os.path.exists(self.path("signed")))
+            raise OSError("not allowed")
+
+        with mock.patch.object(sign_release, "replace", replace), self.assertRaisesRegex(OSError, "not allowed"):
+            self.sign(self.code)
+        with mock.patch("os.replace", side_effect=OSError("not allowed")), self.assertRaisesRegex(OSError, "not allowed"):
+            self.sign(self.code)
+        self.assertEqual([it for it in os.listdir(self.top) if it.startswith(("signed", "keys"))], ["keys.kdbx"])
+
+    def test_a_note_that_was_cut_off_is_not_taken_for_none(self):
+        self.not_signed("cannot be read from", wrong="full memory")
+        self.signed_before("0.0.9 " + "a" * 40)
+        self.not_signed("cannot be read from")
+
+    def test_a_database_that_somebody_else_changes_is_not_replaced(self):
+        def check(*_):
+            self.signed_before("0.0.9\n")
+            return VERSION, self.COMMIT, {}
+
+        with mock.patch.object(sign_release, "check", check):
+            self.refused("was changed meanwhile", self.sign, self.code)
+        self.assertIn("0.0.9", self.attached()["signed"])
+        self.assertFalse(os.path.exists(self.path("signed")))
+
+    def test_a_link_to_the_database_stays_one(self):
+        os.rename(self.path("keys.kdbx"), self.path("stick.kdbx"))
+        os.symlink("stick.kdbx", self.path("keys.kdbx"))
+        self.sign(self.code)
+        self.assertTrue(os.path.islink(self.path("keys.kdbx")))
+        self.assertIn(self.COMMIT, self.attached()["signed"])
+        self.assertEqual(os.stat(self.path("keys.kdbx")).st_mode & 0o077, 0)
+
+    def test_the_public_keys_in_the_database_are_looked_at(self):
+        passphrase, entry, files = json.loads(self.read("keys.kdbx"))
+        files["licketysync.pub"] = files["licketysync2.pub"]
+        self.write("keys.kdbx", json.dumps([passphrase, entry, files]))
+        self.not_signed("licketysync.pub is not a public key of its kind")
+
+    def test_a_path_is_no_option(self):
+        seen = []
+        with mock.patch.object(sign_release, "sign", lambda *paths: seen.extend(paths)), mock.patch.object(sign_release, "careful"):
+            sign_release.main(["sign", "-k", "c", "/o"])
+        self.assertEqual(seen, [os.path.abspath("-k"), os.path.abspath("c"), "/o"])
 
     def test_an_older_minisign_is_refused(self):
         self.not_signed("minisign 2 or later", wrong="old minisign")
@@ -600,34 +723,98 @@ class Sign(Base):
         self.not_signed("is for something else", wrong="comment")
 
     def test_a_public_key_is_the_only_thing_in_its_file(self):
-        good = self.read("keys/public/licketysync.pub")
+        good = self.read("public/licketysync.pub")
         for other in good + good, good.replace("a key", "a\u2028key"), good.replace("a key", "a\fkey"), good[:-1], "":
-            self.write("keys/public/licketysync.pub", other)
-            self.refused("is not a public key of its kind", sign_release.fingerprints, self.path("keys/public"))
-        self.write("keys/public/licketysync.pub", good)
+            self.write("public/licketysync.pub", other)
+            self.refused("is not a public key of its kind", sign_release.fingerprints, self.path("public"))
+        self.write("public/licketysync.pub", good)
         with mock.patch.dict(os.environ, {"BREAK": "two keys"}):
-            self.refused("is not one OpenPGP key", sign_release.fingerprints, self.path("keys/public"))
+            self.refused("is not one OpenPGP key", sign_release.fingerprints, self.path("public"))
 
     def test_the_two_public_keys_cannot_change_places(self):
-        os.replace(self.path("keys/public/licketysync2.pub"), self.path("keys/public/licketysync.pub"))
-        self.refused("licketysync.pub is not a public key of its kind", sign_release.check_public, self.path("keys/public"))
+        os.replace(self.path("public/licketysync2.pub"), self.path("public/licketysync.pub"))
+        self.refused("licketysync.pub is not a public key of its kind", sign_release.check_public, self.path("public"))
 
-    def test_new_keys_are_this_users_alone_and_have_a_long_passphrase(self):
-        for name in "", "licketysync.key", "licketysync2.key", "gnupg":
-            self.assertEqual(os.stat(self.path("keys", name)).st_mode & 0o077, 0)
-        self.assertEqual(sorted(os.listdir(self.path("keys/public"))), sorted(release.KEYS))
-        self.assertIn(" --quick-generate-key LicketySync releases rsa4096 sign never\n", self.read("state/said"))
-        new = lambda **more: self.quietly(sign_release.new_keys, self.path("others"), passphrases=[PASSPHRASE], **more)  # noqa: E731
-        self.refused("that is another one", new)
-        with mock.patch.object(sign_release, "draw", return_value=PASSPHRASE):
-            self.refused("no key", new, wrong="gpg")
-        self.assertFalse(os.path.exists(self.path("others")))
+    def test_new_keys_are_in_the_database_only_and_have_a_long_passphrase(self):
+        self.assertEqual(self.files("public").keys(), set(release.KEYS))
+        secrets = {"licketysync.key", "licketysync2.key", "licketysync-openpgp.key"}
+        self.assertEqual(self.attached().keys(), {*release.KEYS, *secrets, "signed"})
+        said = self.read("state/said")
+        self.assertIn(" --quick-generate-key LicketySync releases rsa4096 sign never\n", said)
+        self.assertNotIn(PASSPHRASE, said)
+        self.assertIn("keepassxc-cli --version\n", said)
+        self.assertEqual(os.stat(self.path("keys.kdbx")).st_mode & 0o077, 0)
+        self.assertFalse(os.path.exists(self.path("state/agent")))
         self.assertRegex(sign_release.draw(), "^[a-z2-9]{5}(-[a-z2-9]{5}){3}$")
         self.assertNotEqual(sign_release.draw(), sign_release.draw())
-        self.refused("too long for GnuPG", sign_release.OpenPGP, "x" * 100)
+
+    def test_new_keys_that_cannot_be_kept_leave_nothing(self):
+        paths = self.path("others.kdbx"), self.path("others")
+        new = lambda **more: self.quietly(sign_release.new_keys, *paths, passphrases=[PASSPHRASE], **more)  # noqa: E731
+        self.refused("that is another one", new)
+        with mock.patch.object(sign_release, "draw", return_value=PASSPHRASE):
+            for wrong, why in ("gpg", "no key"), ("full disk", "not a database"), ("bad database", "does not hold signed"):
+                self.refused(why, new, wrong=wrong)
+                self.assertFalse(any(map(os.path.exists, paths)))
+            with mock.patch("shutil.copyfileobj", side_effect=OSError("no space")), self.assertRaisesRegex(OSError, "no space"):
+                new()
+            self.assertFalse(any(map(os.path.exists, paths)))
+
+    def test_new_keys_stop_before_the_passphrase_is_shown(self):
+        new = lambda *names, **more: self.quietly(sign_release.new_keys, *map(self.path, names), **more)  # noqa: E731
+        os.symlink("nowhere", self.path("link.kdbx"))
+        self.refused("minisign 2 or later", new, "others.kdbx", "others", wrong="old minisign")
+        self.refused("link.kdbx is there already", new, "link.kdbx", "others")
+        self.refused("there is no directory for", new, "none/others.kdbx", "others")
+        self.refused("there is no directory for", new, "others.kdbx", "none/others")
+
+    def test_what_appears_while_new_keys_are_made_is_not_removed(self):
+        for name in "others.kdbx", "others":
+            new = [self.path("others.kdbx"), self.path("others")]
+            with (
+                mock.patch.object(sign_release, "draw", return_value=PASSPHRASE),
+                mock.patch("getpass.getpass", side_effect=lambda _, name=name: os.mkdir(self.path(name)) or PASSPHRASE),
+                contextlib.redirect_stdout(io.StringIO()),
+                self.assertRaises(FileExistsError),
+            ):
+                sign_release.new_keys(*new)
+            self.assertEqual([path for path in new if os.path.exists(path)], [self.path(name)])
+            os.rmdir(self.path(name))
+
+    def test_a_closed_terminal_leaves_no_keys_in_memory(self):
+        # In a process of its own, as signals and limits are the whole process's.
+        code = """
+import ctypes, os, resource, signal, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import sign_release as it
+it.MEMORY = sys.argv[2]
+def wait(*_):
+    with it.in_memory() as work:
+        it.write("a key", work, "key")
+        assert set(resource.getrlimit(resource.RLIMIT_CORE)) <= {0, 1}
+        assert ctypes.CDLL(None).prctl(3) == 0
+        try:
+            os.kill(os.getpid(), int(sys.argv[3]))
+            signal.pause()
+        finally:
+            for again in signal.SIGHUP, signal.SIGTERM:
+                os.kill(os.getpid(), again)
+            subprocess.run(["sh", "-c", "kill -HUP $$; echo x > $0/tidied", sys.argv[2]], check=True)
+it.sign = it.new_keys = wait
+it.main(sys.argv[4:])
+"""
+        for number in signal.SIGHUP, signal.SIGTERM:
+            for words in ["sign", "k", "c", "o"], ["new-keys", "k", "p"]:
+                done = REAL_RUN([sys.executable, "-c", code, os.path.join(TOP, "packaging"), self.path("memory"), str(int(number)), *words])
+                self.assertEqual(done.returncode, 128 + number)
+                os.remove(self.path("memory/tidied"))
+                self.assertEqual(os.listdir(self.path("memory")), [])
+
+    def test_the_keys_are_in_memory(self):
+        self.assertEqual(IN_MEMORY, "/dev/shm")
 
     def test_the_fingerprints_to_publish(self):
-        said = self.quietly(sign_release.main, ["fingerprints", self.path("keys/public")])
+        said = self.quietly(sign_release.main, ["fingerprints", self.path("public")])
         self.assertEqual(len(said.splitlines()), 4)
         self.assertRegex(said, r"Ed25519: RWQA.*\n.*SLH-DSA: U0wA.*\nOpenPGP, .rpm files: (ABAB ?){10}\n")
 
@@ -636,7 +823,7 @@ class Publish(Base):
     def setUp(self):
         super().setUp()
         self.new_keys()
-        for name, content in self.files("keys/public").items():
+        for name, content in self.files("public").items():
             self.write(f"clone/{release.PUBLIC}/{name}", content)
         self.commit = self.clone()
         self.sign(self.compared(self.commit))

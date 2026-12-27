@@ -22,11 +22,14 @@ changed and why.
   slip stops it. Until now a draft could be neither compared, signed nor published (TM-29).
   - `packaging/compare_release.py` builds a version again on another computer and compares every file.
     What goes on to be signed is what was built there, never what GitHub holds.
-  - `packaging/sign_release.py` signs it on a computer that is offline: the `.rpm` files, which Fedora
-    refuses unsigned, and `SHA256SUMS`, with minisign's Ed25519 key and its post-quantum SLH-DSA key.
-    Older minisign knows only the first, so there are both. It asks for the code that the comparison
-    showed, so that files changed on the way are not signed, and refuses a list of new commits that
-    begins at a tag it has never signed, which could hide some.
+  - `packaging/sign_release.py` signs it, best on a computer that is offline: the `.rpm` files, which
+    Fedora refuses unsigned, and `SHA256SUMS`, with minisign's Ed25519 key and its post-quantum SLH-DSA
+    key. Older minisign knows only the first, so there are both. It asks for the code that the
+    comparison showed, so that files changed on the way are not signed, and refuses a list of new
+    commits that begins at a tag it has never signed, which could hide some.
+  - The keys are in a KeePass database of their own, one file to copy and keep, which also notes what
+    was signed. While they are used they are in `/dev/shm` only. An entry in a database with other
+    passwords was the other choice: the script would have to be given the passphrase of them all.
   - `packaging/publish_release.py` puts the signed files into the draft and publishes it, and refuses a
     draft with another file, a tag that has moved, or a repository whose releases can be changed
     afterwards.

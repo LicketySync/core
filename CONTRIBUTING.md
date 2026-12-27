@@ -306,32 +306,44 @@ section show which part.
 
 `.github/workflows/release.yml` builds a version when its tag is pushed and
 leaves a draft on GitHub that only the repository's writers see. Three scripts
-in `packaging/` do the rest by hand, away from GitHub (TM-29), each on a
+in `packaging/` do the rest by hand, away from GitHub (TM-29), best each on a
 computer of its own, with Python 3.11 or later:
 
 | Script | Where | What it needs there |
 | --- | --- | --- |
 | `compare_release.py` | a computer that builds, without any signing key | what `in-container.sh` needs, and nfpm (`ci/nfpm-install.sh`) |
-| `sign_release.py`, this one file | a computer that runs nothing else of this project, offline while it signs | the keys, minisign 2, gpg, `rpmsign` (package `rpm` on Debian, `rpm-sign` on Fedora) |
+| `sign_release.py`, this one file | best one that runs nothing else of this project, offline while it signs; never the one that compares | Linux, the keys, `keepassxc-cli` (KeePassXC), minisign 2, gpg, `rpmsign` (package `rpm` on Debian, `rpm-sign` on Fedora) |
 | `publish_release.py` | the clone that the tag was pushed from | gh, signed in as an administrator; minisign 2 |
+
+Signing on the computer with the clone works too, but gives up what the
+separation is for: whoever takes over that one computer then has the source, the
+keys and the GitHub account, and can publish anything, which neither the
+comparison nor the code stops. What still holds is that taking over GitHub alone
+is not enough.
 
 `ci/minisign-install.sh DIR` installs the pinned minisign for x86-64. For signing,
 run it on the computer with the clone, put `sign_release.py` from the clone into
 DIR as well, and bring DIR to the signing computer: whatever has another origin
-could be made to take the keys. `DRAFT`, `COMPARED`, `SIGNED` and `KEYS` below are
-directories outside any checkout, which has to be as it was committed.
+could be made to take the keys. `KEYS` below is a file, and `DRAFT`, `COMPARED`,
+`SIGNED` and `PUBLIC` are directories, all outside any checkout, which has to be as
+it was committed.
 
 **Once, before the first release:**
 
-- On the signing computer, `python3 -I sign_release.py new-keys KEYS`. It makes
-  three keys under one passphrase: minisign's Ed25519 and SLH-DSA keys for the
-  checksums, since minisign before 2.0 knows only the first, and an OpenPGP key
-  for the `.rpm` files, which Fedora refuses without a signature. The passphrase
-  is drawn at random and shown once: GnuPG does little to slow down who guesses
-  at a stolen copy. Copy `KEYS` whole to a second place, and `KEYS/public` to
-  `packaging/release-keys/` here.
-- Publish what `sign_release.py fingerprints packaging/release-keys` prints in a
-  place that the GitHub account does not control.
+- On the signing computer, `python3 -I sign_release.py new-keys KEYS.kdbx PUBLIC`.
+  It makes a KeePass database for these keys alone, so that the script never asks
+  for the passphrase of anybody's other passwords. In it are three keys under one
+  passphrase: minisign's Ed25519 and SLH-DSA keys for the checksums, since
+  minisign before 2.0 knows only the first, and an OpenPGP key for the `.rpm`
+  files, which Fedora refuses without a signature. The passphrase is drawn at
+  random and shown once. Keep it on paper, or in a password manager that is never
+  opened on the signing computer. Every copy of `KEYS.kdbx`, however old, opens
+  with it for good. Copy that file to a second place, and `PUBLIC` to
+  `packaging/release-keys/` here. Swap on the signing computer has to be encrypted
+  or off, as memory can end up there.
+- Publish the last three lines that `sign_release.py fingerprints
+  packaging/release-keys` prints as three TXT records of
+  `release-keys.licketysync.com`: the GitHub account does not control the DNS.
 - On GitHub, turn on immutable releases (`publish_release.py` refuses to go on
   without them) and protect the tags `v*` from being moved or deleted.
 
@@ -360,11 +372,14 @@ directories outside any checkout, which has to be as it was committed.
    not the same. If all are, `COMPARED` has the files that were built there, and a
    code is shown; write it down.
 6. **Sign.** Bring `COMPARED` to the signing computer, not by way of GitHub:
-   `python3 -I sign_release.py sign KEYS COMPARED SIGNED`. It asks for the code and
-   the passphrase. It refuses to sign other files under a version that it has
-   signed before, or when the commits were listed since one that it never signed:
-   somebody else's tag could hide some. Both go by the file `KEYS/signed`, so copy
-   that to the second place afterwards.
+   `python3 -I sign_release.py sign KEYS.kdbx COMPARED SIGNED`, with the database
+   not open in KeePassXC, which could write over the change. It asks for the
+   passphrase and the code. It refuses to sign other files under a version that it
+   has signed before, or when the commits were listed since one that it never
+   signed: somebody else's tag could hide some. It knows that from the database,
+   so an older copy of it forgets: before typing the code, see that "Signed before"
+   names every version that was released, and copy the database to the second
+   place afterwards.
 7. **Upload.** In the clone, at `vVERSION`,
    `python3 -I packaging/publish_release.py upload VERSION SIGNED` puts the signed
    files into the draft. It refuses a draft with any other file.
