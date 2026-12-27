@@ -20,6 +20,8 @@ unused = { level = "deny", priority = -1 }
 unreachable_pub = "warn"
 missing_docs = "warn"
 unused_crate_dependencies = "warn"
+# Set by packaging/package.sh, for the program that carries the page.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(licketysync_page)"] }
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }

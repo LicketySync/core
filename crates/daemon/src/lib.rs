@@ -72,7 +72,7 @@ use licketysync_index as _;
 pub const CRATE: &str = "licketysync-daemon";
 
 /// Lowercase hex.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     bytes.iter().fold(String::new(), |mut hex, byte| {

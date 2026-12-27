@@ -5,11 +5,13 @@
 //! The two files that have the system start the service: a systemd user unit,
 //! and for a desktop without systemd an XDG autostart entry.
 
-use std::io;
+use std::fs::File;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
+use rustix::fs::{Mode, OFlags};
+
 use super::record::{Account, is_there};
-use crate::page::read_file;
 
 /// The unit's name.
 pub(super) const UNIT: &str = "licketysync.service";
@@ -232,9 +234,25 @@ fn program_in(text: &str, name: &str) -> Option<PathBuf> {
     plain(program).map(PathBuf::from)
 }
 
+/// A regular file's bytes, at most [`MAX_FILE`] of them; a link is not one, and
+/// a FIFO does not hold the service up.
+fn read_file(path: &Path) -> io::Result<Vec<u8>> {
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = File::from(rustix::fs::open(path, flags, Mode::empty())?);
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE + 1).read_to_end(&mut bytes)?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_FILE {
+        return Err(io::Error::other("too large"));
+    }
+    Ok(bytes)
+}
+
 /// A file's text; `None` when nothing is there. No link is followed.
 pub(super) fn read(path: &Path) -> io::Result<Option<String>> {
-    match read_file(path, MAX_FILE) {
+    match read_file(path) {
         Err(why) if why.kind() == io::ErrorKind::NotFound => Ok(None),
         bytes => String::from_utf8(bytes?)
             .map(Some)

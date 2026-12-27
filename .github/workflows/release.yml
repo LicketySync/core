@@ -207,11 +207,11 @@ jobs:
         with:
           artifact-ids: ${{ needs.parts.outputs.artifact }}
           path: ${{ runner.temp }}/parts
-      # The program with the page beside it, whose digest is compiled in
-      # (spec/local-api.md section 8). Never with the stand-in feature, which
-      # does not compile with a page. It also checks what rustc read for each
-      # workspace crate: only files the project rules scan
-      # (ci/check-dep-info.sh; threat-model.md TM-7).
+      # The program with the page inside it (spec/local-api.md section 8).
+      # Never with the stand-in feature, which does not compile with a page.
+      # It also checks what rustc read for each workspace crate: only files the
+      # project rules scan, and the packed page (ci/check-dep-info.sh;
+      # threat-model.md TM-7).
       - run: packaging/linux/in-container.sh --page ui/dist --target "$TARGET" --auditable "$RUNNER_TEMP/licketysync"
       # The list for this program has the crates that cargo auditable found.
       - run: >-
@@ -219,7 +219,7 @@ jobs:
           "$RUNNER_TEMP/parts/licketysync-$TARGET.cdx.json"
       # The archive is what people get, so what is in it is what was tried.
       - run: mkdir dist
-      - name: Pack the program and the page
+      - name: Pack the program
         if: matrix.archive
         run: packaging/linux/archive.sh "$RUNNER_TEMP/licketysync" "dist/licketysync-$TARGET.tar.gz"
       # Unsigned. 2.34 is RHEL 9's C library; Ubuntu 22.04, where they are
@@ -241,7 +241,7 @@ jobs:
   # program is tried in QEMU alone.
   arm:
     name: try on 64-bit ARM
-    needs: build
+    needs: [page, build]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     permissions:
@@ -255,9 +255,13 @@ jobs:
           pattern: licketysync-aarch64-*
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.page.outputs.artifact }}
+          path: ui/dist
       - run: |
           tar -C "$RUNNER_TEMP" -xzf dist/licketysync-aarch64-unknown-linux-musl.tar.gz
-          python3 -I packaging/check.py "$RUNNER_TEMP/licketysync"
+          python3 -I packaging/check.py "$RUNNER_TEMP/licketysync" ui/dist
           sudo apt-get install --yes ./dist/licketysync_*_arm64.deb
           licketysync --version
 

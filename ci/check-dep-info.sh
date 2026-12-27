@@ -22,12 +22,15 @@
 # - under the target directory, not listed by git (in any case), and a
 #   compiled artifact by its name and signature together: an rlib, an rmeta,
 #   or a proc-macro library (.so ELF, .dylib Mach-O, .dll PE with its PE
-#   header). The workspace has no build script, so no generated source there
-#   is allowed, and git may list no file under the target directory at all;
+#   header); or a file packed with gzip (.gz), as packaging/package.sh hands
+#   the web page to the program. The workspace has no build script, so no
+#   generated source there is allowed, and git may list no file under the
+#   target directory at all;
 # - or, outside the repository, a compiled crate (.rlib or .rmeta, by name and
 #   signature), the toolchain's.
-# A compiled artifact must also not be UTF-8, which rustc reads every source
-# as; real ones stop decoding within their first 12 KB.
+# A compiled artifact or packed file must also not be UTF-8, which rustc reads
+# every source as; real ones stop decoding within their first 12 KB, and gzip's
+# at its second byte.
 # A source in cargo's registry, a git checkout or the toolchain fails. So does
 # what depends on rustc's own process, which this one is not: a name whose
 # resolution passes through /proc or /dev, and a relative name in the .d of a
@@ -125,14 +128,15 @@ def pe(path):
 
 
 macho = (b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe")
-# A compiled crate (rlib, rmeta), and a proc-macro library on each system, by
-# its name and its signature together.
+# A compiled crate (rlib, rmeta), a proc-macro library on each system, and a
+# file packed with gzip, by its name and its signature together.
 signature = {
     ".rlib": lambda p: head(p, 8) == b"!<arch>\n",
     ".rmeta": lambda p: head(p, 7) == b"rust\0\0\0",
     ".so": lambda p: head(p, 4) == b"\x7fELF",
     ".dylib": lambda p: head(p, 4) in macho,
     ".dll": pe,
+    ".gz": lambda p: head(p, 3) == b"\x1f\x8b\x08",
 }
 
 

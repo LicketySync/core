@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # packaging/package.sh, on the page that ci/ui.sh built just before and with
 # the dev profile: the package works (packaging/check.py), and a second one
-# never replaces it. And the builds that must not be: with a digest that is
-# none, and of a stand-in service that carries the page. Run by gate.sh and by
+# never replaces it. A program with another page than the one built is found, and
+# a stand-in service that carries the page does not compile. Run by gate.sh and by
 # ci.yml's ui job. On Linux x86-64 it then writes the .deb and the .rpm from it
 # (packaging/linux/packages.sh, which checks them), and those for ARM from
 # stand-ins for its programs, and tries the two scripts that packages run. The
@@ -20,18 +20,27 @@ if LC_ALL=C packaging/package.sh --page ui/dist --dev "$work/licketysync" 2> "$w
   cat "$work/log" >&2
   exit 1
 fi
-# refused DIGEST WHY OPTION...: the daemon does not compile with this digest.
-refused() {
-  local digest=$1 why=$2
-  shift 2
-  if LICKETYSYNC_PAGE_DIGEST=$digest cargo check --locked -p licketysync-daemon "$@" 2> "$work/log"; then
-    echo "test-package: built with the digest '$digest' $*" >&2
+# not_packed WHY COMMAND...: it fails for this reason.
+not_packed() {
+  local why=$1
+  shift
+  if "$@" > "$work/log" 2>&1 || ! grep -qF -- "$why" "$work/log"; then
+    echo "test-package: not refused ($why): $*" >&2
+    cat "$work/log" >&2
     exit 1
   fi
-  grep -qF "$why" "$work/log" || { cat "$work/log" >&2; exit 1; }
 }
-refused no-digest "LICKETYSYNC_PAGE_DIGEST is not a digest"
-refused "$(printf '0%.0s' {1..64})" "so it has no stand-in" --features stand-in
+for file in $(cd ui/dist && find . -type f); do
+  rm -rf "$work/page"
+  cp -r ui/dist "$work/page"
+  echo >> "$work/page/$file"
+  not_packed "does not serve" python3 -I packaging/check.py "$work/licketysync" "$work/page"
+  rm "$work/page/$file"
+  not_packed "is not a whole page" python3 -I packaging/check.py "$work/licketysync" "$work/page"
+done
+not_packed "is not a whole page" python3 -I packaging/check.py "$work/licketysync" "$work/no-page"
+not_packed "so it has no stand-in" env LICKETYSYNC_PAGE="$(realpath "${CARGO_TARGET_DIR:-target}")/licketysync-page" \
+  cargo rustc --locked --profile check -p licketysync-cli --bin licketysync --features stand-in -- --cfg licketysync_page
 if [ "$(uname -sm)" != "Linux x86_64" ]; then
   echo "test-package: ok, but no .deb or .rpm: those are written on Linux x86-64"
   exit
@@ -58,16 +67,6 @@ find "$work/older" -type d -exec chmod g+s {} +
 packaging/linux/archive.sh "$work/before" "$work/archive.tar.gz"
 GZIP=--rsyncable packaging/linux/archive.sh "$work/older" "$work/again.tar.gz"
 cmp "$work/archive.tar.gz" "$work/again.tar.gz"
-# not_packed WHY COMMAND...: it fails for this reason.
-not_packed() {
-  local why=$1
-  shift
-  if "$@" > "$work/log" 2>&1 || ! grep -qF -- "$why" "$work/log"; then
-    echo "test-package: not refused ($why): $*" >&2
-    cat "$work/log" >&2
-    exit 1
-  fi
-}
 not_packed "newer than 2.17" packaging/linux/packages.sh --glibc 2.17 "$work/before" "$work/old"
 not_packed "File exists" env LC_ALL=C packaging/linux/packages.sh "$work/before" "$work/packages"
 not_packed "cannot overwrite existing file" packaging/linux/archive.sh "$work/before" "$work/archive.tar.gz"
@@ -132,7 +131,7 @@ not_packed "32-bit ARM has to be static" packaging/linux/packages.sh "$work/arm"
 # The packages have the manual page's version, which is to be the program's.
 cp -r "$work/before" "$work/version"
 sed -i '/^\.TH/s/"LicketySync [0-9][^"]*"/"LicketySync 9.9.9"/' "$work/version/share/man/man1/licketysync.1"
-not_packed "its manual page's title" python3 packaging/check.py "$work/version"
+not_packed "its manual page's title" python3 packaging/check.py "$work/version" ui/dist
 sed -i '/^\.TH/s/"LicketySync 9.9.9"/""/' "$work/version/share/man/man1/licketysync.1"
 not_packed "does not say the version" packaging/linux/packages.sh "$work/version" "$work/old"
 # packed_for DIR PROGRAM DEB RPM NEED: the packages of a program like this one
@@ -259,8 +258,8 @@ not_packed "Usage: " packaging/linux/in-container.sh --page-only --auditable "$w
 not_packed "Usage: " packaging/linux/in-container.sh --parts-only --auditable "$work/old"
 not_packed "File exists" "${with[@]}" packaging/linux/in-container.sh "$work/before"
 [ ! -e "$work/old" ] || { echo "test-package: half a pair of packages is left" >&2; exit 1; }
-echo >> "$work/before/licketysync-page/assets/start.js"
-not_packed "start.js is not the file it was made from" \
+echo >> "$work/before/share/fish/vendor_completions.d/licketysync.fish"
+not_packed "licketysync.fish is not the file it was made from" \
   env SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" python3 -I packaging/linux/check_packages.py "$work/before" "$work/packages"
 
 # preremove.sh, told that the program is in $work/home, with a shell in its

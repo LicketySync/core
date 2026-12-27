@@ -695,16 +695,12 @@ Codes are lower-case words joined by hyphens, never reused, and each has a Troub
 
 ## 8. The page
 
-The GUI's files are installed with the program, in the directory `licketysync-page` beside it:
-`index.html` and, in `assets/`, `start.js`, `ui.js`, `ui_bg.wasm`, `style.css` and `favicon.svg`.
-The digest of the page the program was built with is compiled in: `H("licketysync/v1/hash/page", x)`
-(`keys.md` §10), where `x` holds, for each file in that order, the path it is served at and then its
-contents, each after its length as be64. The service looks beside the running program and nowhere
-else, once, as it starts. It opens those six names, each a regular file and no link (the directories
-may be links), of at most 1 MiB (16 MiB for `ui_bg.wasm`), and serves the bytes it hashed, from
-memory. So page and service always match, also while an update replaces the files. With a file
-missing, a digest that differs or a program built without one, there is no page: the
-request for a sign-in code (§3.1) answers `no-page` and opens no listener.
+The GUI is six files: `index.html`, served at `/`, and in `/assets/`, `start.js`, `ui.js`,
+`ui_bg.wasm`, `style.css` and `favicon.svg`. The program carries them, each packed with gzip, so
+page and service always match and there is nothing beside the program to change. It serves them as
+they are packed, with `Content-Encoding: gzip`, whatever the request accepts: every browser that
+runs WebAssembly takes it. A program built without them has no page: the request for a sign-in code
+(§3.1) answers `no-page` and opens no listener.
 
 The page renders text from elsewhere as text nodes only, uses no inline script or style, and keeps
 in the browser nothing but the session's token, ID and proof key: preferences are settings of the
@@ -764,10 +760,8 @@ Named after the rule they show, with a fake clock and randomness:
 - `tm_21_browser_folder_places`: §7.3's refusals, on the browser listener only, also through a link.
 - `tm_21_a_browser_lists_nothing_where_it_can_choose_nothing`: §7.3's refusals for a listing, also
   through a link, and the home directory and all above it listed.
-- `tm_21_page`: one changed byte in any file, a missing file, two files swapped, a link, a FIFO, a
-  directory or a file too large in a file's place, and a program built without a digest each give no
-  page; without a page there is no sign-in code and no listener. The release's packaged program
-  serves the packaged files.
+- `tm_21_page`: without a page there is no sign-in code and no listener. The release's program
+  serves each file as it was built, with its type.
 - `tm_21_headers`: every response, errors included, has §3.3's and no `Access-Control-*`.
 - `tm_21_nothing_secret_in_logs`: no code, token, proof key, folder key, path or folder ID from a full
   session is logged.

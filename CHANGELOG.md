@@ -5,6 +5,19 @@ changed and why.
 
 ## Unreleased
 
+- Service and packages: the web page is inside the program, so LicketySync on Linux is one file that
+  runs from anywhere. Until now the page lay beside it in `licketysync-page/`, and a program that was
+  copied without it, or with one from another version, had none.
+  - The files are packed with gzip and served so, which every browser that runs WebAssembly takes:
+    unpacked they are about four times as large. Unpacking them in the service was the other choice; it
+    would have needed one more dependency.
+  - The digest that tied the page to the program is gone with the label `hash/page`, and so are the
+    messages for a page that is missing or another's. Nothing beside the program can change the page
+    any more (`threat-model.md` TM-21).
+  - `packaging/package.sh` alone builds a program with the page, by a `cfg`. A cargo feature was the
+    other choice, but the checks build with every feature and without a page. Every other build still
+    has none and says so. `ci/check-dep-info.sh` takes files packed with gzip under the target
+    directory, which can hold no Rust source as they are not UTF-8 (TM-7).
 - Releases: what is left to do by hand after GitHub's build has scripts, so that it is short and a
   slip stops it. Until now a draft could be neither compared, signed nor published (TM-29).
   - `packaging/compare_release.py` builds a version again on another computer and compares every file.

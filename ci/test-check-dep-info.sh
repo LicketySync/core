@@ -190,9 +190,11 @@ printf 'rust\0\0\0\n\377' > "$dep/libdep-1111111111111111.rmeta"
 printf '\177ELF\n\377' > "$dep/libpm-1111111111111111.so"
 printf '\317\372\355\376\n' > "$dep/libpm-1111111111111111.dylib"
 pe_image > "$dep/pm-1111111111111111.dll"
+printf 'body {}\n' | gzip -n > "$t/target/style.css.gz"
 made_up "$t" "$d" "$sys/x86_64-unknown-linux-gnu/lib/libcore.rmeta" \
   "$sys/x86_64-unknown-linux-gnu/lib/libstd.rlib" "$dep/libdep-1111111111111111.rmeta" \
-  "$dep/libpm-1111111111111111.so" "$dep/libpm-1111111111111111.dylib" "$dep/pm-1111111111111111.dll"
+  "$dep/libpm-1111111111111111.so" "$dep/libpm-1111111111111111.dylib" "$dep/pm-1111111111111111.dll" \
+  "$t/target/style.css.gz"
 printf '%s: %s %s %s\n' "$t/target/debug/deps/x-1111111111111111.d" "$reg/lib.rs" \
   "$sys/src/rust/library/core/src/lib.rs" "$tmp/elsewhere/x.rs" > "$t/target/debug/deps/x-1111111111111111.d"
 printf '%s: crates/toy/src/lib.rs crates/toy/src/gone.rs\n' "$t/target/debug/deps/toy-2222222222222222.d" \
@@ -204,7 +206,7 @@ mkdir -p "$t/target/debug/build/x-1111111111111111/out"
 printf 'foo.o: %s \\\n  %s\n' "$t/crates/toy/src/lib.rs" "$t/notes.h" \
   > "$t/target/debug/build/x-1111111111111111/out/foo.d"
 printf 'bar.o: %s \\\n  %s\n' "$reg/lib.rs" "$tmp/elsewhere/x.rs" > "$t/target/debug/deps/bar.d"
-check "compiled artifacts, a registry crate's .d, other tools' depfiles, a stale older .d" "$t" 0 "$(ok_line 2)"
+check "compiled artifacts, a packed file, a registry crate's .d, other tools' depfiles, a stale older .d" "$t" 0 "$(ok_line 2)"
 check "the stale older .d, counted" "$t" 0 "== skipped 1 missing files named by 1 older .d files"
 check "the stale older .d, in CI" "$t" 1 \
   "== target/debug/deps/toy-2222222222222222.d: names crates/toy/src/gone.rs, which does not exist" CI=true
@@ -251,6 +253,15 @@ fails_on "a Rust source named .rlib outside the repository" "$(read_line "$tmp/e
   "$tmp/elsewhere/x.rlib"
 fails_on "a Rust source named .rmeta outside the repository" "$(read_line "$tmp/elsewhere/x.rmeta")" \
   "$tmp/elsewhere/x.rmeta"
+t="$tmp/packed"
+repo "$t"
+printf 'pub fn f() {}\n' > "$t/target/x.gz"
+made_up "$t" "$d" "$t/target/x.gz"
+check "a Rust source named .gz under the target directory" "$t" 1 "$(read_line "$t/target/x.gz")"
+printf 'pub\377' > "$t/target/x.gz"
+check "a file named .gz that gzip did not pack" "$t" 1 "$(read_line "$t/target/x.gz")"
+printf 'body {}\n' | gzip -n > "$tmp/elsewhere/x.gz"
+fails_on "a packed file outside the repository" "$(read_line "$tmp/elsewhere/x.gz")" "$tmp/elsewhere/x.gz"
 fails_on "a file outside the repository" "$(read_line "$tmp/elsewhere/x.rs")" "$tmp/elsewhere/x.rs"
 
 # Under the target directory: an untracked generated source, and a tracked

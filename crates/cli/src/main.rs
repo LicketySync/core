@@ -11,6 +11,7 @@
 //!   what may reach it (TM-20).
 //! - [`app`]: what the commands share; [`setup`], [`sign_in`], [`folders`], [`look`],
 //!   [`open`] and [`forget`] are the commands.
+//! - `page`: the web page inside the program.
 //!
 //! A key or passphrase is never an argument: other users can read a command
 //! line, and shells keep it.
@@ -30,6 +31,8 @@ mod forget;
 mod hidden;
 mod look;
 mod open;
+#[cfg(unix)]
+mod page;
 mod private;
 mod restart;
 mod setup;
@@ -47,7 +50,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 #[cfg(unix)]
-use licketysync_daemon::page::{NoPage, Page};
+use licketysync_daemon::page::Page;
 use licketysync_daemon::run::default_data_dir;
 use licketysync_daemon::{ServeError, ServeOptions};
 
@@ -244,13 +247,13 @@ async fn command_with<
     }
 }
 
-/// The page the service shows. One that cannot be shown is told of, and stops
+/// The page the service shows. A program without one says so, which stops
 /// nothing: the commands work without it.
 #[cfg(unix)]
-fn page_to_show(console: &mut impl Console, installed: Result<Page, NoPage>) -> Page {
-    installed.unwrap_or_else(|why| {
+fn page_to_show(console: &mut impl Console, built_in: Option<Page>) -> Page {
+    built_in.unwrap_or_else(|| {
         // Nobody may be listening, which stops nothing either.
-        drop(console.note(&why.to_string()));
+        drop(console.note("This build of LicketySync has no web page."));
         Page::default()
     })
 }
@@ -304,7 +307,7 @@ fn serve(mut options: ServeOptions, background: bool, by_system: bool) -> Result
     }
     #[cfg(unix)]
     {
-        options.page = page_to_show(&mut Terminal, Page::installed());
+        options.page = page_to_show(&mut Terminal, page::built_in());
     }
     let is_unseen = background || by_system;
     if !is_unseen {

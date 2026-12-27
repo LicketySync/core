@@ -687,6 +687,35 @@ fn a_unit_that_somebody_else_wrote_is_left_alone() {
 }
 
 #[test]
+fn tm_29_only_a_regular_file_of_a_sensible_size_is_read() {
+    let rig = Rig::new();
+    let at = rig.at("home/some.service");
+    let read = || entry::read(&at).map_err(|why| why.to_string());
+    assert_eq!(read(), Ok(None));
+
+    let fifo = rustix::fs::FileType::Fifo;
+    let mode = rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR;
+    rustix::fs::mknodat(rustix::fs::CWD, &at, fifo, mode, 0).unwrap();
+    assert_eq!(read(), Err("not a regular file".to_owned()));
+    fs::remove_file(&at).unwrap();
+    fs::create_dir(&at).unwrap();
+    assert_eq!(read(), Err("not a regular file".to_owned()));
+    fs::remove_dir(&at).unwrap();
+
+    let large = "x".repeat(64 * 1024);
+    fs::write(&at, &large).unwrap();
+    assert_eq!(read(), Ok(Some(large.clone())));
+    fs::write(&at, large + "x").unwrap();
+    assert_eq!(read(), Err("too large".to_owned()));
+
+    let elsewhere = rig.at("home/elsewhere.service");
+    fs::write(&elsewhere, "x").unwrap();
+    fs::remove_file(&at).unwrap();
+    symlink(&elsewhere, &at).unwrap();
+    assert!(read().is_err());
+}
+
+#[test]
 fn what_was_turned_off_in_the_system_shows_and_stays_so() {
     let rig = Rig::new();
     rig.set(true).unwrap();

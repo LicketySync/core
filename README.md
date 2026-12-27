@@ -53,8 +53,9 @@ Licensed under the Mozilla Public License 2.0.
 
 The web GUI is in `ui/`, a workspace of its own (Leptos, for WebAssembly).
 `ui/build.sh` builds it into `ui/dist/`. `packaging/package.sh DIR` builds the
-program and the page and puts both in the new directory `DIR`, which can be
-moved anywhere whole; `DIR/licketysync open` then shows the page (Linux).
+program with the page inside it, and puts it in the new directory `DIR`.
+`DIR/licketysync` runs from anywhere; `DIR/licketysync open` shows the page
+(Linux).
 `DIR/share` has the manual pages (`man -l DIR/share/man/man1/licketysync.1`) and
 the completions for bash, zsh and fish, all written from the commands
 themselves. `packaging/linux/packages.sh DIR NEW` makes a `.deb` and an `.rpm`

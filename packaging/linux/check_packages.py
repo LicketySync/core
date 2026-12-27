@@ -22,8 +22,8 @@ TIME = int(os.environ["SOURCE_DATE_EPOCH"])
 LINUX = os.path.dirname(os.path.abspath(__file__))
 TOP = os.path.dirname(os.path.dirname(LINUX))
 HOME = "/usr/lib/licketysync"
-# The directories that no other package has.
-OWN = {HOME, f"{HOME}/licketysync-page", f"{HOME}/licketysync-page/assets"}
+# The directory that no other package has.
+OWN = {HOME}
 FIREWALL = "/etc/ufw/applications.d/licketysync"
 LICENCE = "/usr/share/licenses/licketysync/LICENSE"
 SITE = "https://licketysync.com"
@@ -69,11 +69,6 @@ def expected(built, kind):
         FIREWALL: "ufw/licketysync",
     }.items():
         files[path] = (0o644, read(LINUX, file))
-    page = os.path.join(built, "licketysync-page")
-    for directory, _, names in os.walk(page):
-        for name in names:
-            path = os.path.join(directory, name)
-            files[f"{HOME}/licketysync-page/{os.path.relpath(path, page)}"] = (0o644, read(path))
     for name in os.listdir(os.path.join(share, "man/man1")):
         page = gzip.compress(read(share, "man/man1", name), mtime=0)
         files[f"/usr/share/man/man1/{name}.gz"] = (0o644, page)

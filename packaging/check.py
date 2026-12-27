@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
-"""Runs a packaged program against the page beside it (packaging/package.sh),
-in a data directory of its own that goes away: it must hand out a sign-in link
-and serve every file of the page as it is on the disk; and, with one byte of
-the page changed in a copy, no link. Then it compares the manual pages and the
-shells' completions with the program's own help.
-Usage: python3 -I packaging/check.py DIR [RUNNER...]
+"""Runs a packaged program (packaging/package.sh) in a data directory of its own
+that goes away: it must hand out a sign-in link and serve every file of PAGE,
+which ui/build.sh built, as it is there. Then it compares the manual pages and
+the shells' completions with the program's own help.
+Usage: python3 -I packaging/check.py DIR PAGE [RUNNER...]
 RUNNER is the command that runs programs for another processor, if it is for one."""
 
+import gzip
 import http.client
 import json
 import os
 import re
-import shutil
 import socket
 import subprocess
 import sys
@@ -21,6 +20,8 @@ import threading
 RUNNING = "LicketySync is running"
 TIMEOUT = 60
 RUNNER = []
+# With fewer, a file that is missing would not be compared.
+PAGE_FILES = 6
 # What a browser wants to be told of each file; it runs no script and applies no
 # style of another type.
 TYPES = {
@@ -48,12 +49,15 @@ class Private(http.client.HTTPConnection):
 def fetch(connection, method, path, body=None, headers=None):
     connection.request(method, path, body, headers or {})
     answer = connection.getresponse()
-    return answer.status, answer.read(), answer.getheader("Content-Type")
+    body = answer.read()
+    if answer.getheader("Content-Encoding") == "gzip":
+        body = gzip.decompress(body)
+    return answer.status, body, answer.getheader("Content-Type")
 
 
 def with_service(package, scratch, use):
-    """What `use` gives, called with what the packaged program said as it
-    started and its answer to a request for a sign-in code, while it serves."""
+    """Calls `use` with the packaged program's answer to a request for a sign-in
+    code, while it serves."""
     data = os.path.join(scratch, "data")
     # Nothing of the person's: no home, no keyring, not this directory.
     service = subprocess.Popen(
@@ -81,7 +85,7 @@ def with_service(package, scratch, use):
         headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
         private = Private(os.path.join(data, "run", "api.sock"))
         status, body, _ = fetch(private, "POST", "/api/v1/sign-in-codes", "{}", headers)
-        return use("".join(said), status, body)
+        use(status, body)
     finally:
         service.terminate()
         service.wait()
@@ -89,9 +93,8 @@ def with_service(package, scratch, use):
         service.stderr.close()
 
 
-def page_files(package):
+def page_files(root):
     """Where each file of the page is served, what is in it and its type."""
-    root = os.path.join(package, "licketysync-page")
     files = {}
     for directory, _, names in os.walk(root):
         for name in names:
@@ -103,10 +106,12 @@ def page_files(package):
     return files
 
 
-def serves_the_page(package):
-    files = page_files(package)
+def serves(page):
+    files = page_files(page)
+    if len(files) != PAGE_FILES or "/" not in files:
+        sys.exit(f"{page} is not a whole page: it has {sorted(files)}")
 
-    def use(_, status, body):
+    def use(status, body):
         if status != 200:
             sys.exit(f"the packaged program gives no sign-in link: {status} {body!r}")
         code = json.loads(body)
@@ -118,13 +123,6 @@ def serves_the_page(package):
                 sys.exit(f"the packaged program does not serve {path} as it is ({status}, {told})")
 
     return use
-
-
-def refuses(said, status, body):
-    if "not the one made for this version" not in said:
-        sys.exit(f"the packaged program says nothing of a changed page: {said!r}")
-    if status != 501 or json.loads(body)["code"] != "no-page":
-        sys.exit(f"a changed page is not refused: {status} {body!r}")
 
 
 def words_of(text):
@@ -296,22 +294,16 @@ def check_manuals(package):
 
 
 def main():
-    if len(sys.argv) < 2:
+    if len(sys.argv) < 3:
         sys.exit(__doc__)
     package = os.path.abspath(sys.argv[1])
-    RUNNER.extend(sys.argv[2:])
+    RUNNER.extend(sys.argv[3:])
     check_version(package)
     # Short, since a socket's path must be.
     with tempfile.TemporaryDirectory(prefix="ls-") as scratch:
-        with_service(package, scratch, serves_the_page(package))
-    with tempfile.TemporaryDirectory(prefix="ls-") as scratch:
-        changed = os.path.join(scratch, "changed")
-        shutil.copytree(package, changed)
-        with open(os.path.join(changed, "licketysync-page", "assets", "style.css"), "ab") as f:
-            f.write(b"\n")
-        with_service(changed, scratch, refuses)
+        with_service(package, scratch, serves(sys.argv[2]))
     check_manuals(package)
-    print(f"package: {package} serves its own page and no other, and its manual pages match it")
+    print(f"package: {package} serves its page, and its manual pages match it")
 
 
 if __name__ == "__main__":

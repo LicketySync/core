@@ -11,7 +11,9 @@ use std::sync::atomic::Ordering;
 
 use bytes::Bytes;
 use hyper::body::{Body, Incoming};
-use hyper::header::{AUTHORIZATION, CONTENT_TYPE, HOST, HeaderMap, HeaderName, ORIGIN};
+use hyper::header::{
+    AUTHORIZATION, CONTENT_ENCODING, CONTENT_TYPE, HOST, HeaderMap, HeaderName, HeaderValue, ORIGIN,
+};
 use hyper::{Method, Request};
 use licketysync_api::error::{ApiError, ErrorCode};
 use licketysync_api::event::Event;
@@ -224,7 +226,13 @@ impl Door {
         if method != Method::GET {
             return Err(ErrorCode::WrongMethod.into());
         }
-        Ok(whole(200, file.content_type, file.body.clone()))
+        let mut reply = whole(200, file.content_type, file.body.clone());
+        if file.is_gzip {
+            // Unasked, since every browser that can run the page takes it.
+            let gzip = HeaderValue::from_static("gzip");
+            reply.headers_mut().insert(CONTENT_ENCODING, gzip);
+        }
+        Ok(reply)
     }
 
     /// The request's body, all of it, within the limits of size and time.

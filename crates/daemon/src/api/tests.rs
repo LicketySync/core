@@ -158,14 +158,18 @@ struct Rig {
     dir: TestDir,
 }
 
-/// A page of two files.
+/// A page of two files, one packed.
 pub(crate) fn small_page() -> Page {
-    let file = |path, body: &'static str| PageFile {
+    let file = |path, body: &'static str, is_gzip| PageFile {
         path,
         content_type: "text/html; charset=utf-8",
         body: body.into(),
+        is_gzip,
     };
-    Page::new(vec![file("/", "<p>page"), file("/assets/ui.js", "js")])
+    Page::new(vec![
+        file("/", "<p>page", false),
+        file("/assets/ui.js", "js", true),
+    ])
 }
 
 impl Rig {
@@ -2399,6 +2403,17 @@ async fn tm_21_page_missing_gives_no_code() {
     let got = client.post("/api/v1/sign-in-codes", json!({})).await;
     got.is(501, ErrorCode::NoPage);
     assert!(!rig.server.as_ref().unwrap().app.browser.is_open().await);
+}
+
+#[tokio::test]
+async fn a_packed_file_of_the_page_is_said_to_be() {
+    let rig = Rig::new();
+    let mut client = rig.page().await.client().await;
+    let packed = client.get("/assets/ui.js").await;
+    assert_eq!(packed.header("content-encoding"), ["gzip"]);
+    assert_eq!(packed.body, b"js");
+    let plain = client.get("/").await;
+    assert_eq!(plain.header("content-encoding"), [""; 0]);
 }
 
 /// Answers the setup with "Yes".

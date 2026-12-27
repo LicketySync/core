@@ -902,9 +902,9 @@ passed one at a time, so `ci/check-dep-info.sh` reads, strictly, every workspace
 file under the target directory but in build scripts' output directories: one that names a file in
 the repository outside the target directory that exists, or that need not when rustc wrote the .d
 (a rule's target is the .d itself). It fails when a workspace crate read, resolved as rustc resolved
-it, any file but one the rules scan, an untracked compiled artifact under
-the target directory, or a compiled crate outside the repository (each known by its name and
-signature together, and by not being UTF-8, which rustc reads every source as), when a name leads
+it, any file but one the rules scan, an untracked compiled artifact or gzip file (the packed page,
+TM-21) under the target directory, or a compiled crate outside the repository (each known by its
+name and signature together, and by not being UTF-8, which rustc reads every source as), when a name leads
 through `/proc` or `/dev`, or is relative in a crate outside the workspace being built (rustc's own
 directory decides what those are), when a file it names is missing, and when git lists a file under the target directory in any case. Each .d holds only its
 build's cfg; the check runs after the gate's builds (dev with all features, and a release check with
@@ -1184,8 +1184,8 @@ before reading from it, and accepts a request only if its Host header is exactly
 address and its Origin header, when present, the UI's origin. A token must be present and correct on
 every request but those for the page's own static files, which say nothing of the device, the one
 that exchanges a sign-in code, and the one by which the page has the service prove that it still
-holds the session. The page is served only when its files are, byte for byte, those the program was
-built with (`local-api.md` §8). Tokens travel in a request header, never in a URL and never in a
+holds the session. The page is part of the program, so no other file can stand in for it
+(`local-api.md` §8). Tokens travel in a request header, never in a URL and never in a
 cookie, which a browser would send to every port of the address. The browser gets its token for a
 sign-in code that `licketysync open` puts in the link's fragment and that works once, within a
 minute. Tokens live no longer than the service runs, and a browser's ends sooner, idle, by age or at

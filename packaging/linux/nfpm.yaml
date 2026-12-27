@@ -47,7 +47,7 @@ rpm:
   summary: Keeps your folders the same on all your devices
 
 contents:
-  # The program, with its page beside it, and the name in PATH.
+  # The program and the name in PATH.
   - dst: /usr/lib/licketysync
     type: dir
     file_info: { mode: 0755 }
@@ -55,20 +55,6 @@ contents:
     dst: /usr/lib/licketysync/licketysync
     expand: true
     file_info: { mode: 0755 }
-  - dst: /usr/lib/licketysync/licketysync-page
-    type: dir
-    file_info: { mode: 0755 }
-  - dst: /usr/lib/licketysync/licketysync-page/assets
-    type: dir
-    file_info: { mode: 0755 }
-  - src: ${LS_BUILT}/licketysync-page/index.html
-    dst: /usr/lib/licketysync/licketysync-page/index.html
-    expand: true
-    file_info: { mode: 0644 }
-  - src: ${LS_BUILT}/licketysync-page/assets/*
-    dst: /usr/lib/licketysync/licketysync-page/assets/
-    expand: true
-    file_info: { mode: 0644 }
   - src: ../lib/licketysync/licketysync
     dst: /usr/bin/licketysync
     type: symlink

@@ -193,7 +193,6 @@ licketysync/v1/hash/discovery-lan (Hash of salt || folder ID || peer tag || be64
 licketysync/v1/hash/discovery-dht (Hash of folder ID || be64(day))
 licketysync/v1/hash/transcript (Hash of protocol ID, channel kind, channel binding, both libp2p identity keys, both Hellos)
 licketysync/v1/hash/key-store (Hash of key store file before its checksum)
-licketysync/v1/hash/page (Hash of be64(length) || bytes of each file's path, then of its contents, in order)
 licketysync/v1/sig/index (SigPrefix of index record body)
 licketysync/v1/sig/cleanup (SigPrefix of cleanup record body)
 licketysync/v1/sig/device-proof (SigPrefix of transcript hash || role)

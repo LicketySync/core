@@ -678,11 +678,18 @@ fn tm_20_what_was_typed_is_repeated_without_control_characters() {
 
 #[cfg(unix)]
 #[test]
-fn a_page_that_cannot_be_shown_is_told_of() {
-    use licketysync_daemon::page::NoPage;
+fn a_program_without_a_page_says_so() {
+    use licketysync_daemon::page::Page;
     let mut console = Lines::default();
-    assert!(crate::page_to_show(&mut console, Err(NoPage::Different)).is_empty());
-    assert_eq!(console.notes(), NoPage::Different.to_string());
+    assert!(crate::page_to_show(&mut console, None).is_empty());
+    assert_eq!(
+        console.notes(),
+        "This build of LicketySync has no web page."
+    );
+    let mut console = Lines::default();
+    let page = Page::built_in([b"page"; 6]);
+    assert!(!crate::page_to_show(&mut console, Some(page)).is_empty());
+    assert_eq!(console.notes(), "");
 }
 
 #[test]
