@@ -7,6 +7,7 @@
 //! 4.4's verification ([`Txn::accept`]).
 
 use core::fmt;
+use std::collections::BTreeSet;
 
 use licketysync_keys::sealed_meta::RecordKeys;
 use licketysync_keys::{
@@ -550,6 +551,24 @@ impl<'a> Txn<'a> {
 }
 
 impl Txn<'_> {
+    /// The paths of the files kept only as bases, since what replaced them is not
+    /// here (4.4), that a tree delete held since this transaction began covers: no
+    /// record of theirs is dropped by it. It costs a query for each entry of such a
+    /// tree delete, and one pass over the files so kept if one covers any.
+    #[must_use]
+    pub fn kept_files_deleted(&self) -> BTreeSet<String> {
+        let held = self.undo.iter().filter_map(|u| match u {
+            Undo::Held(h) => self.ix.s.held.get(h)?.meta(),
+            _ => None,
+        });
+        let mut trees = held.filter(|m| m.tree);
+        if trees.any(|m| self.ix.s.covers_base_files(m)) {
+            self.ix.s.deleted_base_files()
+        } else {
+            BTreeSet::new()
+        }
+    }
+
     /// The index as staged so far, for the handler's own decisions: reads
     /// see its changes. It is the whole [`Index`], its serving methods
     /// included, and nothing in the type stops a handler sending what it
@@ -792,7 +811,7 @@ impl Txn<'_> {
         &mut self,
         record: Record,
         verdict: Option<Verdict>,
-        replaces: &std::collections::BTreeSet<RecordHash>,
+        replaces: &BTreeSet<RecordHash>,
         seq: Seq<'_, '_>,
         arrival_us: u64,
         out: &mut Accepted,
@@ -804,10 +823,10 @@ impl Txn<'_> {
         let said = own
             .zip(says)
             .map(|(own, says)| (says.under(&own), says.gives(&own)));
+        let applied = verdict.as_ref().and_then(|v| v.as_ref().ok()).cloned();
         for h in replaces {
             self.drop_record(h, out);
         }
-        let applied = verdict.as_ref().and_then(|v| v.as_ref().ok()).cloned();
         if let Some(rep) = self.ix.s.replacer(&record, applied.as_ref()) {
             // It draws no writer ID, whatever it says of this device's: only what
             // is held does, and what replaced it was judged when it came.

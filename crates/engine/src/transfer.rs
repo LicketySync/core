@@ -32,7 +32,7 @@
 
 use core::cell::Cell;
 
-use licketysync_keys::{CipherHash, FolderId};
+use licketysync_keys::{CipherHash, FolderId, RecordHash};
 use licketysync_protocol::Cause;
 use licketysync_protocol::connection::{ChunkAnswer, SendError};
 use licketysync_protocol::limits::{MAX_REQUESTS_IN_FLIGHT, MAX_STORED_LEN};
@@ -72,10 +72,8 @@ impl Engine {
         let wanted = f.index.wanted();
         // What a held record names: every held record with chunks is
         // wanted, so the union of what they name (4.6, "holds a chunk").
-        let named = wanted
-            .iter()
-            .flat_map(|w| w.chunks.iter().map(|c| c.hash))
-            .collect();
+        let held = wanted.iter().filter(|w| w.held);
+        let named = held.flat_map(|w| w.chunks.iter().map(|c| c.hash)).collect();
         // A store that fails is not read through for nothing.
         let mut spent = Budget::SPENT;
         let budget = if f.accepting() {
@@ -100,18 +98,24 @@ impl Engine {
         self.raise_findings(work, folder, &findings);
     }
 
-    /// The files of the versions of `folder` that became ready are seen to.
+    /// The files of the versions of `folder` that became ready are seen to, and
+    /// those still to come that another is shown instead of are waited for no more.
     fn take_up_ready(&mut self, folder: FolderId, wall: u64) {
         let Some(f) = self.folders.get_mut(&folder) else {
             return;
         };
+        let ready = |h: &RecordHash| f.book.ready(h);
+        let passed = f.index.passed_over(f.book.not_ready(), ready);
+        f.book.pass_over(passed);
         for record in f.book.take_ready() {
             let Some(path) = f.index.path_of(&record) else {
                 continue;
             };
             f.losses.filled(&record, wall);
-            let (slots, _) = slots(&f.index, &f.book, path);
-            for slot in slots.iter().filter(|s| !s.settled()) {
+            let slots = slots(&f.index, &f.book, path);
+            let unplaced = &mut self.counters.copies_unplaced;
+            *unplaced = unplaced.saturating_add(slots.unplaced);
+            for slot in slots.all.iter().filter(|s| !s.settled()) {
                 f.disk.take_up(slot);
             }
         }

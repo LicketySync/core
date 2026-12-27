@@ -269,6 +269,7 @@ fn replay(
     let by_hash: BTreeMap<RecordHash, &Record> =
         held_stored.iter().map(|(_, r)| (r.hash(), r)).collect();
     let mut silent = false;
+    ix.s.opening = true;
     let mut txn = ix.begin();
     // The base slots first, so that a record replaced in the replay below
     // stays, kept only as a base, where it is one.
@@ -319,6 +320,7 @@ fn replay(
     }
     txn.expire(&mut scratch);
     txn.keep();
+    ix.s.opened();
     (silent || !scratch.dropped.is_empty(), misplaced)
 }
 

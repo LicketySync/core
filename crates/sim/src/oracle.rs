@@ -45,7 +45,10 @@
 //! everywhere).
 //!
 //! A scenario may expect less ([`Expect`]). What it may only because the engine
-//! still does it wrong, [`Expect::strict`] leaves out.
+//! still does it wrong, [`Expect::strict`] leaves out. With [`Expect::lost`] a
+//! member may wait for content that no member has: "nothing lacking" is then
+//! "nothing lacking that somebody has", (c) passes over such heads, and (b′) wants
+//! them on no disk and lets what they replaced be there.
 
 use core::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -53,7 +56,7 @@ use std::rc::Rc;
 
 use licketysync_engine::disk::Seen;
 use licketysync_engine::inspect::{
-    FolderView, Place, RecordState, RecordView, conflict_copy_name, stored_blob,
+    FolderView, HeadView, Place, RecordState, RecordView, conflict_copy_name, stored_blob,
 };
 use licketysync_engine::runtime::PeerId;
 use licketysync_engine::{Engine, FolderState, Issue, IssueKind};
@@ -83,16 +86,13 @@ fn digest(engine: &Engine, folder: &FolderId, heads: bool) -> u64 {
 /// The cheap convergence predicate (module documentation).
 #[must_use]
 pub fn converged(sim: &Sim<Member>) -> bool {
-    agreed(sim, false)
+    converged_but(sim, Expect::default())
 }
 
-/// [`converged`], but for what [`Expect::stale`] allows.
+/// [`converged`], but for what [`Expect::stale`] and [`Expect::lost`] allow.
 #[must_use]
-pub fn converged_but_stale(sim: &Sim<Member>) -> bool {
-    agreed(sim, true)
-}
-
-fn agreed(sim: &Sim<Member>, stale: bool) -> bool {
+pub fn converged_but(sim: &Sim<Member>, expect: Expect) -> bool {
+    let Expect { stale, lost, .. } = expect;
     let members: Vec<(PeerId, &Member)> = sim.peers().collect();
     // The cheap checks first, a member's views only if they all pass: the
     // simulator may evaluate this after every event.
@@ -100,12 +100,13 @@ fn agreed(sim: &Sim<Member>, stale: bool) -> bool {
         m.engine().is_none()
             || !m.done()
             || sim.storage(*id).is_none_or(|s| s.staged_len() != 0)
-            || m.known_up_to_date() == Some(false)
+            || (!lost && m.known_up_to_date() == Some(false))
     };
     if members.is_empty() || members.iter().any(unready) {
         return false;
     }
-    if !members.iter().all(|(_, m)| m.up_to_date()) {
+    let rests = |m: &Member| m.up_to_date() || (lost && m.only_lacks());
+    if !members.iter().all(|(_, m)| rests(m)) {
         return false;
     }
     let mut records: BTreeMap<FolderId, u64> = BTreeMap::new();
@@ -133,7 +134,27 @@ fn agreed(sim: &Sim<Member>, stale: bool) -> bool {
             }
         }
     }
-    true
+    members.iter().all(|(_, m)| m.up_to_date())
+        || records.keys().all(|folder| {
+            let engines = members.iter().filter_map(|(_, m)| m.engine());
+            let views: Vec<_> = engines.filter_map(|e| e.folder(folder)).collect();
+            let stored = stored(&views);
+            let mut lacking = views.iter().flat_map(|v| &v.lacking);
+            lacking.all(|c| !stored.contains(c))
+        })
+}
+
+/// The chunks that somebody has.
+pub(crate) fn stored<'v>(views: impl IntoIterator<Item = &'v FolderView>) -> BTreeSet<CipherHash> {
+    let all = views.into_iter().flat_map(|v| &v.stored_chunks);
+    all.copied().collect()
+}
+
+/// The records that `v` holds of which nobody has the whole content, `stored` being
+/// what anybody has.
+fn lost(v: &FolderView, stored: &BTreeSet<CipherHash>) -> BTreeSet<RecordHash> {
+    let lacks = |r: &&RecordView| r.chunks.iter().any(|c| !stored.contains(&c.cipher_hash));
+    v.records.iter().filter(lacks).map(|r| r.hash).collect()
 }
 
 /// Whether `one` is a sealed holder's and has every record of `all`, and beside
@@ -210,6 +231,10 @@ pub struct Expect {
     /// while a person's new file was in it, and which nobody looks at again
     /// when that file goes too.
     pub leftover: bool,
+    /// The content of some versions may be gone from every device: whoever wrote
+    /// them was put back from a backup. Each device then waits for it, or shows
+    /// another version (`protocol.md` 4.4, "A version whose content is not here").
+    pub lost: bool,
     /// How many writes the engine refuses ([`Ledger::refused`]): exactly
     /// these, so that fewer writes never pass for convergence.
     pub refused: u64,
@@ -260,11 +285,8 @@ pub fn check(
         }
         for folder in e.folder_ids() {
             let view = e.folder(&folder).ok_or_else(|| format!("{id}: no view"))?;
-            if view.state != FolderState::UpToDate {
+            if view.state != FolderState::UpToDate && !(expect.lost && m.only_lacks()) {
                 return Err(format!("{id}: folder {folder} is {:?}", view.state));
-            }
-            if !view.lacking.is_empty() {
-                return Err(format!("{id}: lacks {} chunks", view.lacking.len()));
             }
             by_folder.entry(folder).or_default().push((id, view));
         }
@@ -273,11 +295,18 @@ pub fn check(
         return Err("no member runs".to_owned());
     }
     for (folder, views) in &by_folder {
+        let stored = stored(views.iter().map(|(_, v)| v));
+        for (id, v) in views {
+            let mut lacking = v.lacking.iter();
+            if lacking.any(|c| !expect.lost || stored.contains(c)) {
+                return Err(format!("{id}: lacks {} chunks", v.lacking.len()));
+            }
+        }
         check_records(expect, folder, views)?;
         check_heads(sim, folder, views)?;
-        check_bases(sim, folder, views)?;
-        let read = check_chunks(sim, ledger, expect, folder, views)?;
-        check_files(sim, expect, folder, views, &read)?;
+        check_bases(sim, &ledger.borrow(), folder, views, &stored)?;
+        let read = check_chunks(sim, ledger, expect, folder, views, &stored)?;
+        check_files(sim, &ledger.borrow(), expect, folder, views, &read)?;
     }
     Ok(())
 }
@@ -420,10 +449,18 @@ fn expected_bases(
 /// is checked, since (b) refuses opaque records in every gate scenario
 /// (module documentation), but for one that a link hides on a holder's disk:
 /// what is there stays as it is, and so does its base.
+///
+/// A head whose content nobody has is on no disk (`protocol.md` 4.4, "A version
+/// whose content is not here"). Beside it a holder may still have the file that it
+/// replaced, unless one that is here did too: at the path, where no other version is
+/// or that one is beside it, or as a conflict copy. Which
+/// one depends on what the holder had, so there the holders may differ.
 pub(crate) fn check_bases(
     sim: &Sim<Member>,
+    ledger: &Ledger,
     folder: &FolderId,
     views: &[(PeerId, FolderView)],
+    stored: &BTreeSet<CipherHash>,
 ) -> Result<(), String> {
     let hidden = |peer: PeerId, path: &str| {
         let look = sim.disk(peer).map(|d| d.look(&(*folder, path.to_owned())));
@@ -438,13 +475,47 @@ pub(crate) fn check_bases(
             continue;
         };
         let mut disk = Vec::new();
+        let mut headed: BTreeSet<String> = BTreeSet::new();
+        let lost = lost(v, stored);
         for f in e.files(folder) {
-            let mut expected =
-                expected_bases(&f.path, f.heads.first().map(|h| h.hash), &f.conflict_copies);
+            headed.insert(f.path.clone());
+            let heads = f.heads.iter().map(|h| h.hash);
+            let (away, here): (Vec<_>, Vec<_>) = heads.partition(|h| lost.contains(h));
+            if f.not_here != away || f.conflict_copies.iter().any(|c| away.contains(c)) {
+                return Err(format!(
+                    "{peer}: {} of the heads at {} are nowhere, and it says {}",
+                    away.len(),
+                    f.path,
+                    f.not_here.len()
+                ));
+            }
+            let mut expected = expected_bases(&f.path, here.first().copied(), &f.conflict_copies);
             let mut bases = f.bases.clone();
             if hidden(*peer, &f.path) {
                 // A link is in the way, so its base stays what it was.
                 bases.clone_from(&expected);
+            }
+            if !away.is_empty() {
+                let shown = f.heads.iter().find(|h| Some(&h.hash) == here.first());
+                let beside = |h: &HeadView| {
+                    let is = |(at, of): &(Place, _)| *at != Place::Path && *of == h.hash;
+                    f.bases.iter().any(is)
+                };
+                let may_stay = |(place, record): &(Place, RecordHash)| {
+                    let copy = conflict_copy_name(&f.path, record).map(Place::Copy);
+                    let at = match place {
+                        Place::Path => shown.is_none_or(|h| h.tombstone || beside(h)),
+                        Place::Copy(_) => Some(place) == copy.as_ref(),
+                    };
+                    let gone = |by: &RecordHash| ledger.replaces(by, record) == Some(true);
+                    let kept = here.iter().all(|h| h != record && !gone(h));
+                    at && kept && !away.contains(record)
+                };
+                let (stay, other): (Vec<_>, Vec<_>) = bases.into_iter().partition(may_stay);
+                bases = other;
+                if stay.iter().any(|(place, _)| *place == Place::Path) {
+                    expected.retain(|(place, _)| *place != Place::Path);
+                }
             }
             expected.sort();
             bases.sort();
@@ -456,9 +527,10 @@ pub(crate) fn check_bases(
                     f.path
                 ));
             }
-            disk.push((f.path, bases));
+            if away.is_empty() {
+                disk.push((f.path, bases));
+            }
         }
-        let headed: BTreeSet<String> = disk.iter().map(|(p, _)| p.clone()).collect();
         let heads: BTreeSet<RecordHash> = e
             .files(folder)
             .iter()
@@ -498,9 +570,11 @@ pub(crate) fn check_bases(
 }
 
 /// (b′): each read and write holder's files hold just what its bases say, by
-/// the bytes of its heads (`read`, from [`check_chunks`]).
+/// the bytes of its heads (`read`, from [`check_chunks`]), or, for a version that
+/// one whose content nobody has replaced, by the ledger's.
 fn check_files(
     sim: &Sim<Member>,
+    ledger: &Ledger,
     expect: Expect,
     folder: &FolderId,
     views: &[(PeerId, FolderView)],
@@ -514,10 +588,26 @@ fn check_files(
         if v.tier == Tier::Sealed {
             continue;
         }
+        // Each file's bytes, `None` for a directory; and what may be anything.
         let mut want: BTreeMap<String, Option<&[u8]>> = BTreeMap::new();
+        let mut any: BTreeSet<String> = BTreeSet::new();
         for f in e.files(folder) {
             for (place, record) in &f.bases {
+                let path = match place {
+                    Place::Path => f.path.clone(),
+                    Place::Copy(name) => name.clone(),
+                };
                 let Some(head) = f.heads.iter().find(|h| h.hash == *record) else {
+                    match ledger.bytes.get(record).filter(|b| !b.is_empty()) {
+                        Some(bytes) => {
+                            want.entry(path).or_insert(Some(bytes));
+                        }
+                        // A deletion, a directory, an empty file, or a copy made a
+                        // file of its own.
+                        None => {
+                            any.insert(path);
+                        }
+                    }
                     continue;
                 };
                 if head.tombstone {
@@ -531,10 +621,6 @@ fn check_files(
                             .ok_or_else(|| format!("{peer}: base {record} was not read back"))
                     })
                     .transpose()?;
-                let path = match place {
-                    Place::Path => f.path.clone(),
-                    Place::Copy(name) => name.clone(),
-                };
                 want.insert(path, bytes);
             }
         }
@@ -553,13 +639,16 @@ fn check_files(
             // A link keeps the directories above it.
             let links = || disk.paths().filter(|at| disk.look(at) == Seen::Foreign);
             let beneath = |p: &String| p.starts_with(&format!("{path}/"));
-            let within =
-                || want.keys().any(beneath) || links().any(|(f, p)| f == folder && beneath(p));
+            let within = || {
+                want.keys().chain(&any).any(beneath)
+                    || links().any(|(f, p)| f == folder && beneath(p))
+            };
             let look = disk.look(&(*folder, path.clone()));
             let directory = matches!(look, Seen::Here(f) if f.kind == Kind::Directory);
             // A file in one is itself no base, or it is within.
             let may_stay = directory && (within() || expect.leftover);
-            if !want.contains_key(path) && look != Seen::Foreign && !may_stay {
+            if !want.contains_key(path) && !any.contains(path) && look != Seen::Foreign && !may_stay
+            {
                 return Err(format!("{peer}: {path} is on the disk and is no base"));
             }
         }
@@ -580,6 +669,7 @@ fn check_chunks(
     expect: Expect,
     folder: &FolderId,
     views: &[(PeerId, FolderView)],
+    stored: &BTreeSet<CipherHash>,
 ) -> Result<HeadBytes, String> {
     let mut read = HeadBytes::new();
     for (peer, v) in views {
@@ -602,10 +692,7 @@ fn check_chunks(
             let bytes = e
                 .read_kept(storage, folder, &hash)
                 .map_err(|e| format!("{peer}: the loss {hash} does not read back: {e:?}"))?;
-            let ledger = ledger.borrow();
-            let written = ledger.bytes.get(&hash);
-            let known = written.map_or(expect.promoted, |b| *b == bytes);
-            if !known {
+            if !known(&ledger.borrow(), expect, &hash, &bytes) {
                 return Err(format!("{peer}: the loss {hash} reads other bytes"));
             }
         }
@@ -613,17 +700,14 @@ fn check_chunks(
             check_sealed_blobs(*peer, v, storage)?;
             continue;
         }
+        let lost = lost(v, stored);
         for f in e.files(folder) {
-            for head in f.heads.iter().filter(|h| h.is_file()) {
+            let heads = f.heads.iter().filter(|h| !lost.contains(&h.hash));
+            for head in heads.filter(|h| h.is_file()) {
                 let bytes = e
                     .read_file(storage, folder, &head.hash)
                     .map_err(|e| format!("{peer}: head {} does not read back: {e:?}", head.hash))?;
-                let all = &ledger.borrow().bytes;
-                let known = match all.get(&head.hash) {
-                    Some(expected) => *expected == bytes,
-                    None => expect.promoted && all.values().any(|b| *b == bytes),
-                };
-                if !known {
+                if !known(&ledger.borrow(), expect, &head.hash, &bytes) {
                     return Err(format!(
                         "{peer}: head {} reads other bytes than were written",
                         head.hash
@@ -634,6 +718,15 @@ fn check_chunks(
         }
     }
     Ok(read)
+}
+
+/// Whether the version `hash` holds `bytes` rightly: those written with it or, for a
+/// record that no member asked for ([`Expect::promoted`]), some that were written.
+fn known(ledger: &Ledger, expect: Expect, hash: &RecordHash, bytes: &[u8]) -> bool {
+    match ledger.bytes.get(hash) {
+        Some(written) => *written == bytes,
+        None => expect.promoted && ledger.bytes.values().any(|b| *b == bytes),
+    }
 }
 
 fn check_sealed_blobs(

@@ -716,3 +716,98 @@ fn a_record_kept_only_as_a_base_leaves_the_store_with_its_last_slot() {
         );
     }
 }
+
+/// What replaced a base (4.4, "A version whose content is not here"): the heads that
+/// cover it or name it, and no other; a tree delete is told apart.
+#[test]
+fn what_replaced_a_base_is_what_covers_or_names_it() {
+    let mut d = Dev::writer(0xd0);
+    let mut r = Dev::reader(0xa0);
+    d.mkdir("t");
+    let b = d.put("t/f", 1);
+    d.apply_all();
+    r.take_all(&d);
+    r.apply_all();
+    assert_eq!(r.ix.replaced_by(&b), (vec![], false), "a head");
+    // Made without it, and naming nothing.
+    let mut e = Dev::writer(0xd1);
+    let beside = e.put("t/f", 2);
+    r.take(&e, &[beside]);
+    assert_eq!(r.ix.replaced_by(&b), (vec![], false));
+    // One that names it alone.
+    let named = forge(
+        "t/f",
+        &[chunk(3)],
+        &sealed_file("t/f", wid(0xe0), T0 + 5),
+        &[b],
+    );
+    r.accept(&named).unwrap();
+    assert_eq!(r.ix.replaced_by(&b), (vec![named.hash()], false));
+    let covers = d.put("t/f", 4);
+    r.take(&d, &[covers]);
+    let mut both = vec![named.hash(), covers];
+    both.sort_unstable();
+    assert_eq!(r.ix.replaced_by(&b), (both, false));
+    assert!(r.ix.is_base(&b) && !r.ix.is_base(&covers));
+    d.apply_all();
+    let tree = d.tree_delete("t");
+    let tree: Vec<RecordHash> = tree.records.iter().map(|r| r.0).collect();
+    r.take(&d, &tree);
+    assert_eq!(r.ix.replaced_by(&b), (vec![named.hash()], true));
+    assert_eq!(r.ix.replaced_by(&RecordHash([7; 32])), (vec![], false));
+}
+
+/// The path shows the first head whose content is here; a directory, an empty file
+/// and a deletion always are.
+#[test]
+fn a_version_is_passed_over_for_one_that_is_here_or_needs_no_content() {
+    type Make<'a> = &'a dyn Fn(&mut Dev) -> RecordHash;
+    let empty = |d: &mut Dev| {
+        let mut put = super::kit::file("f", 1, 1);
+        (put.size, put.chunks, put.plain_hashes) = (0, vec![], vec![]);
+        d.write(&[Change::Put(put)]).unwrap().records[0].0
+    };
+    let gone = |d: &mut Dev| {
+        d.put("f", 9);
+        d.apply_all();
+        d.delete("f")
+    };
+    let other: [(&str, Make<'_>, bool); 4] = [
+        ("a file", &|d| d.put("f", 2), false),
+        ("a directory", &|d| d.mkdir("f"), true),
+        ("an empty file", &empty, true),
+        ("a deletion", &gone, true),
+    ];
+    for (what, make, always) in other {
+        let (mut d, mut e) = (Dev::writer(0xd0), Dev::writer(0xd1));
+        let lost = d.put("f", 1);
+        let other = make(&mut e);
+        let mut r = Dev::reader(0xa0);
+        r.take(&d, &[lost]);
+        let passed = |r: &Dev, here: &[RecordHash]| {
+            let out = r.ix.passed_over([lost], |h| here.contains(h));
+            out.into_iter().collect::<Vec<_>>()
+        };
+        assert_eq!(passed(&r, &[]), [], "alone");
+        r.take(&e, &[other]);
+        let nothing_here = r.ix.path_with("f", |_| false).unwrap();
+        assert_eq!(nothing_here.shown, always.then_some(other), "{what}");
+        let not_here = nothing_here.not_here;
+        assert_eq!(not_here.contains(&other), !always, "{what}");
+        assert!(not_here.contains(&lost));
+        let with = r.ix.path_with("f", |h| *h == other).unwrap();
+        assert_eq!((with.shown, with.not_here), (Some(other), vec![lost]));
+        assert_eq!(passed(&r, &[]).len(), usize::from(always), "{what}");
+        assert_eq!(passed(&r, &[other]), [lost], "{what}");
+
+        // The file of either is on the disk.
+        let mut base = |hash: RecordHash| {
+            let mut txn = r.ix.begin();
+            txn.set_base("f", Place::Path, Some(hash)).unwrap();
+            txn.finish().1.commit();
+            passed(&r, &[])
+        };
+        assert_eq!(base(other), [lost], "{what} at the path");
+        assert_eq!(base(lost), [], "it is at the path itself");
+    }
+}

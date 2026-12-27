@@ -74,6 +74,7 @@ use crate::issues::{Issue, IssueKind, StoreFailureCause, Subject, bump};
 use crate::runtime::Context;
 use crate::store::chunk_key;
 use crate::sync::Op;
+use crate::sync::disk::{Slot, slots};
 use crate::work::Work;
 
 /// Why a write made no record. Nothing was staged or sent, but for
@@ -595,20 +596,19 @@ impl Engine {
         };
         let mut out = Vec::new();
         for path in paths {
-            let view = f.index.path(path);
-            let bases = f.index.bases(path);
-            let heads = view.map(|v| v.heads).unwrap_or_default();
-            for (place, record) in bases {
-                let Place::Copy(name) = place else {
+            let slots = slots(&f.index, &f.book, path).all;
+            // Not one that is to go: something here replaced it.
+            let stays = |s: &Slot| {
+                let base = s.base.as_ref().map(|v| v.record);
+                s.settled() || base.is_some_and(|h| f.index.record(&h).is_some())
+            };
+            for slot in slots.into_iter().filter(stays) {
+                let Place::Copy(name) = slot.place.clone() else {
                     continue;
                 };
-                let Some(head) = heads.iter().find(|h| h.hash == record) else {
+                let Some(copy) = f.index.base(path, slot.place) else {
                     continue;
                 };
-                // Still at the path too, whose base the write covers.
-                if f.index.current(path).is_some_and(|b| b.hash == record) {
-                    continue;
-                }
                 // A person who changed the copy made it a file of its own
                 // already, which stays as it is.
                 if let Some(own) = f.index.current(&name).filter(|b| !b.deleted) {
@@ -628,21 +628,17 @@ impl Engine {
                     });
                     continue;
                 }
-                let content = f.index.file(&record);
                 out.push(Change::Promote {
                     from: path.to_owned(),
                     copy: name.clone(),
                     to: Put {
                         path: name,
-                        kind: head.kind,
-                        size: head.size,
-                        mtime_ns: head.mtime_ns,
+                        kind: copy.kind,
+                        size: copy.size,
+                        mtime_ns: copy.mtime_ns,
                         mode: 0,
-                        chunks: content
-                            .as_ref()
-                            .map(|c| c.chunks.clone())
-                            .unwrap_or_default(),
-                        plain_hashes: content.map(|c| c.plain_hashes).unwrap_or_default(),
+                        chunks: copy.chunks,
+                        plain_hashes: copy.plain_hashes,
                         deleted: false,
                     },
                 });

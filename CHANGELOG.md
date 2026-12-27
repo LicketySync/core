@@ -66,11 +66,41 @@ changed and why.
     other choice, but the checks build with every feature and without a page. Every other build still
     has none and says so. `ci/check-dep-info.sh` takes files packed with gzip under the target
     directory, which can hold no Rust source as they are not UTF-8 (TM-7).
+- Engine: a version whose content nobody has holds nothing up any more, and takes no file away
+  (`protocol.md` §4.4, "A version whose content is not here"). A device can lose its disk, or be put
+  back from a backup, before anybody has fetched what it saved.
+  - The path shows the next version that is here, and the status of the path says that another is
+    not (`FileView::not_here`). Until now everybody waited for the missing one, for good, with the
+    old file at the path and any other version unseen.
+  - The file that the missing version replaced stays on the disk until something here replaces it:
+    at the path, or beside it as a conflict copy when another version is shown there. The next save
+    makes it a file of its own. Until now it went to the archive as soon as somebody without it
+    saved another version.
+  - The folder counts as up to date while another version, or a deletion, is shown instead of each
+    such version, and goes on asking for them. Syncthing shows a folder as out of sync until
+    somebody has the file or its changes are reverted by hand. Asking the person was the other
+    choice, but no device can know that a file is gone for good, only that nobody who is here has
+    it.
+  - What was replaced stays in the list of losses until its file has left the disk, and its 30 days
+    run from then.
+  - Where the file that stays cannot be put beside its path, since no name fits there or a part of
+    it is missing from the store, the version that is here waits, and the status of the path says
+    so (`FileView::held_up`).
+  - A conflict copy that is also the version to be shown stays where it is while the file at the
+    path has to stay: what replaces that file is most often on its way.
+  - A conflict copy on the disk becomes a file of its own at the next save also while the path's own
+    file is still being replaced. It went to the archive when the save came between the two steps.
+    The price: a file that a person deletes within seconds of another version's arrival can come
+    back once, as a conflict file.
 - Engine: a folder no longer keeps the disk busy without end after a link went together with what it
   hid. A file that was missed once, and then hidden, waited to be taken for deleted until its
   directory was, and the directory waited until nothing in it was hidden: the engine listed both
   again and again, at once, until the next start. Now what is hidden is forgotten with the link that
   hid it. Runs of the simulator that never came to rest showed it.
+- Simulator: in the scenarios of random edits on failing disks, a conflict copy that the engine
+  makes a file of its own no longer counts as one that holds other bytes than were written. Its
+  bytes are still compared with all that was written, now also those of a version that is kept after
+  a deletion.
 - Engine, index, protocol: a device that was put back from a backup, or a copy of one, writes under a
   new random ID once it finds that out, and what it lost stands beside what it saves (`protocol.md`
   §4.4, "Writer IDs", TM-41). Until now it numbered its versions on, so that a file it saved could

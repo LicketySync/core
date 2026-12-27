@@ -12,14 +12,14 @@
 
 use core::cmp::Reverse;
 use core::fmt;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use licketysync_keys::chunk::PlainHash;
 use licketysync_keys::{CipherHash, PathTag, RecordHash, Tier};
-use licketysync_protocol::record::{Applied, Chunk, Dot, Kind, Meta};
+use licketysync_protocol::record::{Applied, Chunk, Dot, Kind, Meta, Vector};
 
 use crate::index::{Index, Txn};
-use crate::state::BaseRecord;
+use crate::state::{BaseRecord, is_file};
 use crate::store::Place;
 
 /// One head of a path, in display order (4.4).
@@ -46,12 +46,18 @@ pub struct PathView {
     /// files; tombstones last, their kind not compared; then the greater
     /// `mtime_ns`; then the smaller record hash.
     pub heads: Vec<Head>,
-    /// The first head that is not a tombstone, which sits at the path; `None`
-    /// when every head is a tombstone (the path is deleted) or there is none.
+    /// The first head whose content is here, a tombstone too; `None` where no
+    /// head's is.
+    pub shown: Option<RecordHash>,
+    /// The version that sits at the path: [`Self::shown`] unless that is a
+    /// tombstone, or, where no head's content is here, the first head, which is
+    /// waited for. `None` when a deletion is shown or there is no head.
     pub current: Option<RecordHash>,
-    /// Every other head that is not a tombstone and whose content differs
+    /// Every other head whose content is here, is no tombstone's and differs
     /// from the current one's (another kind, or other plaintext hashes).
     pub conflict_copies: Vec<RecordHash>,
+    /// The heads whose content is not here, in display order.
+    pub not_here: Vec<RecordHash>,
     /// Every head is a tombstone.
     pub deleted: bool,
     /// Opaque records live at the path's tag, after every head, by ascending
@@ -134,11 +140,13 @@ pub struct WantedChunk {
     pub plain: Option<PlainHash>,
 }
 
-/// A held record whose chunks the folder wants (4.7 item 5).
+/// A record whose chunks the folder wants (4.7 item 5).
 #[derive(Clone, Debug)]
 pub struct Wanted {
     /// The record.
     pub record: RecordHash,
+    /// Whether it is held, or else kept only as a base.
+    pub held: bool,
     /// Its chunks in file order.
     pub chunks: Vec<WantedChunk>,
     /// The file's size, for an applied record at a read or write holder.
@@ -184,6 +192,12 @@ pub(crate) fn display_rank(hash: &RecordHash, m: &Meta) -> (bool, bool, Reverse<
     )
 }
 
+/// Whether a version has no content that could be missing: a directory, an empty
+/// file and a deletion.
+const fn needs_none(m: &Meta) -> bool {
+    m.plain_hashes.is_empty()
+}
+
 /// Whether two heads' contents differ: another kind, or, between two files,
 /// other plaintext hashes (compared in constant time, each pair).
 fn differs(a: &Meta, b: &Meta) -> bool {
@@ -218,8 +232,9 @@ pub(crate) fn same_content(a: &Meta, b: &Meta) -> bool {
 }
 
 impl Index {
-    /// The heads and opaque records at a tag.
-    fn view_at(&self, tag: &PathTag, path: &str) -> PathView {
+    /// The heads and opaque records at a tag; `here` as [`Self::path_with`] takes
+    /// it.
+    fn view_at(&self, tag: &PathTag, path: &str, here: impl Fn(&RecordHash) -> bool) -> PathView {
         let mut heads: Vec<(RecordHash, &Meta)> = Vec::new();
         let mut opaque = Vec::new();
         let mut trees = Vec::new();
@@ -234,9 +249,13 @@ impl Index {
             }
         }
         heads.sort_by_key(|(h, m)| display_rank(h, m));
-        let current = heads.iter().find(|(_, m)| !m.deleted).copied();
+        let (found, missing): (Vec<_>, Vec<_>) =
+            (heads.iter().copied()).partition(|(h, m)| needs_none(m) || here(h));
+        let shown = found.first().copied();
+        let current = shown.or(heads.first().copied());
+        let current = current.filter(|(_, m)| !m.deleted);
         let conflict_copies = match current {
-            Some((ch, cm)) => heads
+            Some((ch, cm)) => found
                 .iter()
                 .filter(|(h, m)| *h != ch && !m.deleted && differs(cm, m))
                 .map(|(h, _)| *h)
@@ -245,9 +264,11 @@ impl Index {
         };
         PathView {
             path: path.to_owned(),
-            deleted: !heads.is_empty() && current.is_none(),
+            deleted: !heads.is_empty() && heads.iter().all(|(_, m)| m.deleted),
+            shown: shown.map(|(h, _)| h),
             current: current.map(|(h, _)| h),
             conflict_copies,
+            not_here: missing.into_iter().map(|(h, _)| h).collect(),
             heads: heads
                 .iter()
                 .map(|(h, m)| Head {
@@ -266,8 +287,68 @@ impl Index {
     /// The path `path` (read and write holders; `None` at a sealed holder).
     #[must_use]
     pub fn path(&self, path: &str) -> Option<PathView> {
+        self.path_with(path, |_| true)
+    }
+
+    /// The path `path` where only the content of the files that `here` names is
+    /// here (4.4, "A version whose content is not here"). A directory, an empty
+    /// file and a deletion always are, and `here` is not asked about them.
+    #[must_use]
+    pub fn path_with(&self, path: &str, here: impl Fn(&RecordHash) -> bool) -> Option<PathView> {
         let tag = self.keys.as_ref()?.path_tag(path);
-        Some(self.view_at(&tag, path))
+        Some(self.view_at(&tag, path, here))
+    }
+
+    /// The heads of the base `base`'s path that cover or name it, and whether a
+    /// tree delete at or above that path covers it: what replaced a base that is no
+    /// head any more.
+    #[must_use]
+    pub fn replaced_by(&self, base: &RecordHash) -> (Vec<RecordHash>, bool) {
+        let both = self.s.base_record(base).zip(self.s.base_meta(base));
+        let Some((tag, m)) = both.and_then(|(r, m)| Some((r.path_tag()?, m))) else {
+            return (Vec::new(), false);
+        };
+        let heads = self.s.at_tag.get(&tag).into_iter().flatten();
+        let replaces = |h: &&RecordHash| {
+            let held = self.s.held.get(*h);
+            held.and_then(|r| Some((r, r.meta()?)))
+                .is_some_and(|(r, by)| {
+                    !by.tree && (by.vector.covers(&m.dot) || r.record.replaces().contains(base))
+                })
+        };
+        let by = heads.filter(replaces).copied().collect();
+        let tree = self.s.covering_tree_delete(&m.path, &m.dot, None);
+        (by, tree.is_some())
+    }
+
+    /// Of `lacking`, versions whose content is not here, those that something else at
+    /// their path is shown instead of: another version, one that `here` names, that
+    /// needs no content or whose file is on the disk, or a deletion. One on the disk
+    /// itself is not passed over, though chunks of it are missing.
+    #[must_use]
+    pub fn passed_over(
+        &self,
+        lacking: impl IntoIterator<Item = RecordHash>,
+        here: impl Fn(&RecordHash) -> bool,
+    ) -> BTreeSet<RecordHash> {
+        let on_disk = |h: &RecordHash| self.s.slots_of.contains_key(h);
+        // Each path is read once, however many versions it lacks.
+        let mut by_tag: BTreeMap<PathTag, Vec<RecordHash>> = BTreeMap::new();
+        for hash in lacking {
+            let held = self.s.held.get(&hash).filter(|r| r.meta().is_some());
+            if let Some(tag) = held.and_then(|r| r.record.path_tag()) {
+                by_tag.entry(tag).or_default().push(hash);
+            }
+        }
+        by_tag.retain(|tag, _| {
+            let mut at = self.s.at_tag.get(tag).into_iter().flatten();
+            at.any(|h| {
+                let meta = self.s.held.get(h).and_then(|r| r.meta());
+                meta.is_some_and(|m| !m.tree && (needs_none(m) || on_disk(h) || here(h)))
+            })
+        });
+        let passed = by_tag.into_values().flatten();
+        passed.filter(|h| !on_disk(h)).collect()
     }
 
     /// Every path that has heads, in path order.
@@ -348,6 +429,14 @@ impl Index {
         })
     }
 
+    /// What the held version `hash` replaces (4.4, "Coverage"): its vector and the
+    /// records it names.
+    #[must_use]
+    pub fn made_from(&self, hash: &RecordHash) -> Option<(&Vector, &[RecordHash])> {
+        let held = self.s.held.get(hash)?;
+        Some((&held.meta()?.vector, held.record.replaces()))
+    }
+
     /// The held record itself, as received.
     #[must_use]
     pub fn signed(&self, hash: &RecordHash) -> Option<&licketysync_keys::records::SignedRecord> {
@@ -363,20 +452,25 @@ impl Index {
     /// The content of an applied file version held (any head).
     #[must_use]
     pub fn file(&self, hash: &RecordHash) -> Option<FileContent> {
-        let held = self.s.held.get(hash)?;
-        let m = held.meta()?;
-        (m.kind == Kind::File && !m.deleted).then(|| FileContent {
-            chunks: held.record.chunks().to_vec(),
+        self.s.held.get(hash)?;
+        self.file_or_base(hash)
+    }
+
+    /// The content of a version of a file held or kept only as a base.
+    #[must_use]
+    pub fn file_or_base(&self, hash: &RecordHash) -> Option<FileContent> {
+        let (record, m) = self.s.base_record(hash).zip(self.s.base_meta(hash))?;
+        is_file(m).then(|| FileContent {
+            chunks: record.chunks().to_vec(),
             plain_hashes: m.plain_hashes.clone(),
             size: m.size,
         })
     }
 
-    /// The path of an applied record held.
+    /// The path of an applied record held or kept as a base.
     #[must_use]
     pub fn path_of(&self, hash: &RecordHash) -> Option<&str> {
-        let meta = self.s.held.get(hash)?.meta()?;
-        Some(meta.path.as_str())
+        Some(self.s.base_meta(hash)?.path.as_str())
     }
 
     /// The base at `path` (its `Place::Path` slot), for a rename's content
@@ -404,6 +498,12 @@ impl Index {
         })
     }
 
+    /// Whether `hash` is a base in any place.
+    #[must_use]
+    pub fn is_base(&self, hash: &RecordHash) -> bool {
+        self.s.slots_of.contains_key(hash)
+    }
+
     /// The bases at `path`: each place and its record.
     #[must_use]
     pub fn bases(&self, path: &str) -> Vec<(Place, RecordHash)> {
@@ -420,31 +520,31 @@ impl Index {
     /// The records whose chunks the folder wants (4.7 item 5): every held
     /// record with chunks (at a key holder every head of a conflict and the
     /// opaque records too, which it keeps to serve to a release that reads
-    /// them; their plaintext hashes are not to be trusted, so none is given).
+    /// them; their plaintext hashes are not to be trusted, so none is given), and
+    /// every file kept only as a base, whose content is needed to put it beside its
+    /// path (4.4, "A version whose content is not here").
     #[must_use]
     pub fn wanted(&self) -> Vec<Wanted> {
-        self.s
-            .by_seq
-            .values()
-            .filter_map(|h| self.s.held.get(h))
-            .filter(|held| !held.record.chunks().is_empty())
-            .map(|held| {
-                let meta = held.meta();
-                Wanted {
-                    record: held.record.hash(),
-                    chunks: held
-                        .record
-                        .chunks()
-                        .iter()
-                        .enumerate()
-                        .map(|(i, c)| WantedChunk {
-                            hash: c.cipher_hash,
-                            stored_len: c.stored_len,
-                            plain: meta.and_then(|m| m.plain_hashes.get(i).copied()),
-                        })
-                        .collect(),
-                    size: meta.map(|m| m.size),
-                }
+        let held = self.s.by_seq.values().filter_map(|h| self.s.held.get(h));
+        let held = held.map(|held| (&held.record, held.meta(), true));
+        let bases = self.s.base_only.values();
+        let bases = bases.map(|b| (&b.record, Some(&b.meta), false));
+        held.chain(bases)
+            .filter(|(record, ..)| !record.chunks().is_empty())
+            .map(|(record, meta, held)| Wanted {
+                record: record.hash(),
+                held,
+                chunks: record
+                    .chunks()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| WantedChunk {
+                        hash: c.cipher_hash,
+                        stored_len: c.stored_len,
+                        plain: meta.and_then(|m| m.plain_hashes.get(i).copied()),
+                    })
+                    .collect(),
+                size: meta.map(|m| m.size),
             })
             .collect()
     }

@@ -358,8 +358,8 @@ fn run_folder<'f>(
     shared: &mut Shared<'_>,
     cx: &mut dyn Context,
 ) -> Result<FolderOutcome<'f>, StorageError> {
-    // The last signing's time when a check is due and the device signs.
-    let check_at = (f.check_due && f.signs()).then_some(f.signed_at);
+    // Whether a check is due and the device signs, and the last signing's time.
+    let (due, signed_at) = (f.check_due && f.signs(), f.signed_at);
     let mut began = Began::of(f);
     let Folder {
         id,
@@ -443,10 +443,9 @@ fn run_folder<'f>(
             Op::Redraw => began.redraw(&mut txn, cx),
         }
     }
-    let check = match check_at.filter(|_| began.writes) {
-        Some(at) => check_watermark(&mut txn, folder, at, shared, cx, &mut paths),
-        None => Check::NotMade,
-    };
+    let due = due && began.writes;
+    let check = check_watermark(&mut txn, folder, (due, signed_at), shared, cx, &mut paths);
+    book.dirty |= matches!(check, Check::Signed);
     // After everything that drops a version, before what of it is freed and
     // before the disk follows.
     let mut listed = Listed::default();
@@ -462,12 +461,13 @@ fn run_folder<'f>(
     let moved = txn.watermark_moved();
     let mut saved = Saved::default();
     if record_keys.is_some() {
-        super::disk::apply(&mut txn, book, disk, &paths, &mut bases, shared.counters);
+        paths = super::disk::apply(&mut txn, book, disk, paths, &mut bases, shared.counters);
         saved = save(txn.index(), disk, &bases, &folder, cx.storage())?;
         staged |= saved.staged;
         shared.sync.touched.insert(folder, paths);
     }
     let (changes, pending): (ChangeSet, Pending<'f>) = txn.finish();
+    book.kept_no_more(&changes.base_only_remove);
     staged |= stage_index(cx, &folder, &changes)?;
     Ok(FolderOutcome {
         done: Done {
@@ -520,13 +520,14 @@ fn stage_losses(
     let clock = (shared.clock_us, shared.now);
     let live = txn.index().live_files();
     let ready = |h: &RecordHash| book.ready(h);
+    let on_disk = |h: &RecordHash| txn.index().is_base(h);
     let mut unkept = Vec::new();
     if losses.due {
-        unkept = losses.tick(clock, live, ready);
+        unkept = losses.tick(clock, live, ready, on_disk);
     }
     let here = |h: &RecordHash| book.may_be_here(h);
     let stored = |c: &CipherHash| book.is_stored(c);
-    losses.changed(clock, live, txn.file_changes(), here, stored);
+    losses.changed(clock, live, txn.file_changes(), here, stored, on_disk);
     let staged = losses.stage(cx.storage(), &folder, clock)?;
     // What something names again by then stays, as each on the list does.
     for h in &unkept {
@@ -575,21 +576,21 @@ fn stage_frees(
 }
 
 /// A write holder's check for a watermark (4.4, "When a write holder signs
-/// one"), last in the folder's transaction: none when the transaction signed
-/// a cleanup already, which leaves the check owed for a commit of its own;
-/// otherwise the index computes the candidate and signs it when it may, the
-/// cleanup it signs pushed once committed. What it expires (tombstones,
-/// tree deletes and cleanups) names no chunk and is not wanted, so the
-/// chunk book stays as it is.
+/// one"), last in the folder's transaction, if one is `due`:
+/// none when the transaction signed a cleanup already, which leaves the check owed
+/// for a commit of its own; otherwise the index computes the candidate and signs it when it may, the
+/// cleanup it signs pushed once committed. A version whose content is not here is
+/// waited for again once the tombstone shown instead of it is among what expires, so
+/// the chunk book is computed afresh.
 fn check_watermark(
     txn: &mut Txn<'_>,
     folder: FolderId,
-    signed_at: Option<crate::runtime::Instant>,
+    (due, signed_at): (bool, Option<crate::runtime::Instant>),
     shared: &mut Shared<'_>,
     cx: &mut dyn Context,
     paths: &mut BTreeSet<String>,
 ) -> Check {
-    if txn.wrote_cleanup() {
+    if !due || txn.wrote_cleanup() {
         return Check::NotMade;
     }
     let since = signed_at.map(|at| shared.now.saturating_duration_since(at));

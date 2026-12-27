@@ -12,10 +12,15 @@
 //! with the same content (its file keeps the modification time it has). A
 //! version is **ready** once every chunk it names is stored and has verified
 //! for it and its size checked (a directory, a tombstone and an empty file at
-//! once), and only then is it put in place:
+//! once), and only then is it put in place. One that is not is passed over
+//! (4.4, "A version whose content is not here"; [`view`]):
 //!
-//! - the path's first head in display order (its version, or the tombstone
-//!   it was removed for) is the base of the path itself (`Place::Path`);
+//! - the path's first head in display order that is here (its version, or the
+//!   tombstone it was removed for) is the base of the path itself
+//!   (`Place::Path`);
+//! - a file whose version was replaced only by versions that are not here
+//!   stays: at the path if nothing else is to be there, else as a conflict copy,
+//!   for which the path's next version waits;
 //! - each conflict copy is the base of a copy beside the path
 //!   (`Place::Copy`), named by [`copy_name`], added once it is ready;
 //!   a copy slot goes once it no longer holds the copy it is for. Of the
@@ -51,7 +56,7 @@
 //! becomes ready later has its own files seen to, and no others
 //! (`Engine::fresh`).
 //!
-//! Until a version is on the disk the old one stays the base, so the file
+//! Until a version is on the disk the old one stays a base, so the file
 //! there stays as it was (4.7 item 1), and a local write is built from that
 //! old base: the version still arriving and the write are then both heads,
 //! a conflict, never one written over the other (4.4, "Why it is safe" 9).
@@ -63,7 +68,7 @@ use core::fmt::Write as _;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
-use licketysync_index::{FileContent, Head, Index, PathView, Place, Txn};
+use licketysync_index::{Head, Index, PathView, Place, Txn};
 use licketysync_keys::RecordHash;
 use licketysync_keys::chunk::PlainHash;
 use licketysync_protocol::limits::{MAX_NAME_BYTES, MAX_PATH_BYTES};
@@ -290,9 +295,40 @@ pub(crate) struct OnDisk {
     pub(crate) used: bool,
 }
 
-/// The slots of `path` (module documentation), and the number of its conflict
-/// copies that have no place on the disk.
-pub(crate) fn slots(index: &Index, book: &ChunkBook, path: &str) -> (Vec<Slot>, u64) {
+/// What the files of a path are to hold (module documentation).
+pub(crate) struct Slots {
+    /// Its slots, in the order of their places.
+    pub(crate) all: Vec<Slot>,
+    /// How many versions have no place on the disk.
+    pub(crate) unplaced: u64,
+    /// The path itself waits for a version: none is here, or the one that is has
+    /// to wait for the file there to get a place of its own.
+    pub(crate) waits: bool,
+    /// The version that is here has no place on the disk until then.
+    held_up: bool,
+}
+
+/// The view of `path` in which a version is passed over while its content is not
+/// here (4.4): neither whole in the store, nor the file at the path. A conflict copy
+/// on the disk with a chunk missing from the store could not be put there.
+pub(crate) fn view(index: &Index, book: &ChunkBook, path: &str) -> Option<PathView> {
+    let mut bases = index.bases(path).into_iter();
+    let own = bases.find(|(place, _)| *place == Place::Path);
+    view_over(index, book, path, own.map(|(_, record)| record))
+}
+
+/// [`view`], `own` being the path's own base.
+fn view_over(
+    index: &Index,
+    book: &ChunkBook,
+    path: &str,
+    own: Option<RecordHash>,
+) -> Option<PathView> {
+    index.path_with(path, |h| own == Some(*h) || book.ready(h))
+}
+
+/// The slots of `path`.
+pub(crate) fn slots(index: &Index, book: &ChunkBook, path: &str) -> Slots {
     let mut bases: BTreeMap<Place, Version> = BTreeMap::new();
     for (place, _) in index.bases(path) {
         if let Some(b) = index.base(path, place.clone()) {
@@ -305,10 +341,22 @@ pub(crate) fn slots(index: &Index, book: &ChunkBook, path: &str) -> (Vec<Slot>, 
             bases.insert(place, version);
         }
     }
-    let mut now = bases.clone();
-    let mut unplaced = 0;
-    if let Some(view) = index.path(path) {
-        if view.heads.is_empty() && view.opaque.is_empty() {
+    let (mut now, mut unplaced, mut waits) = (bases.clone(), 0, true);
+    let mut held_up = false;
+    let own = bases.get(&Place::Path).map(|v| v.record);
+    if let Some(view) = view_over(index, book, path, own) {
+        if !view.heads.is_empty() {
+            (now, unplaced) = heads_now(index, &view, &bases);
+            let own = now.get(&Place::Path).map(|v| v.record);
+            waits = view.shown.is_none() || own != view.shown;
+            let shown = view.heads.iter().find(|h| Some(h.hash) == view.shown);
+            // A twin of it holds its bytes too.
+            let shown = shown.map(|h| (h.hash, head_state(index, h)));
+            held_up = shown.is_some_and(|(record, state)| {
+                let has = |v: &Version| v.record == record || v.state.is(&state);
+                !now.values().any(has)
+            });
+        } else if view.opaque.is_empty() {
             // Its one slot is the greatest tree delete held there, or none,
             // the same on every device that holds the same records.
             now = view.trees.last().map_or_else(BTreeMap::new, |tree| {
@@ -320,8 +368,7 @@ pub(crate) fn slots(index: &Index, book: &ChunkBook, path: &str) -> (Vec<Slot>, 
                 };
                 BTreeMap::from([(Place::Path, removed)])
             });
-        } else if !view.heads.is_empty() {
-            unplaced = heads_now(index, book, &view, &mut now);
+            waits = false;
         }
     }
     let places: BTreeSet<Place> = bases.keys().chain(now.keys()).cloned().collect();
@@ -331,69 +378,130 @@ pub(crate) fn slots(index: &Index, book: &ChunkBook, path: &str) -> (Vec<Slot>, 
         now: now.remove(&place),
         place,
     });
-    (slots.collect(), unplaced)
+    Slots {
+        all: slots.collect(),
+        unplaced,
+        waits,
+        held_up,
+    }
 }
 
-/// Makes `now`, the bases of a path with heads, what its slots are to hold;
-/// the number of its copies with no place on the disk.
+/// Whether the version shown at `path` waits, since the file there has to stay and
+/// cannot be put beside the path: no name fits, or a chunk of it is missing.
+pub(crate) fn held_up(index: &Index, book: &ChunkBook, path: &str) -> bool {
+    let slots = slots(index, book, path);
+    let made = |s: &Slot| s.base.is_none() && s.now.as_ref().is_some_and(|v| book.lacks(&v.record));
+    slots.held_up || slots.all.iter().any(made)
+}
+
+/// Whether the file of the base `base`, no head any more, has to stay (4.4, "The
+/// file it would replace stays"): something replaced it, and nothing of that is
+/// here.
+fn stays(index: &Index, view: &PathView, base: &Version) -> bool {
+    let (by, tree) = index.replaced_by(&base.record);
+    let here = |h: &RecordHash| !view.not_here.contains(h);
+    // Where nothing at all is here the path keeps what it has.
+    matches!(base.state, State::File(_))
+        && !tree
+        && !by.iter().any(here)
+        && (view.shown.is_none() || !by.is_empty())
+}
+
+/// What the disk is to hold for `head`.
+fn head_state(index: &Index, head: &Head) -> State {
+    let file = index.file(&head.hash);
+    let hashes = file.map(|c| c.plain_hashes).unwrap_or_default();
+    State::of(head.tombstone, head.kind, hashes)
+}
+
+/// What the slots of a path with heads are to hold, `bases` being its bases, and
+/// the number of versions with no place on the disk.
 fn heads_now(
     index: &Index,
-    book: &ChunkBook,
     view: &PathView,
-    now: &mut BTreeMap<Place, Version>,
-) -> u64 {
-    // `None` while its content is not all here: some chunk it names is not
-    // stored or did not verify for it, or its size is wrong
-    // (`ChunkBook::ready`).
-    let arrived = |head: &Head| {
-        let content = index.file(&head.hash);
-        let here = |c: &FileContent| c.chunks.is_empty() || book.ready(&head.hash);
-        content.as_ref().is_none_or(here).then(|| Version {
-            record: head.hash,
-            state: State::of(
-                head.tombstone,
-                head.kind,
-                content.map(|c| c.plain_hashes).unwrap_or_default(),
-            ),
-            size: head.size,
-            mtime_ns: head.mtime_ns,
-        })
+    bases: &BTreeMap<Place, Version>,
+) -> (BTreeMap<Place, Version>, u64) {
+    let version = |head: &Head| Version {
+        record: head.hash,
+        state: head_state(index, head),
+        size: head.size,
+        mtime_ns: head.mtime_ns,
     };
-    let first = view.heads.first();
-    if let Some(version) = first.and_then(arrived) {
-        now.insert(Place::Path, version);
+    let shown = view.heads.iter().find(|h| Some(h.hash) == view.shown);
+    let shown = shown.map(version);
+    let is_head = |v: &Version| view.heads.iter().any(|h| h.hash == v.record);
+    let keeps = |v: &Version| stays(index, view, v);
+    let own = bases.get(&Place::Path);
+    let copies = || bases.iter().filter(|(place, _)| **place != Place::Path);
+    let beside = own.is_some_and(|o| copies().any(|(_, c)| c.record == o.record));
+    let mut now = BTreeMap::new();
+    let mut unplaced = 0;
+    // The file at the path that has to stay, and the version shown, beside it as a
+    // conflict copy already: both stay where they are. What replaces that file is
+    // most often on its way, and a copy that went to the path until then could not
+    // come back if a person had changed it, and would if they had deleted it.
+    let old = own.filter(|v| keeps(v));
+    let rests = shown.as_ref().zip(old).filter(|_| !beside);
+    let rests = rests.and_then(|(new, old)| {
+        let same = |c: &Version| is_head(c) && c.state.is(&new.state);
+        let copy = copies().find(|(_, c)| same(c) && !c.state.is(&old.state));
+        copy.map(|(place, c)| (place.clone(), c.clone()))
+    });
+    let at_rest = rests.is_some();
+    now.extend(rests);
+    // The copies on the disk that stay there: one that is a head though a chunk
+    // of it is missing from the store (one forgotten after it verified comes
+    // again), and one that only versions not here replaced.
+    for (place, copy) in copies() {
+        let same = shown.as_ref().is_some_and(|v| v.state.is(&copy.state));
+        if view.not_here.contains(&copy.record) || (keeps(copy) && !same) {
+            now.insert(place.clone(), copy.clone());
+        }
     }
     // Each name's slot is for the first conflict copy in display order that
-    // has the name, on every device alike. A copy that no name fits, or whose
-    // name a copy before it has, has no place on the disk: no write covers
-    // it (`crate::write`), and it is counted.
-    let mut names: BTreeMap<String, &Head> = BTreeMap::new();
-    let mut unplaced = 0;
-    let copies = view.heads.iter();
-    for c in copies.filter(|h| view.conflict_copies.contains(&h.hash)) {
-        match copy_name(&view.path, &c.hash).map(|name| names.entry(name)) {
+    // has the name. A copy that no name fits, or whose name another has, has no
+    // place on the disk: no write covers it (`crate::write`), and it is counted.
+    let mut place = |record: &RecordHash, copy: Version| {
+        let name = copy_name(&view.path, record).map(Place::Copy);
+        match name.map(|name| now.entry(name)) {
             Some(Entry::Vacant(slot)) => {
-                slot.insert(c);
+                slot.insert(copy);
+                true
             }
-            _ => bump(&mut unplaced),
+            Some(Entry::Occupied(slot)) if slot.get().record == *record => true,
+            _ => {
+                bump(&mut unplaced);
+                false
+            }
         }
+    };
+    let heads = view.heads.iter();
+    for head in heads.filter(|h| view.conflict_copies.contains(&h.hash)) {
+        place(&head.hash, version(head));
     }
-    // A copy slot goes only once it no longer holds the copy it is for,
-    // whether or not that copy's chunks are stored now (one forgotten after
-    // it verified comes again); a new one is added only once its copy has
-    // arrived.
-    now.retain(|place, version| match place {
-        Place::Copy(name) => names.get(name).is_some_and(|h| h.hash == version.record),
-        Place::Path => true,
-    });
-    for (name, head) in names {
-        if let Entry::Vacant(slot) = now.entry(Place::Copy(name))
-            && let Some(version) = arrived(head)
-        {
-            slot.insert(version);
+    // The file at the path makes room for a version that is here once it has a
+    // copy beside it; with no place for one it stays, and that version waits. A
+    // deletion moves no file aside, but it was on its way if there is a copy: the
+    // version that it made room for may be at the path by now.
+    let first = match (shown, old) {
+        (Some(new), Some(old)) => {
+            let nothing = matches!(new.state, State::Nothing);
+            let makes_room = if nothing {
+                beside
+            } else {
+                new.state.is(&old.state) || (!at_rest && place(&old.record, old.clone()))
+            };
+            Some(if makes_room { new } else { old.clone() })
         }
-    }
-    unplaced
+        (Some(new), None) => Some(new),
+        // Nothing is here: what the path has stays, but for a file that a tree
+        // delete took.
+        (None, old) => old
+            .or(own.filter(|v| !matches!(v.state, State::File(_))))
+            .cloned(),
+    };
+    now.extend(first.map(|v| (Place::Path, v)));
+    (now, unplaced)
 }
 
 /// Names `path`'s bases where the disk need not change for it, and has
@@ -411,13 +519,13 @@ fn apply_path(
     {
         counters.paths_applied += 1;
     }
-    let (slots, unplaced) = slots(txn.index(), book, path);
-    counters.copies_unplaced = counters.copies_unplaced.saturating_add(unplaced);
+    let slots = slots(txn.index(), book, path);
+    counters.copies_unplaced = counters.copies_unplaced.saturating_add(slots.unplaced);
     if disk.copies.contains_key(path) {
         // The conflict copy of this name may have waited for it.
         disk.due.insert(path.to_owned());
     }
-    for slot in slots {
+    for slot in slots.all {
         if slot.settled() {
             continue;
         }
@@ -461,19 +569,22 @@ impl OnDisk {
 /// (each record's `Accepted::paths` or `Written::paths`: a tree delete's own
 /// directory and the paths where it dropped records among them), the paths of
 /// the base slots a local write cleared (its `Written::paths` too) and those
-/// of the files placed. What it reads is those paths, never what else lies
-/// beneath a tree delete (TM-22).
+/// of the files placed; and those of the kept files that a tree delete covers.
+/// Returns all of them. What it reads is those paths, never what else lies beneath
+/// a tree delete (TM-22).
 pub(crate) fn apply(
     txn: &mut Txn<'_>,
     book: &ChunkBook,
     disk: &mut OnDisk,
-    paths: &BTreeSet<String>,
+    mut paths: BTreeSet<String>,
     moves: &mut Moves,
     counters: &mut Counters,
-) {
-    for path in paths {
+) -> BTreeSet<String> {
+    paths.append(&mut txn.kept_files_deleted());
+    for path in &paths {
         apply_path(txn, book, disk, path, moves, counters);
     }
+    paths
 }
 
 #[cfg(test)]

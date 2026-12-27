@@ -1375,13 +1375,16 @@ only from the cleanup its writer issues with it.
   most `L` bytes (`L` ≤ 4 096), since each of its `O(log n)` steps compares paths that can share a
   long prefix, plus a lookup per ancestor directory of `P` for a held tree delete above it, `O(L)`
   work for a path of `L` bytes (step 3), and a look at its own tag, whatever lies beneath `P`;
-  holding it costs `O(L log n)` more per record it drops, and a record is dropped once; keeping the
-  index costs `O(L log n)` per record held or dropped, and one entry per record. A walk over every
-  record beneath `P` took 17 to 48 ms per tree delete at 20 000 files, before any signature was
-  checked; the index bounds the judgement by the record, not by the directory. Verifying a tree
-  delete's signature before a walk, with a memory of those already judged and a budget of walks, was
-  weighed and not chosen: it would bound the cost only per connection and window, and make an
-  obsolete tree delete the one obsolete record that costs a verification.
+  holding it costs `O(L log n)` more per record it drops, and a record is dropped once; a file kept
+  only as a base ("A version whose content is not here") is found the same way, in an index of
+  those, and one pass over them for each transaction in which a tree delete covers any says which
+  paths to see to; keeping the index costs `O(L log n)` per record held or dropped, and one entry
+  per record. A walk over every record beneath `P` took 17 to 48 ms per tree delete at 20 000 files,
+  before any signature was checked; the index bounds the judgement by the record, not by the
+  directory. Verifying a tree delete's signature before a walk, with a memory of those already
+  judged and a budget of walks, was weighed and not chosen: it would bound the cost only per
+  connection and window, and make an obsolete tree delete the one obsolete record that costs a
+  verification.
 
 **Cleanup.** A **cleanup** is a signed record (`record_type` 17) by which a write holder tells every
 peer "forget these records": its fingerprints name records the write holder has found replaced, or
@@ -1863,7 +1866,7 @@ verification below.
   a tree delete it writes at or above the path takes them too. The device had them on its disk, so
   "Why it is safe" 9 holds, and the write names nothing it does not cover (10). An archived version
   is dropped once a write of this device covers it; once an applied record held at the path, its
-  content here (to come; a deletion's always is, "A version whose content is not here"), covers or
+  content here (a deletion's always is, "A version whose content is not here"), covers or
   names it (someone saved over it with it in view, or this release came to read the record that took
   the path's heads), or an applied tree delete held at or above it covers it; or once the same
   record is held here again or becomes a base again. A head that does not cover it, a concurrent
@@ -1879,7 +1882,7 @@ verification below.
 - **The archived copies and the warning.** The copies the engine moves to the archive because a
   path's records became unreadable are kept past the archive's retention (a setting, 30 days by
   default, TM-35), and on a device whose versioning is off too, each until the fault is fixed for
-  it: until a record this release reads, held here, its content here too (to come), covers or names
+  it: until a record this release reads, held here, its content here too, covers or names
   its version (this device's own next save at the path, which covers it as an archived version; a
   save made elsewhere over it; the record that took it,
   once a release here reads it), until that version is a base here again, its content back on the
@@ -1963,28 +1966,37 @@ verification below.
   disk ("A tree delete", above), so a copy with no place outlives the directory and comes to the
   path. Contents are never merged, so every overlap of two concurrent edits leaves one such file,
   and the index grows with these live files, one record each, never with history.
-- **A version whose content is not here** holds nothing up (to come). A version can lose its
+- **A version whose content is not here** holds nothing up. A version can lose its
   content: the device that wrote it was restored from a backup, or its disk failed, before any other
   device had fetched it. No device can find out that nobody has it, since one that is switched off
   says nothing. So the version stays a head, its record held, and the device goes on asking its
   peers for its chunks, without a question to anyone, while what is here is used. A device **has the
-  content** of a version when every chunk its record names is here, stored or in a file on its disk,
-  and all of them, with the size, were checked against that record: a chunk that serves another
-  record can be wrong for this one (4.6). A directory, an empty file and a deletion are always here.
-  - *The path* shows the first head whose content is here; it is no base's twin until it is a base
-    itself, as the first head in display order is not ("Bases"). A head passed over keeps no file
-    and no directory on the disk, needs no conflict copy, and is left out of `bytes_needed` (4.5)
-    while another head's content is here or a tombstone is among the heads; the path's status says
-    that another version of it is not here.
+  content** of a version when it is the path's base, its file being there, or when every chunk its
+  record names is stored and all of them, with the size, were checked against that record: a chunk
+  that serves another record can be wrong for this one (4.6). A directory, an empty file and a
+  deletion are always here. A conflict copy on the disk one of whose chunks the store lost stays in
+  its place, and is not shown at the path.
+  - *The path* shows the first head whose content is here, but one that is beside it already, as a
+    conflict copy, stays there while the file at the path has to stay (next). Which heads are twins
+    does not go by what is here: the first head in display order alone is none ("Bases"). A head
+    passed over keeps no file and no directory on the disk, needs no conflict copy, and is left out
+    of `bytes_needed` (4.5) while another head's content is here or a tombstone is among the heads,
+    unless a file on the disk still holds it; the path's status says that another version of it is
+    not here.
   - *The file it would replace stays.* A file leaves the disk only for something that is here: a
     version whose content is here, or a deletion, that covers or names its version. While only
     versions not here replace it, it stays, at the path when nothing else would be there, else
-    beside it as a conflict copy, under the name its own record gives it, or, where that copy has no
-    place, in the archive, even where that is off, with a warning, until something here replaces it.
-    (A path whose heads this release cannot read is the exception, "A path with no heads".) Which
+    beside it as a conflict copy, under the name its own record gives it, and once there it stays
+    there. Where that copy has no place, or a chunk of it is missing from the store, the file stays
+    at the path and the version that is here waits, for good if need be; the path's status says so,
+    and the missing chunk is asked for and counted in `bytes_needed`, so the folder is not up to
+    date. To come: the chunk is read again from the file at the path; and, with archived versions
+    ("A path with no heads"), the file goes to the archive, even where that is off, with a warning,
+    until something here replaces it, and the version takes the path. (A path whose heads this
+    release cannot read is the exception, "A path with no heads".) Which
     such files a device shows depends on what it had, so until the content comes two devices that
-    hold the same records can show different ones. It is still the path's base (in the archive, an
-    archived version instead), so the next write there covers it, and, as for any conflict copy,
+    hold the same records can show different ones. It is still a base of the path (in the archive,
+    an archived version instead), so the next write there covers it, and, as for any conflict copy,
     keeps it as a file of its own. Otherwise the last copy of what the lost version was made from
     could go, for a write made by a device that never had it.
   - *If the content turns up*, on a device that returns or in a file put back, the version is a head
@@ -3185,7 +3197,7 @@ not the only way to build it.
      The index keeps a base it has dropped from the live set until the engine names a newer one.
      When the engine moves a path's file and conflict copies to the archive because the path's live
      records are all opaque, it tells the index so, and the index keeps those bases as the path's
-     archived versions until a write covers them, an applied record, its content here (to come),
+     archived versions until a write covers them, an applied record, its content here,
      covers or names them or an applied tree delete covers them, or the same record is held again or
      becomes a base again (4.4, "A path with no heads"). Before the engine applies a record from a
      peer to a path, it compares the disk with that path's base and, if the person changed the file
@@ -3244,7 +3256,7 @@ not the only way to build it.
      records come last, by record hash, marked as an update this release cannot read; a path with
      only such records has no heads, and the engine moves its file, and each conflict copy that is
      still a base of the path rather than a version at its own path, to the archive, keeps each
-     there until a record it reads, its content here (to come), covers or names its version or that
+     there until a record it reads, its content here, covers or names its version or that
      version is a base again, a head that does not cover it leaving it there, and raises the warning
      while it does (4.4, "A path with no heads"). A write over a conflict first writes each conflict
      copy on the disk as a version at its own path, in the same commit, so that it becomes an
@@ -3267,8 +3279,8 @@ not the only way to build it.
      at every new path, then the old directory's deletion, as above. A tree delete
      received makes the engine move to the archive every file beneath it that has no live version
      left, and remove each directory beneath it with no applied live record left beneath it (a
-     record this release cannot read keeps no directory, 4.4 "A path with no heads", nor, to come,
-     does a version whose content is not here, 4.4); a file that a tree delete did not cover stays,
+     record this release cannot read keeps no directory, 4.4 "A path with no heads", nor does a
+     version whose content is not here, 4.4); a file that a tree delete did not cover stays,
      with the directories it needs.
    - *Names and cleanups.* The index fills a record's `replaces` (`S`, its bases, their twins and
      its archived versions, then the shared writer faults held at the path, then the stale copies
@@ -3377,10 +3389,10 @@ not the only way to build it.
      once for each content. The same holds for a record that is sent again and lost again; it stays
      in the large change it was in. A device may look at only 64 losses with the same chunks at one
      path: with more it takes the content for older, and one more entry is listed. Where the change
-     was made the old content is usually gone, and the list alone is kept. To come: where the file
-     stays because what replaces it is not here (4.4, "A version whose content is not here"), the
-     loss stays listed, and a large change shown, until something here replaces the file; the days
-     run from then.
+     was made the old content is usually gone, and the list alone is kept. Where the file stays
+     because what replaces it is not here (4.4, "A version whose content is not here"), the loss
+     stays listed, and a large change shown, until something here replaces the file; the days run
+     from then.
    - *Where the archive is off* (its days are 0) a device keeps no content of what it loses, in a
      large change either: the file is deleted, or a sealed peer's chunks freed, as item 1 says. It
      lists every loss that counts for `LARGE_KEEP` all the same, without content, and tells of a
@@ -4039,65 +4051,65 @@ interval in section 5's constants is a vector.
    folder just added (at once). **Content that is not here**: V first in display order and not here,
    W here (W at the path, no copy, nothing for V in `bytes_needed`, the path's status saying that
    another version is not here), then V's content arriving (V at the path, W its copy) and a save
-   (both covered); B on the disk, replaced by V alone (B stays at the path; where its copy has no
-   place, in the archive with the warning, also with that off and past its retention, until V's
-   content comes or a write covers B); then W, made without B (W at the path, B beside it as a
-   conflict copy), W made from B (B gone to the archive), and a deletion that covers B (gone) or
-   does not (B stays at the path); a save with W and B on the disk (B a file of its own, V still a
-   head); only V and a tombstone (nothing at the path, then the file once V comes); a chunk of V
-   that is here but wrong for it (V not here); V alone beneath a directory deleted elsewhere (the
-   directory goes from the disk). Property tests (`proptest`) over random histories of writes (some
-   made while a version of the path is still arriving), restores of store, files or both, files lost
-   from a disk, directories made, deletes, tree deletes and renames by up to 64 devices,
-   twins among them, with random pruning, arrival orders, exchanges, watermarks signed by random
-   write holders at random times, their clocks random, cleanups and replays of old records: (a) no
-   record is dropped except by a record that knows it or a later record of its device at its path or
-   beneath the deleted directory (4.4 "Why it is safe" 3 and 6), and, judged from the
-   generated history rather than from what is held, none is dropped by a version not made from it
-   where every restore was noticed, but by a tree delete (8a) and, to come, by a put-back (4.7 item
-   9), which replaces the one head it was asked to; (b) no record covers a record that knows it (4.4 "Why it is safe" 4); (c) with
-   pruning on, the records dropped are a subset of those dropped with pruning off, on the same
-   history (5 and 7); (d) the live records, the expired ones, the heads and the records refused
-   depend only on the records held: not on their order, nor on records held and dropped before, nor
-   on any device's clock (two devices fed the same records in different orders, one of them after
-   holding and dropping a cleanup group's `because`, judge every further record alike); (e) any two
-   read or write holders that end caught-up rounds with each other hold the same records and heads
-   (4.5, "Why it converges"), within `MAX_RECONCILE_PASSES` passes or over the rounds owed after,
-   those a rise or fall of the greatest watermark owes included, with each device's wall clock
-   random, by any amount; (f) a sealed peer drops a record only when a held record or a held cleanup
-   group that applies names it (4.4 "Why it is safe" 11); (g) once replays stop, a sealed peer that
-   a write holder meets holds the same records as that write holder after the rounds its cleanups
-   owe, short of stale copies that a cleanup the write holder holds names in a group that no longer
-   applies, which follow once a watermark has expired that cleanup (in a model of these rules, with
-   vectors pruned to 3 entries, at most four rounds, and two after such a cleanup is forgotten); (h)
-   a cleanup replayed at any later point removes no record written after it (12); (i) two records
-   with one dot are both held on every tier, and two devices that hold one each find the difference
-   and end holding both (13); (j) a reopen of the store gives the same index; (k) no local write but
-   a put-back (4.7 item 9), nor a scan's tree delete, covers a held version whose content was not on
-   the writing device's disk (a base there, a twin of one, or an archived version), unless a base or
-   twin there covered it or is a later record of its device there, for a tree delete at or beneath
-   its directory (4.4 "Why it is safe" 9 and 8a; this is the index's promise, and the engine first
-   asks it whether a tree delete would cover such a version, 4.4 "A tree delete"); (l) for every
-   tree delete, the index of 4.4 "Judging a tree delete without a walk" finds the same held records
-   covered as a walk over every record held beneath its directory does, nested tree deletes included
-   (in a model: 135 470 tree deletes over paths that share prefixes, all alike); (m) a device's set
-   digests equal those computed afresh from the records it holds, after any sequence of changes; (n)
-   the greatest watermark held depends only on the records held, never falls while the cleanup that
-   carries it is held, and expires the same tombstones, tree deletes and cleanups, and only those,
-   in any arrival order (4.4 "Why it is safe" 14); (o) no record but a tombstone, tree delete or
-   cleanup is dropped by expiry, and every version that is live again after its deletion expired was
-   held by some device or sealed peer, or replayed from a kept copy, when the watermark came (14);
-   (p) the index by counter of 4.4 "Finding what expires" drops, at each rise of the greatest
-   watermark, the same records as a scan of every record held, and a write holder's check finds the
-   same candidate as a scan, never at or above the counter of a record that arrived less than
-   `TOMBSTONE_HORIZON` before the check's clock reading, whatever the readings, and signs it only
-   when, by that scan too, it passes a tombstone, tree delete or cleanup with a `because`; and, at
-   open, a stored high-water mark above the greatest counter held (bases and archived versions
-   included) and the clock floor by more than `MARK_SLACK` is reported corrupt and replaced, one of
-   `MAX_COUNTER` beside a held record at `MAX_COUNTER` is accepted with no report, and so is one of
-   `MAX_COUNTER` beside a greatest held counter of `MAX_COUNTER` − 5, within `MARK_SLACK` (the
-   device writing nothing more), while one of `MAX_COUNTER` + 1 is reported corrupt (connection-free
-   vectors).
+   (both covered); B on the disk, replaced by V alone (B stays at the path); then W, made without B
+   (W at the path, B beside it as a conflict copy; where its copy has no place, B at the path and W
+   waiting, or, to come, B in the archive with the warning, also with that off and past its
+   retention, until V's content comes or a write covers B), W made from B (B gone to the archive),
+   and a deletion that covers B (gone) or does not (B stays at the path); a save with W and B on the
+   disk (B a file of its own, V still a head); only V and a tombstone (nothing at the path, then the
+   file once V comes); a chunk of V that is here but wrong for it (V not here); V alone beneath a
+   directory deleted elsewhere (the directory goes from the disk). Property tests (`proptest`) over
+   random histories of writes (some made while a version of the path is still arriving), restores of
+   store, files or both, files lost from a disk, directories made, deletes, tree deletes and renames
+   by up to 64 devices, twins among them, with random pruning, arrival orders, exchanges, watermarks
+   signed by random write holders at random times, their clocks random, cleanups and replays of old
+   records: (a) no record is dropped except by a record that knows it or a later record of its
+   device at its path or beneath the deleted directory (4.4 "Why it is safe" 3 and 6), and, judged
+   from the generated history rather than from what is held, none is dropped by a version not made
+   from it where every restore was noticed, but by a tree delete (8a) and, to come, by a put-back
+   (4.7 item 9), which replaces the one head it was asked to; (b) no record covers a record that
+   knows it (4.4 "Why it is safe" 4); (c) with pruning on, the records dropped are a subset of those
+   dropped with pruning off, on the same history (5 and 7); (d) the live records, the expired ones,
+   the heads and the records refused depend only on the records held: not on their order, nor on
+   records held and dropped before, nor on any device's clock (two devices fed the same records in
+   different orders, one of them after holding and dropping a cleanup group's `because`, judge every
+   further record alike); (e) any two read or write holders that end caught-up rounds with each
+   other hold the same records and heads (4.5, "Why it converges"), within `MAX_RECONCILE_PASSES`
+   passes or over the rounds owed after, those a rise or fall of the greatest watermark owes
+   included, with each device's wall clock random, by any amount; (f) a sealed peer drops a record
+   only when a held record or a held cleanup group that applies names it (4.4 "Why it is safe" 11);
+   (g) once replays stop, a sealed peer that a write holder meets holds the same records as that
+   write holder after the rounds its cleanups owe, short of stale copies that a cleanup the write
+   holder holds names in a group that no longer applies, which follow once a watermark has expired
+   that cleanup (in a model of these rules, with vectors pruned to 3 entries, at most four rounds,
+   and two after such a cleanup is forgotten); (h) a cleanup replayed at any later point removes no
+   record written after it (12); (i) two records with one dot are both held on every tier, and two
+   devices that hold one each find the difference and end holding both (13); (j) a reopen of the
+   store gives the same index; (k) no local write but a put-back (4.7 item 9), nor a scan's tree
+   delete, covers a held version whose content was not on the writing device's disk (a base there, a
+   twin of one, or an archived version), unless a base or twin there covered it or is a later record
+   of its device there, for a tree delete at or beneath its directory (4.4 "Why it is safe" 9 and
+   8a; this is the index's promise, and the engine first asks it whether a tree delete would cover
+   such a version, 4.4 "A tree delete"); (l) for every tree delete, the index of 4.4 "Judging a tree
+   delete without a walk" finds the same held records covered as a walk over every record held
+   beneath its directory does, nested tree deletes included (in a model: 135 470 tree deletes over
+   paths that share prefixes, all alike); (m) a device's set digests equal those computed afresh
+   from the records it holds, after any sequence of changes; (n) the greatest watermark held depends
+   only on the records held, never falls while the cleanup that carries it is held, and expires the
+   same tombstones, tree deletes and cleanups, and only those, in any arrival order (4.4 "Why it is
+   safe" 14); (o) no record but a tombstone, tree delete or cleanup is dropped by expiry, and every
+   version that is live again after its deletion expired was held by some device or sealed peer, or
+   replayed from a kept copy, when the watermark came (14); (p) the index by counter of 4.4 "Finding
+   what expires" drops, at each rise of the greatest watermark, the same records as a scan of every
+   record held, and a write holder's check finds the same candidate as a scan, never at or above the
+   counter of a record that arrived less than `TOMBSTONE_HORIZON` before the check's clock reading,
+   whatever the readings, and signs it only when, by that scan too, it passes a tombstone, tree
+   delete or cleanup with a `because`; and, at open, a stored high-water mark above the greatest
+   counter held (bases and archived versions included) and the clock floor by more than `MARK_SLACK`
+   is reported corrupt and replaced, one of `MAX_COUNTER` beside a held record at `MAX_COUNTER` is
+   accepted with no report, and so is one of `MAX_COUNTER` beside a greatest held counter of
+   `MAX_COUNTER` − 5, within `MARK_SLACK` (the device writing nothing more), while one of
+   `MAX_COUNTER` + 1 is reported corrupt (connection-free vectors).
 8. **Exchange** (index for digests and serving, protocol for the decoder vectors, engine for the
    rest; connection vectors unless noted): set digests of an empty subtree (zeros), a leaf of one
    and of 64 records, a node over 65, 65 records at one tag (node form at its 64-nibble prefix, its

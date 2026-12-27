@@ -708,12 +708,12 @@ impl Engine {
         }
         let open: Vec<&Conn> = self.conns.values().filter(|c| c.has_open(id)).collect();
         let pending = open.iter().filter(|c| !c.sync.caught_up(id)).count();
-        let lacking = f.book.lacking().len();
+        let lacking = f.book.chunks_needed();
         if !open.is_empty() && pending == 0 && lacking == 0 {
             return FolderState::UpToDate;
         }
         FolderState::Syncing {
-            lacking_chunks: lacking as u64,
+            lacking_chunks: lacking,
             bytes_needed: f.book.bytes_needed(),
             rounds_pending: pending as u64,
             open_on: open.len() as u64,

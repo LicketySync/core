@@ -18,7 +18,8 @@
 //!
 //! A hash **lacks** when it is not stored and some wanted record names it for
 //! which it is not corrupt; `bytes_needed` sums the stored lengths of the
-//! hashes lacking. Everything here is recomputed from the index when it
+//! hashes lacking, but for those that only versions passed over name
+//! ([`ChunkBook::pass_over`]). Everything here is recomputed from the index when it
 //! changes ([`ChunkBook::refresh`]), so it is a function of the wanted
 //! records and the chunks stored.
 //!
@@ -211,6 +212,12 @@ pub(crate) struct ChunkBook {
     advanced: BTreeSet<RecordHash>,
     lacking: BTreeSet<CipherHash>,
     bytes_needed: u64,
+    /// How many hashes `bytes_needed` sums.
+    chunks_needed: u64,
+    /// The wanted records that another version is shown instead of, or a deletion:
+    /// what they lack is asked for, and held up by nothing (4.4, "A version whose
+    /// content is not here").
+    passed_over: BTreeSet<RecordHash>,
     /// The records that a base named when the folder opened, or that were
     /// written here since the last refresh, for the next one.
     in_place: BTreeSet<RecordHash>,
@@ -249,6 +256,8 @@ impl ChunkBook {
             advanced: BTreeSet::new(),
             lacking: BTreeSet::new(),
             bytes_needed: 0,
+            chunks_needed: 0,
+            passed_over: BTreeSet::new(),
             in_place: BTreeSet::new(),
             due: BTreeSet::new(),
             check_from: CipherHash([0; 32]),
@@ -356,6 +365,17 @@ impl ChunkBook {
         }) && !self.size_faults.contains(record)
     }
 
+    /// Whether the folder wants `record` and has not all of it.
+    pub(crate) fn lacks(&self, record: &RecordHash) -> bool {
+        self.wanted.contains_key(record) && !self.ready(record)
+    }
+
+    /// The files of `records` were kept only as bases and are none any more: what
+    /// they alone lacked is waited for no longer.
+    pub(crate) fn kept_no_more(&mut self, records: &[RecordHash]) {
+        self.dirty |= records.iter().any(|h| self.lacks(h));
+    }
+
     /// Whether all the content of `record` may be here: every blob is stored, or
     /// waits to be read again, and none is known to be wrong for it. Unlike
     /// [`Self::ready`] it counts what no start has judged yet, so what is dropped
@@ -436,6 +456,12 @@ impl ChunkBook {
     /// The stored lengths of the hashes lacking, summed.
     pub(crate) const fn bytes_needed(&self) -> u64 {
         self.bytes_needed
+    }
+
+    /// How many chunks the folder waits for: the hashes lacking, but for those
+    /// that `bytes_needed` leaves out.
+    pub(crate) const fn chunks_needed(&self) -> u64 {
+        self.chunks_needed
     }
 
     /// The stored hashes, ascending.
@@ -673,13 +699,34 @@ impl ChunkBook {
             .map(|(h, _)| *h)
             .collect();
         let grew = lacking.iter().any(|h| !self.lacking.contains(h));
-        self.bytes_needed = lacking
-            .iter()
-            .filter_map(|h| self.stored_len(h))
-            .map(u64::from)
-            .sum();
         self.lacking = lacking;
+        self.add_up();
         grew
+    }
+
+    /// `records` are passed over, and no others.
+    pub(crate) fn pass_over(&mut self, records: BTreeSet<RecordHash>) {
+        if records != self.passed_over {
+            self.passed_over = records;
+            self.add_up();
+        }
+    }
+
+    /// The wanted records whose content is not whole here.
+    pub(crate) fn not_ready(&self) -> impl Iterator<Item = RecordHash> {
+        let wanted = self.wanted.keys().copied();
+        wanted.filter(|r| !self.ready(r))
+    }
+
+    fn add_up(&mut self) {
+        let waited_for = |h: &&CipherHash| {
+            let mut pairs = self.naming.get(h).into_iter().flatten();
+            pairs.any(|(r, _)| !self.passed_over.contains(r) && !self.corrupt.contains(&(**h, *r)))
+        };
+        let needed: Vec<_> = self.lacking.iter().filter(waited_for).collect();
+        let lengths = needed.iter().filter_map(|h| self.stored_len(h));
+        self.bytes_needed = lengths.map(u64::from).sum();
+        self.chunks_needed = needed.len() as u64;
     }
 
     /// Judges `blob`, whose ciphertext hash is `hash`, for every wanted record
@@ -800,6 +847,7 @@ mod tests {
     fn want(record: u8, chunks: &[(CipherHash, u32, PlainHash)], size: u64) -> WantedRecord {
         WantedRecord {
             record: RecordHash([record; 32]),
+            held: true,
             chunks: chunks
                 .iter()
                 .map(|(hash, stored_len, plain)| WantedChunk {
@@ -943,6 +991,7 @@ mod tests {
         let len = s.stored.len() as u32;
         let opaque = WantedRecord {
             record: RecordHash([5; 32]),
+            held: true,
             chunks: vec![WantedChunk {
                 hash: s.cipher_hash,
                 stored_len: len,
@@ -1302,6 +1351,7 @@ mod tests {
         let hashes: Vec<CipherHash> = (1..=3u8).map(|i| CipherHash([i; 32])).collect();
         let w = WantedRecord {
             record: RecordHash([7; 32]),
+            held: true,
             chunks: hashes
                 .iter()
                 .map(|h| WantedChunk {
@@ -1386,6 +1436,31 @@ mod tests {
         book.corrupt.clear();
         book.unread.clear();
         assert!(!book.may_be_here(&record), "it is gone");
+    }
+
+    #[test]
+    fn a_chunk_that_only_versions_passed_over_or_wrong_with_it_name_is_not_counted() {
+        let [passed, wrong] = [21, 22].map(|r| RecordHash([r; 32]));
+        let a = CipherHash([1; 32]);
+        let mut book = ChunkBook::new(BTreeSet::new());
+        for record in [passed, wrong] {
+            let positions = vec![Position {
+                hash: a,
+                stored_len: 46,
+                plain: None,
+                verified: Verified::No,
+            }];
+            let size = None;
+            book.wanted.insert(record, Wanted { positions, size });
+            book.naming.entry(a).or_default().push((record, 0));
+        }
+        book.lacking.insert(a);
+        book.passed_over.insert(passed);
+        book.add_up();
+        assert_eq!((book.chunks_needed, book.bytes_needed), (1, 46));
+        book.corrupt.insert((a, wrong));
+        book.add_up();
+        assert_eq!((book.chunks_needed, book.bytes_needed), (0, 0));
     }
 
     #[test]

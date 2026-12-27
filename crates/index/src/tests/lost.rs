@@ -5,12 +5,14 @@
 //! What a transaction says it dropped and brought of files' versions
 //! (`protocol.md` 4.7 item 9).
 
+use std::collections::BTreeSet;
+
 use licketysync_keys::chunk::PlainHash;
 use licketysync_keys::{CipherHash, RecordHash, Tier};
 use licketysync_protocol::record::{Kind, Record};
 
 use super::kit::{Dev, T0, dir, file, tag, tombstone};
-use crate::{Arrival, Change, FileChanges, Gone};
+use crate::{Arrival, Change, FileChanges, Gone, Written};
 
 /// What `changes`, written by `d` and kept, brought and dropped.
 fn written(d: &mut Dev, changes: &[Change]) -> FileChanges {
@@ -224,4 +226,65 @@ fn what_a_change_dropped_costs_the_same_however_many_versions_its_path_has() {
     assert_eq!(out.gone.len(), 101 - heads);
     assert!(out.gone.len() > 20 && heads > 40, "{heads}");
     assert_eq!(read, 0, "found by search");
+}
+
+/// The files kept as bases that `d`, taking `hashes` in one transaction, hears are
+/// deleted, and how many files it looked up.
+fn told(d: &mut Dev, from: &Dev, hashes: &[RecordHash]) -> (BTreeSet<String>, usize) {
+    let mut txn = d.ix.begin();
+    txn.index().s.base_files.visited.set(0);
+    for h in hashes {
+        let record = Record::parse(from.signed(h).clone(), txn.index().verifier()).unwrap();
+        let mut rng = |b: &mut [u8]| b.fill(3);
+        let mut arrival = Arrival {
+            peer: from.id(),
+            notes: &mut d.notes,
+            clock_us: T0,
+            rng: &mut rng,
+        };
+        txn.accept(record, &mut arrival).unwrap();
+    }
+    let files = txn.kept_files_deleted();
+    (files, txn.index().s.base_files.visited.get())
+}
+
+/// Bug: each tree delete walked every file beneath it that was kept as a base, and
+/// so did each at an open, where every file is one until its record is read.
+#[test]
+fn a_tree_delete_looks_up_the_kept_files_it_covers_and_walks_none_otherwise() {
+    let mut d = Dev::writer(0xb1);
+    let mut r = Dev::reader(0xb2);
+    let put = |d: &mut Dev, dir: &str, k: u8| -> Vec<RecordHash> {
+        let all = (0..200).map(|i| d.put(&format!("{dir}/{i}"), k));
+        all.collect()
+    };
+    let hashes = |w: &Written| -> Vec<RecordHash> { w.records.iter().map(|r| r.0).collect() };
+    for k in [1, 2] {
+        r.apply_all();
+        d.apply_all();
+        for dir in ["t", "u"] {
+            let all = put(&mut d, dir, k);
+            r.take(&d, &all);
+        }
+    }
+    assert_eq!(r.ix.s.base_only.len(), 400);
+    // Another device's, which knew none of them.
+    let mut e = Dev::writer(0xb3);
+    e.put("t/x", 1);
+    e.apply_all();
+    let nothing = hashes(&e.tree_delete("t"));
+    d.apply_all();
+    let all = hashes(&d.tree_delete("t"));
+    for _ in 0..2 {
+        assert_eq!(told(&mut r, &e, &nothing), (BTreeSet::new(), 0));
+        let (files, seen) = told(&mut r, &d, &all);
+        let beneath: BTreeSet<String> = (0..200).map(|i| format!("t/{i}")).collect();
+        assert_eq!(files, beneath);
+        assert!(seen <= 40, "{seen} looked at");
+        // An open looks up what is left, and no file whose record is held.
+        r.reopen();
+    }
+    r.take(&d, &all);
+    r.apply_all();
+    assert_eq!(r.ix.s.base_files.entries().len(), 200, "those of u");
 }

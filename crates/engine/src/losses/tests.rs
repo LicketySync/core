@@ -143,7 +143,8 @@ impl Rig {
             let v = index.file_version(h);
             v.is_some_and(|v| v.content.chunks().iter().all(|c| here.contains(c)))
         };
-        self.losses.tick(clock, index.live_files(), whole)
+        self.losses
+            .tick(clock, index.live_files(), whole, |h| index.is_base(h))
     }
 
     /// The commit fails once all is staged: nothing differs from `before`.
@@ -249,7 +250,9 @@ impl Rig {
             };
             let live = txn.index().live_files();
             let stored = |c: &CipherHash| here.contains(c);
-            self.losses.changed(clock, live, changes, whole, stored);
+            let on_disk = |h: &RecordHash| txn.index().is_base(h);
+            self.losses
+                .changed(clock, live, changes, whole, stored, on_disk);
             if fails {
                 drop(txn);
                 self.fail(&before);
@@ -291,8 +294,10 @@ impl Rig {
         }
         let live = txn.index().live_files();
         let changes = txn.file_changes();
+        let stored = |c: &CipherHash| self.here.contains(c);
+        let on_disk = |h: &RecordHash| txn.index().is_base(h);
         self.losses
-            .changed(clock, live, changes, |_| true, |c| self.here.contains(c));
+            .changed(clock, live, changes, |_| true, stored, on_disk);
         let (_, pending) = txn.finish();
         pending.commit();
         self.commit();
@@ -313,11 +318,32 @@ impl Rig {
         txn.finish().1.commit();
     }
 
+    /// The one version of `path` is what the disk has there.
+    fn put_on_disk(&mut self, path: &str) {
+        let heads = self.index.path(path).unwrap().heads;
+        assert_eq!(heads.len(), 1);
+        let hash = heads[0].hash;
+        let mut txn = self.index.begin();
+        txn.set_base(path, Place::Path, Some(hash)).unwrap();
+        txn.finish().1.commit();
+    }
+
+    /// Another device replaces `path`, which the disk here has, with the content `n`.
+    fn replaced_elsewhere(&mut self, path: &str, n: u16) {
+        self.put_on_disk(path);
+        let mut other = Self::of(2);
+        other.take(self);
+        other.see_all(path);
+        other.write(&[is(path, n)]);
+        self.take(&other);
+        assert_eq!(self.index.path(path).unwrap().heads.len(), 1);
+    }
+
     /// The losses are told of `changes` that the index did not make.
     fn tell(&mut self, changes: FileChanges) {
         let (clock, live) = (self.clock(), self.index.live_files());
         self.losses
-            .changed(clock, live, changes, |_| true, |_| true);
+            .changed(clock, live, changes, |_| true, |_| true, |_| false);
         self.told = true;
         self.commit();
     }
@@ -1009,7 +1035,7 @@ fn a_loss_whose_state_is_damaged_starts_over_and_one_without_its_record_goes() {
     rig.restart(MINUTE);
     let lost = rig.lost(1);
     assert_eq!(lost[0].lost_us, rig.clock().0);
-    assert!(lost[0].counts);
+    assert!(lost[0].counts && lost[0].on_disk, "the next tick looks");
     assert_eq!(rig.lost(2), []);
     rig.tick();
     assert!(!rig.storage.committed.contains_key(&envelope));
@@ -1540,4 +1566,143 @@ fn content_that_was_not_seen_to_come_is_as_old_as_its_record() {
     assert!(rig.losses.arrivals.values().all(|a| !a.whole));
     rig.wait(50 * MINUTE);
     assert!(rig.losses.arrivals.is_empty() && rig.losses.waiting.is_empty());
+}
+
+#[test]
+fn a_loss_whose_file_is_still_on_the_disk_stays_and_its_days_run_from_when_it_left() {
+    let mut rig = Rig::with_files(20);
+    rig.replaced_elsewhere("f1", 200);
+    let lost = rig.lost(1)[0];
+    assert!(lost.on_disk && lost.counts);
+    rig.wait(40 * DAYS);
+    rig.restart(DAYS);
+    rig.wait(DAYS);
+    assert_eq!(rig.lost(1)[0], lost);
+    rig.put_on_disk("f1");
+    rig.wait(TICK.as_secs());
+    let left = LossView {
+        on_disk: false,
+        ..lost
+    };
+    assert_eq!(rig.lost(1), [left]);
+    rig.wait(29 * DAYS);
+    assert_eq!(rig.lost(1), [left], "not thirty days yet");
+    rig.wait(3 * DAYS);
+    assert_eq!(rig.lost(1), []);
+    assert!(!rig.losses.names(&chunk(1)));
+}
+
+#[test]
+fn a_young_file_that_stayed_on_the_disk_until_it_was_old_is_kept_like_an_old_one() {
+    for (stays, kept) in [(3 * HOURS, true), (20 * MINUTE, false)] {
+        let mut rig = Rig::with_files(20);
+        rig.write(&[is("new", 100)]);
+        rig.wait(10 * MINUTE);
+        rig.replaced_elsewhere("new", 200);
+        let lost = rig.lost(100)[0];
+        assert!(lost.on_disk && !lost.counts);
+        rig.wait(stays);
+        assert_eq!(rig.lost(100), [lost]);
+        assert_eq!(rig.losses.listed[&lost.record].long, kept);
+        rig.put_on_disk("new");
+        rig.wait(2 * HOURS);
+        assert_eq!(rig.lost(100).len(), usize::from(kept));
+        rig.wait(28 * DAYS);
+        assert_eq!(rig.lost(100).len(), usize::from(kept));
+        rig.wait(4 * DAYS);
+        assert_eq!(rig.lost(100), []);
+    }
+}
+
+#[test]
+fn a_young_file_that_stayed_is_not_kept_for_long_where_another_has_its_content() {
+    let mut rig = Rig::with_files(20);
+    rig.write(&[is("new", 100)]);
+    rig.wait(10 * MINUTE);
+    rig.replaced_elsewhere("new", 200);
+    let lost = rig.lost(100)[0].record;
+    rig.write(&[is("copy", 100)]);
+    assert!(rig.losses.listed[&lost].excused.is_some());
+    rig.wait(3 * HOURS);
+    assert!(rig.losses.listed.get(&lost).is_none_or(|l| !l.long));
+}
+
+/// Bug: a twin of the file on the disk took its place in the list, and what the
+/// file held was freed after thirty days.
+#[test]
+fn a_twin_takes_no_loss_whose_file_is_on_the_disk() {
+    for own in [0, 1] {
+        let mut rig = Rig::with_files(20);
+        let mut twin = Rig::of(2);
+        twin.write(&[is("f1", 1)]);
+        rig.take(&twin);
+        let heads = rig.index.path("f1").unwrap().heads;
+        let mut hashes: Vec<RecordHash> = heads.iter().map(|h| h.hash).collect();
+        hashes.sort_unstable();
+        assert_eq!(hashes.len(), 2);
+        let mut third = Rig::of(3);
+        third.take(&rig);
+        third.see_all("f1");
+        third.write(&[is("f1", 200)]);
+        let mut txn = rig.index.begin();
+        txn.set_base("f1", Place::Path, Some(hashes[own])).unwrap();
+        txn.finish().1.commit();
+        rig.take(&third);
+        let lost = rig.lost(1);
+        assert_eq!(lost.len(), 1, "one content");
+        assert_eq!((lost[0].record, lost[0].on_disk), (hashes[own], true));
+        // The same content comes and goes elsewhere, while the file stays.
+        third.write(&[is("f1", 1)]);
+        rig.take(&third);
+        third.write(&[is("f1", 201)]);
+        rig.take(&third);
+        rig.wait(40 * DAYS);
+        assert_eq!(rig.lost(1).len(), 1);
+        assert_eq!(rig.lost(1)[0].record, hashes[own]);
+        assert!(rig.losses.names(&chunk(1)));
+    }
+}
+
+/// Bug: a tick after a long sleep took every version replaced before it for one that
+/// had stayed on the disk until then.
+#[test]
+fn versions_replaced_before_a_sleep_go_after_their_hour() {
+    let mut rig = Rig::with_files(20);
+    for n in 0..39 {
+        rig.write(&[is("new", 1000 + n)]);
+        rig.put_on_disk("new");
+        rig.wait(10);
+    }
+    let seconds = 8 * HOURS;
+    rig.wall += seconds;
+    rig.ran += seconds;
+    rig.wait(2 * HOURS);
+    assert_eq!(rig.counts().0, 0);
+}
+
+#[test]
+fn content_that_goes_back_and_forth_on_the_disk_between_two_ticks_is_listed_once() {
+    let mut rig = Rig::with_files(20);
+    for n in [1, 50, 1, 50, 1, 50] {
+        rig.write(&[is("f1", n)]);
+        rig.put_on_disk("f1");
+        rig.wait(1);
+    }
+    assert_eq!((rig.lost(1).len(), rig.lost(50).len()), (1, 1));
+    // The next one with the content takes the place of one whose file has left since,
+    // though no tick has seen that.
+    rig.write(&[is("f1", 1)]);
+    let before = rig.index.path("f1").unwrap().heads[0].hash;
+    rig.replaced_elsewhere("f1", 51);
+    assert!(rig.lost(1)[0].on_disk);
+    rig.put_on_disk("f1");
+    rig.write(&[is("f1", 1)]);
+    let next = rig.index.path("f1").unwrap().heads[0].hash;
+    assert_eq!(rig.lost(1)[0].record, before);
+    rig.write(&[is("f1", 52)]);
+    let lost = rig.lost(1);
+    assert_eq!(
+        (lost.len(), lost[0].record, lost[0].on_disk),
+        (1, next, false)
+    );
 }

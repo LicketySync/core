@@ -43,6 +43,7 @@ mod flag {
     pub(super) const MAY_RETURN: u16 = 16;
     pub(super) const MOVED_HERE: u16 = 32;
     pub(super) const LONG: u16 = 64;
+    pub(super) const ON_DISK: u16 = 128;
 }
 
 /// Those of an arrival.
@@ -140,6 +141,7 @@ fn encode_loss(l: &Loss) -> Vec<u8> {
         (l.may_return, flag::MAY_RETURN),
         (l.moved_here, flag::MOVED_HERE),
         (l.long, flag::LONG),
+        (l.on_disk, flag::ON_DISK),
     ]);
     let mut row = head(flags, &l.at, l.since);
     for hash in [l.by, l.excused].iter().flatten() {
@@ -180,6 +182,7 @@ fn decode_loss(row: &[u8], of: Came, now: &Moment) -> Option<Loss> {
         moved_here: has(flag::MOVED_HERE),
         long: has(flag::LONG),
         change,
+        on_disk: has(flag::ON_DISK),
         recent: !now.hour_since(&at),
         ..unknown(of, now)
     })
@@ -200,6 +203,8 @@ fn unknown(of: Came, now: &Moment) -> Loss {
         moved_here: false,
         long: false,
         change: None,
+        // The next tick knows.
+        on_disk: true,
         recent: true,
     }
 }

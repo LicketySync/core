@@ -40,6 +40,7 @@ use licketysync_engine::{
     ConfigError, Engine, EngineConfig, FolderState, HARNESS_TIMERS, Issue, WriteFailure,
 };
 use licketysync_keys::{FolderId, RecordHash};
+use licketysync_protocol::record::{Dot, Vector};
 
 /// The workload's timer: the first of the harness's ids.
 pub const STEP_TIMER: TimerId = TimerId::new(HARNESS_TIMERS);
@@ -123,6 +124,8 @@ pub struct Ledger {
     pub written: Vec<(PeerId, String, RecordHash)>,
     /// Those of them that are deletions.
     pub deletions: BTreeSet<RecordHash>,
+    /// Of each of them its dot, its vector and the records it names.
+    pub made_from: BTreeMap<RecordHash, (Dot, Vector, Vec<RecordHash>)>,
     /// Configs the engine refused: a scenario bug.
     pub configs_refused: Vec<(PeerId, ConfigError)>,
     /// Each member's high-water mark when it was last looked at, over every
@@ -146,6 +149,15 @@ pub struct Ledger {
 }
 
 impl Ledger {
+    /// Whether the version `by` replaces the version `old` (`protocol.md` 4.4,
+    /// "Coverage"); `None` if a member did not write both.
+    #[must_use]
+    pub fn replaces(&self, by: &RecordHash, old: &RecordHash) -> Option<bool> {
+        let (_, vector, named) = self.made_from.get(by)?;
+        let (dot, ..) = self.made_from.get(old)?;
+        Some(by != old && (vector.covers(dot) || named.contains(old)))
+    }
+
     /// `peer`'s store is as it was once: its high-water mark is lower, and it
     /// may give a counter again that only it knew.
     pub fn put_back(&mut self, peer: PeerId) {
@@ -180,6 +192,8 @@ pub struct Member {
     /// is exact, and a convergence predicate evaluated after every event
     /// rebuilds only the views of the members an event reached.
     up_to_date: Cell<Option<bool>>,
+    /// [`Member::only_lacks`], likewise.
+    only_lacks: Cell<Option<bool>>,
 }
 
 impl Member {
@@ -208,6 +222,7 @@ impl Member {
             ledger,
             seen: Seen::default(),
             up_to_date: Cell::new(None),
+            only_lacks: Cell::new(None),
         }
     }
 
@@ -240,6 +255,36 @@ impl Member {
         self.up_to_date.get()
     }
 
+    /// Whether the engine runs and waits in no folder for anything but chunks, with
+    /// no change on its files still to be written down.
+    #[must_use]
+    pub fn only_lacks(&self) -> bool {
+        if self.up_to_date.get() == Some(true) {
+            return true;
+        }
+        if let Some(known) = self.only_lacks.get() {
+            return known;
+        }
+        let waits = |state| {
+            matches!(
+                state,
+                FolderState::UpToDate
+                    | FolderState::Syncing {
+                        rounds_pending: 0,
+                        open_on: 1..,
+                        ..
+                    }
+            )
+        };
+        let now = self.engine().is_some_and(|e| {
+            !e.local_changes_pending()
+                && e.folder_ids()
+                    .all(|id| e.folder(&id).is_some_and(|v| waits(v.state)))
+        });
+        self.only_lacks.set(Some(now));
+        now
+    }
+
     /// Whether every step has run.
     #[must_use]
     pub fn done(&self) -> bool {
@@ -263,6 +308,7 @@ impl Member {
     /// ledger.
     fn note(&mut self) {
         self.up_to_date.set(None);
+        self.only_lacks.set(None);
         let Ok(engine) = &self.engine else {
             return;
         };
@@ -414,6 +460,7 @@ impl Member {
     fn record(&self, folder: &FolderId, path: &str, hash: RecordHash, bytes: Vec<u8>) {
         let dot = self.engine().and_then(|e| e.dot(folder, &hash));
         let files = self.engine().map(|e| e.files(folder)).unwrap_or_default();
+        let from = self.engine().and_then(|e| e.made_from(folder, &hash));
         let live = files.iter().any(|f| f.path == path && f.current.is_some());
         let mut ledger = self.ledger.borrow_mut();
         if !live {
@@ -421,6 +468,9 @@ impl Member {
         }
         ledger.bytes.insert(hash, bytes);
         ledger.written.push((self.peer, path.to_owned(), hash));
+        if let Some((dot, (vector, named))) = dot.zip(from) {
+            ledger.made_from.insert(hash, (dot, vector, named));
+        }
         if let Some(d) = dot {
             let given = *ledger
                 .counters

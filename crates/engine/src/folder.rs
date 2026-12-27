@@ -82,7 +82,9 @@ pub enum FolderState {
     Paused(StoreFailureCause),
     /// Not up to date, and why.
     Syncing {
-        /// Chunks the folder lacks.
+        /// Chunks the folder waits for: not those of a version passed over since
+        /// another is shown (`protocol.md` 4.4, "A version whose content is not
+        /// here").
         lacking_chunks: u64,
         /// Their stored bytes.
         bytes_needed: u64,

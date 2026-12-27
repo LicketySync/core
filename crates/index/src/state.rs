@@ -285,6 +285,11 @@ pub(crate) struct State {
     pub(crate) base_only: BTreeMap<RecordHash, BaseRecord>,
     /// Base-only deletions by counter, for expiry.
     base_deletions: BTreeSet<(u64, RecordHash)>,
+    /// Base-only versions of files, for a tree delete above them.
+    pub(crate) base_files: ByPath,
+    /// The open replays: every base is kept only as a base until its record comes,
+    /// and `base_files` is filled at the end ([`Self::opened`]).
+    pub(crate) opening: bool,
     pub(crate) meta: StoredMeta,
     pub(crate) peers: BTreeMap<DeviceId, PeerState>,
     pub(crate) notes: BTreeMap<RecordHash, Note>,
@@ -666,6 +671,35 @@ impl State {
             .map(Replacer::Beneath)
     }
 
+    /// Whether the tree delete `tree` covers a file kept only as a base.
+    pub(crate) fn covers_base_files(&self, tree: &Meta) -> bool {
+        let mut entries = tree.vector.entries().iter();
+        entries.any(|e| {
+            self.base_files
+                .any_at_most(&e.writer, &tree.path, e.counter)
+        })
+    }
+
+    /// The paths of the files kept only as bases that a tree delete covers.
+    pub(crate) fn deleted_base_files(&self) -> BTreeSet<String> {
+        let files = self.base_only.values().map(|b| &b.meta);
+        let covered = files
+            .filter(|m| is_file(m) && self.covering_tree_delete(&m.path, &m.dot, None).is_some());
+        covered.map(|m| m.path.clone()).collect()
+    }
+
+    /// The open is over: the files kept only as bases are looked up from now on.
+    pub(crate) fn opened(&mut self) {
+        self.opening = false;
+        for (hash, base) in &self.base_only {
+            let m = &base.meta;
+            if is_file(m) {
+                let (writer, path) = (m.dot.writer, m.path.as_bytes());
+                self.base_files.insert(writer, path, *hash, m.dot.counter);
+            }
+        }
+    }
+
     /// The metadata of an applied record held or kept as a base.
     pub(crate) fn base_meta(&self, hash: &RecordHash) -> Option<&Meta> {
         self.held
@@ -888,6 +922,10 @@ impl State {
         if base.meta.deleted {
             self.base_deletions.insert((base.meta.dot.counter, hash));
         }
+        if is_file(&base.meta) && !self.opening {
+            let (dot, path) = (base.meta.dot, base.meta.path.as_bytes());
+            self.base_files.insert(dot.writer, path, hash, dot.counter);
+        }
         self.base_only.insert(hash, base);
         log(undo, Undo::BaseOnlyPut(hash));
     }
@@ -897,6 +935,8 @@ impl State {
             if b.meta.deleted {
                 self.base_deletions.remove(&(b.meta.dot.counter, *hash));
             }
+            let (writer, path) = (&b.meta.dot.writer, b.meta.path.as_bytes());
+            self.base_files.remove(writer, path, hash);
             log(undo, Undo::BaseOnlyRemoved(Box::new(b)));
         }
     }

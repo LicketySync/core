@@ -484,13 +484,14 @@ fn holding_a_tree_delete_reads_what_it_drops_not_the_twenty_thousand_files_left_
 }
 
 #[test]
-fn a_tree_delete_leaves_the_disk_of_a_concurrent_edit_beneath_it_and_its_next_edit_covers_it() {
+fn a_tree_delete_leaves_a_concurrent_edit_beneath_it_and_the_next_edit_covers_that() {
     // The bug: holding a tree delete cleared every base beneath its
     // directory, the base of a file it does not cover too. Node 2 has V1 of
     // d/x on its disk and holds node 1's concurrent edit E, whose content
     // has not arrived, when node 0's tree delete of d (which covers V1, not
-    // E) arrives: the old file stays until E's content is there, and node
-    // 2's next edit of d/x then covers E, with no conflict.
+    // E) arrives: the old file goes with it and not before, E stays though its
+    // content is not here, and node 2's next edit of d/x, made with E on its
+    // disk, covers it, with no conflict.
     let mut net = Net::new((0..3).map(|i| config(i, vec![folder_key(1, 1)])).collect());
     for (a, b) in [(0, 1), (0, 2), (1, 2)] {
         net.connect(a, b);
@@ -513,9 +514,10 @@ fn a_tree_delete_leaves_the_disk_of_a_concurrent_edit_beneath_it_and_its_next_ed
     net.hold = Some(Hold::new(1, 2, MessageType::ChunkReply));
     net.connect(1, 2);
     net.advance(Duration::from_secs(2));
+    let two = |net: &Net| net.nodes[2].engine.bases(&f, "d/x.txt");
+    assert_eq!(two(&net), vec![(Place::Path, v1)], "nothing of E is here");
     net.connect(0, 2);
     net.advance(Duration::from_secs(2));
-    let two = |net: &Net| net.nodes[2].engine.bases(&f, "d/x.txt");
     assert!(
         net.nodes[2]
             .engine
@@ -524,11 +526,7 @@ fn a_tree_delete_leaves_the_disk_of_a_concurrent_edit_beneath_it_and_its_next_ed
             .any(|v| v.path == "d/x.txt" && v.heads.iter().any(|h| h.hash == e)),
         "E survives the tree delete"
     );
-    assert_eq!(
-        two(&net),
-        vec![(Place::Path, v1)],
-        "the old file stays until E's content is there"
-    );
+    assert_eq!(two(&net), vec![], "the deletion covers the old file");
     net.release();
     net.advance(Duration::from_secs(40));
     assert_eq!(two(&net), vec![(Place::Path, e)]);

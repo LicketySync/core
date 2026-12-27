@@ -494,15 +494,11 @@ impl Plan {
             let cut = cuts.get(&id).cloned().unwrap_or_default();
             Member::new(config, id, folder, steps, cut, Rc::clone(&shared))
         };
-        let edited = Rc::clone(&ledger);
+        let (edited, expect) = (Rc::clone(&ledger), self.expect);
         let scenario = Scenario::new(seed, peers, factory)
             .edited_by(move || core::mem::take(&mut edited.borrow_mut().hands))
             .folders((0..world.folders()).filter_map(|f| world.folder_id(f)))
-            .converged_when(if self.expect.stale {
-                oracle::converged_but_stale
-            } else {
-                oracle::converged
-            })
+            .converged_when(move |sim| oracle::converged_but(sim, expect))
             .watch_first_converged(true);
         Run {
             name,
@@ -1834,6 +1830,9 @@ fn random_edits(name: &'static str, seed: u64, links: bool) -> Run {
         random_edits_expect
     });
     plan.expect.files = &[IssueKind::DiskRefused];
+    // Each peer edits its own files, but one that a failing disk left where no base
+    // says so passes for a person's: a conflict, whose copy the next save keeps.
+    plan.expect.promoted = true;
     let folder = plan.world.folder_id(MAIN).unwrap_or(FolderId([0; 32]));
     // Apart from the run's own draws from the seed.
     let mut rng = SimRng::from_seed(seed ^ 0xd15c);

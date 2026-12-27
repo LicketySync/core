@@ -71,6 +71,7 @@ impl Opened {
         };
         WantedRecord {
             record: RecordHash([r; 32]),
+            held: true,
             chunks: chunks.iter().map(of).collect(),
             size: Some(chunks.iter().map(len).sum::<u64>() + extra),
         }
@@ -236,6 +237,7 @@ fn one_check_reads_a_bounded_number_of_small_blobs() {
     });
     let w = WantedRecord {
         record: RecordHash([1; 32]),
+        held: true,
         chunks: chunks.collect(),
         size: None,
     };
@@ -542,9 +544,8 @@ fn the_copy_of_a_version_in_place_is_put_on_the_disk_after_a_start() {
                 .unwrap();
         }
         net.advance(Duration::from_secs(2));
-        // The other version's chunks never come.
-        let reply = licketysync_protocol::frame::MessageType::ChunkReply;
-        net.hold = Some(crate::testkit::Hold::new(0, 1, reply));
+        // The other version comes whole, and the program ends before the disk
+        // answers.
         net.nodes[1].cx.files.by_hand = true;
         net.connect(0, 1);
         net.advance(Duration::from_secs(1));
@@ -559,7 +560,7 @@ fn the_copy_of_a_version_in_place_is_put_on_the_disk_after_a_start() {
     let orders = [[1, 2_000_000_000], [2_000_000_000, 1]];
     let after = orders.map(|times| copies(true, times));
     assert_eq!(after, orders.map(|times| copies(false, times)));
-    assert!(after.contains(&2), "{after:?}");
+    assert_eq!(after, [2, 2]);
 }
 
 /// The bug: a failed write of the same content took a blob off the list of the

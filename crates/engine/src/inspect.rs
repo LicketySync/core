@@ -23,13 +23,14 @@ use std::collections::BTreeSet;
 pub use licketysync_index::{Place, RecordState};
 use licketysync_keys::chunk::{ChunkError, ChunkKeys, PlainHash, open_chunk};
 use licketysync_keys::{CipherHash, FolderId, RecordHash, Tier, WriterId};
-use licketysync_protocol::record::{Chunk, Dot, Kind, Record};
+use licketysync_protocol::record::{Chunk, Dot, Kind, Record, Vector};
 
 use crate::engine::Engine;
 use crate::folder::{FolderState, OpenCounts};
 use crate::losses::lost_file;
 use crate::runtime::{Instant, Storage};
 use crate::store::{chunk_key, lost_key};
+use crate::sync::disk::{held_up, view};
 
 /// One held record (live, a tree delete or a cleanup).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -116,6 +117,9 @@ pub struct LossView {
     pub counts: bool,
     /// The large change that took it in, by number.
     pub change: Option<u64>,
+    /// Its file is still on the disk, as while nothing that replaced it is here:
+    /// it stays listed, and its days run once that is over.
+    pub on_disk: bool,
 }
 
 /// Many files deleted or changed within an hour.
@@ -184,11 +188,21 @@ pub struct FileView {
     pub path: String,
     /// The heads, in display order.
     pub heads: Vec<HeadView>,
-    /// The version at the path: the first head, unless every head is a
-    /// tombstone.
+    /// The version at the path: the first head whose content is here, or, where
+    /// none is, the first; none where a deletion comes before it. While the file
+    /// at the path has to stay and this version is beside it already as a conflict
+    /// copy, it stays there; `bases` says what is where.
     pub current: Option<RecordHash>,
     /// The heads that become conflict copies, in display order.
     pub conflict_copies: Vec<RecordHash>,
+    /// The heads whose content is not here, in display order: another version of
+    /// the file, which no device that is reached may have (4.4, "A version whose
+    /// content is not here").
+    pub not_here: Vec<RecordHash>,
+    /// The version of [`Self::current`] is here and waits: the file at the path has to
+    /// stay, since what replaced it is not here, and cannot be put beside it, as no
+    /// name fits there or a chunk of the file is missing.
+    pub held_up: bool,
     /// Whether the path is deleted.
     pub deleted: bool,
     /// Opaque records at the path, by record hash: updates this release
@@ -211,6 +225,8 @@ impl fmt::Debug for FileView {
             .field("heads", &self.heads)
             .field("current", &self.current)
             .field("conflict_copies", &self.conflict_copies)
+            .field("not_here", &self.not_here)
+            .field("held_up", &self.held_up)
             .field("deleted", &self.deleted)
             .field("opaque", &self.opaque)
             .field("bases (copy?, record)", &bases)
@@ -360,6 +376,18 @@ impl Engine {
         self.folders.get(folder)?.index.record(record)?.dot
     }
 
+    /// What the version `record` of `folder` replaces, when it is held and applied:
+    /// its vector and the records it names.
+    #[must_use]
+    pub fn made_from(
+        &self,
+        folder: &FolderId,
+        record: &RecordHash,
+    ) -> Option<(Vector, Vec<RecordHash>)> {
+        let (vector, named) = self.folders.get(folder)?.index.made_from(record)?;
+        Some((vector.clone(), named.to_vec()))
+    }
+
     /// Every path of `folder` with heads, in path order (none for a sealed
     /// holder, which computes no heads).
     #[must_use]
@@ -369,7 +397,7 @@ impl Engine {
         };
         f.index
             .paths()
-            .filter_map(|p| f.index.path(p))
+            .filter_map(|p| view(&f.index, &f.book, p))
             .map(|v| FileView {
                 bases: f.index.bases(&v.path),
                 heads: v
@@ -385,6 +413,8 @@ impl Engine {
                     .collect(),
                 current: v.current,
                 conflict_copies: v.conflict_copies,
+                held_up: v.shown.is_some() && held_up(&f.index, &f.book, &v.path),
+                not_here: v.not_here,
                 deleted: v.deleted,
                 opaque: v.opaque,
                 path: v.path,
@@ -503,6 +533,8 @@ mod tests {
             heads: vec![],
             current: None,
             conflict_copies: vec![],
+            not_here: vec![],
+            held_up: false,
             deleted: false,
             opaque: vec![],
             bases: vec![(

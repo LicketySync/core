@@ -30,6 +30,7 @@ mod entries;
 mod familiar;
 mod first_write;
 mod gone;
+mod not_here;
 
 /// The paths and bytes of some files.
 type Bytes = Vec<(String, Vec<u8>)>;

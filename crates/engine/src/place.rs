@@ -127,8 +127,8 @@ pub(crate) struct Target {
     slots: Vec<Slot>,
     /// The version it is to hold.
     now: Option<Version>,
-    /// A version to come first at the path has not arrived whole, so what the
-    /// engine put there stays until it has.
+    /// The path waits for a version ([`Slots::waits`](crate::sync::disk::Slots)),
+    /// so what the engine put there stays until it has come.
     arriving: bool,
     /// The engine left a file there that its base does not name
     /// ([`OnDisk::left`](crate::sync::disk::OnDisk::left)).
@@ -285,23 +285,15 @@ impl Engine {
     /// What the file at `at` is to hold.
     pub(crate) fn target(&self, at: &At) -> Option<Target> {
         let f = self.folders.get(&at.0)?;
-        let of = |path: &str| slots(&f.index, &f.book, path).0;
-        let mut all = of(&at.1);
+        let own = slots(&f.index, &f.book, &at.1);
+        let (mut all, arriving) = (own.all, own.waits);
         all.retain(|s| s.place == Place::Path);
         if let Some(path) = f.disk.copies.get(&at.1) {
-            let copy = of(path).into_iter();
+            let copy = slots(&f.index, &f.book, path).all.into_iter();
             all.extend(copy.filter(|s| s.place != Place::Path && s.file() == at.1));
         }
         let live = |s: &&Slot| !matches!(state(s.now.as_ref()), State::Nothing);
         let now = all.iter().find(live).and_then(|s| s.now.clone());
-        let arriving = f.index.path(&at.1).is_some_and(|view| {
-            let own = all.iter().find(|s| s.place == Place::Path);
-            let shown = own.and_then(|s| s.now.as_ref()).map(|v| v.record);
-            match view.heads.first() {
-                Some(first) => shown != Some(first.hash),
-                None => !view.opaque.is_empty(),
-            }
-        });
         Some(Target {
             slots: all,
             now,
@@ -339,8 +331,7 @@ impl Engine {
         paths.sort_unstable();
         paths.dedup();
         for path in paths {
-            let (slots, _) = slots(&f.index, &f.book, &path);
-            for slot in slots {
+            for slot in slots(&f.index, &f.book, &path).all {
                 let live = !matches!(state(slot.base.as_ref()), State::Nothing);
                 if !slot.settled() {
                     f.disk.take_up(&slot);
@@ -938,7 +929,7 @@ impl Engine {
         let Some(f) = self.folders.get_mut(&at.0) else {
             return false;
         };
-        let (slots, _) = slots(&f.index, &f.book, &at.1);
+        let slots = slots(&f.index, &f.book, &at.1).all;
         let copy = slots.iter().find(|s| {
             s.place != Place::Path
                 && !s.settled()
@@ -994,7 +985,8 @@ impl Engine {
             pending.full = None;
         }
         let f = self.folders.get(&at.0);
-        let Some((f, content)) = f.and_then(|f| Some((f, f.index.file(&version.record)?))) else {
+        let Some((f, content)) = f.and_then(|f| Some((f, f.index.file_or_base(&version.record)?)))
+        else {
             self.counters.bug();
             return;
         };

@@ -368,8 +368,6 @@ pub struct SimDisk {
     /// What each path was last reported as, unless the engine was told
     /// something else since.
     told: BTreeMap<At, Seen>,
-    /// Where the engine ever put which content, by a hash.
-    placed: BTreeSet<(At, u64)>,
     /// How many times the disk wrote everything out.
     syncs: u64,
     /// The files that an event named, until a report shows them or their absence.
@@ -627,12 +625,6 @@ impl SimDisk {
         held.map(|(at, node)| (at.1.as_str(), node.content.as_slice()))
     }
 
-    /// Whether the engine ever put a file with these bytes at `at`.
-    #[must_use]
-    pub fn placed(&self, at: &At, content: &Vec<u8>) -> bool {
-        self.placed.contains(&(at.clone(), hash_of(content)))
-    }
-
     /// How many times everything was written out: a power cut takes back only
     /// what came after the last.
     #[must_use]
@@ -872,7 +864,6 @@ impl SimDisk {
         self.crash();
         let known: Vec<At> = self.live.files.keys().cloned().collect();
         self.linked.extend(backup.linked);
-        self.placed.extend(backup.placed);
         self.live = backup.live;
         self.next = self.next.max(backup.next);
         let mut next = self.next;
@@ -1425,7 +1416,6 @@ impl SimDisk {
         if let Some(New::File { temp, mtime_ns, .. }) = change.new {
             let content = self.live.temps.remove(&(at.0, temp));
             node.content = shared(content.unwrap_or_default());
-            self.placed.insert((at.clone(), hash_of(&node.content)));
             node.mtime_ns = mtime_ns;
         }
         node.synced = true;

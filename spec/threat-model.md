@@ -465,6 +465,11 @@ the device downloaded and had on its disk, which the write holder could as well 
 conflict copy, so nothing is amplified, and the index remembers one archived version for each; a
 sealed peer that kept such a record can replay it later, to have a version that came back after its
 deletion was forgotten archived and kept so again, bounded by the folder's history (section 3.3);
+a write holder that signs versions and withholds their content does the same to the files they
+replace, for as long as it likes: each stays on the disks that have it, at its path or beside it,
+with its chunks and its entry in the list of losses, also on a device that missed its deletion, if
+such a version covers the deletion (`protocol.md` §4.4, "A version whose content is not here"),
+bounded in the same way;
 **exhaust counters**: sign a record
 whose counter is at or just below `MAX_COUNTER`, the fixed ceiling 10 000 years after 1970, after
 which no device can write in the folder until it is shared again: the ceiling refuses only a counter
@@ -1599,8 +1604,10 @@ message, and can slow a device. After each page of records that changed somethin
 chunk stored, the engine computes the state of all the folder's chunks again. After such a page it
 also reads and sorts every version of each path the page changed, and compares its conflict copies
 with one another; a write key can make a path with very many. A `ChunkRequest` looks at every place
-that names the chunk, 32 768 for each version of the largest file of zeros. **Required before 1.0**:
-a bound on each. Enforced by `net`, `protocol`, `index` and `engine`; the flood test is in `sim`.
+that names the chunk, 32 768 for each version of the largest file of zeros. A page with a tree
+delete that covers a file kept only as a base costs a pass over all files so kept, and a look at
+each path covered, until those files are off the disk. **Required before 1.0**: a bound on each.
+Enforced by `net`, `protocol`, `index` and `engine`; the flood test is in `sim`.
 
 **TM-23. No `unwrap`, `expect`, `panic` or unchecked index on untrusted input.**
 `clippy::unwrap_used`, `expect_used` and `panic` are denied workspace-wide, `indexing_slicing` warns
@@ -2081,36 +2088,35 @@ record, then renamed into place; replaced and deleted files go to the archive (T
 included), which keeps them 30 days by default, a setting; the copies a device moves there because a
 path's records became unreadable stay, past that retention and with versioning off, with a warning,
 until a version the device reads covers theirs, a head that does not cover it leaving them there
-(`protocol.md` §4.4, "A path with no heads"), and so, to come, does a replaced file that has no
-place beside its path while what replaces it is not here (there, "A version whose content is not
-here"); a scan that finds the folder's marker (below) gone or another's or the path unmounted pauses
-it, while a folder that is empty but for its right marker was emptied, and its files are deleted
-like any others (a large change, below); a file is taken for deleted only once two listings, 2 s
-apart, and a look found nothing at its path, or a file is found in the place of a directory that
-held it (`protocol.md` §4.7 item 6). What that cannot tell from a deletion, and so is deleted on the
-other devices, is a file moved to where no record can name it: into a directory whose name no record
-can hold, or to such a name itself, where the file system does not say when a file was made; and one
-that the file system no longer shows, without an error: from one directory made of several disks of
-which one dropped out (mergerfs, overlayfs), or after a repair that lost directory entries. The
-other devices keep those (below), and files that come back are written again. Nothing from a peer is
-placed at a path of more than 128 levels, which would take much memory (TM-22). A file that a link
-hid, itself or a directory above it, and that is gone once the link is, was not deleted: it is put
-back, readable by its owner alone, or another account that may write to the directory could make a
-private file readable (`protocol.md` §4.7 item 6). A directory that no record names is made again
-with the system's default permissions, and one that someone else puts there first keeps its own:
-either can show the names in it and what peers send there later. That needs the disk to have shown
-the link while it was there, and a file that a person puts where a hidden directory was replaces it
-with what was in it. A file that this program had moved aside for a change, and cannot move back
-since its directory is gone, a link has its place or the file is another user's, goes to the
-archive, and its path is put back in the same way, also when a person deleted that directory
-meanwhile. A program that ends before it has saved that can take the file for deleted; the copy is
-in the archive. A file that it moves back is its owner's alone, unless its directory is known to be
-the one it was in; one that cannot be made so, since it has another name or its owner may not read
-it, goes to the archive in the same way. Unlinking a folder keeps its archive as ordinary files
-(`keys.md` §7.3), so what a removed person destroyed can still be restored after the others share
-again (TM-42). Stops partial files appearing as complete and limits what a hostile or mistaken
-writer can destroy. A rename into place may use a `renameat2` flag only with a fallback that keeps
-the same guarantee. ZFS before 2.2 and NFS answer `RENAME_NOREPLACE` and
+(`protocol.md` §4.4, "A path with no heads"); a file stays on the disk while what replaces it is not
+here (there, "A version whose content is not here"); a scan that finds the folder's marker (below)
+gone or another's or the path unmounted pauses it, while a folder that is empty but for its right
+marker was emptied, and its files are deleted like any others (a large change, below); a file is
+taken for deleted only once two listings, 2 s apart, and a look found nothing at its path, or a file
+is found in the place of a directory that held it (`protocol.md` §4.7 item 6). What that cannot tell
+from a deletion, and so is deleted on the other devices, is a file moved to where no record can name
+it: into a directory whose name no record can hold, or to such a name itself, where the file system
+does not say when a file was made; and one that the file system no longer shows, without an error:
+from one directory made of several disks of which one dropped out (mergerfs, overlayfs), or after a
+repair that lost directory entries. The other devices keep those (below), and files that come back
+are written again. Nothing from a peer is placed at a path of more than 128 levels, which would
+take much memory (TM-22). A file that a link hid, itself or a directory above it, and that is gone
+once the link is, was not deleted: it is put back, readable by its owner alone, or another account
+that may write to the directory could make a private file readable (`protocol.md` §4.7 item 6). A
+directory that no record names is made again with the system's default permissions, and one that
+someone else puts there first keeps its own: either can show the names in it and what peers send
+there later. That needs the disk to have shown the link while it was there, and a file that a person
+puts where a hidden directory was replaces it with what was in it. A file that this program had
+moved aside for a change, and cannot move back since its directory is gone, a link has its place or
+the file is another user's, goes to the archive, and its path is put back in the same way, also when
+a person deleted that directory meanwhile. A program that ends before it has saved that can take the
+file for deleted; the copy is in the archive. A file that it moves back is its owner's alone, unless
+its directory is known to be the one it was in; one that cannot be made so, since it has another
+name or its owner may not read it, goes to the archive in the same way. Unlinking a folder keeps its
+archive as ordinary files (`keys.md` §7.3), so what a removed person destroyed can still be restored
+after the others share again (TM-42). Stops partial files appearing as complete and limits what a
+hostile or mistaken writer can destroy. A rename into place may use a `renameat2` flag only with a
+fallback that keeps the same guarantee. ZFS before 2.2 and NFS answer `RENAME_NOREPLACE` and
 `RENAME_EXCHANGE` with `EINVAL`, many FUSE file systems and some SMB ones refuse at least
 `RENAME_EXCHANGE`, and some sandboxes answer `ENOSYS` or `EPERM`. The fallback for a no-replace
 rename keeps its no-overwrite guarantee: a hard link, then an unlink of the temporary name, as the
@@ -2328,16 +2334,15 @@ their content differs, become named conflict copies. It never outranks coverage,
 stays a head, so a writer who sets a future modification time or grinds record hashes gains only
 which copy is shown first; a later record that covers them all replaces them. A write holder that
 signs a version and withholds its content, under its own writer ID or an honest device's, keeps
-nobody from writing the path, nor takes the file from a device that has it (to come; until then a
-device refuses to write a path with a version of its own that it lacks): a version whose content is
-not here is passed over, the file it would replace stays on the disk, and a write that would leave
-out a version under the device's own writer ID goes out under a new one (`protocol.md` §4.4, "A
-version whose content is not here", "Writer IDs"). It costs every peer that record for good, and the
-path's status says that a version is not here. A version still to come, and a later record of its
-device beneath the same directory, also make the deletion of that directory cost a look and a record
-for each path in the directories that hold it, instead of one record for all, linear in what the
-folder holds. That is within §3.6: a write holder can write over or delete the file anyway, other
-devices can still write the path, and counter exhaustion, already accepted, is worse. The
+nobody from writing the path, nor takes the file from a device that has it: a version whose content
+is not here is passed over, the file it would replace stays on the disk, and a write that would
+leave out a version under the device's own writer ID goes out under a new one (`protocol.md` §4.4,
+"A version whose content is not here", "Writer IDs"). It costs every peer that record for good, and
+the path's status says that a version is not here. A version still to come, and a later record of
+its device beneath the same directory, also make the deletion of that directory cost a look and a
+record for each path in the directories that hold it, instead of one record for all, linear in what
+the folder holds. That is within §3.6: a write holder can write over or delete the file anyway,
+other devices can still write the path, and counter exhaustion, already accepted, is worse. The
 modification time is only ever compared, never subtracted, and a value the local file system cannot
 set is an issue raised against the record, never a panic (TM-23). A device's clock enters the index
 in two places only, and neither orders versions nor decides by itself what another device holds.

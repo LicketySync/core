@@ -11,7 +11,9 @@
 //! pending-free list says ([`Losses::names`]). A loss that counts stays for
 //! [`ARCHIVE_DAYS`], one that a **large change** took in for [`LARGE_KEEP`], and
 //! any other for an hour. Nothing else ends a keep: no newer change, no limit and
-//! no full disk.
+//! no full disk. While the file itself is still on the disk, since nothing that
+//! replaced it is here (4.4, "A version whose content is not here"), the loss stays
+//! listed, and its days run from the first tick after that.
 //!
 //! # How long content has been here
 //!
@@ -191,10 +193,13 @@ struct Loss {
     /// The file had moved here from a path whose loss counts in its place.
     moved_here: bool,
     /// It is kept as long as a large change: what took its place has the content
-    /// of a loss at the path, or it was itself listed before and was to stay.
+    /// of a loss at the path, it was itself listed before and was to stay, or a
+    /// tick found its file still on the disk when it was old.
     long: bool,
     /// The large change that took it in.
     change: Option<u64>,
+    /// Its file was on the disk at the last tick, or when it was listed.
+    on_disk: bool,
     /// It happened within the last hour. Not stored.
     recent: bool,
 }
@@ -220,6 +225,9 @@ impl Loss {
 
     /// Whether it has been listed for its time, `now` past its hour.
     fn is_over(&self, now: &Moment) -> bool {
+        if self.on_disk {
+            return false;
+        }
         let days = if self.change.is_some() || self.long {
             LARGE_KEEP.max(ARCHIVE_DAYS)
         } else if self.counts() {
@@ -572,6 +580,7 @@ impl Losses {
         changes: FileChanges,
         whole: impl Fn(&RecordHash) -> bool,
         stored: impl Fn(&CipherHash) -> bool,
+        on_disk: impl Fn(&RecordHash) -> bool,
     ) {
         if changes.came.is_empty() && changes.gone.is_empty() {
             return;
@@ -600,7 +609,14 @@ impl Losses {
                 gone.push(g);
             }
         }
+        // The one on the disk last, since no other of its content takes its place.
+        gone.sort_by_key(|g| g.on_disk);
         for g in gone {
+            let same = self.listed_at(g.tag, &g.content);
+            let left = same.filter(|(h, l)| l.on_disk && !on_disk(h));
+            for h in left.map(|(h, _)| h).collect::<Vec<_>>() {
+                self.leaves(h, &now);
+            }
             // The book of chunks knows no version without one.
             let empty = g.content.chunks().is_empty();
             let here = g.on_disk || empty || whole(&g.record.hash());
@@ -760,6 +776,7 @@ impl Losses {
             moved_here,
             long,
             change: None,
+            on_disk: g.on_disk,
             recent: true,
         };
         let older = self.take_over(hash, &mut entry);
@@ -783,7 +800,7 @@ impl Losses {
         for (h, l) in itself.into_iter().chain(others.filter(|(h, _)| *h != hash)) {
             if h == hash {
                 entry.change = l.change;
-            } else if l.change.is_some() || l.excused.is_some() {
+            } else if l.change.is_some() || l.excused.is_some() || l.on_disk {
                 continue;
             } else {
                 older.push((h, l.recent && l.counts()));
@@ -927,14 +944,24 @@ impl Losses {
         }
     }
 
+    /// The file of the loss `hash` is off the disk: its days run from here.
+    fn leaves(&mut self, hash: RecordHash, now: &Moment) {
+        self.with_loss(hash, |l| {
+            l.on_disk = false;
+            l.at.day = now.day;
+        });
+    }
+
     /// Counts the time that passed, and drops what has had its own. Returns the
     /// chunks that no loss names any more.
-    /// `whole` as [`Self::changed`] takes it.
+    /// `whole` as [`Self::changed`] takes it; `on_disk` says whether a version's
+    /// file is.
     pub(crate) fn tick(
         &mut self,
         (wall, now): (u64, Instant),
         live: usize,
         whole: impl Fn(&RecordHash) -> bool,
+        on_disk: impl Fn(&RecordHash) -> bool,
     ) -> Vec<CipherHash> {
         self.ticked = true;
         let mut now = self.now(wall, now);
@@ -951,6 +978,19 @@ impl Losses {
         let known = arrivals.filter(|(_, a)| known(a)).map(|(h, _)| *h);
         for hash in known.collect::<Vec<_>>() {
             self.put_arrival(hash, None);
+        }
+        let left = self.listed.iter().filter(|(_, l)| l.on_disk);
+        let left = left.filter(|(h, _)| !on_disk(h)).map(|(h, _)| *h);
+        for hash in left.collect::<Vec<_>>() {
+            self.leaves(hash, &now);
+        }
+        // One that went young, but whose file is still there now that it is old.
+        let grown = self.listed.iter().filter(|(_, l)| {
+            let old = l.since.old_at(now.wall);
+            l.on_disk && !l.long && !l.counts() && old && l.excused.is_none() && !l.moved_here
+        });
+        for hash in grown.map(|(h, _)| *h).collect::<Vec<_>>() {
+            self.with_loss(hash, |l| l.long = true);
         }
         let over = self.listed.iter().filter(|(_, l)| l.is_over(&now));
         let over = over.map(|(h, l)| (*h, l.content.chunks().clone()));
@@ -974,6 +1014,7 @@ impl Losses {
             lost_us: l.at.wall,
             counts: l.counts(),
             change: l.change,
+            on_disk: l.on_disk,
         })
     }
 
