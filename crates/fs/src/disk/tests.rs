@@ -322,7 +322,7 @@ fn holding(paths: &[&str]) -> Files {
 fn hold(files: &Files, path: &str) {
     files.scratch.file(".licketysync/held/h9", b"held");
     let note = ".licketysync/held/h9.note";
-    files.scratch.file(note, path.as_bytes());
+    files.scratch.file(note, &files.scratch.note(path));
 }
 
 #[test]
@@ -466,7 +466,8 @@ fn a_file_that_cannot_be_put_back_stops_its_path_alone() {
     assert!(is_here(files.reports().get("f")));
 }
 
-/// What the archive took though nobody deleted it is no deletion.
+/// What the archive took though nobody deleted it is no deletion, which the
+/// engine hears once, and remembers.
 #[test]
 fn a_file_the_archive_took_from_its_path_is_not_deleted() {
     let files = holding(&["a"]);
@@ -486,6 +487,7 @@ fn a_file_the_archive_took_from_its_path_is_not_deleted() {
     fault::make_foreign(None);
     assert_eq!(f, Outcome::Seen(Seen::Unseen));
     assert_eq!(g, Outcome::Seen(Seen::Absent));
+    assert_eq!(files.look("f"), Outcome::Seen(Seen::Absent));
     // Once a file is there again, its deletion is one.
     Scratch::save(&files.scratch.at("f"), b"new");
     assert!(is_here(files.reports().get("f")));
@@ -1098,20 +1100,10 @@ fn a_folder_that_cannot_be_looked_for_stays_open_and_answers_nothing() {
 #[test]
 fn a_path_the_archive_emptied_is_not_deleted_once_the_folder_is_back() {
     let files = holding(&["a"]);
-    hold(&files, "f");
-    fault::make_foreign(Some(Scratch::inode(
-        &files.scratch.at(".licketysync/held/h9"),
-    )));
-    fault::refuse_flags(true);
+    // No note says which path it was at.
+    files.scratch.file(".licketysync/held/h9", b"held");
     let mut files = files.again();
-    let no_link = |op| match op {
-        fault::Op::Link => Err(Errno::PERM),
-        _ => Ok(()),
-    };
-    let f = fault::with(no_link, || files.look("f"));
-    fault::refuse_flags(false);
-    fault::make_foreign(None);
-    assert_eq!(f, Outcome::Seen(Seen::Unseen));
+    assert_eq!(files.look("f"), Outcome::Seen(Seen::Unseen));
     away_and_back(&mut files, "none", |files| {
         assert_eq!(files.look("a"), LATER_GONE);
     });
@@ -1667,7 +1659,7 @@ fn the_names_of_the_directories_on_the_way_are_flushed() {
 fn a_lost_file_replaced_can_be_deleted() {
     let mut files = holding(&["a"]);
     let open = files.disk.open.as_mut().unwrap();
-    open.kept.lost.insert("f".into());
+    open.kept.untold.insert("f".into());
     files.fill(0, b"two");
     let placed = files.place("f", Expected::Absent, 3);
     assert!(matches!(placed, Outcome::Done(Some(_))), "{placed:?}");
@@ -1703,8 +1695,8 @@ fn a_listing_hides_a_path_whose_file_is_out_of_place() {
         return;
     }
     let mut files = holding(&["a"]);
-    hold(&files, "d/f");
     files.scratch.dir("d");
+    hold(&files, "d/f");
     files.scratch.chmod("d", 0o500);
     let page = walked(&mut files);
     files.scratch.chmod("d", 0o755);

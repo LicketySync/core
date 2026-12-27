@@ -71,6 +71,10 @@ changed and why.
   path back, readable by its owner alone. Leaving the file held until its directory is back was the
   other choice, but that can be never, and it could then return to a directory that others can read.
   What remains is a second crash before the engine has saved that; the file is in the archive then.
+- Fs: a file handling fault is fixed in what the next start does with a file that a crash left held.
+  Its note, which now says more of where the file was, is still understood without that.
+- Fs: a path left empty since another user's file could not go back takes new versions at once. Until
+  now that took a restart of the program.
 - Net: the WebTransport listener for browsers is gone, with its browser tests and the nightly job that
   dialed it from Chrome. No published build ever had it, it was behind a feature that is off, and
   1.0 has no browser client. Keeping it meant looking after 25 more crates in the lockfile, among them

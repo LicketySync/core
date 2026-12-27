@@ -7,13 +7,15 @@
 
 use std::io::{self, ErrorKind};
 
+use licketysync_protocol::limits::MAX_PATH_BYTES;
+
 use super::archive::{ArchiveDir, Filed};
 use super::{
     DONE, HELD, NOTE, Now, Old, Staged, TMP, Versioning, WriteError, Writer, changed, check, same,
     taken,
 };
-use crate::name::{IndexPath, Name};
-use crate::resolver::{Dir, Entry, Kind, Onto, ResolveError, Time, sync_file, write_at};
+use crate::name::{IndexPath, Name, NamePolicy};
+use crate::resolver::{Dir, Entry, Identity, Kind, Onto, ResolveError, Time, sync_file, write_at};
 
 /// A file moved out of the way.
 #[derive(Debug)]
@@ -31,6 +33,61 @@ pub(super) struct Held {
     pub(super) to: Option<ArchiveDir>,
     /// What it was as it moved here.
     pub(super) was: Option<Entry>,
+}
+
+/// What a held file's note says: the path it was at, and [which
+/// directory](which) that was in. A path holds no NUL, which parts the two.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Noted {
+    pub(super) path: IndexPath,
+    /// `None` where the system did not say.
+    within: Option<String>,
+}
+
+/// The most bytes a note has besides its path: the NUL, and the numbers of
+/// [`which`] at their longest.
+const MAX_WITHIN: usize = 1 + 39 + 1 + 20 + 1 + 10;
+
+/// The most bytes a note has.
+pub(super) const MAX_NOTE: usize = MAX_PATH_BYTES + MAX_WITHIN;
+
+/// Which directory `dir` is, for a note: its number and when it was made. No
+/// device number, which can differ after a reboot; one on another device is
+/// refused on the way to it.
+fn which(dir: &Dir) -> Result<Option<String>, ResolveError> {
+    let identity = dir.identity()?;
+    Ok(identity.map(|Identity { id, born }| format!("{} {} {}", id.ino, born.secs, born.nanos)))
+}
+
+impl Noted {
+    /// What the bytes of a note say, if they name a path that `policy` admits.
+    pub(super) fn read(bytes: &[u8], policy: NamePolicy) -> Option<Self> {
+        let text = std::str::from_utf8(bytes).ok()?;
+        let (path, within) = match text.split_once('\0') {
+            Some((path, within)) => (path, Some(within.to_owned())),
+            None => (text, None),
+        };
+        let path = policy.index_path(path).ok()?;
+        Some(Self { path, within })
+    }
+
+    /// The bytes of the note for `path`, whose last component is in `dir`.
+    pub(super) fn write(path: &IndexPath, dir: &Dir) -> Result<Vec<u8>, ResolveError> {
+        let mut text = path.as_str().to_owned();
+        if let Some(within) = which(dir)? {
+            text.push('\0');
+            text.push_str(&within);
+        }
+        Ok(text.into_bytes())
+    }
+
+    /// Whether `dir` is the directory that the file was in, as far as the
+    /// [system tells](Dir::identity): not when that is not known. On Windows,
+    /// where someone could set the time to deceive this, a file's own list
+    /// decides who may use it, whatever directory it is in.
+    pub(super) fn was_in(&self, dir: &Dir) -> Result<bool, ResolveError> {
+        Ok(self.within.is_some() && self.within == which(dir)?)
+    }
 }
 
 /// What became of a held file, and whether that is on the disk.
@@ -127,7 +184,7 @@ impl Writer {
                 continue;
             }
             match self.read_notes(&dir, &note, &done) {
-                Ok((_, held)) if held.as_ref() != Some(path) => {}
+                Ok((_, noted)) if noted.as_ref().map(|noted| &noted.path) != Some(path) => {}
                 _ => return Err(WriteError::Unsettled),
             }
         }
@@ -156,7 +213,7 @@ impl Writer {
         let held = Held {
             to,
             was: Some(*expect),
-            ..self.note(path, now)?
+            ..self.note(path, dir, now)?
         };
         let noted = held.dir.sync().map_err(WriteError::from);
         // Flushes leave time for a change. Seen here, by the change time, which
@@ -189,14 +246,20 @@ impl Writer {
         Err(self.put_back(&held, dir, name, why))
     }
 
-    /// Notes that the file at `path` is about to be held, under a number not
-    /// in use. The note is written out of sight and moved into place as a
-    /// file is put back: where the file system cannot do that, it is found
-    /// here, before the file moves.
-    pub(super) fn note(&mut self, path: &IndexPath, now: Time) -> Result<Held, WriteError> {
+    /// Notes that the file at `path`, in `within`, is about to be held,
+    /// under a number not in use. The note is written out of sight and moved
+    /// into place as a file is put back: where the file system cannot do that,
+    /// it is found here, before the file moves.
+    pub(super) fn note(
+        &mut self,
+        path: &IndexPath,
+        within: &Dir,
+        now: Time,
+    ) -> Result<Held, WriteError> {
+        let text = Noted::write(path, within)?;
         let dir = self.own(HELD)?;
         let stage = self.stage()?;
-        let written = write_at(&stage.file, path.as_str().as_bytes(), 0)
+        let written = write_at(&stage.file, &text, 0)
             .and_then(|()| sync_file(&stage.file))
             .map_err(WriteError::from)
             .and_then(|()| self.name_note(&stage, &dir));

@@ -42,6 +42,23 @@ fn index(n: u64) -> usize {
     usize::try_from(n).unwrap()
 }
 
+/// What a note says in a [`Tree`] of the directory that its file was in. A
+/// folder [laid out](laid_out) anew has other directories, so its notes get
+/// their numbers.
+const WITHIN: &str = "\0.";
+
+/// `node` with [`WITHIN`] in it, if it is a note that says one.
+fn told_alike(node: Node) -> Node {
+    node.map(|(content, mode)| {
+        let text = std::str::from_utf8(&content).ok();
+        let path = text.and_then(|text| text.split_once('\0'));
+        match path {
+            Some((path, _)) if !path.is_empty() => ((path.to_owned() + WITHIN).into(), mode),
+            _ => (content, mode),
+        }
+    })
+}
+
 impl Disk {
     /// The folder `before` the `changes`, as [`Scratch::snapshot`] gave it.
     fn from_snapshot(before: Vec<(String, u64, Node)>, changes: Vec<Change>) -> Self {
@@ -203,7 +220,7 @@ impl Disk {
             .map(|(path, node)| {
                 let other = first.get(&node).cloned();
                 first.entry(node).or_insert_with(|| path.clone());
-                (path, (nodes[node].clone(), other))
+                (path, (told_alike(nodes[node].clone()), other))
             })
             .collect()
     }
@@ -242,7 +259,13 @@ fn laid_out(tree: &Tree) -> Scratch {
     // The hidden directory and those in it are the program's own, as they were
     // before the cut.
     let root = root(&scratch);
-    for (path, (node, other)) in tree {
+    // The notes last, once the directories they tell of are there.
+    let is_note = |node: &Node| {
+        let content = node.as_ref().map(|(content, _)| content);
+        content.is_some_and(|content| content.ends_with(WITHIN.as_bytes()))
+    };
+    let (notes, others): (Vec<_>, Vec<_>) = tree.iter().partition(|(_, (node, _))| is_note(node));
+    for (path, (node, other)) in others.into_iter().chain(notes) {
         match (node, other) {
             (_, Some(other)) => scratch.hard_link(other, path),
             (None, None) => match path.strip_prefix(".licketysync/") {
@@ -256,7 +279,11 @@ fn laid_out(tree: &Tree) -> Scratch {
                 None => scratch.dir(path),
             },
             (Some((content, mode)), None) => {
-                scratch.file(path, content);
+                let text = std::str::from_utf8(content).ok();
+                match text.and_then(|text| text.strip_suffix(WITHIN)) {
+                    Some(of) => scratch.file(path, &scratch.note(of)),
+                    None => scratch.file(path, content),
+                }
                 scratch.chmod(path, *mode);
             }
         }

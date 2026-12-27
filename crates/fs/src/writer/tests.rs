@@ -24,6 +24,9 @@ use std::rc::Rc;
 #[cfg(unix)]
 use rustix::io::Errno;
 
+use licketysync_protocol::limits::MAX_PATH_BYTES;
+
+use super::held::MAX_NOTE;
 use super::*;
 use crate::name::NamePolicy;
 
@@ -68,7 +71,11 @@ fn root(scratch: &Scratch) -> Arc<Root> {
 
 /// Where the archived files went.
 fn places(settled: &Settled) -> Vec<&str> {
-    settled.archived.iter().map(|a| a.to.as_str()).collect()
+    settled
+        .archived
+        .iter()
+        .filter_map(|a| a.to.as_deref())
+        .collect()
 }
 
 fn entry(root: &Root, path: &str) -> Option<Entry> {
@@ -969,7 +976,7 @@ fn a_held_file_whose_path_is_beneath_a_link_now_is_archived() {
     recover(&scratch);
     scratch.link("d", &scratch.outside());
     scratch.file(".licketysync/held/h0", b"theirs");
-    scratch.file(".licketysync/held/h0.note", b"d/f.txt");
+    scratch.file(".licketysync/held/h0.note", &scratch.note("d/f.txt"));
     assert_eq!(places(&recover(&scratch)), [ARCHIVED]);
     assert!(archived(&scratch, b"theirs"));
     assert!(scratch.outside_is_empty());
@@ -985,7 +992,7 @@ fn a_held_name_in_use_is_never_taken() {
     for n in 0..4 {
         scratch.file(&hidden(&format!("held/h{n}")), b"theirs");
     }
-    scratch.file(".licketysync/held/h4.note", b"theirs");
+    scratch.file(".licketysync/held/h4.note", &scratch.note("theirs"));
     scratch.file(".licketysync/tmp/t0", b"theirs");
     writer
         .remove(&ip("d/f.txt"), &expect, Versioning::TrashCan, NOW)
@@ -1060,7 +1067,7 @@ fn a_writer_can_settle_what_an_error_left() {
     let root = root(&scratch);
     let (mut writer, _) = Writer::open(Arc::clone(&root), NOW).unwrap();
     scratch.file(".licketysync/held/h9", b"theirs");
-    scratch.file(".licketysync/held/h9.note", b"back");
+    scratch.file(".licketysync/held/h9.note", &scratch.note("back"));
     let settled = writer.settle(NOW).unwrap();
     assert_eq!(settled.put_back, [ip("back")]);
     assert_eq!(scratch.read("back").unwrap(), b"theirs");
@@ -1158,7 +1165,7 @@ fn a_note_that_cannot_be_read_leaves_its_file_held() {
     let scratch = Scratch::new();
     recover(&scratch);
     scratch.file(".licketysync/held/h0", b"theirs");
-    scratch.file(".licketysync/held/h0.note", b"back");
+    scratch.file(".licketysync/held/h0.note", &scratch.note("back"));
     scratch.chmod(".licketysync/held/h0.note", 0o000);
     let settled = recover(&scratch);
     let [stuck] = &settled.stuck[..] else {
@@ -1188,7 +1195,7 @@ fn an_unreadable_note_without_a_file_is_removed() {
     }
     let scratch = Scratch::new();
     recover(&scratch);
-    scratch.file(&hidden("held/h0.note"), b"back");
+    scratch.file(&hidden("held/h0.note"), &scratch.note("back"));
     scratch.chmod(&hidden("held/h0.note"), 0o000);
     let settled = recover(&scratch);
     assert!(settled.stuck.is_empty(), "{settled:?}");
@@ -1237,7 +1244,7 @@ fn another_users_note_is_none() {
     let scratch = Scratch::new();
     recover(&scratch);
     scratch.file(&hidden("held/h9"), b"theirs");
-    scratch.file(&hidden("held/h9.note"), b"f");
+    scratch.file(&hidden("held/h9.note"), &scratch.note("f"));
     scratch.chmod(&hidden("held/h9.note"), 0o000);
     fault::make_foreign(Some(Scratch::inode(&scratch.at(&hidden("held/h9.note")))));
     let settled = recover(&scratch);
@@ -1799,7 +1806,7 @@ fn a_file_put_back_or_given_up_is_flushed_before_its_note_goes() {
         recover(&scratch);
         scratch.dir(".licketysync/archive");
         scratch.file(".licketysync/held/h0", b"old");
-        scratch.file(".licketysync/held/h0.note", b"f");
+        scratch.file(".licketysync/held/h0.note", &scratch.note("f"));
         if at_path {
             scratch.file("f", b"new");
         }
@@ -1991,15 +1998,401 @@ fn a_held_file_whose_directory_is_gone_is_archived() {
     let scratch = Scratch::new();
     recover(&scratch);
     scratch.file(".licketysync/held/h0", b"theirs");
-    scratch.file(".licketysync/held/h0.note", b"d/f.txt");
+    scratch.file(".licketysync/held/h0.note", &scratch.note("d/f.txt"));
     let settled = recover(&scratch);
     let archived = Archived {
         path: Some(ip("d/f.txt")),
-        to: ARCHIVED.to_owned(),
+        to: Some(ARCHIVED.to_owned()),
         why: Why::NoDirectory,
     };
     assert_eq!(settled.archived, [archived]);
     assert!(!Scratch::present(&scratch.at("d")));
+}
+
+/// A crash at any step, and then the directory is another one, or the same after
+/// a while elsewhere: what was held goes back to both, but to the other, which it
+/// never was in, for this user alone; so to either where the file system does not
+/// say when a directory was made.
+#[test]
+fn what_is_held_goes_back_to_another_directory_for_this_user_alone() {
+    for act in ACTS {
+        let mut held = 0;
+        for n in 0..=steps_of(act) {
+            for (same, told) in [(true, true), (false, true), (true, false), (false, false)] {
+                fault::hide_births(!told);
+                let scratch = act.scratch();
+                scratch.chmod("d", 0o755);
+                let left = scratch.at("d/f.txt");
+                if act != Act::New {
+                    scratch.chmod("d/f.txt", 0o755);
+                }
+                crash_at(n, || run(act, &scratch).unwrap());
+                if Scratch::present(&left) || act == Act::New {
+                    continue;
+                }
+                let is_held = |name: &str| {
+                    let there = Scratch::present(&scratch.at(&hidden(&format!("held/{name}"))));
+                    there && Scratch::present(&scratch.at(&hidden(&format!("held/{name}.note"))))
+                };
+                let waits = (0..4).any(|n| is_held(&format!("h{n}")));
+                let away = scratch.outside().join("d");
+                Scratch::rename_paths(&scratch.at("d"), &away);
+                if same {
+                    Scratch::rename_paths(&away, &scratch.at("d"));
+                } else {
+                    scratch.dir("d");
+                }
+                let settled = recover(&scratch);
+                fault::hide_births(false);
+                let context = format!("{act:?}, {n}, {same}, {told}: {settled:?}");
+                assert_no_leftovers(&scratch, &context);
+                assert_eq!(Scratch::present(&left), waits, "{context}");
+                if !waits {
+                    continue;
+                }
+                held += 1;
+                assert_eq!(settled.put_back, [ip("d/f.txt")], "{context}");
+                assert!(settled.archived.is_empty(), "{context}");
+                if act != Act::DirToFile {
+                    assert_eq!(scratch.read("d/f.txt").unwrap(), b"old", "{context}");
+                }
+                #[cfg(unix)]
+                {
+                    let mode = if same && told { 0o755 } else { 0o700 };
+                    assert_eq!(scratch.mode("d/f.txt"), mode, "{context}");
+                }
+            }
+        }
+        assert!(act == Act::New || held > 1, "{act:?}: {held}");
+    }
+}
+
+/// A note that does not say which directory, as where the system does not know
+/// when one was made, or that says another than there is.
+#[test]
+#[cfg(unix)]
+fn a_file_whose_directory_cannot_be_told_from_another_goes_back_for_this_user_alone() {
+    let scratch = Scratch::new();
+    recover(&scratch);
+    let right = scratch.note("f.txt");
+    let text = std::str::from_utf8(&right).unwrap();
+    let (path, within) = text.split_once('\0').unwrap();
+    let mut numbers = within.split(' ').map(|n| n.parse::<u128>().unwrap());
+    let [ino, secs, nanos] = std::array::from_fn(|_| numbers.next().unwrap());
+    let longest = format!("{} {} {}", u128::MAX, i64::MIN, u32::MAX);
+    for (note, mode) in [
+        (path.to_owned(), 0o600),
+        (format!("{path}\0"), 0o600),
+        (format!("{path}\0{} {secs} {nanos}", ino + 1), 0o600),
+        (format!("{path}\0{ino} {} {nanos}", secs + 1), 0o600),
+        (format!("{path}\0{ino} {secs} {}", nanos + 1), 0o600),
+        (format!("{text}\0"), 0o600),
+        (format!("{path}\0{longest}"), 0o600),
+        (text.to_owned(), 0o644),
+    ] {
+        scratch.file(&hidden("held/h0"), b"theirs");
+        scratch.chmod(&hidden("held/h0"), 0o644);
+        scratch.file(&hidden("held/h0.note"), note.as_bytes());
+        assert_eq!(recover(&scratch).put_back, [ip("f.txt")], "{note:?}");
+        assert_eq!(scratch.read("f.txt").unwrap(), b"theirs", "{note:?}");
+        assert_eq!(scratch.mode("f.txt"), mode, "{note:?}");
+        scratch.remove("f.txt");
+    }
+}
+
+/// So at every step of putting it back, and that is on the disk before the file
+/// is where others may find it.
+#[test]
+#[cfg(unix)]
+fn a_file_is_this_users_alone_before_it_goes_to_another_directory() {
+    let held = || {
+        let scratch = Scratch::new();
+        recover(&scratch);
+        scratch.file(&hidden("held/h0"), b"old");
+        scratch.chmod(&hidden("held/h0"), 0o644);
+        scratch.file(&hidden("held/h0.note"), b"f");
+        scratch
+    };
+    // What a start does to the file.
+    let recorded = |scratch: &Scratch, node: u64| -> Vec<String> {
+        let made = fault::recorded(|| {
+            recover(scratch);
+        });
+        let of_it = |change: &fault::Change| match change {
+            fault::Change::Mode { node: n, mode } => (*n == node).then(|| format!("{mode:o}")),
+            fault::Change::SyncFile { node: n } => (*n == node).then(|| "flushed".into()),
+            // The rename, or the hard link where the file system refuses it.
+            fault::Change::Move { node: n, .. } | fault::Change::Link { node: n, .. } => {
+                (*n == node).then(|| "moved".into())
+            }
+            _ => None,
+        };
+        made.iter().filter_map(of_it).collect()
+    };
+    let steps = calls(|| {
+        recover(&held());
+    });
+    let mut again = 0;
+    for n in 0..=steps {
+        let scratch = held();
+        let node = Scratch::inode(&scratch.at(&hidden("held/h0")));
+        crash_at(n, || {
+            recover(&scratch);
+        });
+        if Scratch::present(&scratch.at("f")) {
+            assert_eq!(scratch.mode("f"), 0o600, "{n}");
+        } else {
+            let narrowed = scratch.mode(&hidden("held/h0")) == 0o600;
+            again += usize::from(narrowed);
+            let steps = recorded(&scratch, node);
+            let all = ["600", "flushed", "moved"];
+            assert_eq!(steps, all[usize::from(narrowed)..], "{n}");
+        }
+        recover(&scratch);
+        assert_eq!(scratch.read("f").unwrap(), b"old", "{n}");
+        assert_eq!(scratch.mode("f"), 0o600, "{n}");
+    }
+    assert!(again > 0);
+}
+
+/// It waits while its mode cannot be changed for a reason that may pass; a file
+/// system that keeps no modes gives it the one that it gives every file.
+#[test]
+#[cfg(unix)]
+fn a_file_whose_mode_cannot_be_changed_waits_unless_its_file_system_keeps_none() {
+    for (error, waits) in [(Errno::IO, true), (Errno::PERM, false)] {
+        let scratch = Scratch::new();
+        recover(&scratch);
+        scratch.file(&hidden("held/h0"), b"old");
+        scratch.chmod(&hidden("held/h0"), 0o644);
+        scratch.file(&hidden("held/h0.note"), b"f");
+        let refuse = move |op| match op {
+            fault::Op::Describe => Err(error),
+            _ => Ok(()),
+        };
+        let settled = fault::with(refuse, || recover(&scratch));
+        assert_eq!(settled.stuck.len(), usize::from(waits), "{settled:?}");
+        assert_eq!(Scratch::present(&scratch.at("f")), !waits, "{error}");
+        recover(&scratch);
+        let mode = if waits { 0o600 } else { 0o644 };
+        assert_eq!(scratch.mode("f"), mode, "{error}");
+    }
+}
+
+/// One that cannot be made this user's alone does not go to a directory that may
+/// be another: one with a second name, whose mode is that one's too, another
+/// user's, one that its owner may not read, and a link.
+#[test]
+#[cfg(unix)]
+fn what_cannot_be_made_this_users_alone_goes_back_only_where_it_was() {
+    for (how, own) in (0..4).flat_map(|how| [(how, true), (how, false)]) {
+        if how == 2 && as_root() {
+            continue;
+        }
+        let scratch = Scratch::new();
+        recover(&scratch);
+        let held = hidden("held/h0");
+        if how == 3 {
+            scratch.link(&held, &scratch.outside());
+        } else {
+            scratch.file(&held, b"old");
+            scratch.chmod(&held, if how == 2 { 0o044 } else { 0o644 });
+        }
+        match how {
+            0 => scratch.hard_link(&held, "elsewhere"),
+            1 => fault::make_foreign(Some(Scratch::inode(&scratch.at(&held)))),
+            _ => {}
+        }
+        let note = if own { scratch.note("f") } else { b"f".into() };
+        scratch.file(&hidden("held/h0.note"), &note);
+        let settled = recover(&scratch);
+        fault::make_foreign(None);
+        assert_eq!(Scratch::present(&scratch.at("f")), own, "{how}");
+        if own {
+            assert_eq!(settled.put_back, [ip("f")], "{how}");
+            continue;
+        }
+        let [told] = &settled.archived[..] else {
+            panic!("{how}: {settled:?}");
+        };
+        assert_eq!((told.why, &told.path), (Why::NoDirectory, &Some(ip("f"))));
+        if how == 0 {
+            assert_eq!(scratch.mode("elsewhere"), 0o644);
+        }
+    }
+}
+
+/// One that is its owner's alone already goes back as it is, with a second name
+/// too, and where its owner may not read it.
+#[test]
+#[cfg(unix)]
+fn what_is_this_users_alone_already_goes_back_as_it_is() {
+    for mode in [0o600, 0o200, 0o000] {
+        let scratch = Scratch::new();
+        recover(&scratch);
+        scratch.file(&hidden("held/h0"), b"old");
+        scratch.hard_link(&hidden("held/h0"), "elsewhere");
+        scratch.chmod("elsewhere", mode);
+        scratch.file(&hidden("held/h0.note"), b"f");
+        assert_eq!(recover(&scratch).put_back, [ip("f")], "{mode:o}");
+        assert_eq!(scratch.mode("f"), mode);
+    }
+}
+
+/// Neither where the newer one is another user's.
+#[test]
+#[cfg(unix)]
+fn an_older_file_does_not_go_back_when_the_newer_one_is_another_users() {
+    let scratch = Scratch::new();
+    recover(&scratch);
+    for (n, content) in [("h1", &b"older"[..]), ("h2", b"newer")] {
+        scratch.file(&hidden(&format!("held/{n}")), content);
+        scratch.file(&hidden(&format!("held/{n}.note")), &scratch.note("f"));
+    }
+    fault::make_foreign(Some(Scratch::inode(&scratch.at(&hidden("held/h2")))));
+    // The older one could go back.
+    let mut links = 0;
+    let hook = move |op| {
+        links += usize::from(op == fault::Op::Link);
+        if op == fault::Op::Link && links == 1 {
+            return Err(Errno::PERM);
+        }
+        Ok(())
+    };
+    refuse_flags(true);
+    let settled = fault::with(hook, || recover(&scratch));
+    refuse_flags(false);
+    fault::make_foreign(None);
+    let told: Vec<_> = settled.archived.iter().map(|a| a.why).collect();
+    assert_eq!(told, [Why::OtherOwner, Why::OtherOwner], "{settled:?}");
+    assert!(!Scratch::present(&scratch.at("f")));
+}
+
+/// An older file of a path never comes back once a newer one of it could not.
+#[test]
+#[cfg(unix)]
+fn an_older_file_does_not_go_back_when_the_newer_one_could_not() {
+    let scratch = Scratch::new();
+    recover(&scratch);
+    for (n, content) in [("h1", &b"older"[..]), ("h2", b"newer"), ("h3", b"other")] {
+        scratch.file(&hidden(&format!("held/{n}")), content);
+        scratch.file(&hidden(&format!("held/{n}.note")), &scratch.note("f"));
+    }
+    scratch.file(&hidden("held/h3.note"), &scratch.note("g"));
+    // With a second name and no word of its directory, it cannot.
+    scratch.hard_link(&hidden("held/h2"), "elsewhere");
+    scratch.file(&hidden("held/h2.note"), b"f");
+    let settled = recover(&scratch);
+    assert_eq!(settled.put_back, [ip("g")]);
+    let told: Vec<_> = settled.archived.iter().map(|a| (a.why, &a.path)).collect();
+    let f = (Why::NoDirectory, &Some(ip("f")));
+    assert_eq!(told, [f, f]);
+    assert!(!Scratch::present(&scratch.at("f")));
+    assert!(archived(&scratch, b"older") && archived(&scratch, b"newer"));
+}
+
+/// The newer one goes back though an older one, marked and refused before, went to
+/// the archive first.
+#[test]
+#[cfg(unix)]
+fn a_newer_file_goes_back_after_an_older_one_was_archived() {
+    let mut older_first = 0;
+    for refused in 0..4 {
+        let scratch = Scratch::new();
+        let (mut writer, _) = Writer::open(root(&scratch), NOW).unwrap();
+        for (file, note) in [("h1", "h1.old"), ("h2", "h2.note")] {
+            scratch.file(&hidden(&format!("held/{file}")), file.as_bytes());
+            scratch.file(&hidden(&format!("held/{note}")), &scratch.note("f"));
+        }
+        let refuse = |op| match op {
+            fault::Op::Rename => Err(Errno::ACCESS),
+            _ => Ok(()),
+        };
+        for _ in 0..refused {
+            let settled = fault::with(refuse, || writer.settle(NOW)).unwrap();
+            assert_eq!(settled.stuck.len(), 2, "{settled:?}");
+        }
+        let node = Scratch::inode(&scratch.at(&hidden("held/h1")));
+        let made = fault::recorded(|| {
+            let settled = writer.settle(NOW).unwrap();
+            assert_eq!(settled.put_back, [ip("f")], "{refused}: {settled:?}");
+        });
+        let first = made.iter().find_map(|change| match change {
+            fault::Change::Move { node, .. } | fault::Change::Link { node, .. } => Some(*node),
+            _ => None,
+        });
+        older_first += usize::from(first == Some(node));
+        assert_eq!(scratch.read("f").unwrap(), b"h2", "{refused}");
+    }
+    assert!(older_first > 0);
+}
+
+/// A directory is flushed as one: some file systems refuse that, which is no
+/// failure.
+#[test]
+#[cfg(unix)]
+fn a_held_directory_is_flushed_as_one() {
+    let scratch = Scratch::new();
+    recover(&scratch);
+    scratch.dir(&hidden("held/h0"));
+    scratch.file(&hidden("held/h0.note"), b"d");
+    let node = Scratch::inode(&scratch.at(&hidden("held/h0")));
+    let refuse = |op| match op {
+        fault::Op::SyncFile => Err(Errno::INVAL),
+        _ => Ok(()),
+    };
+    let made = fault::recorded(|| {
+        let settled = fault::with(refuse, || recover(&scratch));
+        assert_eq!(settled.put_back, [ip("d")]);
+    });
+    let flushed = |change: &_| matches!(change, fault::Change::SyncDir { dir } if *dir == node);
+    assert!(made.iter().any(flushed), "{made:?}");
+}
+
+/// An empty directory that does not go back is removed, and told unless it was
+/// to go.
+#[test]
+fn a_held_directory_that_nobody_deleted_is_told() {
+    for (note, path, why) in [
+        (
+            Some("held/h0.note"),
+            Some(ip("d/f")),
+            Some(Why::NoDirectory),
+        ),
+        (None, None, Some(Why::NoNote)),
+        (Some("held/h0.old"), None, None),
+    ] {
+        let scratch = Scratch::new();
+        recover(&scratch);
+        scratch.dir(&hidden("held/h0"));
+        if let Some(note) = note {
+            scratch.file(&hidden(note), b"d/f");
+        }
+        let settled = recover(&scratch);
+        let told = why.map(|why| Archived {
+            path,
+            to: None,
+            why,
+        });
+        assert_eq!(settled.archived, Vec::from_iter(told));
+        assert_no_leftovers(&scratch, "directory");
+    }
+}
+
+/// The longest path there can be, in a directory with the longest numbers.
+#[test]
+fn the_longest_note_is_read_whole() {
+    let path = "a/".repeat(MAX_PATH_BYTES / 2 - 1) + "ab";
+    let within = format!("\0{} {} {}", u128::MAX, i64::MIN, u32::MAX);
+    assert_eq!(path.len(), MAX_PATH_BYTES);
+    let note = path.clone() + &within;
+    assert_eq!(note.len(), MAX_NOTE);
+    let scratch = Scratch::new();
+    recover(&scratch);
+    scratch.file(&hidden("held/h0"), b"theirs");
+    scratch.file(&hidden("held/h0.note"), note.as_bytes());
+    let settled = recover(&scratch);
+    assert_eq!(settled.archived[0].path, Some(ip(&path)));
 }
 
 /// Retention counts from when the person can first find the file in the
@@ -2019,7 +2412,7 @@ fn a_file_settled_late_is_archived_under_the_time_of_settling() {
     assert!(matches!(got, Err(WriteError::NotFlushed(_))), "{got:?}");
     let secs = NOW.secs + 40 * 86_400;
     let (_, settled) = Writer::open(root(&scratch), Time { secs, nanos: 0 }).unwrap();
-    let to = &settled.archived[0].to;
+    let to = settled.archived[0].to.as_deref().unwrap();
     assert_eq!(settled.archived[0].why, Why::Taken);
     assert_eq!(archived_at(to.rsplit('/').next().unwrap()), Some(secs));
 }
@@ -2133,9 +2526,9 @@ fn another_users_file_that_cannot_go_back_is_archived() {
     recover(&scratch);
     scratch.file(".licketysync/held/h0", b"theirs");
     fault::make_foreign(Some(Scratch::inode(&scratch.at(&hidden("held/h0")))));
-    scratch.file(".licketysync/held/h0.note", b"f.txt");
+    scratch.file(".licketysync/held/h0.note", &scratch.note("f.txt"));
     let settled = fault::with(refuse_links(false), || recover(&scratch));
-    let to = "f~20261224-153012.txt".to_owned();
+    let to = Some("f~20261224-153012.txt".to_owned());
     let (path, why) = (Some(ip("f.txt")), Why::OtherOwner);
     assert_eq!(settled.archived, [Archived { path, to, why }]);
     assert!(settled.stuck.is_empty(), "{settled:?}");
@@ -2559,7 +2952,7 @@ fn a_held_file_whose_path_is_in_another_folder_now_waits() {
     scratch.dir("d");
     scratch.dir("d/.licketysync");
     scratch.file(&hidden("held/h0"), b"theirs");
-    scratch.file(&hidden("held/h0.note"), b"d/f.txt");
+    scratch.file(&hidden("held/h0.note"), &scratch.note("d/f.txt"));
     let settled = recover(&scratch);
     assert!(settled.archived.is_empty(), "{settled:?}");
     assert_eq!(settled.stuck.len(), 1);
@@ -2685,7 +3078,7 @@ fn a_file_stuck_since_the_start_never_goes_back_over_a_newer_one() {
     recover(&scratch);
     scratch.dir("d");
     scratch.file(&hidden("held/h7"), b"one");
-    scratch.file(&hidden("held/h7.note"), b"d/f.txt");
+    scratch.file(&hidden("held/h7.note"), &scratch.note("d/f.txt"));
     let root = root(&scratch);
     let refuse = |op| match op {
         fault::Op::Rename => Err(Errno::ACCESS),
@@ -2705,10 +3098,10 @@ fn a_file_stuck_since_the_start_never_goes_back_over_a_newer_one() {
     let got = replace(&mut writer, &root, b"three");
     assert!(matches!(got, Err(WriteError::Unsettled)), "{got:?}");
     let old = entry(&root, "d/f.txt").unwrap();
-    let held = writer.note(&ip("d/f.txt"), NOW).unwrap();
+    let (dir, name) = root.parent(&ip("d/f.txt"), Create::No).unwrap();
+    let held = writer.note(&ip("d/f.txt"), &dir, NOW).unwrap();
     let number: u64 = held.file.as_str()[1..].parse().unwrap();
     assert!(number > 7, "{held:?}");
-    let (dir, name) = root.parent(&ip("d/f.txt"), Create::No).unwrap();
     assert_eq!(dir.stat(&name).unwrap(), Some(old));
     dir.move_new(&name, &held.dir, &held.file, Onto::Hidden)
         .unwrap();
@@ -2782,7 +3175,7 @@ fn a_recovery_cut_off_says_what_it_did() {
     recover(&scratch);
     for n in ["1", "2"] {
         scratch.file(&hidden(&format!("held/h{n}")), n.as_bytes());
-        scratch.file(&hidden(&format!("held/h{n}.note")), n.as_bytes());
+        scratch.file(&hidden(&format!("held/h{n}.note")), &scratch.note(n));
     }
     let (mut writer, _) = Writer::open(root(&Scratch::new()), NOW).unwrap();
     writer.root = root(&scratch);
@@ -2978,7 +3371,7 @@ fn an_older_file_waits_for_a_newer_one_that_is_stuck() {
     recover(&scratch);
     for (n, content) in [("1", &b"older"[..]), ("2", b"newer")] {
         scratch.file(&hidden(&format!("held/h{n}")), content);
-        scratch.file(&hidden(&format!("held/h{n}.note")), b"f.txt");
+        scratch.file(&hidden(&format!("held/h{n}.note")), &scratch.note("f.txt"));
     }
     let mut renames = 0;
     let hook = move |op| {
@@ -3012,7 +3405,7 @@ fn one_more_refusal_ends_the_tries_of_files_refused_before() {
     }
     for (n, path) in ["f0", "f1", "f2", "n/f"].iter().enumerate() {
         scratch.file(&hidden(&format!("held/h{n}")), b"old");
-        scratch.file(&hidden(&format!("held/h{n}.note")), path.as_bytes());
+        scratch.file(&hidden(&format!("held/h{n}.note")), &scratch.note(path));
     }
     let mut settle = |refuse: bool| {
         let tries = Rc::new(Cell::new(0));
@@ -3042,7 +3435,7 @@ fn older_files_of_a_path_settle_with_the_newer_one_they_waited_for() {
     let (mut writer, _) = Writer::open(root(&scratch), NOW).unwrap();
     for n in 0..3 {
         scratch.file(&hidden(&format!("held/h{n}")), format!("{n}").as_bytes());
-        scratch.file(&hidden(&format!("held/h{n}.note")), b"f");
+        scratch.file(&hidden(&format!("held/h{n}.note")), &scratch.note("f"));
     }
     // While the newest is refused, no other is; it is the last to be tried again.
     for _ in 0..3 {
@@ -3100,7 +3493,7 @@ fn a_held_file_goes_back_beside_a_file_that_keeps_changing() {
     scratch.file("d/folder", &vec![b'x'; scratch::mark().len()]);
     scratch.chmod("d/folder", 0o644);
     scratch.file(&hidden("held/h0"), b"old");
-    scratch.file(&hidden("held/h0.note"), b"d/f");
+    scratch.file(&hidden("held/h0.note"), &scratch.note("d/f"));
     let hook = scratch::rewriting(&scratch.at("d/folder"));
     let settled = fault::while_read(hook, || writer.settle(NOW)).unwrap();
     assert!(settled.archived.is_empty(), "{settled:?}");
@@ -3119,7 +3512,7 @@ fn what_was_settled_is_told_when_the_next_try_cannot_begin() {
         scratch.file(&hidden(&format!("held/h{n}")), b"old");
         scratch.file(
             &hidden(&format!("held/h{n}.note")),
-            format!("f{n}").as_bytes(),
+            &scratch.note(&format!("f{n}")),
         );
     }
     let refuse = |op| {
@@ -3156,7 +3549,7 @@ fn an_older_file_waits_for_a_newer_one_whose_note_cannot_be_read() {
         recover(&scratch);
         for (n, content) in [("1", &b"older"[..]), ("2", b"newer")] {
             scratch.file(&hidden(&format!("held/h{n}")), content);
-            scratch.file(&hidden(&format!("held/h{n}.note")), b"f.txt");
+            scratch.file(&hidden(&format!("held/h{n}.note")), &scratch.note("f.txt"));
         }
         let note = hidden("held/h2.note");
         scratch.chmod(&note, 0o000);

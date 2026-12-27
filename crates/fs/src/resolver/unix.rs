@@ -118,10 +118,17 @@ pub(super) struct Meta {
 /// When what `st` describes was made: macOS alone reports it.
 #[cfg(target_vendor = "apple")]
 fn born(st: &Stat) -> Result<Option<Time>, Errno> {
-    Ok(Some(Time {
+    Ok(told(Time {
         secs: number(st.st_birthtime)?,
         nanos: number(st.st_birthtime_nsec)?,
     }))
+}
+
+/// `born` as macOS gives it, which is zero, or nothing sensible, where the file
+/// system does not keep it.
+#[cfg(any(target_vendor = "apple", test))]
+pub(super) fn told(born: Time) -> Option<Time> {
+    (born.secs > 0).then_some(born)
 }
 
 #[cfg(not(target_vendor = "apple"))]
@@ -716,6 +723,10 @@ impl Dir {
     /// Which directory this is, for good: a later one can get its inode, but
     /// not the time it was made. `None` where the system does not report that.
     pub(crate) fn identity(&self) -> Result<Option<Identity>, ResolveError> {
+        #[cfg(test)]
+        if super::fault::is_unborn() {
+            return Ok(None);
+        }
         let meta = meta_of(self.fd.as_fd()).map_err(io_error)?;
         Ok(meta.born.map(|born| Identity { id: meta.id, born }))
     }

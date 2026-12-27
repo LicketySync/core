@@ -589,26 +589,32 @@ impl Dir {
     /// above it. A file that has another name keeps its list, which is that
     /// name's too, and so does one whose list this user may not change.
     pub(crate) fn close(&self, name: &Name) -> Result<(), ResolveError> {
+        self.withdraw(name).map(drop)
+    }
+
+    /// Lets no one but this user use what is at `name`, in the hidden directory,
+    /// wherever it goes; whether it could, as far as its file system keeps
+    /// lists: not where [`Dir::close`] leaves a file its own.
+    pub(crate) fn withdraw(&self, name: &Name) -> Result<bool, ResolveError> {
         let file = match open(self.handle.as_handle(), name.as_str(), Access::Restrict) {
-            Err(e) if is_denied(&e) => return Ok(()),
+            Err(e) if is_denied(&e) => return Ok(false),
             opened => opened.map_err(classify)?,
         };
         let found = stat(file.as_handle())?;
         let me = user()?;
-        if found.kind == layout::Kind::Directory {
-            return match owned(file.as_handle(), &me)
-                .and_then(|_| narrow(file.as_handle(), &me, Refused::Stays))
-            {
-                Err(e) if !is_refusal(&e) => Err(unusable(e)),
-                _ => Ok(()),
-            };
+        let directory = found.kind == layout::Kind::Directory;
+        let closed = match owned(file.as_handle(), &me) {
+            Ok(_) if directory => narrow(file.as_handle(), &me, Refused::Stays),
+            Ok(_) if found.links > 1 => return Ok(false),
+            Ok(_) => {
+                tolerated(restrict(file.as_handle(), &private(&me, false))).map_err(OpenError::Io)
+            }
+            Err(e) => Err(e),
+        };
+        match closed {
+            Err(e) if !is_refusal(&e) => Err(unusable(e)),
+            closed => Ok(closed.is_ok()),
         }
-        match owned(file.as_handle(), &me) {
-            Err(e) if !is_refusal(&e) => return Err(unusable(e)),
-            Ok(_) if found.links <= 1 => {}
-            _ => return Ok(()),
-        }
-        Ok(tolerated(restrict(file.as_handle(), &private(&me, false)))?)
     }
 
     /// Removes the directory `name` if it is empty; never a link or a file.

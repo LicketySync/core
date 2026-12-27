@@ -528,6 +528,10 @@ impl Dir {
     /// it. So this is no proof against another user. `None` where the file
     /// system does not say when it was made.
     pub(crate) fn identity(&self) -> Result<Option<Identity>, ResolveError> {
+        #[cfg(test)]
+        if super::fault::is_unborn() {
+            return Ok(None);
+        }
         let found = stat(self.handle.as_handle())?;
         Ok((found.created != 0).then(|| Identity {
             id: id_of(&found),

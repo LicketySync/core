@@ -234,6 +234,16 @@ const LAYOUTS: &[(&str, &str, &str)] = &[
         "fs/src/writer/held.rs",
         "fn held_names(",
     ),
+    (
+        "held file's note, text",
+        "fs/src/writer/held.rs",
+        "fn write(",
+    ),
+    (
+        "held file's note, directory",
+        "fs/src/writer/held.rs",
+        "fn which(",
+    ),
     ("kinds of channel", "protocol/src/channel.rs", "fn kind("),
     (
         "words of the settings file",

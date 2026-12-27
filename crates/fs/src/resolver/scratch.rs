@@ -151,6 +151,20 @@ impl Scratch {
         fs::write(self.at(rel), content).unwrap();
     }
 
+    /// The note of a file held for `path` beneath the root, as a crash leaves it:
+    /// with the directory that is there now, if one is.
+    pub(crate) fn note(&self, path: &str) -> Vec<u8> {
+        let above = path.rsplit_once('/').map_or("", |(above, _)| above);
+        let above = self.at(above);
+        if !Self::is_dir_at(&above) {
+            return path.into();
+        }
+        let born = fs::symlink_metadata(&above).unwrap().created().unwrap();
+        let born = born.duration_since(UNIX_EPOCH).unwrap();
+        let (secs, nanos) = (born.as_secs(), born.subsec_nanos());
+        format!("{path}\0{} {secs} {nanos}", Self::inode(&above)).into()
+    }
+
     /// Writes the file named by the raw bytes `raw` in the directory `rel`
     /// beneath the root (`""`: the root).
     #[cfg(unix)]

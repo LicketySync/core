@@ -2076,13 +2076,16 @@ with the system's default permissions, and one that someone else puts there firs
 either can show the names in it and what peers send there later. That needs the disk to have shown
 the link while it was there, and a file that a person puts where a hidden directory was replaces it
 with what was in it. A file that this program had moved aside for a change, and cannot move back
-since its directory is gone or a link has its place, goes to the archive, and its path is put back
-in the same way, also when a person deleted that directory meanwhile. A program that ends before it
-has saved that can take the file for deleted; the copy is in the archive. Unlinking a folder keeps
-its archive as ordinary files (`keys.md` §7.3), so what a removed person destroyed can still be
-restored after the others share again (TM-42). Stops partial files appearing as complete and limits
-what a hostile or mistaken writer can destroy. A rename into place may use a `renameat2` flag only
-with a fallback that keeps the same guarantee. ZFS before 2.2 and NFS answer `RENAME_NOREPLACE` and
+since its directory is gone, a link has its place or the file is another user's, goes to the
+archive, and its path is put back in the same way, also when a person deleted that directory
+meanwhile. A program that ends before it has saved that can take the file for deleted; the copy is
+in the archive. A file that it moves back is its owner's alone, unless its directory is known to be
+the one it was in; one that cannot be made so, since it has another name or its owner may not read
+it, goes to the archive in the same way. Unlinking a folder keeps its archive as ordinary files
+(`keys.md` §7.3), so what a removed person destroyed can still be restored after the others share
+again (TM-42). Stops partial files appearing as complete and limits what a hostile or mistaken
+writer can destroy. A rename into place may use a `renameat2` flag only with a fallback that keeps
+the same guarantee. ZFS before 2.2 and NFS answer `RENAME_NOREPLACE` and
 `RENAME_EXCHANGE` with `EINVAL`, many FUSE file systems and some SMB ones refuse at least
 `RENAME_EXCHANGE`, and some sandboxes answer `ENOSYS` or `EPERM`. The fallback for a no-replace
 rename keeps its no-overwrite guarantee: a hard link, then an unlink of the temporary name, as the

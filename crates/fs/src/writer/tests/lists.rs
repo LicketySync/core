@@ -647,3 +647,28 @@ fn what_is_new_has_the_list_its_directory_passes_on_by_then() {
         assert!(refused > 0, "{act:?}");
     }
 }
+
+/// The list of a file that goes back to what may be another directory gives
+/// nobody anything more, and a directory passes none on.
+#[test]
+fn a_list_gives_nothing_in_another_directory() {
+    let scratch = Scratch::new();
+    recover(&scratch);
+    scratch.file(&hidden("held/h0"), b"old");
+    scratch.dir(&hidden("held/h1"));
+    if !scratch.give_list(&hidden("held/h0"), ACCESS) {
+        return;
+    }
+    for which in [ACCESS, DEFAULT] {
+        scratch.give_list(&hidden("held/h1"), which);
+    }
+    // The list says what its owner may do, too.
+    scratch.chmod(&hidden("held/h1"), 0o770);
+    scratch.file(&hidden("held/h0.note"), b"f");
+    scratch.file(&hidden("held/h1.note"), b"d");
+    assert_eq!(recover(&scratch).put_back.len(), 2);
+    // The group's bits are the most that a list gives.
+    assert_eq!(scratch.mode("f"), 0o600);
+    assert_eq!(scratch.mode("d"), 0o700);
+    assert_eq!(scratch.list("d", DEFAULT), None);
+}

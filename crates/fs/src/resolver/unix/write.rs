@@ -17,7 +17,7 @@ use rustix::io::Errno;
 use super::super::{Create, Entry, FileId, Marker, NewFile, Onto, ResolveError, Time};
 use super::{
     DIRECTORY_MODE, Dir, HIDDEN_DIR, HIDDEN_MODE, List, Meta, classify, io_error, make_private,
-    meta_at, meta_of, walk_open,
+    meta_at, meta_of, pass_none_on, walk_open,
 };
 use crate::name::{Name, NameError};
 
@@ -852,6 +852,53 @@ impl Dir {
     )]
     pub(crate) const fn close(&self, _name: &Name) -> Result<(), ResolveError> {
         Ok(())
+    }
+
+    /// Lets no one but this user use what is at `name`, in the hidden directory,
+    /// wherever it goes, and has that on the disk; whether it could: not of
+    /// another user's, nor of a file with another name, which its mode is for
+    /// too. A file system whose modes come from its mount keeps them, as it does
+    /// for a file made there. macOS keeps a list of its own beside the mode,
+    /// which stays.
+    pub(crate) fn withdraw(&self, name: &Name) -> Result<bool, ResolveError> {
+        let at = self.fd.as_fd();
+        let meta = meta_at(at, name.as_str()).map_err(classify)?;
+        let directory = meta.file_type == FileType::Directory;
+        if !is_mine(&meta) || !directory && meta.file_type != FileType::RegularFile {
+            return Ok(false);
+        }
+        // The group's bits, if it has a list, are the most that this gives.
+        let alone = !directory && meta.mode & 0o700 == meta.mode;
+        if !alone && !directory && meta.nlink > 1 {
+            return Ok(false);
+        }
+        let file = match rustix::fs::openat(at, name.as_str(), super::FILE, Mode::empty()) {
+            // Not even its owner may read it, so its mode is not from here.
+            Err(Errno::ACCESS) => return Ok(alone),
+            opened => File::from(opened.map_err(classify)?),
+        };
+        if directory {
+            pass_none_on(file.as_fd()).map_err(io_error)?;
+        }
+        if !alone {
+            let bits = permissions(meta.mode & 0o700)?;
+            let change = || rustix::fs::fchmod(&file, bits);
+            #[cfg(test)]
+            let change = || fault::before(Op::Describe).and_then(|()| change());
+            tolerated(change())?;
+            #[cfg(test)]
+            fault::record(|| Change::Mode {
+                node: node(file.as_fd()),
+                mode: meta.mode & 0o700,
+            });
+        }
+        // Also of one that is so already: a run that ended may have made it so.
+        if directory {
+            sync_dir(file.as_fd()).map_err(io_error)?;
+        } else {
+            sync_file(&file)?;
+        }
+        Ok(true)
     }
 
     /// Removes the directory `name` if it is empty; never a link or a file.

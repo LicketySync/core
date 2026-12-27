@@ -76,14 +76,15 @@
 //! - a file whose flush failed is not read before it is saved again or this
 //!   program starts again: the next flush may say that lost bytes are there.
 //!   A directory whose flush failed is flushed again, which may say the same;
-//! - a path left empty because another user's file could not be put back
-//!   ([`Why::OtherOwner`]) reads as [`Seen::Unseen`], not as a deletion, but
-//!   only until this program starts again; the file is in the archive. Where it
-//!   is not known which path that is ([`Why::NoNote`]), so do all;
-//! - a held file whose directory is away when it is to go back
-//!   ([`Why::NoDirectory`]) goes to the archive, and the engine, told that nobody
+//! - a held file that cannot go back, since its directory is away, or may be
+//!   another and the file has a second name or cannot be read
+//!   ([`Why::NoDirectory`]) or since it is another user's
+//!   ([`Why::OtherOwner`]), goes to the archive, and the engine, told that nobody
 //!   deleted it, puts the path back. If the program ends before the engine has
 //!   heard and saved that, the path reads as deleted at the next start;
+//! - where it is not known which path such a file was at ([`Why::NoNote`]), what
+//!   is gone from any path reads as [`Seen::Unseen`], until this program starts
+//!   again;
 //! - one refusal to move a file without replacing another
 //!   ([`Trouble::NoSafeMove`]) stops incoming files until the folder opens
 //!   again;
@@ -175,14 +176,12 @@ struct Kept {
     /// The files whose flush failed, by inode, with the size and the time of
     /// change of their content.
     unflushed: BTreeMap<u128, (u64, Time)>,
-    /// The paths that are empty though nobody deleted what was there.
-    lost: BTreeSet<String>,
-    /// Any path may be one of those.
+    /// Any path may be empty though nobody deleted what was there.
     all_lost: bool,
-    /// The paths whose file went to the archive since its directory was away
-    /// ([`Why::NoDirectory`]), of which the engine has yet to hear that nobody
-    /// deleted it. It keeps that, so it hears it once, and then the truth: at a
-    /// path that stays unseen it puts nothing.
+    /// The paths whose file went to the archive since it could not go back
+    /// ([`Why::NoDirectory`], [`Why::OtherOwner`]), of which the engine has yet
+    /// to hear that nobody deleted it. It keeps that, so it hears it once, and
+    /// then the truth: at a path that stays unseen it puts nothing.
     untold: BTreeSet<String>,
     /// The paths that events named, while the folder is closed.
     marks: Marks,
@@ -191,12 +190,11 @@ struct Kept {
 impl Kept {
     /// Whether nothing at `path` is no deletion.
     fn is_lost(&self, path: &str) -> bool {
-        self.all_lost || self.lost.contains(path) || self.untold.contains(path)
+        self.all_lost || self.untold.contains(path)
     }
 
     /// Something is at `path`.
     fn is_there(&mut self, path: &str) {
-        self.lost.remove(path);
         self.untold.remove(path);
     }
 }
@@ -1083,13 +1081,10 @@ impl Open {
         }
         for archived in settled.archived {
             match (archived.why, archived.path) {
-                (Why::OtherOwner, Some(path)) => {
-                    self.kept.lost.insert(path.as_str().to_owned());
-                }
-                (Why::NoDirectory, Some(path)) => {
+                (Why::NoDirectory | Why::OtherOwner, Some(path)) => {
                     self.kept.untold.insert(path.as_str().to_owned());
                 }
-                (Why::OtherOwner | Why::NoNote, _) => self.kept.all_lost = true,
+                (Why::NoNote, _) => self.kept.all_lost = true,
                 (_, Some(path)) => self.news.forget(path.as_str()),
                 (_, None) => {}
             }
@@ -1136,8 +1131,8 @@ impl Open {
         for there in &found {
             self.kept.is_there(there.path.as_str());
         }
-        let hidden = self.stuck.iter().chain(&self.kept.lost);
-        let mut hidden: Vec<String> = hidden.chain(&self.kept.untold).cloned().collect();
+        let hidden = self.stuck.iter().chain(&self.kept.untold);
+        let mut hidden: Vec<String> = hidden.cloned().collect();
         if self.all_stuck || self.kept.all_lost {
             hidden.push(String::new());
         }

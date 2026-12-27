@@ -36,8 +36,10 @@
 //! **After a crash** the path holds the old file, the new one, or, between
 //! steps 3 and 4, nothing, with the old file held. [`Writer::open`] recovers:
 //! a held file goes back to its path if nothing is there, and to the archive
-//! if something is or the file is marked, so it is never deleted (an empty
-//! directory is); a staged file is removed. Only names this module makes are
+//! if something is, the file is marked or its directory is gone, so it is never
+//! deleted (an empty directory is); a staged file is removed. A file that goes
+//! back to another directory than it was in, or to one that cannot be told from
+//! another, is this user's alone from then on. Only names this module makes are
 //! touched. **Recovery must run before the folder is scanned or anything in
 //! it reported**: a scan would read a path that is empty in between as a
 //! deletion. A path has one held file at most: while an error leaves one,
@@ -56,8 +58,8 @@
 //! The hidden directory holds, for this module, in directories that are this
 //! user's alone:
 //! - `tmp/t<n>`: staged files, and directories not yet at their paths;
-//! - `held/h<n>` and `held/h<n>.note`: a held file, and its path; the note
-//!   is `held/h<n>.old` once the file is marked;
+//! - `held/h<n>` and `held/h<n>.note`: a held file, and its path and which
+//!   directory that was in; the note is `held/h<n>.old` once the file is marked;
 //! - `archive/`: archived files in the directories they were in, under
 //!   [names that carry the time](archived_at). One whose directory there
 //!   cannot be made, since something else has the name, is at the archive's
@@ -77,6 +79,8 @@
 //! - where files move by hard links, another user's file may not go back
 //!   ([`WriteError::Stranded`]) if something changes as it moves or is held, and
 //!   is then archived ([`Why::OtherOwner`]);
+//! - where the file system does not say when a directory was made, any file held
+//!   at a crash is its owner's alone once it is back;
 //! - on a file system with neither a no-replace rename nor hard links, no
 //!   file can be placed ([`WriteError::NoSafeMove`]), rather than one be
 //!   overwritten;
@@ -276,7 +280,8 @@ pub enum Why {
     Finished,
     /// Something else has its path.
     Taken,
-    /// The directory it was in is gone, or not to be used now. Its path is
+    /// The directory it was in is gone, or not to be used now; or it may be
+    /// another, and the file could not be made this user's alone. Its path is
     /// empty, and that is **no deletion** by the person, unless a file has the
     /// directory's place.
     NoDirectory,
@@ -289,13 +294,15 @@ pub enum Why {
     NoNote,
 }
 
-/// A file that [`Writer::settle`] archived.
+/// A file that [`Writer::settle`] archived, or an empty directory that it
+/// removed though nobody deleted it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Archived {
     /// The path it was at, when its note could be read.
     pub path: Option<IndexPath>,
-    /// Where it is beneath the archive.
-    pub to: String,
+    /// Where it is beneath the archive; `None` for an empty directory, which is
+    /// removed instead.
+    pub to: Option<String>,
     /// Why it did not go back.
     pub why: Why,
 }

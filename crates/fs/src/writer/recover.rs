@@ -9,23 +9,22 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read as _;
 use std::ops::Bound;
 
-use licketysync_protocol::limits::MAX_PATH_BYTES;
-
+use super::held::{MAX_NOTE, Noted};
 use super::{
     ARCHIVE, Archived, DONE, HELD, Held, NOTE, Origin, Settled, Stuck, TMP, Why, WriteError,
     Writer, taken,
 };
-use crate::name::{IndexPath, Name};
+use crate::name::Name;
 use crate::resolver::{Create, Dir, Kind, Onto, ResolveError, Time};
 
-/// A held file: its names, and what its notes say of its return and its path.
+/// A held file: its names, and what its notes say of its return and its place.
 #[derive(Clone)]
 struct Found {
     file: Name,
     note: Name,
     done: Name,
     back: bool,
-    path: Option<IndexPath>,
+    noted: Option<Noted>,
 }
 
 /// The held files not settled, by number: what is known of each, if its notes
@@ -42,8 +41,8 @@ enum Tried {
 }
 
 /// The path that a readable note says, if there is one.
-fn origin_of(path: Option<IndexPath>) -> Origin {
-    path.map_or(Origin::None, Origin::Path)
+fn origin_of(noted: Option<&Noted>) -> Origin {
+    noted.map_or(Origin::None, |noted| Origin::Path(noted.path.clone()))
 }
 
 impl Writer {
@@ -99,9 +98,11 @@ impl Writer {
     }
 
     /// Settles every held file, which only a crash or an error leaves: back
-    /// to its path if nothing is there, its directory is, and it was not
-    /// marked as replaced or deleted; else to the archive, under the time
-    /// `now`: its retention starts when the person can first find it there.
+    /// to its path if nothing is there, its directory is, and it was not marked
+    /// as replaced or deleted; else to the archive, under the time `now`: its
+    /// retention starts when the person can first find it there. Unless that is
+    /// for certain the directory it was in, it goes back for this user alone, or
+    /// to the archive if that cannot be.
     ///
     /// # Errors
     /// The refusal to open or list the directory of held files; one file's
@@ -182,14 +183,14 @@ impl Writer {
             };
             let held = file.as_str().to_owned();
             let (found, origin, error) = match read {
-                Ok((back, path)) => {
-                    let origin = origin_of(path.clone());
+                Ok((back, noted)) => {
+                    let origin = origin_of(noted.as_ref());
                     let found = Found {
                         file,
                         note,
                         done,
                         back,
-                        path,
+                        noted,
                     };
                     (Some(found), origin, WriteError::Unsettled)
                 }
@@ -219,7 +220,7 @@ impl Writer {
             note,
             done,
             back,
-            path,
+            noted,
         } = match waiting.get(&number) {
             None => return Tried::Settled,
             Some((None, _)) => return Tried::Waits,
@@ -227,7 +228,7 @@ impl Writer {
         };
         // Not `?`: what was settled so far must be told.
         let done = self.own(HELD).and_then(|dir| {
-            let origin = path.as_ref().map_or(file.as_str(), IndexPath::as_str);
+            let origin = noted.as_ref().map_or(file.as_str(), |n| n.path.as_str());
             let held = Held {
                 dir,
                 origin: origin.to_owned(),
@@ -240,7 +241,7 @@ impl Writer {
             };
             let after = (Bound::Excluded(number), Bound::Unbounded);
             let newer = waiting.range(after).map(|(_, (_, stuck))| &stuck.origin);
-            self.settle_one(&held, path.as_ref(), back, newer, settled)
+            self.settle_one(&held, noted.as_ref(), back, newer, settled)
         });
         let Err(error) = done else {
             waiting.remove(&number);
@@ -276,14 +277,14 @@ impl Writer {
         Ok((numbers, unknown))
     }
 
-    /// Whether a held file may go back, and its path, by the first of its
+    /// Whether a held file may go back, and where it was, by the first of its
     /// mark and its note that can be understood.
     pub(super) fn read_notes(
         &self,
         dir: &Dir,
         note: &Name,
         done: &Name,
-    ) -> Result<(bool, Option<IndexPath>), WriteError> {
+    ) -> Result<(bool, Option<Noted>), WriteError> {
         let marked = self.read_note(dir, done)?;
         let noted = self.read_note(dir, note)?;
         Ok((marked.is_none(), marked.or(noted)))
@@ -308,11 +309,12 @@ impl Writer {
     fn settle_one<'a>(
         &mut self,
         held: &Held,
-        path: Option<&IndexPath>,
+        noted: Option<&Noted>,
         back: bool,
         mut newer: impl Iterator<Item = &'a Origin>,
         settled: &mut Settled,
     ) -> Result<(), WriteError> {
+        let path = noted.map(|noted| &noted.path);
         let id = match held.dir.stat(&held.file) {
             // A note whose file went where it should, or never left. If a run
             // that crashed moved it, that may not be on the disk, at the
@@ -341,7 +343,8 @@ impl Writer {
         // What a file that did not go back is told apart by.
         let instead = |why| if back { why } else { Why::Finished };
         let mut why = Why::NoNote;
-        if let Some(path) = path {
+        if let Some(noted) = noted {
+            let path = &noted.path;
             // Until what took the path is on the disk, a crash could still
             // empty it, and the held file must be able to go back.
             let taken_there = |dir: &Dir| -> Result<Why, WriteError> {
@@ -360,18 +363,32 @@ impl Writer {
                         if newer.any(|origin| *origin == this || *origin == Origin::Unknown) {
                             return Err(WriteError::Unsettled);
                         }
-                        match held.dir.move_new(&held.file, &dir, &name, Onto::Shared) {
-                            Ok(()) => {
-                                dir.sync()?;
-                                held.forget();
-                                settled.put_back.push(path.clone());
-                                return Ok(());
+                        // None that waits for a newer one can be among them.
+                        let could_not = |a: &&Archived| {
+                            a.path.as_ref() == Some(path)
+                                && matches!(a.why, Why::NoDirectory | Why::OtherOwner)
+                        };
+                        if let Some(newer) = settled.archived.iter().find(could_not) {
+                            // It could not go back, and this one is older.
+                            newer.why
+                        } else if !noted.was_in(&dir)? && !held.dir.withdraw(&held.file)? {
+                            // Whoever may use another directory of that name is
+                            // not known to be who could use the file.
+                            Why::NoDirectory
+                        } else {
+                            match held.dir.move_new(&held.file, &dir, &name, Onto::Shared) {
+                                Ok(()) => {
+                                    dir.sync()?;
+                                    held.forget();
+                                    settled.put_back.push(path.clone());
+                                    return Ok(());
+                                }
+                                // Another user's file, which would be stuck for
+                                // good where only this user can reach it.
+                                Err(ResolveError::OtherOwner) => Why::OtherOwner,
+                                Err(e) if taken(&e) => taken_there(&dir)?,
+                                Err(e) => return Err(e.into()),
                             }
-                            // Another user's file, which would be stuck for good
-                            // where only this user can reach it.
-                            Err(ResolveError::OtherOwner) => Why::OtherOwner,
-                            Err(e) if taken(&e) => taken_there(&dir)?,
-                            Err(e) => return Err(e.into()),
                         }
                     }
                     // Marked, and its path is empty since.
@@ -401,7 +418,10 @@ impl Writer {
                 Err(_) => instead(Why::NoDirectory),
             };
         }
-        if let Some((to, _)) = self.give_up(held)? {
+        let to = self.give_up(held)?.map(|(to, _)| to);
+        // Of an empty directory, removed, only this has to be told: that nobody
+        // deleted it.
+        if to.is_some() || !matches!(why, Why::Finished | Why::Taken) {
             settled.archived.push(Archived {
                 path: path.cloned(),
                 to,
@@ -411,12 +431,12 @@ impl Writer {
         Ok(())
     }
 
-    /// The path in the note `name`, if it is one of this user's: another's is
+    /// What the note `name` says, if it is one of this user's: another's is
     /// not this module's, and would stop every change for good if only they
     /// can read it. An error means that it could not be read now, not that
     /// there is none.
-    fn read_note(&self, dir: &Dir, name: &Name) -> Result<Option<IndexPath>, WriteError> {
-        let longest = u64::try_from(MAX_PATH_BYTES).unwrap_or(u64::MAX);
+    fn read_note(&self, dir: &Dir, name: &Name) -> Result<Option<Noted>, WriteError> {
+        let longest = u64::try_from(MAX_NOTE).unwrap_or(u64::MAX);
         let entry = match dir.stat(name) {
             Ok(Some(entry)) if entry.kind == Kind::File && entry.size <= longest => entry,
             Err(ResolveError::Io(e)) => return Err(ResolveError::Io(e).into()),
@@ -431,7 +451,6 @@ impl Writer {
             .take(longest)
             .read_to_end(&mut bytes)
             .map_err(ResolveError::Io)?;
-        let path = std::str::from_utf8(&bytes).ok();
-        Ok(path.and_then(|path| self.root.policy().index_path(path).ok()))
+        Ok(Noted::read(&bytes, self.root.policy()))
     }
 }

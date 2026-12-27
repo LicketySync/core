@@ -9,7 +9,7 @@
 //! The local API is left out: a page and a command line come with the service
 //! that they talk to.
 
-use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -370,15 +370,16 @@ fn a_kept_marker_is_the_folders_own() {
 }
 
 /// A program that ended while it replaced a file left that in
-/// `.licketysync/held`, with a note of where it was. The next puts it back once
-/// the marker's tag is named.
+/// `.licketysync/held`, with a note of its path and, after a NUL, of its directory's
+/// inode and when that was made, which are of this run here. The next puts it back
+/// once the marker's tag is named.
 #[test]
 fn a_kept_held_file_goes_back_where_it_was() {
     let what = "A held file and its note in .licketysync/held, by their names there";
     let sample = value(
         "held-file.json",
         what,
-        || json!({ "h0": "What the person wrote.", "h0.note": "Fotos/Ärger im Büro.txt" }),
+        || json!({ "h0": "What the person wrote.", "h0.note": "Fotos/Ärger im Büro.txt\0INODE SECONDS NANOSECONDS" }),
     );
     let id = FolderKey::from(folder()).folder_id();
     let marker = Marker::new(id, rising(0x60), rising(0x70));
@@ -386,16 +387,28 @@ fn a_kept_held_file_goes_back_where_it_was() {
     let dir = TestDir::new();
     FolderDisk::mark(&marker, &dir.0, policy).unwrap();
     std::fs::create_dir(dir.0.join("Fotos")).unwrap();
+    let within = std::fs::metadata(dir.0.join("Fotos")).unwrap();
+    let born = within.created().unwrap();
+    let born = born.duration_since(std::time::UNIX_EPOCH).unwrap();
     for (name, text) in sample.as_object().unwrap() {
         let at = dir.0.join(".licketysync/held").join(name);
-        write(&at, text.as_str().unwrap().as_bytes());
+        let text = text.as_str().unwrap();
+        let text = text.replace("INODE", &within.ino().to_string());
+        let text = text.replace("NANOSECONDS", &born.subsec_nanos().to_string());
+        let text = text.replace("SECONDS", &born.as_secs().to_string());
+        write(&at, text.as_bytes());
     }
     let mut disk = FolderDisk::new(marker, dir.0.clone(), policy, system_clock());
     let (old, new) = (Tag::default(), Tag::default());
     let action = Action::Mark { old, new };
     disk.ask(Ticket(1), Request { folder: id, action });
     while disk.poll().is_some() {}
-    let back = dir.0.join(sample["h0.note"].as_str().unwrap());
+    let (path, _) = sample["h0.note"]
+        .as_str()
+        .unwrap()
+        .split_once('\0')
+        .unwrap();
+    let back = dir.0.join(path);
     let text = std::fs::read_to_string(back).unwrap();
     assert_eq!(text, sample["h0"].as_str().unwrap());
 }

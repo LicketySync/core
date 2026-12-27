@@ -316,9 +316,37 @@ fn a_note_that_others_could_have_written_is_none() {
     let scratch = Scratch::new();
     recover(&scratch);
     scratch.file(&hidden("held/h9"), b"ours");
-    scratch.file(&hidden("held/h9.note"), b"f");
+    scratch.file(&hidden("held/h9.note"), &scratch.note("f"));
     recover(&scratch);
     assert_eq!(scratch.read("f").unwrap(), b"ours");
+}
+
+/// A held file keeps its list in the directory it was in; in what may be another
+/// it is this user's alone, or, if it has another name, goes to the archive.
+#[test]
+fn a_held_file_goes_to_another_directory_for_this_user_alone() {
+    for (own, linked) in [(true, false), (false, false), (true, true), (false, true)] {
+        let scratch = Scratch::new();
+        recover(&scratch);
+        let held = hidden("held/h9");
+        scratch.file(&held, b"old");
+        if linked {
+            scratch.hard_link(&held, "elsewhere");
+        }
+        icacls(&scratch.at(&held), &["/grant", "*S-1-1-0:R"]);
+        let note = if own { scratch.note("f") } else { b"f".into() };
+        scratch.file(&hidden("held/h9.note"), &note);
+        let settled = recover(&scratch);
+        let back = own || !linked;
+        assert_eq!(Scratch::present(&scratch.at("f")), back, "{settled:?}");
+        if back {
+            assert_eq!(names_everyone(&scratch.at("f")), own);
+            assert_eq!(is_file_mine_alone(&scratch.at("f")), !own);
+        } else {
+            assert_eq!(settled.archived[0].why, Why::NoDirectory);
+            assert!(names_everyone(&scratch.at("elsewhere")));
+        }
+    }
 }
 
 /// Another program has the file open and lets no one move it: nothing
@@ -534,7 +562,7 @@ fn a_file_whose_note_is_held_elsewhere_waits() {
     let scratch = Scratch::new();
     writer(&scratch);
     scratch.file(&hidden("held/h0"), b"old");
-    scratch.file(&hidden("held/h0.note"), b"f");
+    scratch.file(&hidden("held/h0.note"), &scratch.note("f"));
     let held = hold(&scratch.at(&hidden("held/h0.note")), false, 0).unwrap();
     let mut writer = writer(&scratch);
     let settled = writer.settle(NOW).unwrap();

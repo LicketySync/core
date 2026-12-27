@@ -157,6 +157,7 @@ thread_local! {
     static FOREIGN: Cell<Option<u64>> = const { Cell::new(None) };
     #[cfg(any(target_os = "linux", target_os = "android"))]
     static LIST: Cell<Option<Errno>> = const { Cell::new(None) };
+    static UNBORN: Cell<bool> = const { Cell::new(false) };
     static STEPS: Cell<usize> = const { Cell::new(0) };
     static FLUSHES: Cell<u32> = const { Cell::new(0) };
 }
@@ -314,6 +315,16 @@ pub(crate) fn list() -> Option<Errno> {
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn answer_list(answer: Option<Errno>) {
     LIST.set(answer);
+}
+
+/// Whether the system does not say when a directory was made.
+pub(crate) fn is_unborn() -> bool {
+    UNBORN.get()
+}
+
+/// Makes the system not say so on this thread, or say it again.
+pub(crate) fn hide_births(hide: bool) {
+    UNBORN.set(hide);
 }
 
 /// Counts a directory on the way opened, or looked for.

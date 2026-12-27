@@ -35,7 +35,7 @@ use rustix::io::Errno;
 
 use super::common::Bounds;
 use super::scratch::{self, Scratch};
-use super::unix::{DIRECTORY, DeviceNumber, Meta, meta_from_stat};
+use super::unix::{DIRECTORY, DeviceNumber, Meta, meta_from_stat, told};
 use super::*;
 use crate::name::{HIDDEN_DIR, IndexPath, Name, NameError, NamePolicy};
 
@@ -550,6 +550,16 @@ fn a_negative_device_number_as_macos_devfs_has_is_widened_not_an_overflow() {
     for dev in [0, 1, 0x1_0000_0004, u64::MAX] {
         assert_eq!(dev.widened(), dev);
     }
+}
+
+/// macOS says zero where the file system does not keep when a file was made.
+#[test]
+fn a_time_of_creation_that_is_not_kept_is_none() {
+    let at = |secs, nanos| Time { secs, nanos };
+    for none in [at(0, 0), at(-1, 0)] {
+        assert_eq!(told(none), None);
+    }
+    assert_eq!(told(at(1, 0)), Some(at(1, 0)));
 }
 
 /// A `stat`'s device number is the one std reports, for `/` and for `/dev`

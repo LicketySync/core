@@ -396,7 +396,7 @@ fn stopped_while_holding(change: Change) -> Pair {
     let scratch = &pair.0[1].scratch;
     scratch.chmod("d/f", 0o644);
     scratch.rename("d/f", ".licketysync/held/h9");
-    scratch.file(".licketysync/held/h9.note", b"d/f");
+    scratch.file(".licketysync/held/h9.note", &scratch.note("d/f"));
     change(scratch);
     pair
 }
@@ -414,6 +414,44 @@ fn linked(scratch: &Scratch) {
 fn replaced(scratch: &Scratch) {
     take_away(scratch);
     scratch.file("d", b"a file");
+}
+
+fn renewed(scratch: &Scratch) {
+    take_away(scratch);
+    scratch.dir("d");
+}
+
+/// The file system does not say when a directory was made.
+fn untold(scratch: &Scratch) {
+    scratch.file(".licketysync/held/h9.note", b"d/f");
+}
+
+/// Regression: the file went to the archive, and a second end of the program
+/// before the engine had saved that deleted it on every device.
+#[test]
+fn a_held_file_in_what_may_be_another_directory_outlives_a_second_crash() {
+    for (change, heard) in [renewed, untold]
+        .into_iter()
+        .flat_map(|change: Change| (0..16).map(move |n| (change, n)))
+    {
+        let mut pair = stopped_while_holding(change);
+        start_again(&mut pair);
+        let device = &mut pair.0[1];
+        for _ in 0..heard {
+            if let Some(event) = device.host.disk.poll() {
+                device.engine.on_disk(&mut device.host, event);
+            }
+        }
+        start_again(&mut pair);
+        pair.connect(true);
+        let tree = pair.synced();
+        assert_eq!(tree["d/f"].as_deref(), Some(&b"one"[..]), "{heard}");
+        let scratch = &pair.0[1].scratch;
+        let archive = scratch.files_beneath(".licketysync/archive");
+        assert_eq!(archive, Vec::<String>::new(), "{heard}");
+        #[cfg(unix)]
+        assert_eq!(scratch.mode("d/f"), 0o600, "{heard}");
+    }
 }
 
 /// Regression: the file went to the archive, and once its directory was back its
@@ -474,10 +512,45 @@ fn a_held_file_whose_directory_was_away_at_the_start_is_not_deleted() {
     assert!(archived > 32, "{archived}");
 }
 
+/// An empty directory that was held is on both devices again, whatever became of
+/// the one it was in.
+#[test]
+fn a_held_empty_directory_is_not_deleted() {
+    let same: Change = |_| {};
+    for (n, change) in [same, take_away, linked, renewed].into_iter().enumerate() {
+        let mut pair = Pair::new();
+        for path in ["a", "d/e/f", "d/g"] {
+            pair.0[0].save(path, b"one");
+        }
+        pair.connect(true);
+        pair.synced();
+        Scratch::clear(&pair.0[0].scratch.at("d/e/f"));
+        assert!(pair.synced().contains_key("d/e"));
+        pair.connect(false);
+        let scratch = &pair.0[1].scratch;
+        scratch.rename("d/e", ".licketysync/held/h9");
+        scratch.file(".licketysync/held/h9.note", &scratch.note("d/e"));
+        change(scratch);
+        start_again(&mut pair);
+        pair.connect(true);
+        pair.run();
+        let scratch = &pair.0[1].scratch;
+        if !Scratch::is_dir_at(&scratch.at("d")) {
+            scratch.remove("d");
+        }
+        assert!(pair.synced().contains_key("d/e"), "{n}");
+    }
+}
+
 /// The path follows the other device again, whatever became of the directory.
 #[test]
 fn a_held_file_whose_directory_never_comes_back_is_replaced_as_any_other() {
-    let changes: [(Change, bool); 3] = [(take_away, false), (linked, false), (replaced, true)];
+    let changes: [(Change, bool); 4] = [
+        (take_away, false),
+        (linked, false),
+        (renewed, false),
+        (replaced, true),
+    ];
     for (change, deletes) in changes {
         let mut pair = stopped_while_holding(change);
         start_again(&mut pair);
@@ -518,4 +591,37 @@ fn a_held_file_whose_directory_is_a_link_for_good_costs_no_retries() {
     assert!(!device.engine.local_changes_pending());
     let there = device.scratch.outside().join("d/f");
     assert!(!Scratch::present(&there), "written through the link");
+}
+
+/// Regression: until the program started again, the path took no new version.
+#[test]
+#[cfg(unix)]
+fn a_path_left_empty_by_another_users_file_is_replaced_as_any_other() {
+    let mut pair = stopped_while_holding(|_| {});
+    let held = Scratch::inode(&pair.0[1].scratch.at(".licketysync/held/h9"));
+    start_again(&mut pair);
+    let device = &mut pair.0[1];
+    // As `a_file_the_archive_took_from_its_path_is_not_deleted`.
+    fault::make_foreign(Some(held));
+    fault::refuse_flags(true);
+    let no_link = |op| match op {
+        fault::Op::Link => Err(Errno::PERM),
+        _ => Ok(()),
+    };
+    fault::with(no_link, || {
+        while device
+            .scratch
+            .files_beneath(".licketysync/archive")
+            .is_empty()
+        {
+            let event = device.host.disk.poll().unwrap();
+            device.engine.on_disk(&mut device.host, event);
+        }
+    });
+    fault::refuse_flags(false);
+    fault::make_foreign(None);
+    pair.connect(true);
+    assert_eq!(pair.synced()["d/f"].as_deref(), Some(&b"one"[..]));
+    pair.0[0].save("d/f", b"two");
+    assert_eq!(pair.synced()["d/f"].as_deref(), Some(&b"two"[..]));
 }
