@@ -527,6 +527,10 @@ changed and why.
   stops or restarts closes its socket, with the connections it had not taken yet. That now counts as
   a service on its way out, as one that breaks off later did already: `stop` and `open` ask again, and
   so does `restart` once the service has agreed to it.
+- Engine: tests for the mutants that its tests missed in how the files on the disk follow the records.
+  - They show, for example, that no directory is asked to go while a file is in it, that a long file
+    goes on where it was after another change, that a change the store could not take is kept, and that
+    a second folder has a marker of its own.
 - Tests: a change by accident to a format that LicketySync stores or sends now fails a test.
   `crates/daemon/tests/vectors/` keeps a sample of each format as a build wrote it: every message,
   the records and chunks, the keys as text, link and file, the discovery beacons, the stores of a

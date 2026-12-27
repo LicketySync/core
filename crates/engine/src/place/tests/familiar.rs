@@ -703,3 +703,125 @@ fn a_tag_is_noted_however_often_the_store_fails() {
     wait(&mut net);
     assert_eq!(stored(&net), [new]);
 }
+
+/// Nothing on record names a file, so any folder there is taken, and what is in
+/// it is found though nobody tells of it.
+#[test]
+fn a_folder_changed_for_another_while_running_is_walked() {
+    let mut net = pair(1);
+    settled(&net);
+    edit(&mut net, "mine", file(b"mine"));
+    set_tag(&mut net, OTHER);
+    is_there(&mut net);
+    wait(&mut net);
+    assert_eq!(versions(&net, 0), [("mine".to_owned(), 1)]);
+    settled(&net);
+}
+
+/// The marker got its new tag, and the answer said that it failed: the disk
+/// then tells of a tag that is not the last it told of, but no strange one.
+#[test]
+fn a_folder_told_of_with_the_tag_it_was_to_get_is_not_walked_again() {
+    let mut net = pair(1);
+    send(&mut net, "a", b"one");
+    files(&mut net).marks_by_hand = true;
+    restart(&mut net);
+    net.connect(0, 1);
+    files(&mut net).marks_by_hand = false;
+    let (ticket, done) = files(&mut net).mark().unwrap();
+    assert_eq!(done, Outcome::Done(None));
+    answer(&mut net, ticket, Outcome::Later(Delay::Io));
+    wait(&mut net);
+    let commits = tag_commits(&net);
+    files(&mut net).log.clear();
+    is_there(&mut net);
+    wait(&mut net);
+    assert_eq!(times(&net, "list"), 0, "{:?}", files(&mut net).log);
+    assert_eq!(tag_commits(&net), commits);
+    settled(&net);
+}
+
+#[test]
+fn a_marker_whose_folder_went_meanwhile_is_no_refusal_and_is_tried_again() {
+    let mut net = pair(1);
+    send(&mut net, "a", b"one");
+    files(&mut net).marks_by_hand = true;
+    restart(&mut net);
+    let (ticket, first) = files(&mut net).marks.pop_front().unwrap();
+    files(&mut net).log.clear();
+    answer(&mut net, ticket, Outcome::Later(Delay::Gone));
+    net.settle();
+    assert_eq!(issues(&net), []);
+    assert_eq!(files(&mut net).log, Vec::<&str>::new(), "nothing before it");
+    assert!(files(&mut net).marks.is_empty(), "not at once");
+    net.advance(LOCAL_RETRY);
+    let again = files(&mut net).marks.front().map(|(_, r)| r.action.clone());
+    assert_eq!(again, Some(first.action));
+    files(&mut net).marks_by_hand = false;
+    wait(&mut net);
+    net.connect(0, 1);
+    wait(&mut net);
+    settled(&net);
+}
+
+/// A walk is owed once, however many names are dropped before it begins.
+#[test]
+fn more_names_dropped_before_the_walk_give_the_marker_no_other_tag() {
+    let mut net = pair(1);
+    send(&mut net, "a", b"one");
+    files(&mut net).by_hand = true;
+    let mut told = 0;
+    let mut tell = |net: &mut Net, upto: usize| {
+        for n in told..upto {
+            let path = format!("f{n:03}");
+            edit(net, &path, file(b"mine"));
+            let seen = files(net).seen(&(folder(), path.clone()));
+            let event = DiskEvent::Report {
+                folder: folder(),
+                path,
+                seen,
+                named: false,
+            };
+            net.with(1, |e, cx| e.disk_event(cx, event));
+        }
+        told = upto;
+    };
+    tell(&mut net, MAX_WAITING + 10);
+    let before = tag(&net);
+    // What was asked is answered, and the marker gets its tag.
+    step(&mut net);
+    net.settle();
+    let (new, commits) = (tag(&net), tag_commits(&net));
+    assert_ne!(new, before);
+    tell(&mut net, MAX_WAITING + 30);
+    for _ in 0..4 {
+        step(&mut net);
+        net.settle();
+    }
+    assert_eq!((tag(&net), tag_commits(&net)), (new, commits));
+    files(&mut net).by_hand = false;
+    wait(&mut net);
+    assert_eq!(versions(&net, 0).len(), MAX_WAITING + 31);
+    settled(&net);
+}
+
+/// Each folder's tags are kept apart.
+#[test]
+fn two_folders_are_both_familiar_after_a_restart() {
+    let keys = || vec![folder_key(1, 1), folder_key(2, 1)];
+    let ids = keys().iter().map(FolderKey::folder_id).collect::<Vec<_>>();
+    let mut net = Net::new(vec![config(0, vec![]), config(1, keys())]);
+    for id in &ids {
+        net.with(1, |e, cx| e.write_file(cx, *id, "a", b"one", 0))
+            .unwrap();
+    }
+    wait(&mut net);
+    for _ in 0..2 {
+        net.restart(1, config(1, keys()));
+        net.settle();
+        wait(&mut net);
+        assert_eq!(issues(&net), []);
+    }
+    let tags = &net.nodes[1].cx.files.tags;
+    assert_ne!(tags[&ids[0]], tags[&ids[1]]);
+}

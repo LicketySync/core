@@ -9,6 +9,9 @@ use crate::disk::{Ticket, Trouble};
 use crate::rules::{crafted, plant_and_restart};
 use crate::walks::PAGE;
 
+mod directories;
+mod waits;
+
 /// Just before the next listing that a report brings.
 const NOT_YET: Duration = APART.saturating_sub(Duration::from_millis(1));
 

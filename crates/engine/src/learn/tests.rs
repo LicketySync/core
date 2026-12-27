@@ -22,13 +22,13 @@ use licketysync_protocol::frame::{FrameDecoder, MessageType};
 use licketysync_protocol::limits::MAX_MESSAGE_SIZE;
 
 use crate::config::EngineConfig;
-use crate::disk::{DiskEvent, Seen, Trouble};
+use crate::disk::{Delay, DiskEvent, Outcome, Seen, Trouble};
 use crate::folder::FolderState;
 use crate::issues::{IssueKind, StoreFailureCause};
 use crate::runtime::{MAX_SEND_QUEUE, Peer as _, PeerId};
-use crate::store::{RECORDS, chunk_key, meta_key, prefix, trust_key, verifying_key};
+use crate::store::{RECORDS, chunk_key, entry_key, meta_key, prefix, trust_key, verifying_key};
 use crate::sync::Serving;
-use crate::testkit::{Net, config, folder_key};
+use crate::testkit::{Net, Upset, config, folder_key};
 use crate::tests::{folder, state, write};
 use crate::write::WriteFailure;
 
@@ -928,4 +928,64 @@ fn what_went_during_the_wait_is_put_back_however_much_was_told() {
             honest(&net);
         }
     }
+}
+
+/// What the store says of the files is not believed once the key was lost: an
+/// entry of a file that no version names goes when the key comes.
+#[test]
+fn an_entry_of_no_file_goes_when_the_key_comes_again() {
+    let mut net = synced(2);
+    let store = &mut net.nodes[1].cx.storage.committed;
+    let entry = store[&entry_key(&folder(), "a.txt")].clone();
+    let stale = entry_key(&folder(), "gone.txt");
+    store.insert(stale.clone(), entry);
+    net.nodes[1].cx.storage.flip(&verifying_key(&folder()));
+    net.restart(1, with(1, bare(2)));
+    assert_eq!(state(&net, 1), FolderState::WaitingForKey);
+    connect(&mut net, 0, 1);
+    caught_up(&net, 1);
+    let store = &net.nodes[1].cx.storage.committed;
+    assert!(!store.contains_key(&stale));
+    assert!(store.contains_key(&entry_key(&folder(), "a.txt")));
+}
+
+/// Nothing says whether a key was stored: the issue is that the store cannot be
+/// read, though it holds no record.
+#[test]
+fn a_key_that_cannot_be_read_is_an_unreadable_store_though_it_holds_no_record() {
+    let mut net = writer_and(bare(2));
+    net.nodes[1].cx.storage.get_fails = true;
+    net.restart(1, with(1, bare(2)));
+    assert_eq!(issues(&net, 1), [IssueKind::Unreadable]);
+    net.nodes[1].cx.storage.get_fails = false;
+    connect(&mut net, 0, 1);
+    caught_up(&net, 1);
+    assert_eq!(issues(&net, 1), []);
+}
+
+/// The disk told of the engine's directories while the key was awaited. They
+/// are no person's for that, and go with their last file before any walk.
+#[test]
+fn a_directory_told_of_during_the_wait_goes_with_its_last_file() {
+    let mut net = writer_and(folder_key(1, 2));
+    net.nodes[1].cx.files.edited = true;
+    write(&mut net, 0, "made/deep/c.txt", b"c").unwrap();
+    connect(&mut net, 0, 1);
+    net.disconnect(0, 1);
+    net.nodes[1].cx.storage.flip(&verifying_key(&folder()));
+    net.restart(1, with(1, bare(2)));
+    let all = net.nodes[1].cx.files.paths(&folder());
+    assert_eq!(all.len(), 5, "{all:?}");
+    for path in &all {
+        reports(&mut net, path);
+    }
+    net.with(0, |e, cx| e.delete(cx, folder(), "made/deep/c.txt", 1))
+        .unwrap();
+    // The walk that follows has to wait.
+    let (made, outcome) = (false, Outcome::Later(Delay::Busy));
+    net.nodes[1].cx.files.upset = Some(("list", Upset::Says { made, outcome }));
+    connect(&mut net, 0, 1);
+    let left = net.nodes[1].cx.files.paths(&folder());
+    assert_eq!(left, ["a.txt", "b.txt"]);
+    honest(&net);
 }
