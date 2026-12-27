@@ -7,7 +7,7 @@ Usage: python3 -I packaging/release.py ready REF
 REF is a full git ref. One that is no tag gives files to look at, never a release.
 ready   fails if REF is a tag that cannot become a release: another version than
         the workspace's, one without notes in docs/releases/VERSION.md, or one
-        in a commit without the public keys that releases are signed with
+        in a commit without the public keys of releases and of their updates
 parts   fails unless LIST, the parts list (SBOM) for PROGRAM, has exactly the
         crates that cargo auditable wrote into the program
 gather  fails unless BUILT holds exactly the workflow's artifacts, a directory
@@ -39,11 +39,16 @@ COMPUTERS = {
     "aarch64-unknown-linux-musl": ("64-bit ARM", None, None),
     "armv7-unknown-linux-musleabihf": ("32-bit ARM (ARMv7)", "armhf", "armv7hl"),
 }
+# The tests' suffixes are the ones that apt, rpm and sign_repository.py sort alike.
+VERSION = r"\d+\.\d+\.\d+(-(alpha|beta|rc)\.\d+)?"
 BUILD_SUMS = "BUILD-SHA256SUMS"
 # The public keys that sign_release.py makes, in this repository:
 # minisign's Ed25519 key, its SLH-DSA key, and the OpenPGP key of the .rpm files.
 PUBLIC = "packaging/release-keys"
 KEYS = "licketysync.pub", "licketysync2.pub", "licketysync.asc"
+# And those that sign_repository.py makes, for the packages' updates.
+REPOSITORY_PUBLIC = "packaging/repository-keys"
+REPOSITORY_KEYS = "licketysync-repository.asc", "licketysync-repository2.asc", "licketysync-repository.gpg"
 WARNING = "**This is an early test version. Use it only for folders that are backed up.**"
 
 
@@ -57,7 +62,7 @@ def workspace_version(top):
         sys.exit(f"the program and the page have different versions: {sorted(versions)}")
     (version,) = versions
     # A name of a file and of a tag, so nothing else is let through.
-    if not re.fullmatch(r"\d+\.\d+\.\d+(-[0-9a-z]+(\.[0-9a-z]+)*)?", version):
+    if not re.fullmatch(VERSION, version):
         sys.exit(f"not a version that can be released: {version}")
     return version
 
@@ -102,6 +107,9 @@ def check_keys(top, ref):
         for name in KEYS:
             if not os.path.isfile(os.path.join(top, PUBLIC, name)):
                 sys.exit(f"{PUBLIC}/{name} is missing: nobody could check this release")
+        for name in REPOSITORY_KEYS:
+            if not os.path.isfile(os.path.join(top, REPOSITORY_PUBLIC, name)):
+                sys.exit(f"{REPOSITORY_PUBLIC}/{name} is missing: the packages would get no updates")
 
 
 def crates_in(program):

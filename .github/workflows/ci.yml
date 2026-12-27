@@ -428,6 +428,8 @@ jobs:
       - run: python3 -I ci/test-release.py
       # What is done by hand with a release after that, on stand-ins.
       - run: python3 -I ci/test-sign-release.py
+      # And with the package repository; nothing is published.
+      - run: python3 -I ci/test-repository.py
 
   udeps:
     name: cargo-udeps (nightly)

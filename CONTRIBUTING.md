@@ -152,7 +152,9 @@ and to CI, and here only when it starts a group. The groups:
    those for ARM from stand-ins for its programs, holds them against the list of
    what they are to have, and tries the scripts that they run.
    `ci/test-package-vms.py` holds the scripts that try the packages in virtual
-   machines ("Trying the packages") to what they promise, on stand-ins.
+   machines ("Trying the packages") to what they promise, on stand-ins, and
+   `ci/test-release.py`, `ci/test-sign-release.py` and `ci/test-repository.py`
+   those of "Making a release" and "The package repository".
 5. **Unused dependencies and the fuzz targets**: `cargo udeps` on the pinned
    nightly; `fuzz/Cargo.lock` current (`cargo fetch --locked`), and every fuzz
    target compiles (`cargo check` on `fuzz/`).
@@ -305,7 +307,7 @@ section show which part.
 ## Making a release
 
 `.github/workflows/release.yml` builds a version when its tag is pushed and
-leaves a draft on GitHub that only the repository's writers see. Three scripts
+leaves a draft on GitHub that only the repository's writers see. These scripts
 in `packaging/` do the rest by hand, away from GitHub (TM-29), best each on a
 computer of its own, with Python 3.11 or later:
 
@@ -314,6 +316,8 @@ computer of its own, with Python 3.11 or later:
 | `compare_release.py` | a computer that builds, without any signing key | what `in-container.sh` needs, and nfpm (`ci/nfpm-install.sh`) |
 | `sign_release.py`, this one file | best one that runs nothing else of this project, offline while it signs; never the one that compares | Linux, the keys, `keepassxc-cli` (KeePassXC), minisign 2, gpg, `rpmsign` (package `rpm` on Debian, `rpm-sign` on Fedora) |
 | `publish_release.py` | the clone that the tag was pushed from | gh, signed in as an administrator; minisign 2 |
+| `sign_repository.py`, with `sign_release.py` beside it | where that one signs | the same, `apt-ftparchive` (package `apt-utils`) and `createrepo_c` (package `createrepo-c`; `createrepo_c` on Fedora) |
+| `publish_repository.py` | the clone, as above | gpg, and git with the right to push |
 
 Signing on the computer with the clone works too, but gives up what the
 separation is for: whoever takes over that one computer then has the source, the
@@ -322,8 +326,8 @@ comparison nor the code stops. What still holds is that taking over GitHub alone
 is not enough.
 
 `ci/minisign-install.sh DIR` installs the pinned minisign for x86-64. For signing,
-run it on the computer with the clone, put `sign_release.py` from the clone into
-DIR as well, and bring DIR to the signing computer: whatever has another origin
+run it on the computer with the clone, put `sign_release.py` and
+`sign_repository.py` from the clone into DIR as well, and bring DIR to the signing computer: whatever has another origin
 could be made to take the keys. `KEYS` below is a file, and `DRAFT`, `COMPARED`,
 `SIGNED` and `PUBLIC` are directories, all outside any checkout, which has to be as
 it was committed.
@@ -344,6 +348,8 @@ it was committed.
 - Publish the last three lines that `sign_release.py fingerprints
   packaging/release-keys` prints as three TXT records of
   `release-keys.licketysync.com`: the GitHub account does not control the DNS.
+- Make the keys of the package repository too (below): a tag is refused without
+  them, since its packages could never be updated.
 - On GitHub, turn on immutable releases (`publish_release.py` refuses to go on
   without them) and protect the tags `v*` from being moved or deleted.
 
@@ -390,8 +396,10 @@ it was committed.
    `python3 -I packaging/publish_release.py publish VERSION SIGNED` asks for the
    version and publishes. From then on no file can be changed, and the version
    number is used up, even if the release is deleted.
+10. **Offer it to apt and dnf** ("The package repository"). Keep `SIGNED` for the
+    next time.
 
-Steps 5 to 9 can be run again after a failure. A run of the workflow is not
+Steps 5 to 10 can be run again after a failure. A run of the workflow is not
 repeated over a draft: delete the draft first.
 
 The release holds the archives, the packages, a parts list (SBOM, CycloneDX) for
@@ -407,6 +415,75 @@ packages' own version has `~`, which GitHub would change.
 After a change to signing, to the packages or to minisign's pin,
 `packaging/try-signing.sh PACKAGES` signs packages with the real programs and
 keys that it throws away, and has AlmaLinux, Fedora and openSUSE check them.
+
+## The package repository
+
+An installed `.deb` or `.rpm` gets its updates with the rest of the system, from
+`https://packages.licketysync.com`: static files that GitHub Pages serves, the
+newest version and the one before it. The packages bring its address and its keys
+once `packaging/repository-keys/` is there; `packaging/linux/repository/` has the
+files. Whoever switches it off in its file keeps it off through every update, though
+a deleted file comes back with an `.rpm`, and an `.rpm` that is removed and
+installed again starts anew. It may offer the package `licketysync` only. apt and
+dnf ask there when they look for any update; the program never does (TM-31).
+
+Its key is not a release's, so that signing the lists again does not take the keys
+of the releases out. apt trusts the lists, which name each package's checksum; dnf
+checks each package's own signature as well. openSUSE is not covered: zypper reads
+another directory.
+
+**Once, before the first release:**
+
+- On the signing computer, `python3 -I sign_repository.py new-keys REPOSITORY.kdbx
+  SPARE.kdbx PUBLIC`. It shows two passphrases, one after the other. Keep
+  `SPARE.kdbx` and its passphrase in another place than `REPOSITORY.kdbx`: every
+  package knows both keys, so with the spare one updates go on after the first is
+  lost or stolen. Copy `PUBLIC` to `packaging/repository-keys/` here.
+- Make a public repository on GitHub for the files and nothing else, such as
+  `licketysync/packages`. After the first push, let GitHub Pages serve its branch
+  `main` under `packages.licketysync.com`, with HTTPS enforced, and point a CNAME
+  record of that name at `licketysync.github.io`.
+
+**With each release,** once it is published:
+
+1. On the signing computer, with `SIGNED` as `sign_release.py` made it and the last
+   version's `BEFORE` made the same way. `RELEASE_KEYS` and `REPOSITORY_KEYS` are the
+   two `PUBLIC` directories as they were made there, never brought from the clone,
+   which could name another's keys:
+   `python3 -I sign_repository.py sign REPOSITORY.kdbx REPOSITORY_KEYS RELEASE_KEYS
+   OUT SIGNED BEFORE`. The first version has no `BEFORE`.
+2. In the clone, at `vVERSION`, `python3 -I packaging/publish_repository.py
+   git@github.com:licketysync/packages.git OUT`. It refuses an older version or
+   older lists than are there. The branch holds one commit, so that old packages
+   do not pile up. If it stops because of what is there already, somebody else has
+   changed it. Find out how, then empty the branch and publish again:
+   `git push --force REMOTE "$(git commit-tree -m empty $(git mktree < /dev/null)):refs/heads/main"`
+3. See that a computer with the last version gets the new one.
+
+**At least every five months** do both steps again with the same releases if there
+was no new one. The lists are valid for 183 days; after that apt complains at every
+update and takes nothing new from there. dnf knows no such end.
+
+**If the key is lost or stolen:**
+
+1. At once, sign the current releases again with `SPARE.kdbx` in the place of
+   `REPOSITORY.kdbx`, and publish them from the current version's tag. Every
+   installed version knows that key.
+2. On the signing computer, `python3 -I sign_repository.py new-spare REPOSITORY_KEYS
+   NEW_SPARE.kdbx NEW_PUBLIC`. In `NEW_PUBLIC` the spare key is the one in use, with a
+   new spare. Copy it to `packaging/repository-keys/` here, in place of the old one.
+3. Release a version with that, signed with `SPARE.kdbx` and `NEW_PUBLIC`. A computer
+   that has it no longer takes lists that the lost key signed; until then it does.
+4. After a theft, tell people with an `.rpm` that rpm may still know the stolen key,
+   for packages of any repository: `rpm -q gpg-pubkey --qf '%{NAME}-%{VERSION}-%{RELEASE}
+   %{SUMMARY}\n'` lists the keys, and `sudo rpm --erase` with the first word of a line
+   removes one.
+
+After a change to any of this, or to what the packages install,
+`packaging/try-repository.sh` has the real apt and dnf of eight systems update from
+such a repository on this computer, with keys that it throws away: a good one, and
+others that are changed, old, signed by a stranger or with a key that was replaced,
+or that offer more than LicketySync.
 
 ## Changing a format
 

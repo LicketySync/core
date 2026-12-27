@@ -121,9 +121,10 @@ class Release(unittest.TestCase):
         self.refused("does not say what is in", notes, "refs/tags/v0.1.0")
 
     def test_a_tag_needs_the_public_keys(self):
-        for name in release.KEYS:
-            self.refused(f"{name} is missing", release.check_keys, self.top, "refs/tags/v0.1.0")
-            self.write(f"{release.PUBLIC}/{name}", "")
+        for public, names in (release.PUBLIC, release.KEYS), (release.REPOSITORY_PUBLIC, release.REPOSITORY_KEYS):
+            for name in names:
+                self.refused(f"{public}/{name} is missing", release.check_keys, self.top, "refs/tags/v0.1.0")
+                self.write(f"{public}/{name}", "")
         release.check_keys(self.top, "refs/tags/v0.1.0")
         release.check_keys(self.path("elsewhere"), "refs/heads/main")
         with mock.patch.object(release, "TOP", self.top):

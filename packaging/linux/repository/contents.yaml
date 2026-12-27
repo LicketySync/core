@@ -1,0 +1,36 @@
+  # Where updates come from (packages.sh adds this to nfpm.yaml once the public
+  # keys are in the repository): the address, the keys, and for apt the rule that
+  # only LicketySync may come from there. The program itself never contacts it.
+  - src: ${LS_WORK}/licketysync.sources
+    dst: /etc/apt/sources.list.d/licketysync.sources
+    type: config
+    packager: deb
+    expand: true
+    file_info: { mode: 0644 }
+  - src: packaging/linux/repository/preferences
+    dst: /etc/apt/preferences.d/licketysync
+    type: config
+    packager: deb
+    file_info: { mode: 0644 }
+  - src: packaging/repository-keys/licketysync-repository.gpg
+    dst: /usr/share/keyrings/licketysync-repository.gpg
+    packager: deb
+    file_info: { mode: 0644 }
+  - src: ${LS_WORK}/licketysync.repo
+    dst: /etc/yum.repos.d/licketysync.repo
+    type: config|noreplace
+    packager: rpm
+    expand: true
+    file_info: { mode: 0644 }
+  - src: packaging/release-keys/licketysync.asc
+    dst: /etc/pki/rpm-gpg/RPM-GPG-KEY-licketysync
+    packager: rpm
+    file_info: { mode: 0644 }
+  - src: packaging/repository-keys/licketysync-repository.asc
+    dst: /etc/pki/rpm-gpg/RPM-GPG-KEY-licketysync-repository
+    packager: rpm
+    file_info: { mode: 0644 }
+  - src: packaging/repository-keys/licketysync-repository2.asc
+    dst: /etc/pki/rpm-gpg/RPM-GPG-KEY-licketysync-repository2
+    packager: rpm
+    file_info: { mode: 0644 }

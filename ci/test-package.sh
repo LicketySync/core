@@ -5,7 +5,7 @@
 # a stand-in service that carries the page does not compile. Run by gate.sh and by
 # ci.yml's ui job. On Linux x86-64 it then writes the .deb and the .rpm from it
 # (packaging/linux/packages.sh, which checks them), and those for ARM from
-# stand-ins for its programs, and tries the two scripts that packages run. The
+# stand-ins for its programs, and tries the scripts that packages run. The
 # builds for ARM and the static ones themselves are only run by release.yml.
 # Usage: ci/test-package.sh
 set -euo pipefail
@@ -172,12 +172,93 @@ for processor in armv5tel armv6l armv7l armv8l aarch64; do
   printf '#!/bin/sh\necho %s\n' "$processor" > "$work/uname"
   mkdir -p "$work/$processor"
   install -m 755 "$work/uname" "$work/$processor/uname"
-  if PATH="$work/$processor:$PATH" packaging/linux/preinst-armhf.sh install 2> "$work/log"; then
+  if PATH="$work/$processor:$PATH" DPKG_MAINTSCRIPT_ARCH=armhf packaging/linux/preinst.sh upgrade 2> "$work/log"; then
     [[ $processor != armv[56]* ]]
   else
     [[ $processor == armv[56]* ]] && grep -qF "needs an ARMv7 processor" "$work/log"
-  fi || { echo "test-package: preinst-armhf.sh on $processor" >&2; exit 1; }
+  fi || { echo "test-package: preinst.sh on $processor" >&2; exit 1; }
 done
+PATH="$work/armv6l:$PATH" DPKG_MAINTSCRIPT_ARCH=amd64 packaging/linux/preinst.sh upgrade
+# The address of the updates, on a disk of this test's: apt neither complains nor
+# asks there while the package is gone, and nothing switches it on again.
+mkdir "$work/apt"
+address=$work/apt/licketysync.sources
+for script in preinst postrm; do
+  sed "s|^source=/etc/apt/sources.list.d/licketysync.sources$|source=$address|" "packaging/linux/$script.sh" > "$work/$script"
+  grep -qxF "source=$address" "$work/$script"
+done
+is_there() { # is_there WHEN NAME...: the only files there
+  local when=$1
+  shift
+  [ "$(ls "$work/apt")" = "$(printf '%s\n' "$@")" ] || { echo "test-package: after $when: $(ls "$work/apt")" >&2; exit 1; }
+}
+echo mine > "$address"
+for word in upgrade failed-upgrade abort-upgrade disappear; do sh "$work/postrm" "$word"; done
+is_there "an update" licketysync.sources
+sh "$work/postrm" remove
+is_there "a removal" licketysync.sources.dpkg-removed
+sh "$work/preinst" install
+is_there "its return" licketysync.sources
+sh "$work/postrm" remove
+sh "$work/preinst" upgrade
+is_there "its return after a removal that was cut off" licketysync.sources
+[ "$(cat "$address")" = mine ]
+sh "$work/postrm" abort-install
+is_there "a return that failed" licketysync.sources.dpkg-removed
+echo new > "$address"
+sh "$work/preinst" install
+[ "$(cat "$address")" = new ] || { echo "test-package: a file of the person's is replaced" >&2; exit 1; }
+echo moved > "$address.dpkg-removed"
+sh "$work/postrm" purge
+is_there "a purge" licketysync.sources # which dpkg removes by itself
+rm "$address"
+sh "$work/postrm" remove
+sh "$work/preinst" install
+# In an .rpm a changed address file only gets the part that goes with the keys.
+sed "s|^repo=/etc/yum.repos.d/licketysync.repo$|repo=$work/apt/repo|
+  s|^keys=/etc/pki/rpm-gpg/RPM-GPG-KEY-licketysync$|keys=$work/apt/key|" packaging/linux/rpm-post.sh > "$work/rpm-post"
+grep -qxF "repo=$work/apt/repo" "$work/rpm-post"
+grep -qxF "keys=$work/apt/key" "$work/rpm-post"
+echo baseurl=https://x/0123456789abcdef/../rpm > "$work/apt/repo"
+sh "$work/rpm-post" # from a package without keys
+grep -qF 0123456789abcdef "$work/apt/repo"
+for it in "" -repository -repository2; do echo "$it" > "$work/apt/key$it"; done
+now=$(printf '%s\n' "" -repository -repository2 | sha256sum | cut -c 1-16)
+old=0123456789abcdef
+printf '# /%s/../\nbaseurl=https://x/%s/../rpm\n  https://y/%s/../rpm\nenabled=0\n' $old "$now" $old > "$work/apt/repo"
+sh "$work/rpm-post"
+[ "$(cat "$work/apt/repo")" = "$(printf '# /%s/../\nbaseurl=https://x/%s/../rpm\n  https://y/%s/../rpm\nenabled=0' $old "$now" "$now")" ] ||
+  { echo "test-package: rpm-post.sh wrote $(cat "$work/apt/repo")" >&2; exit 1; }
+for own in "$(cat "$work/apt/repo")" baseurl=https://mirror/rpm; do
+  echo "$own" > "$work/apt/repo"
+  touch -d 2001-01-01 "$work/apt/repo"
+  sh "$work/rpm-post"
+  [ "$(stat -c %Y "$work/apt/repo")" -lt 1000000000 ]
+done
+echo baseurl=https://x/0123456789abcdef/../rpm > "$work/apt/linked"
+ln -sf linked "$work/apt/repo"
+sh "$work/rpm-post"
+[ -L "$work/apt/repo" ]
+grep -qF "/$now/" "$work/apt/linked"
+rm "$work/apt/repo"
+sh "$work/rpm-post"
+[ ! -e "$work/apt/repo" ]
+# With keys the packages say where updates come from; check_packages.py looks at
+# what they say. The keys are no real ones, which nothing here reads.
+git -c advice.detachedHead=false clone --quiet --depth 1 "file://$PWD" "$work/clone"
+mkdir -p "$work/clone/packaging/release-keys" "$work/clone/packaging/repository-keys"
+keys=(release-keys/licketysync.asc repository-keys/licketysync-repository{.asc,2.asc,.gpg})
+in_clone() { git -C "$work/clone" -c user.name=a -c user.email=a@example.com "$@"; }
+for key in "${keys[@]}"; do echo "$key" > "$work/clone/packaging/$key"; done
+in_clone add packaging
+in_clone commit --quiet --message keys
+for it in before static armv7; do
+  "$work/clone/packaging/linux/packages.sh" "$work/$it" "$work/$it-with-keys" > "$work/log" 2>&1 || { cat "$work/log" >&2; exit 1; }
+  if grep -qF "get no updates" "$work/log"; then exit 1; fi
+done
+in_clone rm --quiet packaging/repository-keys/licketysync-repository2.asc
+in_clone commit --quiet --message "one less"
+not_packed "licketysync-repository2.asc is missing" "$work/clone/packaging/linux/packages.sh" "$work/before" "$work/old"
 mkdir "$work/stand-ins"
 printf '#!/bin/sh\necho "GitVersion: 0.0.1"\n' > "$work/stand-ins/nfpm"
 printf '#!/bin/sh\necho "a stand-in docker" >&2\nexit 1\n' > "$work/stand-ins/docker"

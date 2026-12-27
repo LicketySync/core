@@ -294,6 +294,8 @@ step python3 -I ci/test-package-vms.py
 step python3 -I ci/test-release.py
 # How a release is compared, signed and published by hand, on stand-ins too.
 step python3 -I ci/test-sign-release.py
+# And the package repository that apt and dnf take updates from; publishes none.
+step python3 -I ci/test-repository.py
 # As CI, with -D warnings: the cargo inside cargo-udeps leaves unused
 # dependencies to rustc, which judges each target alone. The cargo of the steps
 # above has a lint of its own instead, which skips dev-dependencies and only

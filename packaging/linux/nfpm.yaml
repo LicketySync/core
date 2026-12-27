@@ -2,7 +2,7 @@
 # says how to build them). Everything belongs to root, and nobody else may
 # change it: the program restarts itself after an update only then
 # (spec/local-api.md section 7.1). Nothing is switched on by installing.
-# The .deb for 32-bit ARM gets one script more, which packages.sh adds.
+# packages.sh adds repository/contents.yaml, so the contents stay last here.
 # packaging/linux/check_packages.py holds both packages against its own list of
 # files, so a new file is added there too.
 name: licketysync
@@ -29,6 +29,9 @@ overrides:
   # What a desktop has already and a server can do without: the question before a
   # write key is shown, opening the page, and notices.
   deb:
+    scripts:
+      preinstall: packaging/linux/preinst.sh
+      postremove: packaging/linux/postrm.sh
     # For a static program these are empty, and nfpm leaves them out.
     depends: ["${LS_DEB_LIBC}", "${LS_DEB_LIBGCC}"]
     # The bus over which the program tells systemd to start it at sign-in. A
@@ -36,6 +39,8 @@ overrides:
     recommends: [dbus-user-session]
     suggests: [polkitd | policykit-1, xdg-utils, libnotify-bin]
   rpm:
+    scripts:
+      postinstall: packaging/linux/rpm-post.sh
     depends: ["${LS_RPM_LIBC}", "${LS_RPM_LIBGCC}", /bin/sh]
     suggests: [polkit, xdg-utils, libnotify]
 deb:

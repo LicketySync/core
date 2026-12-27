@@ -825,6 +825,8 @@ class Publish(Base):
         self.new_keys()
         for name, content in self.files("public").items():
             self.write(f"clone/{release.PUBLIC}/{name}", content)
+        for name in release.REPOSITORY_KEYS:
+            self.write(f"clone/{release.REPOSITORY_PUBLIC}/{name}", "")
         self.commit = self.clone()
         self.sign(self.compared(self.commit))
         for name, content in self.files("compared").items():

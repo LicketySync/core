@@ -1,0 +1,8 @@
+Explanation: LicketySync's repository may offer LicketySync and nothing else.
+Package: licketysync
+Pin: origin packages.licketysync.com
+Pin-Priority: 500
+
+Package: *
+Pin: origin packages.licketysync.com
+Pin-Priority: -1

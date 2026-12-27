@@ -5,6 +5,25 @@ changed and why.
 
 ## Unreleased
 
+- Packages: a tool for the package repository from which apt and dnf will update LicketySync with the
+  rest of the system, signed with keys of its own. Nothing is published yet, and there are no keys yet.
+  - The packages of a release bring the address and the keys. The address is a settings file: whoever
+    switches it off keeps it off in every update. It may offer the package `licketysync` only, by a
+    rule for apt and one for dnf.
+  - After the `.deb` is removed but not purged, apt neither asks there nor complains, and it does
+    again once the package is back.
+  - Every package knows a second key, kept elsewhere, for the day when the first is lost or stolen.
+    Without it, everybody would have to install a package by hand once. The next version then
+    replaces the lost key. dnf goes on trusting a key that it once took from an address, so the
+    address in the `.rpm` has a part that changes with the keys.
+  - The lists are valid for 183 days with apt, so that nobody can hold back a new version for longer.
+    dnf knows no such limit (`threat-model.md` TM-29).
+  - The lists are written by `apt-ftparchive` and `createrepo_c`. Writing them ourselves was the other
+    choice, but every kind of apt and dnf has to read them. What they wrote is then checked against
+    the signed releases, and anything in it that is not expected is refused.
+  - A test version of 1.0 can only be called alpha, beta or rc, a dot and a number, such as
+    `1.0.0-rc.1`: apt, rpm and our own scripts do not sort other names alike.
+  - A tag is refused as long as the keys are missing (`packaging/release.py`).
 - Service: a second person's LicketySync on one computer gets a port that a firewall's rules can name.
   When port 17962 is taken, it listens on the first free one of 17964 to 17967, and only then on one
   that the system picks. Until now it took the system's at once, which no rule covers, so two second

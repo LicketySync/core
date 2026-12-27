@@ -73,8 +73,8 @@ fi
 # computer may not be able to run it.
 LS_VERSION=$(sed -n 's/^\.TH licketysync 1 .*"LicketySync \([0-9][0-9A-Za-z.-]*\)".*$/\1/p' "$built/share/man/man1/licketysync.1")
 [ -n "$LS_VERSION" ] || fail "the manual page does not say the version"
-LS_BUILT=$built LS_MANUALS=$work/man
-export LS_DEB_LIBC LS_DEB_LIBGCC LS_RPM_LIBC LS_RPM_LIBGCC LS_VERSION LS_ARCH LS_BUILT LS_MANUALS
+LS_BUILT=$built LS_MANUALS=$work/man LS_WORK=$work
+export LS_DEB_LIBC LS_DEB_LIBGCC LS_RPM_LIBC LS_RPM_LIBGCC LS_VERSION LS_ARCH LS_BUILT LS_MANUALS LS_WORK
 # One time for every file, the commit's, so that a second run gives the same bytes.
 SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git log -1 --no-show-signature --format=%ct)}
 export SOURCE_DATE_EPOCH
@@ -89,12 +89,25 @@ cd "$work/src"
 for page in "$built"/share/man/man1/*.1; do
   gzip -9n < "$page" > "$LS_MANUALS/${page##*/}.gz"
 done
-# rpm itself refuses a processor that is too old for a package; dpkg does not.
-if [ "$LS_ARCH" = arm7 ]; then
-  sed 's|^  deb:$|&\n    scripts: { preinstall: packaging/linux/preinst-armhf.sh }|' packaging/linux/nfpm.yaml
+cp packaging/linux/nfpm.yaml "$work/nfpm.yaml"
+# The address that updates come from, in every package once there are keys to
+# check them with; release.py refuses a release without them.
+if [ -e packaging/repository-keys ]; then
+  for key in packaging/release-keys/licketysync.asc packaging/repository-keys/licketysync-repository{.asc,2.asc,.gpg}; do
+    [ -f "$key" ] || fail "$key is missing, so updates could not be checked"
+  done
+  case $LS_ARCH in arm7) architecture=armhf ;; *) architecture=$LS_ARCH ;; esac
+  # Else apt says on a computer with 32-bit programs too that there is nothing for them.
+  sed "s/@ARCHITECTURE@/$architecture/" packaging/linux/repository/licketysync.sources > "$work/licketysync.sources"
+  # dnf keeps a key that it once took from there, by this address, and would go on
+  # trusting one that was stolen after it is replaced. rpm-post.sh does the same
+  # in a file that the person has changed.
+  keys=$(cat packaging/release-keys/licketysync.asc packaging/repository-keys/licketysync-repository{,2}.asc | sha256sum)
+  sed "s/@KEYS@/${keys:0:16}/" packaging/linux/repository/licketysync.repo > "$work/licketysync.repo"
+  cat packaging/linux/repository/contents.yaml >> "$work/nfpm.yaml"
 else
-  cat packaging/linux/nfpm.yaml
-fi > "$work/nfpm.yaml"
+  echo "packages.sh: no packaging/repository-keys, so these packages get no updates" >&2
+fi
 for kind in deb rpm; do
   nfpm package --config "$work/nfpm.yaml" --packager "$kind" --target "$out/"
 done

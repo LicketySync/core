@@ -61,7 +61,11 @@ the completions for bash, zsh and fish, all written from the commands
 themselves. `packaging/linux/packages.sh DIR NEW` makes a `.deb` and an `.rpm`
 of them, unsigned, in the new directory `NEW`: with the menu entry, the service
 for the start at sign-in (off), the question for your password before a write
-key is shown, and the ports by name for ufw, which stay closed. They need the C
+key is shown, and the ports by name for ufw, which stay closed. The packages of
+a release also bring the address that apt and dnf take updates of LicketySync
+from; `/etc/apt/sources.list.d/licketysync.sources` and
+`/etc/yum.repos.d/licketysync.repo` say how to switch that off. There is no
+release yet. They need the C
 library of the system the program was built on, or a newer one.
 `packaging/linux/in-container.sh`, in place of `packaging/package.sh` and with
 docker, builds it for other systems than yours: for Ubuntu 22.04, RHEL 9 and

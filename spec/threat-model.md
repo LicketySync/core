@@ -1894,7 +1894,16 @@ code typed by hand carries that list to the computer that signs (`packaging/sign
 the `.rpm` files have an OpenPGP signature of their own, made after the comparison and changing
 nothing else in them. The draft is published only if it holds what was signed and nothing else
 (GitHub adds archives of the source), its tag still names that commit, and GitHub lets nobody change
-a published release's files (`packaging/publish_release.py`). What that gives: whoever takes over
+a published release's files (`packaging/publish_release.py`). apt and dnf take updates from static
+lists that a key of their own signs, kept in the same way, so that signing them again never takes
+out the keys of the releases; every package also knows a spare key, kept elsewhere. The lists hold
+only whole versions whose release signatures were good, whatever the programs that wrote them put in
+(`packaging/sign_repository.py`), and are not published over newer ones
+(`packaging/publish_repository.py`). What a package installs keeps that repository to the package
+`licketysync`, and dnf to signed packages as well; that host is asked only when apt or dnf looks for
+updates, which the person can switch off. A version that replaces a key also changes the address that
+dnf keeps accepted keys under, so that neither apt nor dnf goes on taking lists signed with the old
+one. What that gives: whoever takes over
 that host cannot give a bad file to someone who already has our key and updates with apt or dnf or
 checks the signature. Updates through other package managers rest on the accounts there. Residuals:
 a first download is not protected, since the page, the files and the keys shown there hang on one
@@ -1924,8 +1933,13 @@ decide on it, which may lead into a folder, nor while the system names no home d
 account, as when a company's directory does not answer; the static Linux programs leave their tables
 of functions writable once they run, though the file marks them, and lack glibc's checks of buffer
 sizes; whoever controls the package repository's host can hold back a new version, for as long as
-the signed index is valid with apt and without a sign with dnf; and a stolen repository key can ship
-a bad LicketySync, whose install scripts run as root, though no other package. Every Linux program
+the signed index is valid with apt, 183 days, and without a sign with dnf, and sees the address of
+each computer that asks for updates; and a stolen repository key can ship a bad LicketySync, whose
+install scripts run as root, though under no other name, to every computer that does not yet have a
+version without that key; rpm keeps every key that it accepted, for the packages of any repository
+and after LicketySync is removed, so with an `.rpm` a stolen one, together with another repository's
+host, can ship other packages where dnf does not check that repository's lists, until the person
+removes the key; and what the lists say a package needs is not compared with the package. Every Linux program
 is built to load at a random address (`packaging/linux/check-hardened.sh`). The same commit gives
 the same Linux programs, page, bills of materials, archives and packages on every x86-64 Linux
 computer (`packaging/linux/in-container.sh`), so that anyone can compare. Every such build shares

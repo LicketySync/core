@@ -1,0 +1,9 @@
+# Updates of LicketySync, for apt. To switch them off, change "yes" to "no";
+# later versions of the package leave that as it is.
+Enabled: yes
+Types: deb
+URIs: https://packages.licketysync.com/deb
+Suites: stable
+Components: main
+Architectures: @ARCHITECTURE@
+Signed-By: /usr/share/keyrings/licketysync-repository.gpg

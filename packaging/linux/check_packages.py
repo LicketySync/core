@@ -3,7 +3,8 @@
 be for the program's processor: the same files, each with the content it was
 made from and the time SOURCE_DATE_EPOCH, all of them root's and closed to
 changes by others; what the packages need; and the scripts: one that runs before
-a removal and, in the .deb for 32-bit ARM, one that runs before an installation.
+a removal and, in the .deb, one before an installation and one after a removal,
+in the .rpm one after an installation.
 Usage: SOURCE_DATE_EPOCH=TIME python3 -I packaging/linux/check_packages.py BUILT PACKAGES
 BUILT is what packaging/package.sh made, PACKAGES the directory with both."""
 
@@ -25,6 +26,10 @@ HOME = "/usr/lib/licketysync"
 # The directory that no other package has.
 OWN = {HOME}
 FIREWALL = "/etc/ufw/applications.d/licketysync"
+KEYS = os.path.join(TOP, "packaging/repository-keys")
+SOURCE = "/etc/apt/sources.list.d/licketysync.sources"
+PREFERENCES = "/etc/apt/preferences.d/licketysync"
+YUM = "/etc/yum.repos.d/licketysync.repo"
 LICENCE = "/usr/share/licenses/licketysync/LICENSE"
 SITE = "https://licketysync.com"
 SUMMARY = "Keeps your folders the same on all your devices"
@@ -46,7 +51,34 @@ def read(*path):
         return f.read()
 
 
-def expected(built, kind):
+def repository(kind, architecture):
+    """The files that say where updates come from, once there are keys for that."""
+    if not os.path.exists(KEYS):
+        return {}
+    here = os.path.join(LINUX, "repository")
+    if kind == "deb":
+        source = read(here, "licketysync.sources").replace(b"@ARCHITECTURE@", architecture.encode())
+        return {
+            SOURCE: (0o644, source),
+            PREFERENCES: (0o644, read(here, "preferences")),
+            "/usr/share/keyrings/licketysync-repository.gpg": (0o644, read(KEYS, "licketysync-repository.gpg")),
+        }
+    key = "/etc/pki/rpm-gpg/RPM-GPG-KEY-licketysync"
+    trusted = [
+        read(TOP, "packaging/release-keys/licketysync.asc"),
+        read(KEYS, "licketysync-repository.asc"),
+        read(KEYS, "licketysync-repository2.asc"),
+    ]
+    keys = hashlib.sha256(b"".join(trusted)).hexdigest()[:16].encode()
+    return {
+        YUM: (0o644, read(here, "licketysync.repo").replace(b"@KEYS@", keys)),
+        key: (0o644, trusted[0]),
+        f"{key}-repository": (0o644, trusted[1]),
+        f"{key}-repository2": (0o644, trusted[2]),
+    }
+
+
+def expected(built, kind, architecture):
     """Each file of a package: its mode, and its content or where it leads."""
     share = os.path.join(built, "share")
     files = {
@@ -79,7 +111,7 @@ def expected(built, kind):
     else:
         files["/usr/share/zsh/site-functions/_licketysync"] = (0o644, zsh)
         files[LICENCE] = (0o644, read(TOP, "LICENSE"))
-    return files
+    return files | repository(kind, architecture)
 
 
 def plain(path, content):
@@ -285,15 +317,19 @@ def main():
     names = [f"licketysync_{version}-1_{debian}.deb", f"licketysync-{version}-1.{red_hat}.rpm"]
     same("the packages", sorted(os.listdir(packages)), sorted(names))
 
+    # The files that a person may change, and the package then leaves alone.
+    settings = [FIREWALL, *([SOURCE, PREFERENCES] if os.path.exists(KEYS) else [])]
     files, directories, control = deb(os.path.join(packages, names[0]))
-    same_files("the .deb", files, expected(built, "deb"))
+    same_files("the .deb", files, expected(built, "deb", debian))
     same("the .deb: directories with another mode", {at for at, mode in directories.items() if mode != 0o755}, set())
-    scripts = {"prerm": (0o755, script)}
-    if debian == "armhf":
-        scripts["preinst"] = (0o755, read(LINUX, "preinst-armhf.sh"))
+    scripts = {
+        "prerm": (0o755, script),
+        "preinst": (0o755, read(LINUX, "preinst.sh")),
+        "postrm": (0o755, read(LINUX, "postrm.sh")),
+    }
     same("the .deb: control files", sorted(control), sorted(["conffiles", "control", "md5sums", *scripts]))
     same("the .deb: the scripts", {name: control[name] for name in scripts}, scripts)
-    same("the .deb: conffiles", control["conffiles"][1].decode().split(), [FIREWALL])
+    same("the .deb: conffiles", sorted(control["conffiles"][1].decode().split()), sorted(settings))
     fields = dict(re.findall(r"^([A-Za-z-]+): (.*(?:\n .*)*)$", control["control"][1].decode(), re.M))
     # A static program names no library, and its packages ask for none.
     static = b"\0libc.so.6\0" not in program
@@ -316,11 +352,13 @@ def main():
     same("the .deb: its fields", fields, want)
 
     files, directories, head = rpm(os.path.join(packages, names[1]))
-    same_files("the .rpm", files, expected(built, "rpm"))
+    same_files("the .rpm", files, expected(built, "rpm", red_hat))
     same("the .rpm: directories", directories, dict.fromkeys(OWN, 0o755))
-    same("the .rpm: scripts", head["scripts"], {"preun": [script.decode()], "preun program": ["/bin/sh"]})
-    # 1 is a configuration file and 128 a licence.
-    same("the .rpm: what its files are", head["flags"], {FIREWALL: 1, LICENCE: 128})
+    scripts = {"preun": [script.decode()], "post": [read(LINUX, "rpm-post.sh").decode()]}
+    same("the .rpm: scripts", head["scripts"], scripts | {f"{it} program": ["/bin/sh"] for it in scripts})
+    # 1 is a configuration file, 16 one that is never replaced, 128 a licence.
+    flags = {FIREWALL: 1, LICENCE: 128, **({YUM: 17} if os.path.exists(KEYS) else {})}
+    same("the .rpm: what its files are", head["flags"], flags)
     needs = {it for it in head["requires"] if not it.startswith("rpmlib(")}
     libraries = set() if static else {f"libc.so.6(GLIBC_{glibc[1]})(64bit)", "libgcc_s.so.1()(64bit)"}
     same("the .rpm: needs", needs, {"/bin/sh", *libraries})

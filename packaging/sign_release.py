@@ -69,15 +69,17 @@ class ProgramFailed(SystemExit):
     """Something else than a check: a program could not do its work."""
 
 
-def run(*words, say=None, env=None, may_fail=False, timeout=None):
-    """What a program writes; stops if it fails. `say` is its standard input."""
+def run(*words, say=None, env=None, may_fail=False, timeout=None, cwd=None, errors=subprocess.STDOUT):
+    """What a program writes; stops if it fails. `say` is its standard input, and
+    `errors` where its complaints go: None leaves them to the terminal."""
     try:
         done = subprocess.run(
             words,
             input=say or "",
             env=env,
             stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
+            stderr=errors,
+            cwd=cwd,
             text=True,
             errors="replace",
             timeout=timeout,
@@ -222,13 +224,13 @@ def without_signature(path):
     return data[:96], data[end:]
 
 
-def openpgp_fingerprint(public):
+def openpgp_fingerprint(public, name=OPENPGP):
     with tempfile.TemporaryDirectory() as home:  # or gpg uses the person's own directory
         words = "--homedir", home, "--batch", "--no-options", "--show-keys", "--with-colons"
-        said = run("gpg", *words, os.path.join(public, OPENPGP))
+        said = run("gpg", *words, os.path.join(public, name))
     keys = re.findall(r"^fpr:(?:[^:]*:){8}([0-9A-F]{40}):", said, re.M)
     if len(keys) != 1:
-        sys.exit(f"{public}/{OPENPGP} is not one OpenPGP key")
+        sys.exit(f"{public}/{name} is not one OpenPGP key")
     return keys[0]
 
 
@@ -307,6 +309,10 @@ class OpenPGP:
         if passphrase is not None:
             words = ("--pinentry-mode", "loopback", "--passphrase-fd", "0", *words)
         return run("gpg", "--batch", "--quiet", "--no-options", *words, say=passphrase, env=self.env)
+
+    def fingerprints(self):
+        """Of every key that is here, secret ones included."""
+        return set(re.findall(r"^fpr:(?:[^:]*:){8}([0-9A-F]{40}):", self.gpg("--with-colons", "--list-secret-keys"), re.M))
 
     def unlock(self, passphrase):
         """The agent keeps the passphrase for the ten minutes that follow."""
