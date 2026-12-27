@@ -41,9 +41,10 @@
 //! them.
 //!
 //! **Reports.** The disk looks for changes when it is told to: whoever runs it
-//! calls [`FolderDisk::scan`] for each area a watcher names, on a timer for the
-//! whole folder, and again soon while [`FolderDisk::has_suspects`]. The first
-//! scan, as the folder opens, is the disk's own.
+//! calls [`FolderDisk::scan`] for each area a watcher of [`FolderDisk::root`]
+//! names, on a timer for the whole folder, and again soon for what
+//! [`FolderDisk::doubts`] names. The first scan, as the folder opens, is the
+//! disk's own.
 //!
 //! **A listing** ([`Action::List`]) is a scan of its own whose pages are kept in
 //! memory until the last is asked for. It hides what a scan skips and every
@@ -149,6 +150,9 @@ use temps::Temps;
 /// of 4 KB can name 2 048, and each directory on the way costs its own path's
 /// memory (TM-22).
 const MAX_LEVELS: usize = 128;
+
+/// The most listings that [`FolderDisk::doubts`] asks for; else the whole folder.
+const MAX_DOUBTS: usize = 256;
 
 /// The grain of a file's times, in nanoseconds; and of those that are whole
 /// seconds.
@@ -551,25 +555,38 @@ impl FolderDisk {
     }
 
     /// Looks for changes in `area`; what there is to report comes from
-    /// [`FolderDisk::poll`]. A folder in trouble is tried again first.
-    pub fn scan(&mut self, area: &Area) {
+    /// [`FolderDisk::poll`]. A folder in trouble is tried again first. What was
+    /// found is for the watcher of [`FolderDisk::root`].
+    ///
+    /// # Errors
+    /// [`ResolveError::RootChanged`]: the folder is closed, or was opened just now
+    /// and scanned whole. Any other: nothing can be said of `area`, and the
+    /// folder stays open.
+    pub fn scan(&mut self, area: &Area) -> Result<Scan, ResolveError> {
         if self.open.is_none() {
             self.reopen();
-        } else {
-            self.look_over(area);
+            return Err(ResolveError::RootChanged);
         }
+        self.look_over(area)
     }
 
     /// [`FolderDisk::scan`] of an open folder.
-    fn look_over(&mut self, area: &Area) {
-        if !self.is_present() || !self.is_own() {
-            return;
+    fn look_over(&mut self, area: &Area) -> Result<Scan, ResolveError> {
+        if !self.is_present() {
+            // It may only be that this cannot be told now.
+            return Err(match self.open {
+                Some(_) => ResolveError::Io(ErrorKind::Other.into()),
+                None => ResolveError::RootChanged,
+            });
+        }
+        if !self.is_own() {
+            return Err(ResolveError::RootChanged);
         }
         if self.trouble.is_some() {
             self.probe();
         }
         let now = (self.clock)();
-        let Some(open) = &mut self.open else { return };
+        let open = self.open.as_mut().ok_or(ResolveError::RootChanged)?;
         open.settle(now);
         let root = &open.root;
         let scanned = scan_all(root, area).map(|scan| (rules::of_scan(root, area, &scan), scan));
@@ -577,11 +594,14 @@ impl FolderDisk {
         self.count_after(bare);
         // The files may be another state's by now.
         if !self.is_own() {
-            return;
+            return Err(ResolveError::RootChanged);
         }
-        let Some(open) = &mut self.open else { return };
+        let open = self.open.as_mut().ok_or(ResolveError::RootChanged)?;
         match scanned {
-            Ok((Some(barred), _)) => self.bar(barred),
+            Ok((Some(barred), _)) => {
+                self.bar(barred);
+                Err(ResolveError::RootChanged)
+            }
             Ok((None, scan)) => {
                 let whole = *area == Area::WHOLE;
                 open.scan_due &= !whole;
@@ -592,11 +612,29 @@ impl FolderDisk {
                     path.map_or(0, |path| sight::evidence(root, &path))
                 };
                 open.news.retry(area, now, evidence);
+                Ok(scan)
             }
-            Err(ResolveError::RootChanged) => self.close(Trouble::Gone),
-            // Nothing can be said; the next scan may.
-            Err(_) => {}
+            Err(e) => {
+                if matches!(e, ResolveError::RootChanged) {
+                    self.close(Trouble::Gone);
+                }
+                Err(e)
+            }
         }
+    }
+
+    /// The root of the folder while it is open, for a watcher: another each time
+    /// it opens. Whoever holds it keeps its disk from being unmounted.
+    #[must_use]
+    pub fn root(&self) -> Option<&Arc<Root>> {
+        self.open.as_ref().map(|open| &open.root)
+    }
+
+    /// Whether something is wrong with the folder that a [`FolderDisk::scan`] may
+    /// find ended, and that no watcher tells of.
+    #[must_use]
+    pub const fn has_trouble(&self) -> bool {
+        self.trouble.is_some()
     }
 
     /// An event named the file at `path`: it is reported even if it is as the
@@ -614,13 +652,31 @@ impl FolderDisk {
         }
     }
 
-    /// Whether a scan is wanted soon: one or a look found a path gone, and another
-    /// of the same area must follow before that is a deletion; or more files were
-    /// named by events than are kept one by one, which one of the whole folder
-    /// sorts out.
+    /// The areas to scan again soon; `None` while paths wait to be looked at, which
+    /// [`FolderDisk::poll`] does. If it says that there is nothing to do and they
+    /// still wait, that could not be told now, and it is to be called again soon.
+    ///
+    /// They are in doubt: one scan or a look found a path gone there, and another
+    /// must follow before that is a deletion; or what is there could not be told;
+    /// or more files were named by events than are kept one by one, which a scan
+    /// of the whole folder sorts out. It may take a few rounds until there are
+    /// none.
     #[must_use]
-    pub fn has_suspects(&self) -> bool {
-        self.open.as_ref().is_some_and(|o| o.news.has_suspects())
+    pub fn doubts(&self) -> Option<Vec<Area>> {
+        let Some(open) = &self.open else {
+            return Some(Vec::new());
+        };
+        if open.news.has_next() {
+            return None;
+        }
+        let listing = |dir: &str| {
+            let dir = (!dir.is_empty()).then(|| self.policy.index_path(dir));
+            dir.transpose().ok().map(Area::listing)
+        };
+        Some(open.news.doubts(MAX_DOUBTS).map_or_else(
+            || vec![Area::WHOLE],
+            |dirs| dirs.into_iter().filter_map(listing).collect(),
+        ))
     }
 
     /// Opens the folder, puts right what a crash left, and has everything to
@@ -630,7 +686,8 @@ impl FolderDisk {
         self.offered = None;
         self.trouble = self.try_open().err();
         if self.open.is_some() {
-            self.look_over(&Area::WHOLE);
+            // How it went shows in the folder itself.
+            let _ = self.look_over(&Area::WHOLE);
         }
         if self.open.as_ref().is_some_and(|open| open.scan_due) {
             self.close(Trouble::Gone);
@@ -878,13 +935,15 @@ impl FolderDisk {
             }
             let open = self.open.as_mut()?;
             if open.is_stuck(&path) {
+                open.news.unsure(path);
                 continue;
             }
             let Ok(index_path) = open.root.policy().index_path(&path) else {
                 continue;
             };
-            // An error says nothing of the path; the next scan finds it again.
+            // An error says nothing of the path.
             let Ok(sight) = sight(&open.root, &index_path) else {
+                open.news.unsure(path);
                 continue;
             };
             let seen = open.seen(&path, &sight);

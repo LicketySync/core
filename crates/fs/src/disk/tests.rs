@@ -98,12 +98,17 @@ impl Files {
         None
     }
 
+    /// Whether [`FolderDisk::doubts`] names anything, with nothing left to look at.
+    fn is_in_doubt(&self) -> bool {
+        !self.disk.doubts().unwrap().is_empty()
+    }
+
     /// All the disk has to say, after two scans.
     fn news(&mut self) -> Vec<DiskEvent> {
         for _ in 0..2 {
             // The disk's own first, if one is due.
             self.heard.extend(std::iter::from_fn(|| self.disk.poll()));
-            self.disk.scan(&Area::WHOLE);
+            let _ = self.disk.scan(&Area::WHOLE);
             self.heard.extend(std::iter::from_fn(|| self.disk.poll()));
         }
         std::mem::take(&mut self.heard)
@@ -548,10 +553,10 @@ fn a_held_file_whose_directory_is_away_is_told_after_the_folder_was_closed() {
     assert!(matches!(files.disk.poll(), Some(DiskEvent::Folder { .. })));
     let (root, away) = (files.scratch.root(), files.scratch.outside().join("root"));
     Scratch::rename_paths(&root, &away);
-    files.disk.scan(&Area::WHOLE);
+    let _ = files.disk.scan(&Area::WHOLE);
     assert!(files.disk.open.is_none());
     Scratch::rename_paths(&away, &root);
-    files.disk.scan(&Area::WHOLE);
+    let _ = files.disk.scan(&Area::WHOLE);
     let mut events = std::iter::from_fn(|| files.disk.poll());
     assert!(events.any(|event| matches!(event,
         DiskEvent::Report { path, seen: Seen::Unseen, .. } if path == "d/f")));
@@ -775,18 +780,18 @@ fn one_scan_alone_finds_no_deletion() {
         };
         let aside = files.scratch.outside().join("aside");
         Scratch::rename_paths(&files.scratch.at(path), &aside);
-        files.disk.scan(&area(path));
-        assert!(files.disk.has_suspects());
+        let _ = files.disk.scan(&area(path));
+        assert!(files.is_in_doubt());
         assert_eq!(files.disk.poll(), None);
         // Back, as after a save by way of another name.
         Scratch::rename_paths(&aside, &files.scratch.at(path));
-        files.disk.scan(&area(path));
-        assert!(!files.disk.has_suspects());
+        let _ = files.disk.scan(&area(path));
         files.reports();
+        assert!(!files.is_in_doubt());
         files.scratch.remove(path);
-        files.disk.scan(&area(path));
+        let _ = files.disk.scan(&area(path));
         assert_eq!(files.disk.poll(), None);
-        files.disk.scan(&area(path));
+        let _ = files.disk.scan(&area(path));
         let report = DiskEvent::Report {
             folder: FOLDER,
             path: path.into(),
@@ -1020,8 +1025,8 @@ fn files_gone_with_the_marker_are_not_deleted() {
     });
     // Two scans found it gone, and then the marker went.
     files.scratch.remove("a");
-    files.disk.scan(&Area::WHOLE);
-    files.disk.scan(&Area::WHOLE);
+    let _ = files.disk.scan(&Area::WHOLE);
+    let _ = files.disk.scan(&Area::WHOLE);
     files.scratch.remove(MARK);
     let gone = DiskEvent::Folder {
         folder: FOLDER,
@@ -1051,7 +1056,9 @@ fn stands(trouble: Option<Trouble>) -> DiskEvent {
 #[test]
 fn a_folder_that_comes_back_before_it_was_said_gone_is_said_so_all_the_same() {
     let notices: [fn(&mut Files); 3] = [
-        |files| files.disk.scan(&Area::WHOLE),
+        |files| {
+            let _ = files.disk.scan(&Area::WHOLE);
+        },
         |files| assert_eq!(files.look("b"), LATER_GONE),
         // Closed for another reason, and said to be.
         |files| {
@@ -1063,7 +1070,7 @@ fn a_folder_that_comes_back_before_it_was_said_gone_is_said_so_all_the_same() {
     for notice in notices {
         let mut files = holding(&["a", "b"]);
         away_and_back(&mut files, "a", notice);
-        files.disk.scan(&Area::WHOLE);
+        let _ = files.disk.scan(&Area::WHOLE);
         assert_eq!(files.disk.poll(), Some(stands(Some(Trouble::Gone))));
         assert_eq!(files.disk.poll(), Some(stands(None)));
         assert!(!matches!(files.disk.poll(), Some(DiskEvent::Folder { .. })));
@@ -1075,12 +1082,14 @@ fn a_folder_said_gone_that_comes_and_goes_unheard_is_said_back_once() {
     let mut files = holding(&["a"]);
     let (root, away) = (files.scratch.root(), files.scratch.outside().join("away"));
     Scratch::rename_paths(&root, &away);
-    files.disk.scan(&Area::WHOLE);
+    let _ = files.disk.scan(&Area::WHOLE);
     assert_eq!(files.disk.poll(), Some(stands(Some(Trouble::Gone))));
     Scratch::rename_paths(&away, &root);
-    files.disk.scan(&Area::WHOLE);
-    away_and_back(&mut files, "none", |files| files.disk.scan(&Area::WHOLE));
-    files.disk.scan(&Area::WHOLE);
+    let _ = files.disk.scan(&Area::WHOLE);
+    away_and_back(&mut files, "none", |files| {
+        let _ = files.disk.scan(&Area::WHOLE);
+    });
+    let _ = files.disk.scan(&Area::WHOLE);
     assert_eq!(files.trouble(), [None]);
     assert_eq!(files.trouble(), []);
 }
@@ -1089,9 +1098,11 @@ fn a_folder_said_gone_that_comes_and_goes_unheard_is_said_back_once() {
 fn a_folder_that_cannot_be_looked_for_stays_open_and_answers_nothing() {
     let mut files = holding(&["a"]);
     fault::run_out(true);
-    files.disk.scan(&Area::WHOLE);
+    let scan = files.disk.scan(&Area::WHOLE);
     let look = files.look("a");
     fault::run_out(false);
+    // Not that the root is another: it is to be scanned again soon.
+    assert!(matches!(scan, Err(ResolveError::Io(_))), "{scan:?}");
     assert_eq!(look, LATER_IO);
     assert_eq!(files.news(), []);
 }
@@ -1115,18 +1126,18 @@ fn a_path_the_archive_emptied_is_not_deleted_once_the_folder_is_back() {
 fn a_path_answered_absent_is_suspected_no_longer() {
     let mut files = holding(&["a"]);
     files.scratch.remove("a");
-    files.disk.scan(&Area::WHOLE);
-    assert!(files.disk.has_suspects());
+    let _ = files.disk.scan(&Area::WHOLE);
+    assert!(files.is_in_doubt());
     assert_eq!(files.look("a"), Outcome::Seen(Seen::Absent));
-    assert!(!files.disk.has_suspects());
+    assert!(!files.is_in_doubt());
     // Nor does that scan count for a file placed since.
     assert_eq!(files.fill(0, b"new"), Outcome::Done(None));
     let placed = files.place("a", Expected::Absent, 3);
     assert!(matches!(placed, Outcome::Done(Some(_))), "{placed:?}");
     files.scratch.remove("a");
-    files.disk.scan(&Area::WHOLE);
+    let _ = files.disk.scan(&Area::WHOLE);
     assert_eq!(files.disk.poll(), None);
-    files.disk.scan(&Area::WHOLE);
+    let _ = files.disk.scan(&Area::WHOLE);
     let told = files.disk.poll();
     assert!(matches!(
         told,
@@ -1141,10 +1152,11 @@ fn a_path_answered_absent_is_suspected_no_longer() {
 fn a_listing_leaves_what_is_suspected_beneath_it() {
     let mut files = holding(&["d/a", "b"]);
     files.scratch.remove("d/a");
-    files.disk.scan(&Area::WHOLE);
-    files.disk.scan(&Area::listing(None));
-    assert!(files.disk.has_suspects());
-    files.disk.scan(&Area::WHOLE);
+    let _ = files.disk.scan(&Area::WHOLE);
+    let _ = files.disk.scan(&Area::listing(None));
+    drain(&mut files);
+    assert!(files.is_in_doubt());
+    let _ = files.disk.scan(&Area::WHOLE);
     let mut told = std::iter::from_fn(|| files.disk.poll());
     assert!(told.any(
         |event| matches!(event, DiskEvent::Report { path, seen: Seen::Absent, .. } if path == "d/a")
@@ -1194,6 +1206,7 @@ fn a_directory_left_as_it_is_does_not_end_the_trouble() {
         });
         assert_eq!(placed, Outcome::Done(Some(dir)));
         assert_eq!(files.disk.trouble, Some(Trouble::ReadOnly));
+        assert!(files.disk.root().is_some() && files.disk.has_trouble());
     });
 }
 
@@ -1379,7 +1392,7 @@ fn a_deletion_told_leaves_no_suspect() {
     let mut files = holding(&["a"]);
     files.scratch.remove("a");
     for _ in 0..3 {
-        files.disk.scan(&Area::WHOLE);
+        let _ = files.disk.scan(&Area::WHOLE);
     }
     assert!(matches!(
         files.disk.poll(),
@@ -1388,7 +1401,7 @@ fn a_deletion_told_leaves_no_suspect() {
             ..
         })
     ));
-    assert!(!files.disk.has_suspects());
+    assert!(!files.is_in_doubt());
 }
 
 #[test]
@@ -1424,7 +1437,7 @@ fn told(news: &[DiskEvent]) -> Vec<String> {
 fn a_scan_alone_finds_the_marker_gone() {
     let mut files = holding(&["a"]);
     files.scratch.remove(MARK);
-    files.disk.scan(&Area::WHOLE);
+    let _ = files.disk.scan(&Area::WHOLE);
     assert_eq!(files.disk.poll(), Some(stands(Some(Trouble::Gone))));
 }
 
@@ -1433,7 +1446,7 @@ fn a_scan_alone_finds_the_root_moved() {
     let mut files = holding(&["a"]);
     let (root, away) = (files.scratch.root(), files.scratch.outside().join("away"));
     Scratch::rename_paths(&root, &away);
-    files.disk.scan(&Area::WHOLE);
+    let _ = files.disk.scan(&Area::WHOLE);
     assert_eq!(files.disk.poll(), Some(stands(Some(Trouble::Gone))));
 }
 
@@ -1444,7 +1457,7 @@ fn a_scan_of_a_part_is_not_the_first_scan_of_all() {
     Scratch::save(&files.scratch.at("d/b"), b"one");
     assert_eq!(files.disk.poll(), Some(stands(None)));
     let dir = Some(POLICY.index_path("d").unwrap());
-    files.disk.scan(&Area { dir, ..Area::WHOLE });
+    let _ = files.disk.scan(&Area { dir, ..Area::WHOLE });
     let news = drain(&mut files);
     assert_eq!(told(&news), ["a", "d", "d/b"]);
 }
@@ -1501,7 +1514,7 @@ fn held_files_that_cannot_be_listed_stop_every_path() {
     }
     let mut files = holding(&["a"]);
     files.scratch.chmod(".licketysync/held", 0);
-    files.disk.scan(&Area::WHOLE);
+    let _ = files.disk.scan(&Area::WHOLE);
     assert_eq!(files.look("g"), LATER_IO);
     files.scratch.chmod(".licketysync/held", 0o700);
     assert_eq!(files.look("g"), Outcome::Seen(Seen::Absent));
@@ -1836,13 +1849,13 @@ fn tm_35_a_folder_with_another_tag_is_neither_changed_nor_read_as_deleted() {
         assert_eq!(files.get(action.clone()), LATER_GONE, "{action:?}");
         assert_eq!(files.disk.poll(), Some(said(Some(Trouble::Gone), None)));
         assert!(Scratch::holds(&files.scratch.at("a"), b"one"));
-        files.disk.scan(&Area::WHOLE);
+        let _ = files.disk.scan(&Area::WHOLE);
         assert_eq!(files.disk.poll(), Some(said(None, Some(OTHER))));
         assert_eq!(files.reports(), BTreeMap::new());
         // Nor is anything there put in order before the engine knows it.
         files.scratch.file(".licketysync/tmp/t9", b"new");
         assert_eq!(files.get(action), LATER_GONE);
-        files.disk.scan(&Area::WHOLE);
+        let _ = files.disk.scan(&Area::WHOLE);
         assert!(files.scratch.read(".licketysync/tmp/t9").is_some());
         let mark = Action::Mark {
             old: OTHER,
@@ -1861,11 +1874,11 @@ fn tm_35_a_folder_with_the_tag_before_the_last_is_not_put_in_order() {
     let mut files = tagged();
     files.news();
     put_tag(&files.scratch, Tag::default());
-    files.disk.scan(&Area::WHOLE);
+    let _ = files.disk.scan(&Area::WHOLE);
     files.scratch.file(".licketysync/tmp/t9", b"new");
-    files.disk.scan(&Area::WHOLE);
+    let _ = files.disk.scan(&Area::WHOLE);
     while files.disk.poll().is_some() {}
-    files.disk.scan(&Area::WHOLE);
+    let _ = files.disk.scan(&Area::WHOLE);
     assert!(files.scratch.read(".licketysync/tmp/t9").is_some());
 }
 
@@ -1899,7 +1912,8 @@ fn tm_35_a_scan_during_which_the_tag_changes_reports_nothing() {
             Scratch::save(&root.join(MARK), mark_with(OTHER).as_bytes());
         }
     };
-    fault::while_read(hook, || files.disk.scan(&Area::WHOLE));
+    let scan = fault::while_read(hook, || files.disk.scan(&Area::WHOLE));
+    assert!(matches!(scan, Err(ResolveError::RootChanged)), "{scan:?}");
     assert_eq!(files.disk.poll(), Some(said(Some(Trouble::Gone), None)));
     assert_eq!(files.disk.poll(), None);
 }
@@ -1909,14 +1923,15 @@ fn tm_35_a_scan_during_which_the_tag_changes_reports_nothing() {
 fn a_folder_opened_once_its_tag_was_named_is_not_said_to_be_gone_again() {
     let mut files = tagged();
     put_tag(&files.scratch, OTHER);
-    files.disk.scan(&Area::WHOLE);
+    let scan = files.disk.scan(&Area::WHOLE);
+    assert!(matches!(scan, Err(ResolveError::RootChanged)), "{scan:?}");
     assert_eq!(files.disk.poll(), Some(said(Some(Trouble::Gone), None)));
     // The right one is there for a moment.
     put_tag(&files.scratch, MINE);
-    files.disk.scan(&Area::WHOLE);
+    let _ = files.disk.scan(&Area::WHOLE);
     put_tag(&files.scratch, OTHER);
-    files.disk.scan(&Area::WHOLE);
-    files.disk.scan(&Area::WHOLE);
+    let _ = files.disk.scan(&Area::WHOLE);
+    let _ = files.disk.scan(&Area::WHOLE);
     assert_eq!(files.disk.poll(), Some(said(None, Some(OTHER))));
     let mark = Action::Mark {
         old: OTHER,
@@ -1941,12 +1956,12 @@ fn tm_35_a_change_of_tag_that_waited_leaves_the_tag_of_a_backup() {
             },
         };
         files.disk.ask(Ticket(77), request);
-        files.disk.scan(&Area::WHOLE);
+        let _ = files.disk.scan(&Area::WHOLE);
         let mut told = Vec::new();
         if told_between {
             told.extend(files.disk.poll());
         }
-        files.disk.scan(&Area::WHOLE);
+        let _ = files.disk.scan(&Area::WHOLE);
         told.extend(std::iter::from_fn(|| files.disk.poll()));
         assert_eq!(told[0], said(Some(Trouble::Gone), None));
         assert_eq!(told[1], said(None, Some(OTHER)));
@@ -1956,7 +1971,7 @@ fn tm_35_a_change_of_tag_that_waited_leaves_the_tag_of_a_backup() {
         };
         assert!(told.contains(&answered), "{told:?}");
         // The folder that is here now stands as it was told.
-        files.disk.scan(&Area::WHOLE);
+        let _ = files.disk.scan(&Area::WHOLE);
         told.extend(std::iter::from_fn(|| files.disk.poll()));
         let folder = told
             .iter()
@@ -1974,7 +1989,7 @@ fn tm_35_a_report_that_waited_tells_nothing_of_a_backups_files() {
     for path in ["b", "c"] {
         files.scratch.file(path, b"mine");
     }
-    files.disk.scan(&Area::WHOLE);
+    let _ = files.disk.scan(&Area::WHOLE);
     assert!(matches!(files.disk.poll(), Some(DiskEvent::Report { .. })));
     Scratch::save(&files.scratch.at("c"), b"older");
     put_tag(&files.scratch, OTHER);
@@ -1986,7 +2001,7 @@ fn tm_35_a_report_that_waited_tells_nothing_of_a_backups_files() {
 fn tm_35_the_tag_is_looked_at_after_the_file_it_vouches_for() {
     let mut files = tagged();
     Scratch::save(&files.scratch.at("a"), b"changed!");
-    files.disk.scan(&Area::WHOLE);
+    let _ = files.disk.scan(&Area::WHOLE);
     let at = files.scratch.at("a");
     let mut save = Some(move || Scratch::save(&at, b"a later one"));
     let hook = move || save.take().into_iter().for_each(|save| save());
@@ -2174,7 +2189,7 @@ fn an_event_waits_until_its_file_can_be_seen() {
     hold(&files, "d/a");
     files.scratch.chmod("d", 0o500);
     files.scratch.chmod(".licketysync/archive", 0o500);
-    files.disk.scan(&Area::WHOLE);
+    let _ = files.disk.scan(&Area::WHOLE);
     files.disk.event(&POLICY.index_path("d/a").unwrap());
     let stuck = files.disk.open.as_ref().unwrap().is_stuck("d/a");
     assert!(stuck, "the test's premise");
@@ -2269,7 +2284,7 @@ fn an_event_of_a_folder_that_is_gone_waits_for_it() {
             files.disk.event(&a);
         }
         // This finds the folder gone.
-        files.disk.scan(&Area::WHOLE);
+        let _ = files.disk.scan(&Area::WHOLE);
         assert!(files.disk.open.is_none(), "the test's premise");
         if !before {
             files.disk.event(&a);
@@ -2338,12 +2353,12 @@ fn a_walk_that_fails_ends_the_one_before() {
 fn a_file_listed_between_two_scans_that_miss_it_is_not_deleted() {
     let mut files = holding(&["f"]);
     files.scratch.remove("f");
-    files.disk.scan(&Area::WHOLE);
+    let _ = files.disk.scan(&Area::WHOLE);
     assert_eq!(drain(&mut files), []);
     Scratch::save(&files.scratch.at("f"), b"two");
     assert_eq!(paths_of(&walked(&mut files)), ["f"]);
     files.scratch.remove("f");
-    files.disk.scan(&Area::WHOLE);
+    let _ = files.disk.scan(&Area::WHOLE);
     let got = drain(&mut files);
     assert_eq!(told(&got), [""; 0], "one scan since it was seen");
 }
@@ -2445,7 +2460,7 @@ fn tm_22_events_past_the_limit_mark_every_file() {
         let (mark, aside) = (files.scratch.at(MARK), files.scratch.outside().join("mark"));
         if closed {
             Scratch::rename_paths(&mark, &aside);
-            files.disk.scan(&Area::WHOLE);
+            let _ = files.disk.scan(&Area::WHOLE);
         }
         too_many_events(&mut files);
         files.disk.event(&POLICY.index_path("d/b").unwrap());
@@ -2455,7 +2470,7 @@ fn tm_22_events_past_the_limit_mark_every_file() {
         // One scan for all of them, which whoever runs the disk times.
         if !closed {
             assert_eq!(drain(&mut files), []);
-            assert!(files.disk.has_suspects());
+            assert_eq!(files.disk.doubts(), Some(vec![Area::WHOLE]));
         }
         let news = files.news();
         for path in ["a", "d/b"] {
@@ -2482,8 +2497,9 @@ fn events_while_a_whole_folder_is_marked_do_not_begin_it_again() {
     let names: Vec<String> = (0..200).map(|n| format!("f{n:03}")).collect();
     let mut files = holding(&names.iter().map(String::as_str).collect::<Vec<_>>());
     too_many_events(&mut files);
-    assert!(files.disk.has_suspects());
-    files.disk.scan(&Area::WHOLE);
+    drain(&mut files);
+    assert!(files.is_in_doubt());
+    let _ = files.disk.scan(&Area::WHOLE);
     let first = POLICY.index_path("f000").unwrap();
     let mut reports = 0;
     while let Some(event) = files.disk.poll() {
@@ -2511,13 +2527,13 @@ fn a_marked_folder_marks_what_was_hidden_then() {
     let mut files = holding(&["d/b"]);
     let (mark, aside) = (files.scratch.at(MARK), files.scratch.outside().join("mark"));
     Scratch::rename_paths(&mark, &aside);
-    files.disk.scan(&Area::WHOLE);
+    let _ = files.disk.scan(&Area::WHOLE);
     too_many_events(&mut files);
     files.scratch.chmod("d", 0);
     Scratch::rename_paths(&aside, &mark);
     files.news();
     // Not shown by a scan of what is above it alone.
-    files.disk.scan(&Area {
+    let _ = files.disk.scan(&Area {
         dir: None,
         depth: Depth::Listing,
     });
@@ -2536,7 +2552,7 @@ fn a_marked_folder_marks_what_was_hidden_then() {
     files.scratch.remove("l");
     // Once the link is known to be gone, all that is there was seen: that is over.
     files.news();
-    files.disk.scan(&Area::WHOLE);
+    let _ = files.disk.scan(&Area::WHOLE);
     files.scratch.file("d/c", b"new");
     assert_eq!(named_of(&files.news(), "d/c"), [false]);
 }
@@ -2554,14 +2570,14 @@ fn a_look_that_finds_nothing_asks_for_a_scan() {
     files.get(one(None));
     files.scratch.remove("f");
     for _ in 0..2 {
-        files.disk.scan(&Area::WHOLE);
+        let _ = files.disk.scan(&Area::WHOLE);
     }
     // The page of a walk before, after the report or in its place.
     files.get(one(Some("a")));
     drain(&mut files);
-    assert!(files.disk.has_suspects());
+    assert!(files.is_in_doubt());
     assert_eq!(files.reports().get("f"), Some(&Seen::Absent));
-    assert!(!files.disk.has_suspects());
+    assert!(!files.is_in_doubt());
 }
 
 /// The bug it guards against: names that went while the folder was closed were
@@ -2577,7 +2593,7 @@ fn tm_22_files_renamed_while_a_marked_folder_is_closed_are_forgotten() {
         let shown = files.disk.open.as_ref().unwrap().news.shown();
         assert_eq!(shown, Some(1), "after {n}");
         Scratch::rename_paths(&mark, &aside);
-        files.disk.scan(&Area::WHOLE);
+        let _ = files.disk.scan(&Area::WHOLE);
         let (from, to) = (format!("f{n}"), format!("f{}", n + 1));
         files.scratch.rename(&from, &to);
         Scratch::rename_paths(&aside, &mark);
@@ -2591,9 +2607,10 @@ fn a_file_away_for_one_look_asks_for_scans_until_one_finds_it() {
     files.scratch.rename("a", "b");
     assert_eq!(files.disk.poll(), None);
     files.scratch.rename("b", "a");
-    assert!(files.disk.has_suspects());
-    files.disk.scan(&Area::WHOLE);
-    assert!(!files.disk.has_suspects());
+    assert!(files.is_in_doubt());
+    let _ = files.disk.scan(&Area::WHOLE);
+    drain(&mut files);
+    assert!(!files.is_in_doubt());
 }
 
 #[test]
@@ -2608,4 +2625,167 @@ fn a_directory_that_goes_just_before_its_own_listing_hides_itself() {
         walk.page(None, 9, |_, entry| sight::listed(entry))
             .hides("d/a")
     );
+}
+
+/// Scans what the disk asks for, until it asks for nothing more; how often.
+fn settle_doubts(files: &mut Files) -> usize {
+    for round in 0..10 {
+        files.heard.extend(std::iter::from_fn(|| files.disk.poll()));
+        let doubts = files.disk.doubts().unwrap();
+        if doubts.is_empty() {
+            return round;
+        }
+        for area in doubts {
+            let _ = files.disk.scan(&area);
+        }
+    }
+    panic!("it asks for ever: {:?}", files.disk.doubts());
+}
+
+fn listings(dirs: &[&str]) -> Vec<Area> {
+    let dir = |dir: &&str| (!dir.is_empty()).then(|| POLICY.index_path(dir).unwrap());
+    dirs.iter().map(dir).map(Area::listing).collect()
+}
+
+/// A watcher may name an area only once: the disk itself knows what to scan again.
+#[cfg(unix)]
+#[test]
+fn what_is_gone_is_told_after_the_scans_the_disk_asks_for() {
+    // What is removed, what is scanned, and what the disk then asks for.
+    let whole = Area::WHOLE;
+    let cases: [(&str, Area, &[&str]); 6] = [
+        ("a", whole.clone(), &[""]),
+        ("d/b", whole.clone(), &["d"]),
+        ("d/e/c", whole.clone(), &["d/e"]),
+        // One listing shows all that went with a directory.
+        ("d", whole, &[""]),
+        ("d/e", listings(&["d"]).remove(0), &["d"]),
+        // The directory that was named is itself gone, which its own listing
+        // cannot say.
+        ("d", listings(&["d"]).remove(0), &[""]),
+    ];
+    for (gone, scanned, asked) in cases {
+        let all = ["a", "d/b", "d/e/c", "f"];
+        let mut files = holding(&all);
+        Scratch::clear(&files.scratch.at(gone));
+        let _ = files.disk.scan(&scanned);
+        files.heard.extend(std::iter::from_fn(|| files.disk.poll()));
+        assert_eq!(files.disk.doubts().unwrap(), listings(asked), "{gone}");
+        settle_doubts(&mut files);
+        let told = files.heard.iter().filter_map(|event| match event {
+            DiskEvent::Report { path, seen, .. } if *seen == Seen::Absent => Some(path.as_str()),
+            _ => None,
+        });
+        let told: BTreeSet<&str> = told.collect();
+        for path in all {
+            let went = path == gone || path.starts_with(&format!("{gone}/"));
+            assert_eq!(told.contains(path), went, "{gone}: {path}");
+        }
+    }
+}
+
+#[test]
+fn many_doubts_are_one_scan_of_the_whole_folder() {
+    for (dirs, whole) in [(MAX_DOUBTS, false), (MAX_DOUBTS + 1, true)] {
+        let names: Vec<String> = (0..dirs).map(|n| format!("d{n:03}/f")).collect();
+        let mut files = holding(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        for name in &names {
+            files.scratch.remove(name);
+        }
+        let _ = files.disk.scan(&Area::WHOLE);
+        drain(&mut files);
+        let doubts = files.disk.doubts().unwrap();
+        assert_eq!(doubts == [Area::WHOLE], whole, "{}", doubts.len());
+        assert!(whole || doubts.len() == dirs);
+    }
+}
+
+/// The bug it guards against: a look that failed was forgotten, and with a
+/// watcher there may be no scan that finds the file again for an hour.
+#[cfg(unix)]
+#[test]
+fn a_look_that_fails_is_made_again_after_the_scan_it_asks_for() {
+    let is_new = |event: &DiskEvent| matches!(event, DiskEvent::Report { path, seen: Seen::Here(_), .. } if path == "d/new");
+    for stuck in [false, true] {
+        let mut files = holding(&["d/a"]);
+        files.scratch.file("d/new", b"new");
+        let scan = files.disk.scan(&listings(&["d"]).remove(0));
+        assert!(scan.unwrap().entry("d/new").is_some());
+        // The folder is there, and then no descriptor is left for the file; or
+        // it may not be told of yet.
+        if stuck {
+            files.disk.open.as_mut().unwrap().all_stuck = true;
+        } else {
+            fault::run_out_once_after(1);
+        }
+        assert_eq!(files.disk.poll(), None);
+        assert_eq!(files.disk.doubts(), Some(listings(&["d"])));
+        settle_doubts(&mut files);
+        assert!(files.heard.iter().any(is_new));
+    }
+}
+
+/// The bug it guards against: a file that took the place of a directory was asked
+/// for as if it were one, for ever.
+#[cfg(unix)]
+#[test]
+fn what_was_in_a_directory_that_a_file_replaced_is_told_gone() {
+    let mut files = holding(&["d/b", "d/e/c"]);
+    Scratch::clear(&files.scratch.at("d"));
+    files.scratch.file("d", b"file");
+    let _ = files.disk.scan(&listings(&[""]).remove(0));
+    settle_doubts(&mut files);
+    let told = told(&files.heard);
+    for path in ["d/b", "d/e", "d/e/c"] {
+        assert!(told.iter().any(|t| t == path), "{path}: {told:?}");
+    }
+}
+
+/// The bug it guards against: nothing was to be scanned again, though a report
+/// waited.
+#[cfg(unix)]
+#[test]
+fn a_report_that_waits_for_the_folder_to_be_there_is_no_silence() {
+    let mut files = holding(&["a"]);
+    files.scratch.file("new", b"new");
+    let _ = files.disk.scan(&Area::WHOLE);
+    fault::run_out_once_after(0);
+    assert_eq!((files.disk.poll(), files.disk.doubts()), (None, None));
+    assert_eq!(told(&drain(&mut files)), ["new"]);
+    assert_eq!(files.disk.doubts(), Some(vec![]));
+}
+
+/// The bug it guards against: the root's listing was asked for again and again,
+/// which says nothing of a file further down.
+#[cfg(unix)]
+#[test]
+fn a_new_file_that_no_look_reached_is_no_doubt_once_its_directory_is_gone() {
+    let mut files = holding(&["a"]);
+    files.scratch.dir("x");
+    files.scratch.file("x/y", b"new");
+    files.disk.open.as_mut().unwrap().news.unsure("x/y".into());
+    assert_eq!(files.disk.doubts(), Some(listings(&[""])));
+    Scratch::clear(&files.scratch.at("x"));
+    assert_eq!(settle_doubts(&mut files), 1);
+}
+
+#[test]
+fn a_scan_says_what_it_found_and_which_root_it_is_of() {
+    let mut files = holding(&["a"]);
+    let first = files.disk.root().cloned().unwrap();
+    assert!(files.disk.scan(&Area::WHOLE).unwrap().entry("a").is_some());
+    let (mark, aside) = (files.scratch.at(MARK), files.scratch.outside().join("mark"));
+    Scratch::rename_paths(&mark, &aside);
+    for _ in 0..2 {
+        let scan = files.disk.scan(&Area::WHOLE);
+        assert!(matches!(scan, Err(ResolveError::RootChanged)));
+        assert!(files.disk.root().is_none() && files.disk.has_trouble());
+        assert_eq!(files.disk.doubts(), Some(vec![]));
+    }
+    Scratch::rename_paths(&aside, &mark);
+    // It opens, which another scan need not tell of.
+    assert!(files.disk.scan(&Area::WHOLE).is_err());
+    assert!(!files.disk.has_trouble());
+    assert!(!Arc::ptr_eq(&first, files.disk.root().unwrap()));
+    assert!(files.disk.scan(&Area::WHOLE).is_ok());
 }

@@ -26,8 +26,8 @@
 //! Android have (`crate::clock`): elsewhere the engine is never told of it, and
 //! the time asleep is not counted.
 //!
-//! **Changes on a disk** are found by the scans that [`Runner::scan`] orders;
-//! nothing here orders one by itself.
+//! **Changes on a disk** are found by scans: of what the watcher names (`watching`;
+//! only Linux and Android have one here yet), and by the clock (`timetable`).
 //!
 //! **Another list of folders** ends this engine in order and starts the next on
 //! the same store: the connections close and are made anew, and every folder is
@@ -49,6 +49,8 @@ mod host;
 mod link;
 #[cfg(test)]
 mod tests;
+mod timetable;
+mod watching;
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -71,6 +73,8 @@ use disks::{Disks, no_disk};
 pub use disks::{Files, Folder};
 use host::{Conn, Host};
 pub use link::Link;
+use timetable::{Report, Scan, Timetable};
+use watching::Watching;
 
 /// What the connections and the disks brought and the engine has not taken yet:
 /// at most 64 KiB each from a connection, and 4 MiB from a disk, of which each
@@ -109,6 +113,8 @@ enum Event {
     Ended(PeerId),
     /// A disk of the engine of this number says something.
     Disk(u64, DiskEvent),
+    /// The disk of a folder of the engine of this number tells of its scans.
+    Scans(u64, FolderId, Report),
     /// A disk's thread panicked.
     Broken,
 }
@@ -193,6 +199,15 @@ impl<P: Peer + 'static> Runner<P> {
     /// # Errors
     /// When the system gives no thread.
     pub fn start(parts: Parts, store: Box<dyn Storage + Send>) -> io::Result<Self> {
+        let watching = Watching::start(&parts.clock)?;
+        Self::start_with(parts, store, watching)
+    }
+
+    fn start_with(
+        parts: Parts,
+        store: Box<dyn Storage + Send>,
+        watching: Option<Watching>,
+    ) -> io::Result<Self> {
         let (orders, wanted) = mpsc::unbounded_channel();
         let (events, told) = mpsc::channel(QUEUE);
         let (ended, held) = mpsc::channel(1);
@@ -204,7 +219,7 @@ impl<P: Peer + 'static> Runner<P> {
         let thread = thread::Builder::new()
             .name("engine".to_owned())
             .spawn(move || {
-                let running = Running::new(parts, store, tell);
+                let running = Running::new(parts, store, tell, watching);
                 runtime.block_on(running.run(wanted, told));
                 // The store is closed by now, also when a panic comes past here.
                 drop(held);
@@ -276,11 +291,24 @@ impl<P: Peer + 'static> Runner<P> {
     }
 }
 
+/// How long the computer has slept.
+fn asleep(clock: &dyn Clock) -> Duration {
+    loop {
+        let awake = clock.awake();
+        let slept = clock.total().saturating_sub(awake);
+        // Had the thread waited for its turn in between, that would count too.
+        if clock.awake().saturating_sub(awake) < SLEPT / 2 {
+            return slept;
+        }
+    }
+}
+
 /// What the thread works with.
 struct Running<P> {
     engine: Option<P>,
     host: Host,
     disks: Disks,
+    timetable: Timetable,
     /// Which engine this is; what a disk said to another is not for it.
     number: u64,
     /// Answers for which there is no disk.
@@ -290,11 +318,17 @@ struct Running<P> {
 }
 
 impl<P: Peer> Running<P> {
-    fn new(parts: Parts, store: Box<dyn Storage + Send>, tell: mpsc::Sender<Event>) -> Self {
+    fn new(
+        parts: Parts,
+        store: Box<dyn Storage + Send>,
+        tell: mpsc::Sender<Event>,
+        watching: Option<Watching>,
+    ) -> Self {
         Self {
             engine: None,
+            disks: Disks::new(tell, Arc::clone(&parts.clock), watching),
             host: Host::new(parts, store),
-            disks: Disks::new(tell),
+            timetable: Timetable::default(),
             number: 0,
             late: VecDeque::new(),
             slept: Duration::ZERO,
@@ -316,7 +350,8 @@ impl<P: Peer> Running<P> {
             if let Some(event) = self.late.pop_front() {
                 self.handle(|engine, host| engine.on_disk(host, event));
             }
-            let next = self.host.next_timer();
+            let next = self.order_scans(clock.total());
+            let next = self.host.next_timer().into_iter().chain(next).min();
             let late = !self.late.is_empty();
             let has_engine = self.engine.is_some();
             let wait = async {
@@ -395,6 +430,12 @@ impl<P: Peer> Running<P> {
                     self.handle(|engine, host| engine.on_disk(host, event));
                 }
             }
+            Event::Scans(number, folder, report) => {
+                if number == self.number {
+                    let now = self.host.clock().total();
+                    self.timetable.told(folder, report, now);
+                }
+            }
             Event::Broken => self
                 .host
                 .log("a folder stopped syncing: its disk's thread failed"),
@@ -403,7 +444,7 @@ impl<P: Peer> Running<P> {
 
     fn start(&mut self, engine: P, folders: Vec<Folder>) {
         self.engine = Some(engine);
-        self.slept = self.asleep();
+        self.slept = asleep(&*self.host.clock());
         for folder in folders {
             let id = folder.id;
             if let Err(e) = self.disks.start(self.number, folder) {
@@ -433,6 +474,7 @@ impl<P: Peer> Running<P> {
     fn clear(&mut self) {
         self.host.clear();
         self.disks.stop();
+        self.timetable = Timetable::default();
         self.late.clear();
         self.number = self.number.saturating_add(1);
     }
@@ -468,16 +510,27 @@ impl<P: Peer> Running<P> {
         }
     }
 
-    fn asleep(&self) -> Duration {
-        let clock = self.host.clock();
-        let awake = clock.awake();
-        clock.total().saturating_sub(awake)
+    /// Orders the scans that are due by the clock; when the next one is.
+    fn order_scans(&mut self, now: Duration) -> Option<Duration> {
+        let blind = self.disks.is_blind();
+        for (folder, scan) in self.timetable.due(now, blind) {
+            match scan {
+                Scan::Walk => self.disks.walk(&folder),
+                Scan::These(areas) => {
+                    for area in areas {
+                        self.disks.scan(&folder, area);
+                    }
+                }
+            }
+        }
+        self.timetable.next(blind)
     }
 
     fn look_for_sleep(&mut self) {
-        let slept = self.asleep();
+        let slept = asleep(&*self.host.clock());
         if slept.saturating_sub(self.slept) >= SLEPT {
             self.slept = slept;
+            self.timetable.woke();
             self.handle(|engine, host| engine.on_resumed(host));
         }
     }

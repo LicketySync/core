@@ -136,6 +136,13 @@ pub(super) fn stamp(entry: &Entry) -> Stamp {
     ]))
 }
 
+/// Whether a stamp is a file's.
+pub(super) fn is_file(stamp: &Stamp) -> bool {
+    // The first of the four bytes with [`FILE`], behind inode, size and seconds.
+    const AT: usize = 16 + 8 + 8;
+    stamp.0.get(AT).is_some_and(|byte| byte & 0x80 != 0)
+}
+
 /// Whether two stamps are of one file with the same content, as far as its
 /// size and times tell: all but the change time, which a move changes.
 pub(super) fn is_moved(a: &Stamp, b: &Stamp) -> bool {

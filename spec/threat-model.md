@@ -533,6 +533,27 @@ which is seconds unless one of them holds very many files; one whose event the k
 that changes at a moment when more than 256 directories wait, waits for a scan of the whole folder
 and up to 10 minutes of rest before it. A folder with that many directories on the 10-minute timer
 is looked at less often when its scan takes more than two minutes.
+Beside what the watcher names, the service scans by the clock (`daemon`'s `runner`), and rests by
+how long that took:
+- the whole folder every hour, and at most a fiftieth of the time; every 10 minutes while nothing
+  watches it or something is wrong with it, and at most a fifth;
+- the whole folder once after sleep; a minute after a scan of it that failed, then half as often
+  each time, down to every 10 minutes; and every minute while it is closed, to see whether it is
+  back. Whatever closes and opens it, and however often the computer wakes, each of these scans
+  begins only after a rest of four times what those before it took, the watcher's among them, and
+  at most twelve times what the last one did: a drive with a folder that takes 10 minutes to scan
+  may be back for 2 hours before that is noticed;
+- what is in doubt: what may have been deleted, since that takes two scans that agree (`fs`'s
+  `disk`), and what could not be looked at. After 2 seconds, then half as often each time, down to
+  every 10 minutes, and at most a fifth of the time unless the scans take longer than two and a half
+  minutes.
+
+These scans come on top of the three fifths above. One thread runs the watcher of all folders, so a
+disk that hangs while its watches are placed holds up the events of the others: after 10 minutes of
+that every folder is scanned as if nothing watched it. What waits for that thread meanwhile is
+bounded: for each folder the scans it named, and one of the whole folder that it did not (about 128
+bytes and the name for each file). Until then it also keeps open every folder it watches, so that
+none of their drives can be unmounted.
 
 ### 3.7 An attacker on the local network or a web page attacking the local API
 
@@ -1221,7 +1242,8 @@ the Hello's agreed limits, and is dropped with its connection; no table grows wi
 writers or records in a folder, since an index request carries one cursor and a reconcile request
 one prefix, what connections brought and the engine has not taken yet waits in one queue of 64
 places (`daemon`'s `runner`), each a connection's piece of at most 64 KiB or a disk's answer of at
-most 4 MiB, of which each folder has one at a time under way, and a connection that finds it full
+most 4 MiB, of which each folder has one at a time under way, or its word of what is to be scanned
+again, at most 256 paths or about 1 MiB, and a connection that finds it full
 keeps the one piece it has and reads no more; and the tables that outlive a connection are of a
 fixed size: per-peer state, at most `MAX_PEER_STATES` entries per folder (`protocol.md` §4.5); a
 device's own punch counters (TM-25); the devices the service has seen, at most 256, each with its

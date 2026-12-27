@@ -5,6 +5,27 @@ changed and why.
 
 ## Unreleased
 
+- Service: the runner finds changes in a folder by itself, with the disk's watcher on Linux and by the
+  clock everywhere. Until now something had to ask for each scan. The service does not start the
+  runner yet, so no files sync.
+  - The whole folder is scanned every hour, for what no event tells of; every 10 minutes where nothing
+    watches it or something is wrong with it; and once after sleep. A closed folder is tried again
+    every minute, since its drive may be back. A scan that takes long is made more rarely, so that it
+    never takes more than a small share of the time (`threat-model.md` 3.6). Syncthing scans every
+    hour beside its watcher too, and every minute without one.
+  - A thread that got no turn for a second no longer takes that for sleep of the computer, after which
+    every folder is scanned.
+  - A saved file no longer waits for a scan of the whole folder: of the areas that wait, the smallest
+    comes first.
+  - All folders share one watcher on a thread of its own, since Linux limits watches for all together.
+    A disk that hangs can hold that thread up; then the folders are scanned every 10 minutes. A watcher
+    for each folder was the other choice, but each takes one of the few that Linux allows a person's
+    programs, 128 by default.
+- Disk: a file that cannot be looked at for a moment is looked at again soon. Until now it was
+  forgotten until a later scan, which may be an hour away once a folder is watched. `FolderDisk`
+  says what is to be scanned again, directory by directory (`doubts`); before, only that something
+  was, so each deletion would have cost another scan of the whole folder. `scan` returns what it found,
+  for the watcher.
 - Page and command line: before it can be answered, the setup now says that this is an early test
   version, only for folders that are backed up. Only the packages and the release notes said so,
   which nobody has to have read. The page has an About view, reached from the settings, with the

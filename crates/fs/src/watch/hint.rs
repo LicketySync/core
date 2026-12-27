@@ -114,9 +114,11 @@ pub trait Watcher {
     fn signal(&self) -> Option<Signal<'_>>;
 
     /// What the scan of `area` of `folder` came to, its failure included:
-    /// every area named is to be handed back. Where each directory has a watch
-    /// of its own, those not known yet are watched from here on, and named
-    /// again, since the scan read them before that. What was not read is named
+    /// every area named is to be handed back, once for each time it was named,
+    /// and a scan of the whole folder also when it was not: it may show
+    /// directories no event told of. Where each directory has a watch of its
+    /// own, those not known yet are watched from here on, and named again,
+    /// since the scan read them before that. What was not read is named
     /// again on the timer; a root that must be opened again is
     /// [`Notice::Lost`]. A directory that a change of the ignore rules leaves
     /// out stays watched until the folder is opened again.

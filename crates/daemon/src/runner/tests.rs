@@ -14,6 +14,21 @@
 )]
 #![cfg(target_os = "linux")]
 
+/// No root for the watcher, and no trouble, in [`Files`].
+macro_rules! nothing_to_watch {
+    () => {
+        fn root(&self) -> Option<&Arc<Root>> {
+            None
+        }
+
+        fn has_trouble(&self) -> bool {
+            false
+        }
+    };
+}
+
+mod watched;
+
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Mutex;
@@ -26,7 +41,9 @@ use licketysync_engine::runtime::{Context, Instant, MAX_SEND_QUEUE, SendError, T
 use licketysync_engine::{FolderState, IssueKind};
 use licketysync_fs::disk::FolderDisk;
 use licketysync_fs::name::NamePolicy;
-use licketysync_fs::resolver::Marker;
+use licketysync_fs::resolver::{Marker, ResolveError, Root};
+use licketysync_fs::scan::Scan;
+use licketysync_fs::watch::hint::Watcher;
 use licketysync_keys::secret::DeviceSeed;
 use licketysync_keys::{FolderKey, Suite, Tier, WriteKey, WriteSecret};
 use licketysync_protocol::channel::Channel;
@@ -162,6 +179,20 @@ fn channel(peer: u8) -> PeerChannel {
 
 impl Bench {
     fn new() -> Self {
+        Self::with(Runner::start)
+    }
+
+    /// With the watcher that `make` gives.
+    fn watched<W: Watcher>(make: impl FnOnce() -> W + Send + 'static) -> Self {
+        Self::with(|parts, store| {
+            let watching = Watching::with(&parts.clock, make)?;
+            Runner::start_with(parts, store, Some(watching))
+        })
+    }
+
+    fn with(
+        start: impl FnOnce(Parts, Box<dyn Storage + Send>) -> io::Result<Runner<Script>>,
+    ) -> Self {
         let clock = ManualClock::new();
         let random = Arc::new(Failing::default());
         let log = Arc::new(Mutex::new(Vec::new()));
@@ -177,7 +208,7 @@ impl Bench {
             clock,
             random,
             log,
-            runner: Runner::start(parts, Box::new(store)).unwrap(),
+            runner: start(parts, Box::new(store)).unwrap(),
             _watch: Watch::new(),
         }
     }
@@ -834,8 +865,15 @@ impl Files for Slow {
         Some(answer(ticket, Outcome::Seen(Seen::Absent)))
     }
 
-    fn scan(&mut self, _: &Area) {
+    fn scan(&mut self, _: &Area) -> Result<Scan, ResolveError> {
         self.asked.push_back(Ticket(100));
+        Err(ResolveError::NotFound)
+    }
+
+    nothing_to_watch!();
+
+    fn doubts(&self) -> Option<Vec<Area>> {
+        Some(Vec::new())
     }
 }
 
@@ -989,9 +1027,16 @@ impl Files for Scans {
         Some(answer(ticket, Outcome::Seen(Seen::Absent)))
     }
 
-    fn scan(&mut self, area: &Area) {
+    fn scan(&mut self, area: &Area) -> Result<Scan, ResolveError> {
         let _ = self.began.send(area.clone());
         let _ = self.let_go.recv();
+        Err(ResolveError::NotFound)
+    }
+
+    nothing_to_watch!();
+
+    fn doubts(&self) -> Option<Vec<Area>> {
+        Some(Vec::new())
     }
 }
 
@@ -1036,8 +1081,9 @@ async fn requests_are_answered_between_two_scans() {
     assert_eq!(calls.recv().await, Some(Call::Resumed));
     bench.settled().await;
     go.send(()).unwrap();
-    // The second scan does not end before the answer is there.
-    assert_eq!(begins.recv().unwrap(), listing(1));
+    // The second scan, which may be the one after sleep, does not end before the
+    // answer is there.
+    begins.recv().unwrap();
     let absent = Call::Disk(answer(Ticket(1), Outcome::Seen(Seen::Absent)));
     assert_eq!(calls.recv().await, Some(absent));
 }
@@ -1108,7 +1154,15 @@ impl Files for Bug {
         Some(answer(ticket, Outcome::Seen(Seen::Absent)))
     }
 
-    fn scan(&mut self, _: &Area) {}
+    fn scan(&mut self, _: &Area) -> Result<Scan, ResolveError> {
+        Err(ResolveError::NotFound)
+    }
+
+    nothing_to_watch!();
+
+    fn doubts(&self) -> Option<Vec<Area>> {
+        Some(Vec::new())
+    }
 }
 
 #[tokio::test]
@@ -1275,20 +1329,41 @@ fn join(a: &Device, b: &Device) -> [tokio::task::JoinHandle<()>; 2] {
     ]
 }
 
+/// Does `work` with the two devices connected, and again if the connection ends, as the
+/// service would: on a busy computer the fast clock passes a time limit now and then.
+async fn joined(
+    a: &Device,
+    b: &Device,
+    work: impl Future<Output = ()>,
+) -> [tokio::task::JoinHandle<()>; 2] {
+    let mut work = std::pin::pin!(work);
+    loop {
+        let ends = join(a, b);
+        tokio::select! {
+            () = &mut work => return ends,
+            () = until(async || ends.iter().all(tokio::task::JoinHandle::is_finished)) => {}
+        }
+        for end in ends {
+            end.await.unwrap();
+        }
+    }
+}
+
 #[tokio::test]
 async fn two_devices_sync_their_directories_and_go_on_after_a_restart() {
     let (a, mut b) = (Device::new(1), Device::new(2));
     std::fs::write(a.path("1/one.txt"), "one").unwrap();
     a.open(&[1], Tier::Write).await;
     b.open(&[1], Tier::Write).await;
-    let ends = join(&a, &b);
-    b.holds("1/one.txt", "one").await;
+    let ends = joined(&a, &b, async {
+        b.holds("1/one.txt", "one").await;
 
-    // Changed while it runs, and found by a scan.
-    std::fs::write(b.path("1/two.txt"), "two").unwrap();
-    b.runner.scan(id(1), Area::WHOLE);
-    a.holds("1/two.txt", "two").await;
-
+        // Changed while it runs, and found by a scan.
+        std::fs::write(b.path("1/two.txt"), "two").unwrap();
+        b.runner.scan(id(1), Area::WHOLE);
+        a.holds("1/two.txt", "two").await;
+    })
+    .await;
     // Stopped in order: the other hears of it, and the store can be opened again.
     let Device { runner, .. } = b;
     runner.stop().await;
@@ -1298,11 +1373,13 @@ async fn two_devices_sync_their_directories_and_go_on_after_a_restart() {
     std::fs::write(b.root.0.join("1/one.txt"), "changed").unwrap();
     b.runner = Device::start(&b.state.0);
     b.open(&[1], Tier::Write).await;
-    let _ends = join(&a, &b);
-    a.holds("1/one.txt", "changed").await;
-    until(async || {
-        let up_to_date = Some(FolderState::UpToDate);
-        a.state(1).await == up_to_date && b.state(1).await == up_to_date
+    joined(&a, &b, async {
+        a.holds("1/one.txt", "changed").await;
+        until(async || {
+            let up_to_date = Some(FolderState::UpToDate);
+            a.state(1).await == up_to_date && b.state(1).await == up_to_date
+        })
+        .await;
     })
     .await;
     for device in [&a, &b] {
@@ -1326,18 +1403,19 @@ async fn a_folder_opened_while_the_engine_runs_syncs_beside_the_first() {
     std::fs::write(a.path("2/new.txt"), "new").unwrap();
     a.open(&[1, 2], Tier::Write).await;
     b.open(&[1], Tier::Write).await;
-    let ends = join(&a, &b);
-    b.holds("1/one.txt", "one").await;
+    let ends = joined(&a, &b, b.holds("1/one.txt", "one")).await;
     assert!(!b.path("2/new.txt").exists());
     b.open(&[1, 2], Tier::Read).await;
     for end in ends {
         end.await.unwrap();
     }
-    let _ends = join(&a, &b);
-    b.holds("2/new.txt", "new").await;
-    std::fs::write(a.path("1/one.txt"), "one more").unwrap();
-    a.runner.scan(id(1), Area::WHOLE);
-    b.holds("1/one.txt", "one more").await;
+    joined(&a, &b, async {
+        b.holds("2/new.txt", "new").await;
+        std::fs::write(a.path("1/one.txt"), "one more").unwrap();
+        a.runner.scan(id(1), Area::WHOLE);
+        b.holds("1/one.txt", "one more").await;
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -1357,10 +1435,9 @@ async fn two_connections_between_the_same_devices_do_no_harm() {
         )
         .await
     });
-    let _second = join(&a, &b);
     std::fs::write(a.path("1/one.txt"), "one").unwrap();
     a.runner.scan(id(1), Area::WHOLE);
-    b.holds("1/one.txt", "one").await;
+    let ends = joined(&a, &b, b.holds("1/one.txt", "one")).await;
     // The other goes on when one ends.
     between.abort();
     first.await.unwrap();
@@ -1368,4 +1445,5 @@ async fn two_connections_between_the_same_devices_do_no_harm() {
     std::fs::write(b.path("1/two.txt"), "two").unwrap();
     b.runner.scan(id(1), Area::WHOLE);
     a.holds("1/two.txt", "two").await;
+    assert!(ends.iter().all(|end| !end.is_finished()));
 }

@@ -52,14 +52,14 @@ fn a_folder_in_use_is_left_alone_until_it_is_free() {
         assert!(said.iter().all(|e| stands_as(e, Some(Trouble::InUse))));
         assert_eq!(second.barred(), Some(&Barred::InUse));
         assert!(second.open.is_none());
-        second.scan(&Area::WHOLE);
+        let _ = second.scan(&Area::WHOLE);
     }
     assert_eq!(files.scratch.read("b"), None);
     assert!(matches!(files.look("a"), Outcome::Seen(Seen::Here(_))));
 
     let Files { scratch, disk, .. } = files;
     drop(disk);
-    second.scan(&Area::WHOLE);
+    let _ = second.scan(&Area::WHOLE);
     let said = heard(&mut second);
     assert!(stands_as(&said[0], None), "{said:?}");
     assert_eq!(second.barred(), None);
@@ -72,7 +72,7 @@ fn a_folder_gone_while_in_use_says_so() {
     let mut second = disk_at(files.scratch.root());
     heard(&mut second);
     files.scratch.remove(MARK);
-    second.scan(&Area::WHOLE);
+    let _ = second.scan(&Area::WHOLE);
     assert_eq!(second.barred(), None);
     assert_eq!(second.trouble, Some(Trouble::Gone));
 }
@@ -84,7 +84,7 @@ fn a_folder_is_free_once_the_process_that_used_it_was_killed() {
     const OPEN: &str = "it has the folder open";
     if let Some(path) = std::env::var_os(HOLDS) {
         let mut disk = disk_at(path.into());
-        disk.scan(&Area::WHOLE);
+        let _ = disk.scan(&Area::WHOLE);
         assert!(disk.open.is_some());
         writeln!(std::io::stderr(), "\n{OPEN}").unwrap();
         // Until it is killed, or the test that started it ends.
@@ -100,11 +100,11 @@ fn a_folder_is_free_once_the_process_that_used_it_was_killed() {
     let said = BufReader::new(child.stderr.take().unwrap());
     let mut said = said.lines().map(Result::unwrap);
     assert!(said.any(|line| line == OPEN));
-    disk.scan(&Area::WHOLE);
+    let _ = disk.scan(&Area::WHOLE);
     assert_eq!(disk.barred(), Some(&Barred::InUse));
     child.kill().unwrap();
     child.wait().unwrap();
-    disk.scan(&Area::WHOLE);
+    let _ = disk.scan(&Area::WHOLE);
     assert_eq!((disk.barred(), disk.trouble), (None, None));
 }
 
@@ -155,8 +155,13 @@ fn an_ignore_file_closes_an_open_folder_however_it_is_found() {
     const PATH: &str = "d/.syncignore";
     type Find = fn(&mut Files);
     let ways: [Find; 7] = [
-        |files| files.disk.scan(&Area::WHOLE),
-        |files| files.disk.scan(&Area::listing(Some(ip("d")))),
+        |files| {
+            let _ = files.disk.scan(&Area::WHOLE);
+        },
+        |files| {
+            let scan = files.disk.scan(&Area::listing(Some(ip("d"))));
+            assert!(matches!(scan, Err(ResolveError::RootChanged)), "{scan:?}");
+        },
         |files| assert_eq!(files.get(list(None, true)), LATER_GONE),
         |files| assert_eq!(files.get(list(Some("d"), false)), LATER_GONE),
         |files| assert_eq!(files.look(PATH), LATER_GONE),
@@ -210,8 +215,8 @@ fn what_is_no_ignore_file_closes_nothing() {
     }
     // Nor is another folder's root of that name.
     Scratch::make_dir_at(&files.scratch.at("d/.syncignore/.licketysync"));
-    files.disk.scan(&Area::WHOLE);
-    files.disk.scan(&Area::listing(Some(ip("d"))));
+    let _ = files.disk.scan(&Area::WHOLE);
+    let _ = files.disk.scan(&Area::listing(Some(ip("d"))));
     assert_eq!(files.disk.barred(), None);
     assert!(is_here(Some(&Seen::Here(
         match files.look(".syncignore") {
@@ -234,7 +239,7 @@ fn an_ignore_file_above_what_is_scanned_closes_the_folder() {
             if listed {
                 assert_eq!(files.get(list(Some("d/e"), false)), LATER_GONE);
             } else {
-                files.disk.scan(&Area::listing(Some(ip("d/e"))));
+                let _ = files.disk.scan(&Area::listing(Some(ip("d/e"))));
             }
             assert_eq!(files.disk.barred(), Some(&file(path)));
             files.heard.extend(heard(&mut files.disk));
@@ -285,7 +290,7 @@ fn a_folder_was_bare_if_a_scan_or_a_listing_found_nothing() {
                 let got = files.get(list(None, true));
                 assert!(matches!(&got, Outcome::Listed(page) if page.found.is_empty()));
             } else {
-                files.disk.scan(&Area::WHOLE);
+                let _ = files.disk.scan(&Area::WHOLE);
             }
         });
         assert!(files.disk.is_bare(), "{listed}");
@@ -322,10 +327,10 @@ fn a_folder_is_closed_while_a_look_for_an_ignore_file_fails() {
     ];
     for (good, area, path) in table {
         looks_fail(good, || {
-            files.disk.scan(area);
+            let _ = files.disk.scan(area);
             assert_eq!(files.disk.barred(), Some(&unchecked(path)));
         });
-        looks_fail(0, || files.disk.scan(&Area::WHOLE));
+        let _ = looks_fail(0, || files.disk.scan(&Area::WHOLE));
         assert_eq!(files.disk.barred(), Some(&unchecked(path)));
         assert!(files.disk.open.is_none());
         assert_eq!(files.trouble(), [Some(Trouble::Unchecked), None]);
@@ -345,7 +350,7 @@ fn a_folder_is_closed_while_a_look_for_an_ignore_file_fails() {
             if listed {
                 assert_eq!(files.get(list(None, true)), LATER_GONE);
             } else {
-                files.disk.scan(&Area::WHOLE);
+                let _ = files.disk.scan(&Area::WHOLE);
             }
         });
         assert_eq!(files.disk.barred(), None, "{listed}");
@@ -356,7 +361,7 @@ fn a_folder_is_closed_while_a_look_for_an_ignore_file_fails() {
     files.disk.event(&ip("d/.syncignore"));
     looks_fail(0, || assert_eq!(files.answer(), None));
     assert_eq!(files.disk.barred(), Some(&unchecked("d/.syncignore")));
-    files.disk.scan(&Area::WHOLE);
+    let _ = files.disk.scan(&Area::WHOLE);
     assert_eq!(files.disk.barred(), None);
 
     let other = Scratch::new();
@@ -421,9 +426,9 @@ fn a_directory_whose_permissions_forbid_a_look_does_not_close_the_folder() {
         let mut files = holding(&["d/a", "b"]);
         put(&files.scratch, "c", b"");
         files.scratch.chmod("d", mode);
-        files.disk.scan(&Area::listing(Some(ip("d"))));
+        let _ = files.disk.scan(&Area::listing(Some(ip("d"))));
         let listed = files.disk.barred().cloned();
-        files.disk.scan(&Area::WHOLE);
+        let _ = files.disk.scan(&Area::WHOLE);
         let whole = files.disk.barred().cloned();
         let told = files.reports();
         files.scratch.chmod("d", 0o700);
@@ -438,10 +443,10 @@ fn a_folder_whose_first_scan_fails_stays_closed() {
     let files = Files::new();
     let mut disk = files.disk;
     fault::run_out(true);
-    disk.scan(&Area::WHOLE);
+    let _ = disk.scan(&Area::WHOLE);
     fault::run_out(false);
     assert!(disk.open.is_none());
-    disk.scan(&Area::WHOLE);
+    let _ = disk.scan(&Area::WHOLE);
     assert!(disk.open.is_some());
 }
 
@@ -540,12 +545,12 @@ fn an_ignore_file_whose_path_is_too_long_closes_the_folder() {
 fn a_folder_closed_for_its_ignore_file_is_free_for_another() {
     let mut files = holding(&["a"]);
     put(&files.scratch, ".syncignore", b"");
-    files.disk.scan(&Area::WHOLE);
+    let _ = files.disk.scan(&Area::WHOLE);
     files.scratch.remove(".syncignore");
     let mut second = disk_at(files.scratch.root());
-    second.scan(&Area::WHOLE);
+    let _ = second.scan(&Area::WHOLE);
     assert!(second.open.is_some());
-    files.disk.scan(&Area::WHOLE);
+    let _ = files.disk.scan(&Area::WHOLE);
     assert_eq!(files.disk.barred(), Some(&Barred::InUse));
 }
 
@@ -670,7 +675,7 @@ fn a_folder_says_that_nothing_is_left_in_it_before_it_says_what_is_gone() {
                 absent += 1;
             }
         }
-        files.disk.scan(&Area::WHOLE);
+        let _ = files.disk.scan(&Area::WHOLE);
     }
     absent += heard(&mut files.disk).len();
     // `a` and `b` were told by the looks.
@@ -689,7 +694,9 @@ fn each_way_to_an_absence_sees_first_whether_anything_is_left() {
         |files, old| assert_eq!(files.read("a", old), Outcome::Changed(Seen::Absent)),
         |files, _| assert!(matches!(files.get(list(None, true)), Outcome::Listed(_))),
         |files, _| assert!(matches!(files.get(list(None, false)), Outcome::Listed(_))),
-        |files, _| files.disk.scan(&Area::WHOLE),
+        |files, _| {
+            let _ = files.disk.scan(&Area::WHOLE);
+        },
     ];
     for (n, ask) in ways.into_iter().enumerate() {
         let mut files = holding(&["a"]);
@@ -705,8 +712,8 @@ fn each_way_to_an_absence_sees_first_whether_anything_is_left() {
     // The last may go between a scan and its report.
     let mut files = holding(&["a", "b"]);
     files.scratch.remove("b");
-    files.disk.scan(&Area::WHOLE);
-    files.disk.scan(&Area::WHOLE);
+    let _ = files.disk.scan(&Area::WHOLE);
+    let _ = files.disk.scan(&Area::WHOLE);
     assert!(!files.disk.is_bare());
     files.scratch.remove("a");
     assert!(matches!(files.disk.poll(), Some(DiskEvent::Report { .. })));
@@ -723,7 +730,7 @@ fn each_way_to_an_absence_sees_first_whether_anything_is_left() {
     let mut files = holding(&["a"]);
     files.scratch.remove("a");
     files.scratch.link("a", Path::new("/nowhere"));
-    files.disk.scan(&Area::WHOLE);
+    let _ = files.disk.scan(&Area::WHOLE);
     assert!(!files.disk.is_bare());
     // Of a folder that is gone nothing is known.
     let mut files = Files::new();

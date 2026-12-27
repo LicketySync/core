@@ -225,7 +225,7 @@ impl Pair {
     fn run(&mut self) {
         for _ in 0..12 {
             for device in &mut self.0 {
-                device.host.disk.scan(&Area::WHOLE);
+                let _ = device.host.disk.scan(&Area::WHOLE);
             }
             self.settle();
             for _ in 0..10 {
@@ -373,10 +373,10 @@ fn a_deletion_made_while_a_folder_was_away_for_a_moment_is_synced() {
     let scratch = &pair.0[1].scratch;
     let (root, away) = (scratch.root(), scratch.outside().join("away"));
     Scratch::rename_paths(&root, &away);
-    pair.0[1].host.disk.scan(&Area::WHOLE);
+    let _ = pair.0[1].host.disk.scan(&Area::WHOLE);
     Scratch::clear(&away.join("a"));
     Scratch::rename_paths(&away, &root);
-    pair.0[1].host.disk.scan(&Area::WHOLE);
+    let _ = pair.0[1].host.disk.scan(&Area::WHOLE);
     assert_eq!(pair.synced().len(), 1);
 }
 

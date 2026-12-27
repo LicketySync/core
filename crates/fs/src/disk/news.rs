@@ -10,7 +10,7 @@ use std::ops::Bound;
 
 use licketysync_engine::disk::Stamp;
 
-use super::sight::{Sight, stamp};
+use super::sight::{Sight, is_file, stamp};
 use crate::resolver::{Entry, Kind, Time};
 use crate::scan::{Area, Depth, Scan, Skip};
 
@@ -71,6 +71,10 @@ impl Told {
             Sight::Foreign => Some(Self::Foreign),
             Sight::Unseen(_) => Some(Self::Unseen),
         }
+    }
+
+    fn is_file(self) -> bool {
+        matches!(self, Self::Here { stamp, .. } if is_file(&stamp))
     }
 
     const fn is_hidden(self) -> bool {
@@ -185,7 +189,8 @@ pub(super) struct News {
     known: BTreeMap<String, Option<Told>>,
     /// The known paths that the last scan of them found gone.
     suspects: BTreeSet<String>,
-    /// The known paths at which one look found nothing since the last scan of them.
+    /// The paths at which one look found nothing, or failed, since the last scan
+    /// of them, and the directories that were gone when they were to be scanned.
     missed: BTreeSet<String>,
     pending: BTreeMap<String, Candidate>,
     refused: BTreeMap<String, Refused>,
@@ -402,7 +407,12 @@ impl News {
         if *area == Area::WHOLE {
             self.marks.scanned(scan, self.known.keys());
         }
-        self.missed.retain(|path| !covers(area, path));
+        // One the engine knows is told gone in its turn; of another nothing is
+        // left to tell.
+        let known = &self.known;
+        let is_over = |path: &str| !known.contains_key(path) && scan.lacks(path);
+        self.missed
+            .retain(|path| !covers(area, path) && !is_over(path));
         for found in scan.found() {
             let path = found.path.as_str();
             self.suspects.remove(path);
@@ -418,6 +428,9 @@ impl News {
             self.suspects.remove(path.as_str());
             if !matches!(skipped.why, Skip::Vanished) {
                 self.hidden(path.as_str());
+            } else if area.dir.as_ref() == Some(path) && self.known.contains_key(path.as_str()) {
+                // Only a listing of the one above can say that it is gone.
+                self.missed.insert(path.as_str().to_owned());
             }
         }
         let within = area.dir.as_ref().map(|dir| format!("{}/", dir.as_str()));
@@ -464,10 +477,41 @@ impl News {
         }
     }
 
-    /// Whether a path was found gone by one scan or one look alone, or there were
-    /// too many events, so that another scan is due.
-    pub(super) fn has_suspects(&self) -> bool {
-        !self.suspects.is_empty() || !self.missed.is_empty() || self.marks.due
+    /// What is at `path` could not be told: the next scan of it looks again.
+    pub(super) fn unsure(&mut self, path: String) {
+        self.missed.insert(path);
+    }
+
+    /// The directories (`""`: the root) whose listings settle all that is due to
+    /// be scanned again, in one round or a few; `None` if that is the whole
+    /// folder, or more than `most`. To be asked when no path waits to be looked
+    /// at, since each may be in doubt again.
+    pub(super) fn doubts(&self, most: usize) -> Option<BTreeSet<&str>> {
+        let mut dirs = BTreeSet::new();
+        if self.marks.due {
+            return None;
+        }
+        for path in self.suspects.iter().chain(&self.missed) {
+            // A listing shows what is gone from a directory that is there, with
+            // all beneath it, also where a file took its place. If one above may be
+            // gone too, its turn is enough.
+            let mut above = path.as_str();
+            let dir = loop {
+                above = above.rsplit_once('/').map_or("", |(dir, _)| dir);
+                let told = self.known.get(above);
+                if above.is_empty() || told.is_some_and(|told| !told.is_some_and(Told::is_file)) {
+                    break above;
+                }
+            };
+            if self.suspects.contains(dir) || self.missed.contains(dir) {
+                continue;
+            }
+            dirs.insert(dir);
+            if dirs.len() > most {
+                return None;
+            }
+        }
+        Some(dirs)
     }
 
     /// The next path to look at, in the order of their bytes.

@@ -147,6 +147,8 @@ thread_local! {
     static REFUSE_FLAGS: Cell<bool> = const { Cell::new(false) };
     #[cfg(unix)]
     static RUN_OUT: Cell<usize> = const { Cell::new(0) };
+    #[cfg(unix)]
+    static RUN_OUT_AFTER: Cell<usize> = const { Cell::new(0) };
     static LOOKED: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     #[cfg(unix)]
     static RULES: RefCell<Option<Box<dyn FnMut() -> bool>>> = const { RefCell::new(None) };
@@ -273,11 +275,22 @@ pub(crate) fn refuse_flags(refuse: bool) {
 /// Whether no descriptor is left to look at a root's path with.
 #[cfg(unix)]
 pub(crate) fn has_run_out() -> bool {
+    if let Some(more) = RUN_OUT_AFTER.get().checked_sub(1) {
+        RUN_OUT_AFTER.set(more);
+        return false;
+    }
     let left = RUN_OUT.get();
     if left != usize::MAX {
         RUN_OUT.set(left.saturating_sub(1));
     }
     left > 0
+}
+
+/// Leaves none for one look, after as many that find some.
+#[cfg(unix)]
+pub(crate) fn run_out_once_after(looks: usize) {
+    RUN_OUT_AFTER.set(looks);
+    run_out_for(1);
 }
 
 /// Leaves none on this thread, or some again.
