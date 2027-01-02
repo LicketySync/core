@@ -28,6 +28,9 @@ changed and why.
   directories in the path some computers needed up to 1.2 s, and the file stayed held for good. The
   limit now grows with the depth, to about 5 s. Asking Windows whether a program is in the way was the
   other choice; it needs more calls, and those can wait too.
+- Tests: what the network crate reads as its memory is measured in a process of its own. Under
+  `cargo test`, which the nightly run uses, other tests in the process gave memory back meanwhile. And
+  the test that a dropped connection is reset waits until its address is free: macOS can take a moment.
 - Service: the runner finds changes in a folder by itself, with the disk's watcher on Linux and by the
   clock everywhere. Until now something had to ask for each scan. The service does not start the
   runner yet, so no files sync.

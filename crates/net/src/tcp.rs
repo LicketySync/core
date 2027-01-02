@@ -278,11 +278,18 @@ mod tests {
             #[cfg(unix)]
             let at = ours.stream.0.local_addr().unwrap();
             drop(ours);
-            // Closed any other way, the socket would still hold its address.
+            // Closed any other way, the socket would hold its address for as long
+            // as the peer reads nothing. macOS gives it back a moment after a reset.
             #[cfg(unix)]
-            let again = tokio::net::TcpSocket::new_v4().unwrap().bind(at);
+            let free = tokio::time::timeout(DEADLINE, async {
+                while let Err(e) = tokio::net::TcpSocket::new_v4().unwrap().bind(at) {
+                    assert_eq!(e.kind(), io::ErrorKind::AddrInUse, "{vectored}");
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
             #[cfg(unix)]
-            assert!(again.is_ok(), "{vectored}: {again:?}");
+            assert!(free.is_ok(), "{vectored}: still in use");
             // macOS ignores a reset that overtakes the peer's acknowledgement, and
             // answers the peer's question about it only sometimes.
             if cfg!(target_os = "macos") {

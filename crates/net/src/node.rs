@@ -871,7 +871,25 @@ mod tests {
     /// used, not with what is only reserved.
     #[test]
     fn the_resident_memory_is_what_the_process_uses() {
+        const ALONE: &str = "LICKETYSYNC_NET_TEST_ALONE";
         const HALF: usize = 32 << 20;
+        // In a process of its own, as in `tests/yamux.rs`: `cargo test` runs the
+        // other tests in this one, and what they give back hides the growth.
+        if std::env::var_os(ALONE).is_none() {
+            // It only names this test's own binary, to start it again.
+            // nosemgrep: rust.lang.security.current-exe.current-exe
+            let this = std::env::current_exe().unwrap();
+            let test = "node::tests::the_resident_memory_is_what_the_process_uses";
+            let out = std::process::Command::new(this)
+                .args(["--exact", test, "--nocapture", "--test-threads=1"])
+                .env(ALONE, "1")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(said.contains("1 passed"), "it did not run: {said}");
+            return;
+        }
         let before = resident_memory().unwrap();
         let mut held = Vec::<u8>::with_capacity(2 * HALF);
         let reserved = resident_memory().unwrap();
