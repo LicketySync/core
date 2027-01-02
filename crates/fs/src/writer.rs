@@ -111,8 +111,9 @@
 //!   ([`WriteError::Io`]); one it does not let others write is archived without
 //!   waiting until its last bytes are on the disk;
 //! - nor can one whose program asked to be told before it is moved, and does not
-//!   answer. Whoever may look at a file can do that. Each attempt then ends after a
-//!   second, with the same error, and the folder's other changes wait that long.
+//!   answer. Whoever may look at a file can do that. Each attempt then ends after
+//!   about a second, more for a deep path (about 5 s for the deepest), with the
+//!   same error, and the folder's other changes wait that long.
 //!   When it is a new file, in the instant before it is placed, or an old one
 //!   just as it moves out of the way, nothing is at the path until the program lets
 //!   go ([`WriteError::Stranded`]);

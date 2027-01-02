@@ -16,7 +16,7 @@ use std::fs::{self, File, OpenOptions};
 use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::ERROR_IO_PENDING;
 use windows_sys::Win32::Storage::FileSystem::{
@@ -639,6 +639,45 @@ fn a_program_that_never_answers_keeps_no_change_waiting() {
         drop(holder);
         ask(&s.0).unwrap();
         assert_eq!(s.0.join("f").exists(), what == "restrict", "{what}");
+    }
+}
+
+/// Regression: every move had one second, and one to 2,047 directories down can
+/// take longer, so what went there stayed held for good.
+#[test]
+fn a_change_deep_down_gets_more_time() {
+    const LEVELS: u16 = 200;
+    let s = Scratch::new("deep");
+    let top = patience(&[directory(&s.0, false).as_handle()]);
+    assert!(top > PATIENCE, "{top:?}");
+    let deep = s.0.join("a\\".repeat(LEVELS.into()));
+    fs::create_dir_all(&deep).unwrap();
+    let more = PATIENCE_A_LEVEL * u32::from(LEVELS);
+    let down = directory(&deep, false);
+    assert_eq!(patience(&[down.as_handle()]), top + more);
+    let both = patience(&[down.as_handle(), down.as_handle()]);
+    assert_eq!(both + PATIENCE, (top + more) * 2);
+    // "Within seconds", also at the deepest path of a record (`threat-model.md` 3.7).
+    assert!(PATIENCE + PATIENCE_A_LEVEL * 2_047 < Duration::from_secs(6));
+    let waits = |what: &str, at: &Path, ask: &dyn Fn() -> io::Result<()>| {
+        fs::write(at.join("f"), b"").unwrap();
+        let holder = Holder::of(&at.join("f"));
+        let began = Instant::now();
+        ask().unwrap_err();
+        let waited = began.elapsed();
+        assert!(waited >= PATIENCE + more, "{what}: {waited:?}");
+        assert!(waited < Duration::from_secs(30), "{what}: {waited:?}");
+        drop(holder);
+    };
+    // From `held/` to the archive or back: only one end is deep.
+    for (what, from, to) in [("down", &s.0, &deep), ("up", &deep, &s.0)] {
+        waits(what, from, &|| {
+            let file = open(directory(from, false).as_handle(), "f", Access::Change)?;
+            rename(file.as_handle(), directory(to, false).as_handle(), "g")
+        });
+    }
+    for (what, ask) in ASKING {
+        waits(what, &deep, &|| ask(&deep));
     }
 }
 

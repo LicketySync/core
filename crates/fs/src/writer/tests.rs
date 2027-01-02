@@ -2392,6 +2392,7 @@ fn the_longest_note_is_read_whole() {
     scratch.file(&hidden("held/h0"), b"theirs");
     scratch.file(&hidden("held/h0.note"), note.as_bytes());
     let settled = recover(&scratch);
+    assert!(settled.stuck.is_empty(), "{:?}", settled.stuck[0].error);
     assert_eq!(settled.archived[0].path, Some(ip(&path)));
 }
 

@@ -23,6 +23,11 @@ changed and why.
   - A folder's setting says whether large changes are told at all. It replaces the two limits above
     which changes were to be held back, `brake`.
   - Large numbers in the command line have their thousands apart, as on the page.
+- Windows: a deleted or held file goes to the archive, or back, however deep its path is. A move is given
+  up after a second, so that a program that holds a file cannot stop the folder; but with 2,047
+  directories in the path some computers needed up to 1.2 s, and the file stayed held for good. The
+  limit now grows with the depth, to about 5 s. Asking Windows whether a program is in the way was the
+  other choice; it needs more calls, and those can wait too.
 - Service: the runner finds changes in a folder by itself, with the disk's watcher on Linux and by the
   clock everywhere. Until now something had to ask for each scan. The service does not start the
   runner yet, so no files sync.

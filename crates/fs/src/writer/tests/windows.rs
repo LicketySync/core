@@ -45,6 +45,21 @@ fn place_as_it_was(writer: &mut Writer, path: &str) {
     placed.unwrap();
 }
 
+/// Each move there takes long, and none may be given up for that.
+#[test]
+fn a_file_at_the_deepest_path_is_replaced_and_deleted() {
+    let scratch = Scratch::new();
+    let mut writer = writer(&scratch);
+    let path = "a/".repeat(2047) + "b";
+    let mut new = staged(&mut writer, b"old").unwrap();
+    let placed = writer.put(&ip(&path), &mut new, ATTRIBUTES, None, TRASH, NOW);
+    placed.unwrap();
+    assert!(matches!(place(&mut writer, &path).old, Old::Archived(_)));
+    let expect = entry(&writer.root, &path).unwrap();
+    writer.remove(&ip(&path), &expect, TRASH, NOW).unwrap();
+    assert!(entry(&writer.root, &path).is_none());
+}
+
 /// As if another program had made it there: with a list that is passed on,
 /// marked so only where the directory's own list is marked, and the directory's
 /// own entries for those it makes files for.

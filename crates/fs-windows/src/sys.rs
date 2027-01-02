@@ -572,8 +572,9 @@ pub fn restrict(file: BorrowedHandle<'_>, security: &Descriptor) -> io::Result<(
             UNPROTECTED_DACL_SECURITY_INFORMATION
         };
     let mut security = aligned(&security.to_give());
+    let patience = patience(&[file]);
     let file = file.try_clone_to_owned()?;
-    in_time(PATIENCE, move || {
+    in_time(patience, move || {
         // SAFETY: `file` is open, and `security` is live, aligned and a whole
         // descriptor, which the call only reads.
         let done = unsafe {
@@ -634,10 +635,30 @@ pub fn passed_on(above: &Descriptor, directory: bool) -> io::Result<Descriptor> 
     Descriptor::whole(whole).ok_or_else(|| io::ErrorKind::InvalidData.into())
 }
 
-/// How long a move, a removal or a change of who may use a file waits for a
-/// program that asked to be told first (an oplock on the file's handles). One
-/// that means to get out of the way does so at once.
+/// The least that a move, a removal or a change of who may use a file waits for
+/// a program that asked to be told first (an oplock on the file's handles);
+/// [`patience`] adds to it. One that means to get out of the way does so at once.
 const PATIENCE: Duration = Duration::from_secs(1);
+
+/// What a file's depth adds to [`PATIENCE`], for each directory above it. The
+/// deeper it is, the longer the system takes, or a virus scanner within it: a move
+/// to 2,047 directories down took 0.7 to 1.2 s on GitHub's machines. One that is
+/// ended for that never succeeds, however often it is tried. Longer than four
+/// times that would let a program that never answers stop a folder for too long.
+const PATIENCE_A_LEVEL: Duration = Duration::from_millis(2);
+
+/// How long a change of `files`, or a move from the first to the second, may take.
+fn patience(files: &[BorrowedHandle<'_>]) -> Duration {
+    let levels = |file: &BorrowedHandle<'_>| {
+        // Where the system tells no path, there is no depth to add.
+        let path = whereabouts(*file).unwrap_or_default();
+        path.iter()
+            .filter(|&&unit| unit == u16::from(b'\\'))
+            .count()
+    };
+    let levels = u32::try_from(files.iter().map(levels).sum::<usize>()).unwrap_or(u32::MAX);
+    PATIENCE.saturating_add(PATIENCE_A_LEVEL.saturating_mul(levels))
+}
 
 /// How long until a call that was told to end is told again.
 const AGAIN: Duration = Duration::from_millis(20);
@@ -688,7 +709,7 @@ fn in_time(
 /// `InvalidInput` when `name` is not one name, `AlreadyExists` when anything
 /// has it, or the system's refusal, as when another program has the file, or
 /// anything in the directory, open and shares no removal, or asked to be told
-/// first and does not answer within a second.
+/// first and does not answer within about a second, more for a deep path.
 pub fn rename(file: BorrowedHandle<'_>, to: BorrowedHandle<'_>, name: &str) -> io::Result<()> {
     move_to(file, to, name, FileRenameInformation, 0)
 }
@@ -731,6 +752,7 @@ fn move_to(
     flags: u32,
 ) -> io::Result<()> {
     one_name(name)?;
+    let patience = patience(&[file, to]);
     let (file, to) = (file.try_clone_to_owned()?, to.try_clone_to_owned()?);
     let whole = rename_to(to.as_raw_handle().expose_provenance(), name, flags)
         .ok_or(io::ErrorKind::InvalidFilename)?;
@@ -742,7 +764,7 @@ fn move_to(
             .max(size_of::<FILE_RENAME_INFORMATION>().div_ceil(8)),
         0,
     );
-    in_time(PATIENCE, move || {
+    in_time(patience, move || {
         let mut io = IO_STATUS_BLOCK::default();
         // SAFETY: `file` is open and synchronous; `buffer` is live, aligned as a
         // FILE_RENAME_INFORMATION, and at least `length` long, and the length in
@@ -861,8 +883,9 @@ unsafe impl Setting for FILE_DISPOSITION_INFO_EX {
 
 /// [`set`], [in time](in_time).
 fn set_in_time<T: Setting + Send + 'static>(file: BorrowedHandle<'_>, to: T) -> io::Result<()> {
+    let patience = patience(&[file]);
     let file = file.try_clone_to_owned()?;
-    in_time(PATIENCE, move || set(file.as_handle(), &to))
+    in_time(patience, move || set(file.as_handle(), &to))
 }
 
 fn set<T: Setting>(file: BorrowedHandle<'_>, to: &T) -> io::Result<()> {
