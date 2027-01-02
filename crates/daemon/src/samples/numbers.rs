@@ -106,6 +106,7 @@ const CONSTANTS: &[(&str, &str, &str)] = &[
     ("service store", "daemon/src/registry.rs", "STORE"),
     ("service settings", "daemon/src/registry.rs", "SETTINGS"),
     ("service folders", "daemon/src/registry.rs", "FOLDER"),
+    ("service markers' value", "daemon/src/registry.rs", "MARK"),
     ("key store", "daemon/src/keystore/files.rs", "NAME"),
     ("key store magic", "daemon/src/keystore/format.rs", "MAGIC"),
     (

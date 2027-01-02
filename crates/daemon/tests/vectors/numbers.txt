@@ -259,6 +259,7 @@ engine waited: 0x33
 service store: "service.db"
 service settings: b"settings"
 service folders: b"folder/"
+service markers' value: b"mark"
 key store: "keys"
 key store magic: b"licketysync-keys"
 key store version: Suite::FOLDER.as_u16()
@@ -423,5 +424,5 @@ service settings, file: struct KeptFile { #[serde(with = "any_path")] data_dir: 
 service settings, saved: struct Before { text: Option<String>, }
 service settings, edit: struct Edited { before: Option<String>, after: Option<String>, }
 service settings, book: pub struct Book { revision: u64, answered: bool, connectivity: BTreeMap<SettingId, SettingState>, defaults: BTreeMap<SettingId, SettingLevel>, device_name: Option<String>, archive_days: u32, advanced: bool, closed: BTreeSet<SettingId>, }
-service folder: pub struct Record { pub path: PathBuf, pub folder_id: String, pub tier: Tier, #[serde(default)] pub addresses: Vec<String>, pub book: FolderBook, #[serde(default)] pub full_control_seen: Option<u64>, }
+service folder: pub struct Record { pub path: PathBuf, pub folder_id: String, pub tier: Tier, #[serde(default)] pub addresses: Vec<String>, pub book: FolderBook, #[serde(default)] pub own: Option<MarkValue>, #[serde(default)] pub full_control_seen: Option<u64>, }
 service folder, book: pub struct FolderBook { pub name: Option<String>, pub paused: bool, revision: u64, switches: BTreeMap<SettingId, SettingState>, tell_large_changes: bool, archive_days: Option<u32>, }

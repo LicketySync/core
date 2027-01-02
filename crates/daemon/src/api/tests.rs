@@ -1248,6 +1248,7 @@ async fn every_change_of_the_service_is_told() {
         addresses: Vec::new(),
         full_control_seen: None,
         book: FolderBook::new(Some("Photos"), None, &HAS).unwrap(),
+        own: None,
     };
     first.insert(FolderRef::new(77).unwrap(), record).unwrap();
     drop(first);
@@ -3029,6 +3030,7 @@ async fn settings_and_folders_outlive_the_service() {
         addresses: Vec::new(),
         full_control_seen: None,
         book: FolderBook::new(Some("Photos"), None, &HAS).unwrap(),
+        own: None,
     };
     first.insert(number, record).unwrap();
     drop(first);
@@ -3243,6 +3245,7 @@ async fn tm_29_a_program_in_a_folder_that_syncs_is_not_started() {
             addresses: Vec::new(),
             full_control_seen: None,
             book: FolderBook::new(Some(folder), None, &HAS).unwrap(),
+            own: None,
         };
         let first = registry(&dir.0, &Changes::new());
         first.insert(FolderRef::new(77).unwrap(), record).unwrap();

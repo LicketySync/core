@@ -5,6 +5,23 @@ changed and why.
 
 ## Unreleased
 
+- Service: a folder's directory is marked as its own when the folder is added, which it must be before
+  files can sync, and the mark is removed when the folder is unlinked. Until now nothing was written
+  there, so nothing told an empty place, such as that of a drive that is not plugged in, from a folder
+  whose files are deleted.
+  - Each marker says which device made it, so one that a crash, or an unlink while the drive was away,
+    left behind is known wherever the directory is by then, and is removed when a folder is added there.
+    One that the crash cut short gives way only in the directory itself, not above or in it.
+    Nothing but a marker of this device's is ever removed: a hidden directory that holds anything else
+    stays whole.
+  - The marker goes in the directory that was checked, which is held open, and never where the path
+    leads by then: another user of the computer could have put a link there. A directory that the
+    service makes is held in the same way, and one of another user's in its place is refused; until now
+    only the one above it was checked again.
+  - A folder cannot be added inside another, or around one: the files would be in two folders.
+    `local-api.md` allowed it, against `threat-model.md` TM-35. Nor can a place with a `.syncignore`,
+    whose rules are not followed yet, or one that cannot be written. Each says why in words.
+  - Before a folder is unlinked, the command line says that this device then forgets the folder's key.
 - Page, command line and local API: when many of a folder's files are deleted or changed within an
   hour, one issue says so, and the files can be put back from there. The engine keeps what such a
   change took for 30 days, but nothing showed it, and the API still described changes that are held

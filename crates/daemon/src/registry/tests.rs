@@ -15,7 +15,7 @@
 use std::collections::hash_map::RandomState;
 use std::os::unix::fs::DirBuilderExt;
 use std::sync::Barrier;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use licketysync_api::Secret;
@@ -283,8 +283,8 @@ fn a_folder_that_is_made_has_a_key_of_its_own_and_outlives_the_service() {
         told.iter()
             .all(|(_, tier, verifies, ..)| *tier == KeyTier::Write && *verifies)
     );
-    // Nothing was put into the person's directory.
-    assert_eq!(std::fs::read_dir(rig.path("Photos")).unwrap().count(), 0);
+    // Only the hidden directory was put into the person's.
+    assert_eq!(names(&rig.path("Photos")), [".licketysync"]);
 }
 
 #[test]
@@ -487,6 +487,11 @@ fn tm_21_directories_are_listed_for_whoever_asks() {
     let hidden = |listener| code(list(Some(rig.path(".ssh")), listener));
     assert_eq!(hidden(Listener::Browser), Some(ErrorCode::NeedsCommandLine));
     assert_eq!(hidden(Listener::Private), None);
+    // It holds a folder.
+    let above = list(Some(rig.dir.0.display().to_string()), Listener::Private).unwrap();
+    let mut entries = above.entries.iter();
+    let home = entries.find(|entry| entry.name == "home").unwrap();
+    assert_eq!(home.refused, Some(DirectoryRefusal::InUse));
     for listener in [Listener::Browser, Listener::Private] {
         let home = list(Some(rig.path("")), listener).unwrap();
         let refused = |name: &str| {
@@ -608,19 +613,19 @@ fn a_full_disk_leaves_every_folder_and_key_as_they_were() {
     let mut registry = rig.open();
     let ask = rig.ask("Photos", Some(&key(1, KeyTier::Sealed)));
     let photos = rig.add(&registry, &ask).unwrap();
-    let full = Arc::new(AtomicBool::new(false));
+    let full = Arc::new(AtomicUsize::new(0));
     let other = SqliteStorage::open(&rig.dir.0.join("data/other.db")).unwrap();
     registry.state.get_mut().unwrap().store = Box::new(Failing(other, full.clone()));
     let failed = Some(ErrorCode::StoreFailed);
 
-    full.store(true, Ordering::Relaxed);
+    full.store(1, Ordering::Relaxed);
     let raised = registry.raise(photos, &input(&key(1, KeyTier::Write)));
     assert_eq!(code(raised), failed);
     let folder = registry.folder(photos).unwrap().folder;
     assert_eq!(folder.state, FolderState::WaitingForPeers);
     assert_eq!(folder.tier, Tier::Sealed);
 
-    full.store(true, Ordering::Relaxed);
+    full.store(1, Ordering::Relaxed);
     let mut new = rig.ask("New", Some(&key(2, KeyTier::Write)));
     new.create = Some(true);
     assert_eq!(code(rig.add(&registry, &new)), failed);
@@ -630,7 +635,7 @@ fn a_full_disk_leaves_every_folder_and_key_as_they_were() {
     assert_eq!(kept.unwrap(), None);
 
     // Its key is gone by then, which the folder says.
-    full.store(true, Ordering::Relaxed);
+    full.store(1, Ordering::Relaxed);
     assert_eq!(code(rig.unlink(&registry, photos)), failed);
     let folder = registry.folder(photos).unwrap().folder;
     assert_eq!(folder.state, FolderState::Problem);
@@ -710,7 +715,7 @@ fn a_raised_folder_has_the_new_links_addresses_and_tier() {
 }
 
 #[test]
-fn an_added_folder_is_told_and_may_lie_in_another() {
+fn an_added_folder_is_told_and_none_lies_in_another() {
     let rig = Rig::new();
     let registry = rig.open();
     std::fs::create_dir(rig.path("Photos/2026")).unwrap();
@@ -718,8 +723,26 @@ fn an_added_folder_is_told_and_may_lie_in_another() {
         rig.add(&registry, &rig.ask("Photos", None)).unwrap();
     });
     assert!(changed.contains(&(Changed::Folders, None)));
-    rig.add(&registry, &rig.ask("Photos/2026", None)).unwrap();
-    assert_eq!(rig.told().len(), 2);
+    let photos = rig.told()[0].0;
+    let refused = |name: &str, create| {
+        let mut ask = rig.ask(name, None);
+        ask.create = Some(create);
+        let error = rig.add(&registry, &ask).unwrap_err();
+        assert_eq!(error.code, ErrorCode::PathInUse, "{name}");
+        assert_eq!(error.details.r#ref, Some(photos), "{name}");
+        error.message
+    };
+    let inside = refused("Photos/2026", false);
+    assert_eq!(refused("", false), inside);
+    assert_eq!(refused("Photos/New", true), inside);
+    assert!(!Path::new(&rig.path("Photos/New")).exists());
+    assert_ne!(refused("Photos", false), inside);
+    // Nor while its disk is away, and its place empty or gone.
+    std::fs::rename(rig.path("Photos"), rig.path("away")).unwrap();
+    assert_eq!(refused("", false), inside);
+    std::fs::create_dir(rig.path("Photos")).unwrap();
+    assert_eq!(refused("Photos/New", true), inside);
+    assert_eq!(rig.told().len(), 1);
 }
 
 #[test]
@@ -1154,11 +1177,12 @@ fn record(name: &str) -> Record {
         addresses: Vec::new(),
         full_control_seen: None,
         book: FolderBook::new(Some(name), None, &HAS).unwrap(),
+        own: None,
     }
 }
 
-/// A store whose next commit fails when told to.
-struct Failing(SqliteStorage, Arc<AtomicBool>);
+/// A store one of whose next commits fails: which, from 1, or 0 for none.
+struct Failing(SqliteStorage, Arc<AtomicUsize>);
 
 impl Storage for Failing {
     fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
@@ -1183,7 +1207,9 @@ impl Storage for Failing {
     }
 
     fn commit(&mut self) -> Result<(), StorageError> {
-        if self.1.swap(false, Ordering::Relaxed) {
+        let left = self.1.load(Ordering::Relaxed);
+        self.1.store(left.saturating_sub(1), Ordering::Relaxed);
+        if left == 1 {
             return Err(StorageError::Full);
         }
         self.0.commit()
@@ -1199,19 +1225,19 @@ fn a_change_that_cannot_be_kept_changes_nothing() {
     let dir = TestDir::new();
     drop(registry(&dir.0, &Changes::new()));
     let open = || SqliteStorage::open(&dir.0.join("data").join(STORE)).unwrap();
-    let full = Arc::new(AtomicBool::new(false));
+    let full = Arc::new(AtomicUsize::new(0));
     let mut state = State::load(Box::new(Failing(open(), full.clone()))).unwrap();
     let one = |n, record| BTreeMap::from([(number(n), record)]);
     // Nor with the next change that can be.
     let settings = state.store.get(SETTINGS).unwrap();
-    full.store(true, Ordering::Relaxed);
+    full.store(1, Ordering::Relaxed);
     let other = Kept::default().at(&dir.0, dir.0.join("other.ini"));
     assert!(state.note(&other).is_err());
     state.keep(one(1, Some(record("One")))).unwrap();
     assert_eq!(state.store.get(SETTINGS).unwrap(), settings);
 
     for change in [one(1, None), one(2, Some(record("Two")))] {
-        full.store(true, Ordering::Relaxed);
+        full.store(1, Ordering::Relaxed);
         let error = state.keep(change).unwrap_err();
         assert_eq!(error.code, ErrorCode::StoreFailed);
         assert_eq!(state.folders, BTreeMap::from([(number(1), record("One"))]));
@@ -2051,7 +2077,7 @@ fn settings_that_cannot_be_saved_stay_as_they_were() {
     let registry = rig.open();
     let before = registry.settings().unwrap();
     let text = std::fs::read(rig.settings_file()).unwrap();
-    let fails = Arc::new(AtomicBool::new(true));
+    let fails = Arc::new(AtomicUsize::new(1));
     {
         let mut state = registry.state();
         let store = SqliteStorage::open(&rig.dir.0.join("other.db")).unwrap();
@@ -2063,7 +2089,7 @@ fn settings_that_cannot_be_saved_stay_as_they_were() {
     assert_eq!(std::fs::read(rig.settings_file()).unwrap(), text);
 
     // The store may say something else then, until a look can note it.
-    fails.store(false, Ordering::SeqCst);
+    fails.store(0, Ordering::SeqCst);
     assert!(!registry.state().noted);
     registry.settle(registry.look_at_settings());
     assert!(registry.state().noted);
@@ -2140,4 +2166,373 @@ fn a_setting_that_does_nothing_yet_is_neither_shown_nor_taken() {
         assert_eq!(refused.code, ErrorCode::BadSetting);
     }
     assert_eq!(registry.folder(photos).unwrap(), folder);
+}
+
+/// What is in a directory, by name.
+fn names(path: &str) -> Vec<String> {
+    let entries = std::fs::read_dir(path).unwrap();
+    let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    let mut names: Vec<_> = names.collect();
+    names.sort();
+    names
+}
+
+/// The folder's ID and the two values in the marker of a directory.
+fn marker(path: &str) -> [String; 3] {
+    let text = std::fs::read_to_string(format!("{path}/.licketysync/folder")).unwrap();
+    let parts: Vec<_> = text.split(' ').map(str::to_owned).collect();
+    assert_eq!(
+        (parts[0].as_str(), parts[4].as_str()),
+        ("1", &*format!("{:032}\n", 0))
+    );
+    [parts[1].clone(), parts[2].clone(), parts[3].clone()]
+}
+
+#[test]
+fn tm_35_an_added_folder_has_a_marker_that_the_store_knows() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    let photos = rig.add(&registry, &rig.ask("Photos", None)).unwrap();
+    drop(registry);
+    let registry = rig.open();
+    let mut ask = rig.ask("New", None);
+    ask.create = Some(true);
+    let new = rig.add(&registry, &ask).unwrap();
+    let [first, second] = ["Photos", "New"].map(|name| marker(&rig.path(name)));
+    let state = registry.state();
+    for (number, [id, device, own]) in [(photos, &first), (new, &second)] {
+        let record = &state.folders[&number];
+        assert_eq!(*id, record.folder_id);
+        assert_eq!(*device, String::from(state.mark.unwrap()));
+        assert_eq!(*own, String::from(record.own.unwrap()));
+    }
+    assert_eq!(first[1], second[1]);
+    assert_ne!(first[2], second[2]);
+    assert_ne!(first[1], first[2]);
+}
+
+#[test]
+fn an_unlinked_folders_directory_can_be_added_again() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    std::fs::write(rig.path("Photos/a"), "a").unwrap();
+    for _ in 0..2 {
+        let ask = rig.ask("Photos", Some(&key(1, KeyTier::Sealed)));
+        let photos = rig.add_anyway(&registry, &ask).unwrap();
+        assert_eq!(names(&rig.path("Photos")), [".licketysync", "a"]);
+        rig.unlink(&registry, photos).unwrap();
+        assert_eq!(names(&rig.path("Photos")), ["a"]);
+    }
+}
+
+impl Rig {
+    /// Adds a folder, whatever there is to confirm.
+    fn add_anyway(&self, registry: &Registry, request: &AddFolder) -> Answer<FolderRef> {
+        self.add(registry, request).or_else(|asked| {
+            if asked.code != ErrorCode::ConfirmNeeded {
+                return Err(asked);
+            }
+            let caller = Caller::new(Listener::Private, None);
+            let confirming = self.confirming(asked.details.confirm);
+            let added = registry.add_folder(request, &caller, &confirming)?;
+            Ok(added.r#ref)
+        })
+    }
+
+    fn is_marked(&self, name: &str) -> bool {
+        Path::new(&self.path(name)).join(".licketysync").exists()
+    }
+}
+
+/// Regression: where a drive is mounted, an empty directory stays when it is
+/// away, and the marker on it was then forgotten.
+#[test]
+fn a_folder_unlinked_while_its_disk_was_away_keeps_no_other_out() {
+    let places = [
+        ("Photos", "Photos", "Photos"),
+        ("Photos", "Photos", "Photos/2026"),
+        ("Photos/2026", "Photos", "Photos"),
+        // Under another name by then.
+        ("Photos", "Pictures", "Pictures"),
+    ];
+    for (there, back, added) in places {
+        for stays in [false, true] {
+            let rig = Rig::new();
+            let registry = rig.open();
+            std::fs::create_dir(rig.path("Photos/2026")).unwrap();
+            let first = rig.add(&registry, &rig.ask(there, None)).unwrap();
+            std::fs::rename(rig.path("Photos"), rig.path("away")).unwrap();
+            if stays {
+                std::fs::create_dir(rig.path("Photos")).unwrap();
+            }
+            rig.unlink(&registry, first).unwrap();
+            if stays {
+                std::fs::remove_dir(rig.path("Photos")).unwrap();
+            }
+            std::fs::rename(rig.path("away"), rig.path(back)).unwrap();
+            drop(registry);
+            let registry = rig.open();
+            let again = rig.add_anyway(&registry, &rig.ask(added, None)).unwrap();
+            let id = registry.folder(again).unwrap().folder_id;
+            assert_eq!(marker(&rig.path(added))[0], id);
+            let first = there.replace("Photos", back);
+            assert_eq!(rig.is_marked(&first), first == added);
+        }
+    }
+}
+
+/// Regression: its mark was taken for that of the folder in the list, and the
+/// answer said to unlink that one.
+#[test]
+fn a_mark_left_of_a_folder_that_was_joined_again_elsewhere_gives_way() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    let write_key = key(1, KeyTier::Write);
+    let first = rig.add(&registry, &rig.ask("Photos", Some(&write_key)));
+    std::fs::rename(rig.path("Photos"), rig.path("away")).unwrap();
+    rig.unlink(&registry, first.unwrap()).unwrap();
+    rig.add(&registry, &rig.ask("Music", Some(&write_key)))
+        .unwrap();
+    std::fs::rename(rig.path("away"), rig.path("Photos")).unwrap();
+    let before = marker(&rig.path("Music"));
+    let photos = rig.add(&registry, &rig.ask("Photos", None)).unwrap();
+    let id = registry.folder(photos).unwrap().folder_id;
+    assert_eq!(marker(&rig.path("Photos"))[0], id);
+    assert_eq!(marker(&rig.path("Music")), before);
+}
+
+/// Moved or copied by the person, while the folder is still in the list.
+#[test]
+fn tm_35_the_marker_of_a_folder_in_the_list_is_never_taken_off() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    let photos = rig.add(&registry, &rig.ask("Photos", None)).unwrap();
+    std::fs::create_dir_all(rig.path("Pictures/old")).unwrap();
+    std::fs::rename(rig.path("Photos"), rig.path("Pictures/old/Photos")).unwrap();
+    std::fs::create_dir(rig.path("Pictures/old/Photos/2026")).unwrap();
+    let mut messages = BTreeSet::new();
+    for name in [
+        "Pictures/old/Photos",
+        "Pictures",
+        "Pictures/old/Photos/2026",
+    ] {
+        let error = rig.add_anyway(&registry, &rig.ask(name, None)).unwrap_err();
+        assert_eq!(error.code, ErrorCode::PathInUse, "{name}");
+        assert_eq!(error.details.r#ref, Some(photos), "{name}");
+        messages.insert(error.message);
+        assert!(rig.is_marked("Pictures/old/Photos"), "{name}");
+    }
+    assert_eq!(messages.len(), 2);
+    // Unlinking is no way out without the key.
+    let moved = rig.ask("Pictures/old/Photos", None);
+    let fix = rig.add_anyway(&registry, &moved).unwrap_err().fix;
+    assert!(fix.contains("save its key"), "{fix}");
+}
+
+/// A directory that is made is not looked through, and the other folder is none
+/// of this device's.
+#[test]
+fn no_directory_is_made_in_another_programs_folder() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    std::fs::create_dir(rig.path(".licketysync")).unwrap();
+    std::fs::write(rig.path(".licketysync/a"), "a").unwrap();
+    let mut ask = rig.ask("New", None);
+    ask.create = Some(true);
+    let refused = rig.add(&registry, &ask).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::PathInUse);
+    assert!(!Path::new(&ask.path).exists());
+}
+
+/// It may take long. It hangs here if it is not so.
+#[test]
+fn a_directory_is_looked_through_outside_the_turn() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    let (chosen, mark) = choose(&rig, &registry, "Photos", false);
+    let _turn = registry.turn();
+    registry.look_through(&mark, &chosen).unwrap();
+}
+
+/// Older versions of the person's files, in time.
+#[test]
+fn what_else_a_hidden_directory_holds_stays_after_an_unlink() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    let photos = rig.add(&registry, &rig.ask("Photos", None)).unwrap();
+    let older = rig.path("Photos/.licketysync/older");
+    std::fs::write(&older, "a").unwrap();
+    rig.unlink(&registry, photos).unwrap();
+    assert!(Path::new(&older).exists());
+    let refused = rig.add(&registry, &rig.ask("Photos", None)).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::PathInUse);
+    assert!(refused.fix.contains(".licketysync"), "{}", refused.fix);
+    assert!(Path::new(&older).exists());
+    std::fs::remove_file(&older).unwrap();
+    rig.add(&registry, &rig.ask("Photos", None)).unwrap();
+}
+
+#[test]
+fn a_directory_that_cannot_be_marked_is_refused_in_words_and_left_as_it_was() {
+    let in_use = ErrorCode::PathInUse;
+    // What is there, and the code.
+    let table = [
+        (Some("Photos/.licketysync/a"), in_use),
+        (Some("Photos/2026/.licketysync/a"), in_use),
+        (Some(".licketysync/a"), in_use),
+        (Some("Photos/.licketysync"), ErrorCode::BadPath),
+        (Some("Photos/2026/.syncignore"), ErrorCode::BadPath),
+        // Closed to this user.
+        (None, ErrorCode::BadPath),
+    ];
+    let mut messages = BTreeSet::new();
+    for (there, expected) in table {
+        let rig = Rig::new();
+        let registry = rig.open();
+        let photos = PathBuf::from(rig.path("Photos"));
+        if let Some(there) = there {
+            let there = PathBuf::from(rig.path(there));
+            std::fs::create_dir_all(there.parent().unwrap()).unwrap();
+            std::fs::write(there, "a").unwrap();
+        } else if rustix::process::geteuid().is_root() {
+            // Nothing is closed to root.
+            continue;
+        } else {
+            let closed = std::os::unix::fs::PermissionsExt::from_mode(0o500);
+            std::fs::set_permissions(&photos, closed).unwrap();
+        }
+        let before = names(&rig.path("Photos"));
+        let ask = rig.ask("Photos", Some(&key(1, KeyTier::Sealed)));
+        let error = rig.add_anyway(&registry, &ask).unwrap_err();
+        assert_eq!(error.code, expected, "{there:?}");
+        assert!(messages.insert(error.message), "{there:?}");
+        assert_eq!(names(&rig.path("Photos")), before, "{there:?}");
+        assert_eq!(rig.told(), []);
+        assert!(registry.state().folders.is_empty(), "{there:?}");
+        let id = FolderKey::from_key_string(&key(1, KeyTier::Sealed)).unwrap();
+        let kept = registry.parts.keys.with_key(&id.folder_id(), |_| ());
+        assert_eq!(kept.unwrap(), None);
+    }
+}
+
+/// Whichever step of adding or unlinking cannot be kept.
+#[test]
+fn a_full_disk_leaves_no_marker_without_a_folder() {
+    for (name, create) in [("Photos", None), ("New", Some(true))] {
+        let mut failures = 0;
+        for failing in 1.. {
+            let rig = Rig::new();
+            let mut registry = rig.open();
+            let full = Arc::new(AtomicUsize::new(failing));
+            let other = SqliteStorage::open(&rig.dir.0.join("data/other.db")).unwrap();
+            registry.state.get_mut().unwrap().store = Box::new(Failing(other, full.clone()));
+            let mut ask = rig.ask(name, None);
+            ask.create = create;
+            let added = rig.add(&registry, &ask);
+            if added.is_ok() {
+                break;
+            }
+            failures += 1;
+            assert_eq!(code(added), Some(ErrorCode::StoreFailed));
+            assert_eq!(Path::new(&ask.path).exists(), create.is_none());
+            assert!(!rig.is_marked(name));
+            let photos = rig.add(&registry, &ask).unwrap();
+            full.store(1, Ordering::Relaxed);
+            let unlinked = rig.unlink(&registry, photos);
+            assert_eq!(code(unlinked), Some(ErrorCode::StoreFailed));
+            // It is still in the list, and its directory marked.
+            assert!(rig.is_marked(name));
+            rig.unlink(&registry, photos).unwrap();
+            assert!(!rig.is_marked(name));
+        }
+        // The device's value, and the folder.
+        assert_eq!(failures, 2);
+    }
+}
+
+/// A place for a folder as it is checked, and the values for its marker.
+fn choose(rig: &Rig, registry: &Registry, name: &str, create: bool) -> (Chosen, Mark) {
+    let places = &registry.parts.places;
+    let path = PathBuf::from(rig.path(name));
+    let chosen = places.check(&path, create, false, []).unwrap();
+    let mark = registry.new_mark(&registry.make_key().unwrap()).unwrap();
+    (chosen, mark)
+}
+
+/// The service ended between the marker and the folder.
+#[test]
+fn a_marker_from_an_adding_cut_short_keeps_no_folder_out() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    let (chosen, mark) = choose(&rig, &registry, "Photos", false);
+    registry.put_on(&mark, &chosen).unwrap();
+    assert!(rig.is_marked("Photos"));
+    drop(registry);
+    let registry = rig.open();
+    assert_eq!(registry.folders(None).unwrap().items.len(), 0);
+    let photos = rig.add(&registry, &rig.ask("Photos", None)).unwrap();
+    let id = registry.folder(photos).unwrap().folder_id;
+    assert_eq!(marker(&rig.path("Photos"))[0], id);
+}
+
+/// Another user of the computer, who may write in the directory above, puts a
+/// link in the place of the directory that was checked or made.
+#[test]
+fn tm_35_no_marker_gets_where_a_path_leads_later() {
+    for name in ["Photos", "New"] {
+        for again in [false, true] {
+            let rig = Rig::new();
+            let registry = rig.open();
+            let (mut chosen, mark) = choose(&rig, &registry, name, name == "New");
+            chosen.make().unwrap();
+            let path = rig.path(name);
+            std::fs::rename(&path, rig.path("aside")).unwrap();
+            std::os::unix::fs::symlink(rig.path("Music"), &path).unwrap();
+            if again {
+                mark.put_on(chosen.directory()).unwrap();
+                assert!(rig.is_marked("aside"));
+                mark.take_off(chosen.directory());
+            } else {
+                let refused = registry.put_on(&mark, &chosen);
+                assert_eq!(code(refused), Some(ErrorCode::BadPath));
+                mark.take_off(chosen.directory());
+            }
+            assert_eq!(names(&rig.path("Music")), [""; 0], "{name}");
+            assert_eq!(names(&rig.path("aside")), [""; 0], "{name}");
+        }
+    }
+}
+
+/// As before there were markers.
+#[test]
+fn a_folder_without_a_marker_is_unlinked_and_its_directory_left_as_it_is() {
+    let rig = Rig::new();
+    let registry = rig.open();
+    let path = PathBuf::from(rig.path("Photos"));
+    let record = Record {
+        path: path.clone(),
+        ..record("Photos")
+    };
+    registry.insert(number(1), record).unwrap();
+    std::fs::create_dir(path.join(".licketysync")).unwrap();
+    rig.unlink(&registry, number(1)).unwrap();
+    assert!(path.join(".licketysync").exists());
+}
+
+#[test]
+fn a_markers_value_is_read_only_as_it_is_written_and_never_printed() {
+    let text = "00ff".repeat(8);
+    let value = MarkValue::try_from(text.clone()).unwrap();
+    assert_eq!(String::from(value), text);
+    assert_eq!(format!("{value:?}"), "MarkValue { .. }");
+    let bad = [
+        text[1..].to_owned(),
+        text.replace('f', "F"),
+        format!("+{}", &text[1..]),
+        String::new(),
+        format!("0{text}"),
+    ];
+    for bad in bad {
+        assert!(MarkValue::try_from(bad.clone()).is_err(), "{bad}");
+    }
 }

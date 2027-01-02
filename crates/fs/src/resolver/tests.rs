@@ -61,8 +61,9 @@ pub(crate) fn roots(dir: &Path) -> [Root; 2] {
 /// As [`roots`], for a system directory where no hidden directory may be
 /// made (`/`, `/dev`).
 pub(crate) fn unmarked_roots(dir: &Path) -> [Root; 2] {
-    let first = Root::unmarked(dir, POLICY, &scratch::marker()).unwrap();
-    let mut walking = Root::unmarked(dir, POLICY, &scratch::marker()).unwrap();
+    let held = || Root::open_root(dir).unwrap();
+    let first = Root::unmarked(held(), POLICY, &scratch::marker()).unwrap();
+    let mut walking = Root::unmarked(held(), POLICY, &scratch::marker()).unwrap();
     force_walk(&mut walking);
     [first, walking]
 }

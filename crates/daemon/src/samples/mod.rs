@@ -51,7 +51,7 @@ const WRITE: &str = "LICKETYSYNC_WRITE_SAMPLES";
 
 /// Every file. One that a build no longer reads is still a format that an
 /// earlier build wrote: it goes only as `CONTRIBUTING.md` says.
-const ALL: [&str; 44] = [
+const ALL: [&str; 45] = [
     "beacon.json",
     "chunk.json",
     "data-dir-off.json",
@@ -94,6 +94,7 @@ const ALL: [&str; 44] = [
     "record-cleanup.json",
     "record-index.json",
     "service-folder.json",
+    "service-mark.json",
     "service-settings.json",
     "settings-file.json",
 ];

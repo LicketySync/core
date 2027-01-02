@@ -587,15 +587,25 @@ say the same.
   was put back from an older copy, gives way to the one given.
 - **Where a folder may be.** `path` is absolute, and its last component is a directory, not a link;
   links before it are followed (`/home` is one on some systems). Directories are compared by file
-  ID, not by name. Another folder's root is `path-in-use`; a folder may lie inside another, which
-  then skips it. A directory that is the service's data directory, holds it or lies in it is
-  `bad-path`, or the key store would sync. So is one that touches the settings file's directory in
+  ID, not by name. One that is another folder's root, lies in one or holds one is `path-in-use`. A
+  directory that is the service's data directory, holds it or lies in it is `bad-path`, or the key
+  store would sync. So is one that touches the settings file's directory in
   that way, and one that is or holds a directory its links lead on to: others could change the
   settings there. So is one that touches the directory of §7.1.1's record in that way, or one of the
   person's own that systemd reads units from, or that of the autostart entry, once LicketySync has
   used them. So is one that is or holds the directory of the running program, since a restart starts
   what is there, or of the one that starts at sign-in (TM-29); a folder inside that directory is
   fine. A bind mount hides from this which folder the program is in; only root makes one.
+- **The directory is marked** as the folder's with a `.licketysync` (`threat-model.md` TM-35), which
+  takes as long as a scan. So it is `path-in-use` too where it has one already, lies in a directory
+  with one or holds one, whoever made that; and `bad-path` where it holds a `.syncignore` or cannot
+  be written. If adding fails, the mark is taken back. Unlinking takes it off after the folder is
+  gone from the list, and `.licketysync` with it if that holds nothing else. A mark of this device's
+  that is of no folder in the list, as of one unlinked while its disk was away, is taken off when a
+  folder is added there, in it or above it, even if that folder was joined again elsewhere; that of
+  a folder in the list, as in a copy of its directory, is `path-in-use` with its `ref`. All of this
+  is done to the directory that was checked, held open, wherever its path leads by then. One that
+  the service made has to be empty and this user's, or that of whoever has the one above.
 - **From the browser**, `needs-command-line` answers a `path` that is the home directory or holds
   it, or that lies in a hidden directory (a component starting with `.`) or is one, or that is,
   holds or lies in one where programs keep the person's settings: `$XDG_CONFIG_HOME`, `~/.config`,

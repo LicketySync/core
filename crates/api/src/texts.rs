@@ -639,7 +639,7 @@ impl DirectoryRefusal {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Link => "This is a link to another place",
-            Self::InUse => "Already belongs to a folder",
+            Self::InUse => "Is in a folder already, or holds one",
             Self::OwnData => "LicketySync keeps its own files here",
             Self::NeedsCommandLine => "Can only be added from the command line",
             Self::CannotOpen => "Cannot be opened",

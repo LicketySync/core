@@ -115,6 +115,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::io::ErrorKind;
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -126,8 +127,8 @@ use licketysync_keys::{FolderId, RecordHash};
 
 use crate::name::{IndexPath, NamePolicy};
 use crate::resolver::{
-    Entry, Kind, Lock, Marker, OpenError, ResolveError, Root, Time, lies_in_folder, read_at,
-    sync_file,
+    Entry, Kind, Lock, Marker, OpenError, ResolveError, Root, Time, joined, lies_in_folder,
+    read_at, sync_file,
 };
 use crate::scan::{Area, Depth, Scan, Skip, scan_area};
 use crate::writer::{Attributes, NotPlaced, Old, Origin, Placed, Settled, Versioning, Why};
@@ -335,7 +336,7 @@ fn trouble_of(e: &OpenError) -> Trouble {
         | OpenError::Unmarked
         | OpenError::Io(_)
         | OpenError::InFolder
-        | OpenError::HoldsFolder
+        | OpenError::HoldsFolder(_)
         | OpenError::HoldsIgnoreFile => Trouble::Gone,
     }
 }
@@ -350,7 +351,10 @@ fn unfit(scan: &Scan) -> Option<OpenError> {
     scan.skipped()
         .iter()
         .find_map(|skipped| match &skipped.why {
-            Skip::NestedFolder => Some(OpenError::HoldsFolder),
+            Skip::NestedFolder => {
+                let dir = skipped.dir.as_ref().map_or("", IndexPath::as_str);
+                Some(OpenError::HoldsFolder(joined(dir, &skipped.raw)))
+            }
             // It may be readable another time; the person can choose again.
             Skip::Unreadable(ResolveError::Io(e)) if e.kind() != ErrorKind::PermissionDenied => {
                 Some(OpenError::Io(e.kind().into()))
@@ -462,25 +466,51 @@ impl FolderDisk {
     /// be in two folders. [`OpenError::HoldsIgnoreFile`]. Else as [`Root::mark`]'s.
     /// Nothing is changed by any of the three.
     pub fn mark(marker: &Marker, path: &Path, policy: NamePolicy) -> Result<(), OpenError> {
-        if lies_in_folder(path).map_err(OpenError::Io)? {
-            return Err(OpenError::InFolder);
+        let dir = Root::open_root(path)?;
+        Self::may_mark(marker, &dir, policy)?;
+        // The path may lead elsewhere since.
+        let root = Root::unmarked(Root::reopen(&dir)?, policy, marker)?;
+        if root.is_at(path) != Some(true) {
+            return Err(OpenError::Io(ErrorKind::ResourceBusy.into()));
         }
-        let root = Root::unmarked(path, policy, marker)?;
+        Self::mark_open(marker, &dir, policy)
+    }
+
+    /// The first half of [`FolderDisk::mark`], for a directory that is open
+    /// already: looks at all that is in it, and changes nothing.
+    ///
+    /// # Errors
+    /// As [`FolderDisk::mark`]'s, but for those of a `.licketysync` of its own.
+    pub fn may_mark(marker: &Marker, dir: impl AsFd, policy: NamePolicy) -> Result<(), OpenError> {
+        let root = Root::unmarked(Self::beneath_none(dir)?, policy, marker)?;
         let refused = |e| OpenError::Io(std::io::Error::other(e));
         let scan = scan_all(&root, &Area::WHOLE).map_err(refused)?;
         if let Some(why) = unfit(&scan) {
             return Err(why);
         }
         match rules::of_scan(&root, &Area::WHOLE, &scan) {
-            None => {}
-            Some(Barred::IgnoreFile(_)) => return Err(OpenError::HoldsIgnoreFile),
-            Some(_) => return Err(OpenError::Io(ErrorKind::Other.into())),
+            None => Ok(()),
+            Some(Barred::IgnoreFile(_)) => Err(OpenError::HoldsIgnoreFile),
+            Some(_) => Err(OpenError::Io(ErrorKind::Other.into())),
         }
-        // The path may lead elsewhere since.
-        if root.is_at(path) != Some(true) {
-            return Err(OpenError::Io(ErrorKind::ResourceBusy.into()));
+    }
+
+    /// The second half: marks the directory `dir`, wherever its path leads by
+    /// now. What is in it is not looked at again.
+    ///
+    /// # Errors
+    /// [`OpenError::InFolder`], and as [`Root::mark`]'s.
+    pub fn mark_open(marker: &Marker, dir: impl AsFd, policy: NamePolicy) -> Result<(), OpenError> {
+        Root::mark_in(Self::beneath_none(dir)?, policy, marker).map(drop)
+    }
+
+    /// The directory `dir`, if it lies in no folder.
+    fn beneath_none(dir: impl AsFd) -> Result<OwnedFd, OpenError> {
+        let dir = Root::reopen(dir)?;
+        if lies_in_folder(dir.as_fd()).map_err(OpenError::Io)? {
+            return Err(OpenError::InFolder);
         }
-        Root::mark(path, policy, marker).map(drop)
+        Ok(dir)
     }
 
     /// Why the folder stays closed, if it is there and the person can put that

@@ -694,3 +694,189 @@ fn a_file_that_does_not_tell_who_may_write_it_counts_as_open_to_others() {
         assert!(dir.is_open_to_others(&name).unwrap());
     }
 }
+
+#[cfg(unix)]
+fn unmark(s: &Scratch) -> Result<bool, OpenError> {
+    let dir = Root::open_root(&s.root()).unwrap();
+    Root::unmark(&dir, POLICY, &marker())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_directory_that_is_unmarked_is_as_it_was() {
+    let s = Scratch::new();
+    s.file("a", b"mine");
+    s.dir("d");
+    let before = s.snapshot();
+    // None there yet.
+    assert!(unmark(&s).unwrap());
+    let root = make(&s).unwrap();
+    // With any tag.
+    assert!(root.change_tag(TAGS[0], TAGS[1]).unwrap());
+    for _ in 0..2 {
+        assert!(unmark(&s).unwrap());
+        assert_eq!(s.snapshot(), before);
+    }
+    make(&s).unwrap();
+}
+
+/// An archive is the person's.
+#[cfg(unix)]
+#[test]
+fn a_hidden_directory_that_holds_more_is_not_removed() {
+    for more in ["held/a", "a", "folder2"] {
+        let s = Scratch::new();
+        make(&s).unwrap();
+        if more.contains('/') {
+            s.dir(".licketysync/held");
+        }
+        s.file(&format!(".licketysync/{more}"), b"older");
+        s.file(".licketysync/folder.new", b"");
+        let before = s.snapshot();
+        assert!(!unmark(&s).unwrap(), "{more}");
+        assert_eq!(s.snapshot(), before, "{more}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn tm_35_only_this_folders_own_marker_is_removed() {
+    let others = [
+        ("folder", mark().replace("d1", "09")),
+        ("folder", mark().replace("b2", "09")),
+        ("folder", mark().replace("c3", "09")),
+        ("folder", String::new()),
+        // No marker, whole or cut short.
+        ("folder.new", "theirs".to_owned()),
+        ("folder.new", "1 theirs".to_owned()),
+        ("folder.new", mark().replace("d1", "D1")),
+        ("folder.new", mark().replacen('1', "2", 1)),
+        ("folder.new", format!("{}x", mark())),
+        ("note", "theirs".to_owned()),
+    ];
+    for (name, text) in others {
+        let s = Scratch::new();
+        s.dir(HIDDEN_DIR);
+        s.file(&format!(".licketysync/{name}"), text.as_bytes());
+        let before = s.snapshot();
+        assert!(!unmark(&s).unwrap(), "{name} {text}");
+        assert!(matches!(make(&s), Err(OpenError::Unmarked)));
+        assert_eq!(s.snapshot(), before, "{name} {text}");
+    }
+    let s = Scratch::new();
+    make(&s).unwrap();
+    fault::make_foreign(Some(Scratch::inode(&s.at(MARK))));
+    assert!(!unmark(&s).unwrap());
+    fault::make_foreign(None);
+    assert!(Scratch::present(&s.at(MARK)));
+    // Nor is anything reached through a link.
+    let s = Scratch::new();
+    s.dir("real");
+    s.file("real/folder", mark().as_bytes());
+    s.link(HIDDEN_DIR, &s.at("real"));
+    assert!(matches!(unmark(&s), Err(OpenError::Hidden)));
+    assert!(Scratch::present(&s.at("real/folder")));
+}
+
+/// Else an older marker's end could take a new one along.
+#[cfg(unix)]
+#[test]
+fn a_folder_in_use_is_neither_marked_nor_unmarked() {
+    let busy = |e: &OpenError| matches!(e, OpenError::Io(e) if e.kind() == ErrorKind::ResourceBusy);
+    let s = Scratch::new();
+    let root = make(&s).unwrap();
+    let lock = root.lock().unwrap().unwrap();
+    assert!(unmark(&s).is_err_and(|e| busy(&e)));
+    // One that has its marker is opened all the same.
+    make(&s).unwrap();
+    assert_eq!(s.read(MARK).unwrap(), mark().as_bytes());
+    s.remove(MARK);
+    assert!(make(&s).is_err_and(|e| busy(&e)));
+    assert!(!Scratch::present(&s.at(MARK)));
+    drop(lock);
+    make(&s).unwrap();
+    assert!(unmark(&s).unwrap());
+}
+
+/// By a power cut too, which can leave any part of it as zeros. The next folder
+/// there may be another, and its marker goes in.
+#[cfg(unix)]
+#[test]
+fn what_a_marking_cut_short_left_is_removed_or_marked() {
+    let other = Marker::new(FolderId([0xa9; 32]), [0xf0; 16], [7; 16]);
+    let whole = other.with(OTHER);
+    let mut holes = whole.clone().into_bytes();
+    holes[30..90].fill(0);
+    let parts = [0, 1, 40, WHOLE].map(|length| whole.as_bytes()[..length].to_vec());
+    for left in parts.into_iter().chain([holes]).map(Some).chain([None]) {
+        for goes in [true, false] {
+            let s = Scratch::new();
+            s.dir(HIDDEN_DIR);
+            if let Some(left) = &left {
+                s.file(".licketysync/folder.new", left);
+            }
+            if goes {
+                assert!(unmark(&s).unwrap(), "{left:?}");
+                assert!(Scratch::is_empty_at(&s.root()), "{left:?}");
+            } else {
+                make(&s).unwrap();
+                assert_eq!(s.read(MARK).unwrap(), mark().as_bytes(), "{left:?}");
+            }
+        }
+    }
+}
+
+/// At every step, by an error or a crash.
+#[cfg(unix)]
+#[test]
+fn an_unmarking_cut_short_is_done_again() {
+    // The unfinished marker, the marker, the directory, a flush.
+    for step in 0..4 {
+        let s = Scratch::new();
+        make(&s).unwrap();
+        s.file(".licketysync/folder.new", &marked(OTHER));
+        let mut left = step;
+        let refuse = move |_| {
+            left -= 1;
+            if left < 0 { Err(Errno::IO) } else { Ok(()) }
+        };
+        assert!(fault::with(refuse, || unmark(&s)).is_err(), "{step}");
+        assert!(unmark(&s).unwrap(), "{step}");
+        assert!(Scratch::is_empty_at(&s.root()), "{step}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn this_devices_marker_is_known_whatever_its_folder() {
+    let s = Scratch::new();
+    let known = |device| {
+        let dir = Root::open_root(&s.root()).unwrap();
+        Root::marked(&dir, POLICY, device).unwrap()
+    };
+    assert_eq!(known(DEVICE), None);
+    s.dir(HIDDEN_DIR);
+    assert_eq!(known(DEVICE), None);
+    let other = Marker::new(FolderId(rising()), DEVICE, rising());
+    let root = Root::mark(&s.root(), POLICY, &other).unwrap();
+    assert!(root.change_tag(TAGS[0], TAGS[1]).unwrap());
+    assert_eq!(known(DEVICE), Some(other.clone()));
+    assert_eq!(known(DEVICE).unwrap().folder(), FolderId(rising()));
+    assert_eq!(known([9; 16]), None);
+    fault::make_foreign(Some(Scratch::inode(&s.at(MARK))));
+    assert_eq!(known(DEVICE), None);
+    fault::make_foreign(None);
+    // Not as it is written.
+    let whole = String::from_utf8(s.read(MARK).unwrap()).unwrap();
+    for (from, to) in [("1 ", "2 "), (" ", "+"), ("0a0b", "0A0B"), ("0a", "\u{e9}")] {
+        s.remove(MARK);
+        s.file(MARK, whole.replace(from, to).as_bytes());
+        assert_eq!(known(DEVICE), None, "{from}");
+    }
+}
+
+/// Bytes that are all different.
+#[cfg(unix)]
+fn rising<const N: usize>() -> [u8; N] {
+    std::array::from_fn(|at| u8::try_from(at).unwrap())
+}

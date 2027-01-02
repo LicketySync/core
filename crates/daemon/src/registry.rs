@@ -7,6 +7,8 @@
 //! store. What nothing stands behind yet
 //! answers `not-supported`.
 
+pub(crate) mod marks;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -33,6 +35,7 @@ use licketysync_api::settings::{
 use licketysync_api::texts::update_needed;
 use licketysync_api::{Page, body};
 use licketysync_engine::runtime::{Storage, StorageError};
+use licketysync_fs::OpenError as Unmarkable;
 use licketysync_keys::folder::KeyError;
 use licketysync_keys::keystring::Link;
 use licketysync_keys::{FolderId, FolderKey, Tier as KeyTier, WriteKey};
@@ -40,13 +43,14 @@ use licketysync_protocol::PROTOCOL_ID;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 
+use self::marks::{Found, Mark, MarkValue, overlap};
 use crate::api::Changes;
 use crate::autostart::Autostart;
 use crate::clock::{Clock, Random};
 use crate::directories;
 use crate::forget::KnownFolder;
 use crate::keystore::{Asking, KeyStore, KeyStoreError, drawn};
-use crate::places::{Chosen, Places};
+use crate::places::{Chosen, Places, in_use, open_directory};
 use crate::prompt::Guard;
 use crate::service::{
     Answer, Backend, Caller, Confirming, check_revision, check_room, issues, page,
@@ -71,6 +75,8 @@ pub(crate) const STORE: &str = "service.db";
 const SETTINGS: &[u8] = b"settings";
 /// What a folder's key starts with; its number follows, as 16 hex digits.
 const FOLDER: &[u8] = b"folder/";
+/// The key of the value that the markers of all this device's folders have.
+const MARK: &[u8] = b"mark";
 
 /// The version of the protocol, the only one there is: the end of its name.
 pub(crate) fn protocol_version() -> String {
@@ -102,6 +108,10 @@ pub struct Record {
     pub addresses: Vec<String>,
     /// What the person can change.
     pub book: FolderBook,
+    /// The value that only this folder's marker has. A folder that was added
+    /// before there were markers has none.
+    #[serde(default)]
+    pub own: Option<MarkValue>,
     /// When another device that reported a write key last had this folder open,
     /// in milliseconds since 1970: `forget-this-computer` says it.
     #[serde(default)]
@@ -166,6 +176,8 @@ struct State {
     /// How the settings file was at the last look.
     standing: Standing,
     folders: BTreeMap<FolderRef, Record>,
+    /// The value of this device's markers, once it may have any.
+    mark: Option<MarkValue>,
 }
 
 /// Why the registry did not open.
@@ -211,6 +223,10 @@ impl State {
             Some(bytes) => body::read(&bytes).map_err(|_| RegistryError::Unreadable)?,
             None => Kept::default(),
         };
+        let mark = match store.get(MARK).map_err(unreadable)? {
+            Some(bytes) => Some(body::read(&bytes).map_err(|_| RegistryError::Unreadable)?),
+            None => None,
+        };
         let mut folders = BTreeMap::new();
         for (key, bytes) in store.scan(FOLDER).map_err(unreadable)? {
             let number = read_folder_key(&key).ok_or(RegistryError::Unreadable)?;
@@ -223,6 +239,7 @@ impl State {
             noted: true,
             standing: Standing::default(),
             folders,
+            mark,
         })
     }
 
@@ -242,6 +259,23 @@ impl State {
             self.store.rollback();
             code.into()
         })
+    }
+
+    /// The value of this device's markers, in the store before the first one is
+    /// made: so no crash leaves a marker that is not known.
+    fn mark(&mut self, random: &dyn Random) -> Answer<MarkValue> {
+        if let Some(mark) = self.mark {
+            return Ok(mark);
+        }
+        let mark = MarkValue::new(random).map_err(|_| ErrorCode::Internal)?;
+        let bytes = body::write(&mark)?;
+        let put = self.store.put(MARK, &bytes);
+        put.and_then(|()| self.store.commit()).map_err(|e| {
+            self.store.rollback();
+            store_failed(e)
+        })?;
+        self.mark = Some(mark);
+        Ok(mark)
     }
 
     /// Keeps changed folders, `None` for one that goes, all of it or nothing.
@@ -289,6 +323,19 @@ impl State {
         let id = id.to_string();
         let mut folders = self.folders.iter();
         folders.find_map(|(number, record)| (record.folder_id == id).then_some(*number))
+    }
+
+    /// The folder whose marker this is. It may have the ID of one that was
+    /// unlinked and joined again elsewhere, and is not that one's then.
+    fn marked_by(&self, found: &Found) -> Option<FolderRef> {
+        let folder = found.folder();
+        let number = self.find(&folder)?;
+        let mark = Mark {
+            folder,
+            device: self.mark?,
+            own: self.folders.get(&number)?.own?,
+        };
+        found.is(&mark).then_some(number)
     }
 
     fn folder(&self, number: FolderRef) -> Answer<&Record> {
@@ -712,24 +759,96 @@ impl Registry {
             let state = self.state();
             // Looked at again: another request may have come first.
             Self::admit(&state, Some(&key))?;
+            let path = chosen.path();
             let mut folders = state.folders.iter();
-            if let Some((number, _)) = folders.find(|(_, record)| record.path == chosen.path()) {
-                return Err(is_here(ErrorCode::PathInUse, *number));
+            let other = folders.find(|(_, record)| overlap(&record.path, path));
+            if let Some((number, record)) = other {
+                return Err(in_use(*number, record.path == path));
             }
             self.new_number(&state)?
         };
         self.parts.places.check_start(chosen.path())?;
+        let mark = self.new_mark(&key)?;
         chosen.make()?;
-        self.keep_folder(number, chosen.path(), key, addresses, book)
-            .inspect_err(|_| chosen.unmake())?;
+        self.put_on(&mark, chosen)
+            .and_then(|()| self.keep_folder(number, chosen.path(), mark.own, key, addresses, book))
+            .inspect_err(|_| {
+                mark.take_off(chosen.directory());
+                chosen.unmake();
+            })?;
         Ok(number)
     }
 
-    /// Keeps a new folder and its key, in the caller's turn.
+    /// What the marker of a new folder with this key is to say.
+    fn new_mark(&self, key: &FolderKey) -> Answer<Mark> {
+        let random = self.parts.random.as_ref();
+        Ok(Mark {
+            folder: key.folder_id(),
+            device: self.state().mark(random)?,
+            own: MarkValue::new(random).map_err(|_| ErrorCode::Internal)?,
+        })
+    }
+
+    /// Looks at all that is in a directory that was chosen, for what keeps it
+    /// from being a folder's. That may take long, so it is no one's turn. Each
+    /// old marker in it makes it look again, but there is seldom even one.
+    fn look_through(&self, mark: &Mark, chosen: &Chosen) -> Answer<()> {
+        while let Err(e) = mark.may_go_on(chosen.directory()) {
+            let _turn = self.turn();
+            self.clear_way(&e, mark, chosen.path())?;
+        }
+        Ok(())
+    }
+
+    /// Marks a directory that was chosen, in the caller's turn, and makes sure
+    /// that the path still leads to it.
+    fn put_on(&self, mark: &Mark, chosen: &Chosen) -> Answer<()> {
+        while let Err(e) = mark.put_on(chosen.directory()) {
+            self.clear_way(&e, mark, chosen.path())?;
+        }
+        chosen.stays()
+    }
+
+    /// Takes off a marker of this device's that keeps the directory `path` from
+    /// being marked and is of no folder in the list. In the caller's turn:
+    /// one that is being added is not in the list yet.
+    ///
+    /// # Errors
+    /// Why the directory cannot be marked, if nothing was taken off.
+    fn clear_way(&self, e: &Unmarkable, mark: &Mark, path: &Path) -> Answer<()> {
+        let places = match e {
+            Unmarkable::Unmarked => vec![path.to_owned()],
+            Unmarkable::HoldsFolder(at) => vec![path.join(at)],
+            Unmarkable::InFolder => path.ancestors().skip(1).map(Path::to_owned).collect(),
+            _ => Vec::new(),
+        };
+        let mut cleared = false;
+        for place in places {
+            let Some(found) = marks::found_at(&place, mark.device) else {
+                continue;
+            };
+            if let Some(number) = self.state().marked_by(&found) {
+                return Err(match e {
+                    Unmarkable::Unmarked => marks::moved(number),
+                    _ => in_use(number, false),
+                });
+            }
+            cleared |= found.take_off();
+        }
+        if cleared {
+            Ok(())
+        } else {
+            Err(marks::refused(e))
+        }
+    }
+
+    /// Keeps a new folder, whose directory is marked, and its key, in the
+    /// caller's turn.
     fn keep_folder(
         &self,
         number: FolderRef,
         path: &Path,
+        own: MarkValue,
         key: FolderKey,
         addresses: Vec<String>,
         book: FolderBook,
@@ -742,6 +861,7 @@ impl Registry {
             addresses,
             full_control_seen: None,
             book,
+            own: Some(own),
         };
         // The key first: a folder is never listed without one. It replaces
         // whatever key a crash, or a list of folders put back from an older
@@ -1095,6 +1215,9 @@ impl Backend for Registry {
             Some(link) => (link.key, link.addresses),
             None => (self.make_key()?, Vec::new()),
         };
+        if chosen.is_there() {
+            self.look_through(&self.new_mark(&key)?, &chosen)?;
+        }
         let number = self.insert_chosen(&mut chosen, key, addresses, book)?;
         self.parts.changes.mark(Changed::Folders, None);
         Ok(AddedFolder { r#ref: number })
@@ -1185,12 +1308,19 @@ impl Backend for Registry {
     }
 
     fn unlink(&self, folder: FolderRef, confirming: &Confirming) -> Answer<Done> {
-        let _turn = self.turn();
-        let id = {
+        let turn = self.turn();
+        let (id, path, mark) = {
             let state = self.state();
             let record = state.folder(folder)?;
             confirming.require(unlinks(folder, &record.name(), None), 0)?;
-            read_folder_id(&record.folder_id)
+            let id = read_folder_id(&record.folder_id);
+            let values = id.zip(state.mark).zip(record.own);
+            let mark = values.map(|((folder, device), own)| Mark {
+                folder,
+                device,
+                own,
+            });
+            (id, record.path.clone(), mark)
         };
         // The key first (TM-6): if the rest fails, the folder says that its
         // key is gone, and can be unlinked again.
@@ -1207,6 +1337,11 @@ impl Backend for Registry {
         drop(state);
         self.parts.changes.mark(Changed::Folders, None);
         removed?;
+        // A disk that does not answer holds up this request alone.
+        drop(turn);
+        if let (Some(mark), Ok(dir)) = (mark, open_directory(&path)) {
+            mark.take_off(&dir);
+        }
         erased?;
         Ok(Done {})
     }

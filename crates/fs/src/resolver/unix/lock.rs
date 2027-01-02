@@ -10,7 +10,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use rustix::fs::FlockOperation;
 use rustix::io::Errno;
 
-use super::{Root, io_error, walk_open};
+use super::{Dir, Root, io_error, walk_open};
 use crate::resolver::ResolveError;
 
 /// A folder's lock, held until this is dropped or the process ends.
@@ -42,14 +42,19 @@ impl Root {
     /// # Errors
     /// As [`Root::hidden_dir`]'s, and the system's refusal to open or lock it.
     pub fn lock(&self) -> Result<Option<Lock>, ResolveError> {
-        let hidden = self.hidden_dir()?;
-        let held = walk_open(hidden.fd.as_fd(), ".").map_err(io_error)?;
-        match rustix::fs::flock(&held, FlockOperation::NonBlockingLockExclusive) {
-            Err(Errno::WOULDBLOCK) => Ok(None),
-            // These say nothing of the file system.
-            Err(e @ (Errno::INTR | Errno::NOMEM | Errno::IO)) => Err(io_error(e)),
-            _ => Ok(Some(Lock { held })),
-        }
+        take(&self.hidden_dir()?)
+    }
+}
+
+/// Locks the folder whose hidden directory `hidden` is; `None` when it is
+/// locked.
+pub(super) fn take(hidden: &Dir) -> Result<Option<Lock>, ResolveError> {
+    let held = walk_open(hidden.fd.as_fd(), ".").map_err(io_error)?;
+    match rustix::fs::flock(&held, FlockOperation::NonBlockingLockExclusive) {
+        Err(Errno::WOULDBLOCK) => Ok(None),
+        // These say nothing of the file system.
+        Err(e @ (Errno::INTR | Errno::NOMEM | Errno::IO)) => Err(io_error(e)),
+        _ => Ok(Some(Lock { held })),
     }
 }
 

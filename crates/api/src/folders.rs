@@ -120,7 +120,7 @@ words! {
     pub enum DirectoryRefusal {
         /// It is a link.
         Link = "link",
-        /// It is a folder already.
+        /// It is a folder already, or is in one or holds one.
         InUse = "in-use",
         /// It is, holds or lies in the service's own data, or holds the program.
         OwnData = "own-data",

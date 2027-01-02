@@ -153,13 +153,13 @@ pub(crate) mod windows;
 
 pub use marker::Marker;
 #[cfg(unix)]
-pub(crate) use unix::lies_in_folder;
-#[cfg(unix)]
 pub use unix::lock::Lock;
 #[cfg(unix)]
 pub(crate) use unix::write::{Group, Kept, describe, read_at, sync_file, without_group, write_at};
 #[cfg(unix)]
 pub use unix::{Dir, Entries, Root};
+#[cfg(unix)]
+pub(crate) use unix::{joined, lies_in_folder};
 #[cfg(windows)]
 pub(crate) use windows::write::{Group, Kept, describe, sync_file, write_at};
 #[cfg(windows)]
@@ -383,8 +383,8 @@ pub enum OpenError {
     Unmarked,
     /// The directory lies in another folder: one above it holds `.licketysync`.
     InFolder,
-    /// Another folder lies in the directory.
-    HoldsFolder,
+    /// Another folder lies in the directory: where, from there.
+    HoldsFolder(std::path::PathBuf),
     /// The directory holds a `.syncignore`, whose rules nothing here applies yet:
     /// what they leave out would be sent to the others.
     HoldsIgnoreFile,
@@ -406,7 +406,7 @@ impl fmt::Display for OpenError {
                 f.write_str("the folder's .licketysync is not the one this device made for it")
             }
             Self::InFolder => f.write_str("the directory is inside another folder"),
-            Self::HoldsFolder => f.write_str("another folder is inside the directory"),
+            Self::HoldsFolder(_) => f.write_str("another folder is inside the directory"),
             Self::HoldsIgnoreFile => f.write_str(
                 "the directory holds a .syncignore file, which this version cannot follow yet",
             ),

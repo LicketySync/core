@@ -10,7 +10,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io;
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Component, Path, PathBuf};
 
 use licketysync_api::error::{ApiError, ErrorCode};
@@ -209,7 +209,7 @@ impl Places {
             path: place.real,
             dir,
             missing: place.missing.into_iter().next(),
-            made: false,
+            made: None,
         })
     }
 
@@ -298,7 +298,8 @@ pub struct Chosen {
     dir: Dir,
     /// Its name while it is to be made.
     missing: Option<OsString>,
-    made: bool,
+    /// The directory that was made.
+    made: Option<Dir>,
 }
 
 impl Chosen {
@@ -325,8 +326,22 @@ impl Chosen {
         dir.map(Some).ok_or_else(|| ErrorCode::BadPath.into())
     }
 
+    /// The folder's own directory, held open.
+    pub(crate) fn directory(&self) -> BorrowedFd<'_> {
+        self.own().0.as_fd()
+    }
+
+    fn own(&self) -> &Dir {
+        self.made.as_ref().unwrap_or(&self.dir)
+    }
+
+    /// Whether the directory was there as it was checked.
+    pub(crate) const fn is_there(&self) -> bool {
+        self.missing.is_none()
+    }
+
     /// Makes the directory if it is to be made, in the very one that was
-    /// checked, and makes sure that the path still leads there.
+    /// checked, and makes sure that the path leads to it.
     ///
     /// # Errors
     /// `bad-path` when it does not, or something came in its place.
@@ -335,26 +350,63 @@ impl Chosen {
             // As any program makes one: less what the person's umask takes.
             let mode = rustix::fs::Mode::from_raw_mode(0o777);
             rustix::fs::mkdirat(&self.dir.0, name, mode).map_err(|_| ErrorCode::BadPath)?;
-            self.made = true;
+            self.made = Dir::made(&self.dir, name).ok();
+            if self.made.is_none() {
+                self.remove_made();
+                return Err(ErrorCode::BadPath.into());
+            }
         }
-        let stays = self.dir.real_path().is_ok_and(|mut real| {
-            real.extend(&self.missing);
-            real == self.path
-        });
-        if stays {
-            return Ok(());
+        self.stays().inspect_err(|_| self.unmake())
+    }
+
+    /// Makes sure that the path still leads to the directory that was checked.
+    ///
+    /// # Errors
+    /// `bad-path`.
+    pub(crate) fn stays(&self) -> Answer<()> {
+        if self.own().real_path().is_ok_and(|real| real == self.path) {
+            Ok(())
+        } else {
+            Err(ErrorCode::BadPath.into())
         }
-        self.unmake();
-        Err(ErrorCode::BadPath.into())
     }
 
     /// Removes the directory again if [`Chosen::make`] made it and it is
     /// empty.
     pub(crate) fn unmake(&self) {
-        if let Some(name) = self.missing.as_ref().filter(|_| self.made) {
+        if self.made.is_some() {
+            self.remove_made();
+        }
+    }
+
+    fn remove_made(&self) {
+        if let Some(name) = &self.missing {
             let _ = rustix::fs::unlinkat(&self.dir.0, name, rustix::fs::AtFlags::REMOVEDIR);
         }
     }
+}
+
+/// Whether a directory with this owner may be one that `user` just made in one of
+/// `above`'s. Some file systems, such as FAT, name one owner for all that is on
+/// them; and whoever owns the directory above could as well have made one of this
+/// name first.
+const fn may_have_made(owner: u32, above: u32, user: u32) -> bool {
+    owner == user || owner == above
+}
+
+/// Opens the directory at a path, but not one that a link there leads to.
+pub(crate) fn open_directory(path: &Path) -> io::Result<OwnedFd> {
+    Dir::open(path, false).map(|dir| dir.0)
+}
+
+/// The answer for a directory that folder `number` has, or else holds or lies in.
+pub(crate) fn in_use(number: FolderRef, same: bool) -> ApiError {
+    let mut error = ApiError::new(ErrorCode::PathInUse);
+    if !same {
+        "This place is inside another folder, or has one inside it.".clone_into(&mut error.message);
+    }
+    error.details.r#ref = Some(number);
+    error
 }
 
 /// [`Places`], looked up.
@@ -442,14 +494,12 @@ impl Rules {
         if !fits {
             return Err(ErrorCode::NeedsCommandLine.into());
         }
-        for (number, root) in &self.roots {
-            if root.is(place) {
-                let mut error = ApiError::new(ErrorCode::PathInUse);
-                error.details.r#ref = Some(*number);
-                return Err(error);
-            }
-        }
-        Ok(())
+        let mut roots = self.roots.iter();
+        roots
+            .find(|(_, root)| root.touches(place))
+            .map_or(Ok(()), |(number, root)| {
+                Err(in_use(*number, root.is(place)))
+            })
     }
 }
 
@@ -570,7 +620,7 @@ type Id = (u64, u64);
 
 /// A directory, held open so that it stays the one that is looked at.
 #[derive(Debug)]
-struct Dir(std::os::fd::OwnedFd);
+struct Dir(OwnedFd);
 
 impl Dir {
     /// Opens a directory; links before the last part of `path` are followed,
@@ -601,6 +651,29 @@ impl Dir {
         }
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
         Self::open(path, false)
+    }
+
+    /// The directory `name` that was just made in `above`. One with something in
+    /// it, or that is someone else's, is another, which came in its place.
+    fn made(above: &Self, name: &OsStr) -> io::Result<Self> {
+        let flags = Self::FLAGS | rustix::fs::OFlags::NOFOLLOW;
+        let mode = rustix::fs::Mode::empty();
+        let dir = Self(rustix::fs::openat(&above.0, name, flags, mode)?);
+        for entry in rustix::fs::Dir::read_from(rustix::fs::openat(
+            &dir.0,
+            ".",
+            rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC,
+            mode,
+        )?)? {
+            if !matches!(entry?.file_name().to_bytes(), b"." | b"..") {
+                return Err(io::ErrorKind::DirectoryNotEmpty.into());
+            }
+        }
+        let [owner, above] = [&dir, above].map(|d| rustix::fs::fstat(&d.0).map(|s| s.st_uid));
+        if !may_have_made(owner?, above?, rustix::process::geteuid().as_raw()) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(dir)
     }
 
     /// A directory that is open already.
@@ -685,3 +758,6 @@ impl Dir {
         Err(io::ErrorKind::Unsupported.into())
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests;

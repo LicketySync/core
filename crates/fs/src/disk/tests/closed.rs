@@ -607,7 +607,8 @@ fn a_peers_ignore_file_is_not_placed_and_stops_nothing() {
 fn tm_35_a_directory_in_two_folders_is_not_marked() {
     type Is = fn(&OpenError) -> bool;
     let inside: Is = |e| matches!(e, OpenError::InFolder);
-    let holds: Is = |e| matches!(e, OpenError::HoldsFolder);
+    let holds: Is =
+        |e| matches!(e, OpenError::HoldsFolder(at) if ["b", "b/c"].map(Path::new).contains(&&**at));
     let rules: Is = |e| matches!(e, OpenError::HoldsIgnoreFile);
     // What there is, and the directory chosen.
     let table = [

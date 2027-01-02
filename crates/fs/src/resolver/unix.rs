@@ -5,8 +5,10 @@
 //! The resolver on Linux and macOS: descriptors and `*at` calls.
 
 use std::fs::File;
+use std::io::ErrorKind;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::path::Path;
+use std::os::unix::ffi::OsStrExt as _;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat};
@@ -56,16 +58,15 @@ const ROOT: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::CLOEXEC);
 
-/// Whether the directory `path`, links followed, lies in a folder: a directory
-/// above it holds `.licketysync`, whoever's that is. One reached through a bind
-/// mount of a folder's directory, or beneath a directory mounted on its own child,
-/// does not show it.
+/// Whether the directory `chosen` lies in a folder: a directory above it holds
+/// `.licketysync`, whoever's that is. One reached through a bind mount of a
+/// folder's directory, or beneath a directory mounted on its own child, does not
+/// show it.
 ///
 /// # Errors
 /// The system's refusal to say.
-pub(crate) fn lies_in_folder(path: &Path) -> std::io::Result<bool> {
-    let chosen = rustix::fs::open(path, ROOT, Mode::empty())?;
-    let look = |at: &str| rustix::fs::statat(&chosen, at, AtFlags::SYMLINK_NOFOLLOW);
+pub(crate) fn lies_in_folder(chosen: BorrowedFd<'_>) -> std::io::Result<bool> {
+    let look = |at: &str| rustix::fs::statat(chosen, at, AtFlags::SYMLINK_NOFOLLOW);
     // Where it really is, whatever links lead to it: `..` is no link. The topmost
     // directory is its own `..`.
     let (mut at, mut above) = (String::from("."), String::from(".."));
@@ -220,6 +221,24 @@ impl Bounds {
             born: meta.born,
         })
     }
+}
+
+/// The path of `name`, as the directory `dir` lists it.
+pub(crate) fn joined(dir: &str, name: &[u8]) -> PathBuf {
+    Path::new(dir).join(std::ffi::OsStr::from_bytes(name))
+}
+
+/// What a refusal within the hidden directory means for the whole of it.
+fn unopened(e: ResolveError) -> OpenError {
+    OpenError::Io(match e {
+        ResolveError::Io(e) => e,
+        e => std::io::Error::other(e),
+    })
+}
+
+/// Something has the folder locked.
+fn in_use() -> OpenError {
+    OpenError::Io(ErrorKind::ResourceBusy.into())
 }
 
 fn io_error(e: Errno) -> ResolveError {
@@ -393,7 +412,7 @@ impl Root {
     /// [`OpenError::HiddenWritable`] when group or others can still write it
     /// after it was narrowed.
     pub fn open(path: &Path, policy: NamePolicy, marker: &Marker) -> Result<Self, OpenError> {
-        Self::open_with(path, policy, marker, Create::No)
+        Self::open_in(Self::open_root(path)?, policy, marker, Create::No)
     }
 
     /// Marks the directory `path` as the folder's, since the person chose it,
@@ -404,35 +423,29 @@ impl Root {
     /// # Errors
     /// As [`Root::open`]'s; [`OpenError::Unmarked`] when its `.licketysync` is
     /// another folder's or holds anything else; [`OpenError::Io`] too when it or
-    /// the marker cannot be written.
+    /// the marker cannot be written, or something has it [locked](Root::lock).
     pub fn mark(path: &Path, policy: NamePolicy, marker: &Marker) -> Result<Self, OpenError> {
-        Self::open_with(path, policy, marker, Create::Directories)
+        Self::mark_in(Self::open_root(path)?, policy, marker)
     }
 
-    fn open_with(
-        path: &Path,
+    /// The same for a directory that is open already, wherever a path leads by
+    /// now.
+    pub(crate) fn mark_in(
+        fd: OwnedFd,
+        policy: NamePolicy,
+        marker: &Marker,
+    ) -> Result<Self, OpenError> {
+        Self::open_in(fd, policy, marker, Create::Directories)
+    }
+
+    fn open_in(
+        fd: OwnedFd,
         policy: NamePolicy,
         marker: &Marker,
         create: Create,
     ) -> Result<Self, OpenError> {
-        let fd = Self::open_root(path)?;
         let bounds = Self::bounds_of(&fd)?;
-        let open = || walk_open(fd.as_fd(), HIDDEN_DIR);
-        let hidden = match create {
-            Create::No => open(),
-            Create::Directories => write::open_or_make(fd.as_fd(), HIDDEN_DIR, HIDDEN_MODE, open),
-        };
-        let hidden = hidden.map_err(|e| match e {
-            // O_DIRECTORY and O_NOFOLLOW refuse a link with either.
-            Errno::LOOP | Errno::NOTDIR => OpenError::Hidden,
-            e => OpenError::Io(e.into()),
-        })?;
-        owned(hidden.as_fd(), &bounds)?;
-        let hidden = Dir {
-            fd: hidden,
-            bounds,
-            policy,
-        };
+        let hidden = Self::open_hidden(fd.as_fd(), bounds, policy, create)?;
         // Before anything in it, or its mode, is changed.
         let unwritten = marker.admits(&hidden, create)?;
         #[cfg(test)]
@@ -441,6 +454,8 @@ impl Root {
         }
         let meta = make_private(hidden.fd.as_fd(), &bounds)?;
         if unwritten {
+            // What takes a marker off must not take this one for an older one's.
+            let _lock = lock::take(&hidden).map_err(unopened)?.ok_or_else(in_use)?;
             // Until then others could have put something in it.
             marker.admits(&hidden, create)?;
             marker.write(&hidden)?;
@@ -458,6 +473,81 @@ impl Root {
             policy,
             marker: marker.clone(),
         })
+    }
+
+    /// The hidden directory in the root `fd`, which must be this user's, made
+    /// first when it is missing and `create` says so.
+    fn open_hidden(
+        fd: BorrowedFd<'_>,
+        bounds: Bounds,
+        policy: NamePolicy,
+        create: Create,
+    ) -> Result<Dir, OpenError> {
+        let open = || walk_open(fd, HIDDEN_DIR);
+        let hidden = match create {
+            Create::No => open(),
+            Create::Directories => write::open_or_make(fd, HIDDEN_DIR, HIDDEN_MODE, open),
+        };
+        let hidden = hidden.map_err(|e| match e {
+            // O_DIRECTORY and O_NOFOLLOW refuse a link with either.
+            Errno::LOOP | Errno::NOTDIR => OpenError::Hidden,
+            e => OpenError::Io(e.into()),
+        })?;
+        owned(hidden.as_fd(), &bounds)?;
+        Ok(Dir {
+            fd: hidden,
+            bounds,
+            policy,
+        })
+    }
+
+    /// The marker in the directory `dir`, of whatever folder, if this device made
+    /// it: it has the device's value, and is in a file of this user's.
+    ///
+    /// # Errors
+    /// The system's refusal to say, and [`OpenError::Hidden`] and
+    /// [`OpenError::HiddenNotOwned`] as [`Root::open`]'s.
+    pub fn marked(
+        dir: impl AsFd,
+        policy: NamePolicy,
+        device: [u8; 16],
+    ) -> Result<Option<Marker>, OpenError> {
+        let fd = Self::reopen(dir)?;
+        match Self::open_hidden(fd.as_fd(), Self::bounds_of(&fd)?, policy, Create::No) {
+            Err(OpenError::Io(e)) if e.kind() == ErrorKind::NotFound => Ok(None),
+            hidden => Marker::of(&hidden?, device).map_err(unopened),
+        }
+    }
+
+    /// Takes back what [`Root::mark`] did to the directory `dir`: removes its
+    /// `.licketysync` if that holds `marker` and nothing else, or is what a crash
+    /// left of marking it or of this. Whether that was so or there is none;
+    /// otherwise nothing is changed: another folder's stays, and so does one
+    /// that holds more, such as an archive. After an error or a crash this can be
+    /// called again.
+    ///
+    /// # Errors
+    /// [`OpenError::Io`] when the directory cannot be changed, or something has
+    /// the folder [locked](Root::lock); [`OpenError::Hidden`] and
+    /// [`OpenError::HiddenNotOwned`] as [`Root::open`]'s.
+    pub fn unmark(dir: impl AsFd, policy: NamePolicy, marker: &Marker) -> Result<bool, OpenError> {
+        let fd = Self::reopen(dir)?;
+        let bounds = Self::bounds_of(&fd)?;
+        let hidden = match Self::open_hidden(fd.as_fd(), bounds, policy, Create::No) {
+            Err(OpenError::Io(e)) if e.kind() == ErrorKind::NotFound => return Ok(true),
+            found => found?,
+        };
+        // Nothing is marked or unmarked meanwhile.
+        let _lock = lock::take(&hidden).map_err(unopened)?.ok_or_else(in_use)?;
+        match marker.admits(&hidden, Create::Directories) {
+            Err(OpenError::Unmarked) => return Ok(false),
+            admitted => admitted?,
+        };
+        if !Marker::remove(&hidden).map_err(unopened)? {
+            return Ok(false);
+        }
+        write::remove_hidden(fd.as_fd()).map_err(unopened)?;
+        Ok(true)
     }
 
     /// Whether `path` still leads to this root: not once it is unmounted, moved
@@ -479,18 +569,17 @@ impl Root {
         }
     }
 
-    /// The directory `path` before it is [marked](Root::mark) as the folder's,
+    /// The directory `fd` before it is [marked](Root::mark) as the folder's,
     /// to see what it holds: nothing is made or changed, and its hidden directory,
     /// if it has one, is not looked at. `marker` is the one it is to get.
     ///
     /// # Errors
-    /// [`OpenError::Io`] when it cannot be opened as a directory or examined.
+    /// [`OpenError::Io`] when it cannot be examined.
     pub(crate) fn unmarked(
-        path: &Path,
+        fd: OwnedFd,
         policy: NamePolicy,
         marker: &Marker,
     ) -> Result<Self, OpenError> {
-        let fd = Self::open_root(path)?;
         let bounds = Self::bounds_of(&fd)?;
         Ok(Self {
             opener: Opener::new(fd.as_fd()).map_err(|e| OpenError::Io(e.into()))?,
@@ -504,8 +593,13 @@ impl Root {
         })
     }
 
-    fn open_root(path: &Path) -> Result<OwnedFd, OpenError> {
+    pub(crate) fn open_root(path: &Path) -> Result<OwnedFd, OpenError> {
         rustix::fs::open(path, ROOT, Mode::empty()).map_err(|e| OpenError::Io(e.into()))
+    }
+
+    /// A root that is open already, though maybe only to tell which it is.
+    pub(crate) fn reopen(dir: impl AsFd) -> Result<OwnedFd, OpenError> {
+        rustix::fs::openat(dir, ".", ROOT, Mode::empty()).map_err(|e| OpenError::Io(e.into()))
     }
 
     /// The root's device and mount.

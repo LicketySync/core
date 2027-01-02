@@ -2223,12 +2223,15 @@ then read as the person's edits, and files that are missing as deleted. Anyone w
 folder can give another directory the name `.licketysync`, so nothing in one is changed, believed or
 narrowed to this user before its marker is found to be this device's for this folder. The one
 exception is when the person chooses the folder: a `.licketysync` that is empty, or holds only a
-marker cut short, is then narrowed and gets its marker. A directory under any other name with a
-marker of this device's, for whatever folder, is a `.licketysync` that was renamed or moved: its
-archive is never synced, and it is never changed. Whoever read a marker while the hidden directory
-was open to others, by the person's own change of its permissions or as (d) says, can make a
-directory that passes for it. One renamed after a crash in the instant before its marker got its
-name is not recognised.
+marker cut short, is then narrowed and gets its marker. Once the folder is unlinked, or could not be
+added after all, a `.licketysync` with nothing but its marker, whole or cut short, is removed; one
+that holds more stays as it is. A directory under any other name with a marker of this device's, for
+whatever folder, is a `.licketysync` that was renamed or moved: its archive is never synced, and it
+is never changed. Whoever read a marker while the hidden directory was open to others, by the
+person's own change of its permissions or as (d) says, can make a directory that passes for it. One
+renamed after a crash in the instant before its marker got its name is not recognised. Nor is one
+beneath a directory whose name is not in NFC, on Linux, when the folder is added; nothing there is
+synced either.
 
 A folder has one user: `.licketysync` is locked while the folder is open, and a second process
 leaves the folder closed, since each would undo what the other holds or has half done. The system

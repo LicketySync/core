@@ -34,6 +34,12 @@ const FORMAT: Range<usize> = 0..2;
 /// Where the device's value is, with the spaces around it.
 const DEVICE_AT: Range<usize> = 66..100;
 
+/// Where the folder's ID and its own value start.
+#[cfg(unix)]
+const FOLDER_AT: usize = 2;
+#[cfg(unix)]
+const OWN_AT: usize = 100;
+
 /// What the file `folder` in the hidden directory holds but for its [`Tag`]: the
 /// folder's ID, which others can know, and two values that only this device does.
 #[derive(Clone, PartialEq, Eq)]
@@ -60,8 +66,9 @@ fn unread(e: ResolveError) -> OpenError {
 
 impl Marker {
     /// The marker of `folder` on this device. Both values are random, kept in
-    /// the device's store before the directory is [marked](Root::mark), and shown
-    /// to no one. `device` is the same for all its folders: by it a
+    /// the device's store, and shown to no one. `device` is there before any
+    /// directory is [marked](Root::mark), and the same for all its folders: by it
+    /// a marker whose folder was never stored is [known](Root::marked), and a
     /// [scan](mod@crate::scan) knows a hidden directory that someone gave another
     /// name, or moved into another folder. `own` is this folder's alone, so that
     /// who saw one folder's marker can make none for another.
@@ -86,9 +93,36 @@ impl Marker {
         (self.with(tag).as_bytes() == found).then_some(tag)
     }
 
+    /// The marker in the hidden directory `dir`, if it has `device`'s value and is
+    /// in a file of this user's.
+    #[cfg(unix)]
+    pub(super) fn of(dir: &Dir, device: [u8; 16]) -> Result<Option<Self>, ResolveError> {
+        let Some(found) = Self::whole(dir)? else {
+            return Ok(None);
+        };
+        let read = || {
+            let text = |part: Range<usize>| std::str::from_utf8(found.get(part)?).ok();
+            let mut folder = [0; 32];
+            for (at, half) in [(FOLDER_AT, 0), (FOLDER_AT + 32, 16)] {
+                let digits = u128::from_str_radix(text(at..at + 32)?, 16).ok()?;
+                folder
+                    .get_mut(half..half + 16)?
+                    .copy_from_slice(&digits.to_be_bytes());
+            }
+            let own = u128::from_str_radix(text(OWN_AT..OWN_AT + 32)?, 16).ok()?;
+            Some(Self::new(FolderId(folder), device, own.to_be_bytes()))
+        };
+        let Some(marker) = read() else {
+            return Ok(None);
+        };
+        // Compares it as it is written, the device's value too.
+        Ok(marker.tag(dir)?.map(|_| marker))
+    }
+
     /// Whose marker this is.
     #[cfg(unix)]
-    pub(crate) const fn folder(&self) -> FolderId {
+    #[must_use]
+    pub const fn folder(&self) -> FolderId {
         self.folder
     }
 
@@ -155,8 +189,9 @@ impl Marker {
         Ok(())
     }
 
-    /// Whether `dir` holds nothing, or only this marker as a crash left it
-    /// while it was made: cut short, or with zeros that were never written over.
+    /// Whether `dir` holds nothing, or only a marker as a crash left it while it
+    /// was made, of whatever folder: cut short, or with zeros that were never
+    /// written over.
     fn may_go_in(&self, dir: &Dir) -> Result<bool, ResolveError> {
         let mut names = dir.entries()?;
         let Some(first) = names.next().transpose()? else {
@@ -168,8 +203,12 @@ impl Marker {
         let found = Self::read(dir, &Self::unfinished(dir)?, &(0..=LENGTH))?;
         Ok(found.is_some_and(|found| {
             let made = self.with(Tag::default());
-            let mut both = found.iter().zip(made.as_bytes());
-            both.all(|(found, own)| found == own || *found == 0)
+            let mut both = found.iter().zip(made.as_bytes()).enumerate();
+            both.all(|(at, (found, own))| {
+                let is_digit = matches!(found, b'0'..=b'9' | b'a'..=b'f');
+                let any_digit = !FORMAT.contains(&at) && own.is_ascii_hexdigit();
+                found == own || *found == 0 || any_digit && is_digit
+            })
         }))
     }
 
@@ -229,19 +268,40 @@ impl Marker {
         })
     }
 
+    /// Removes what has the unfinished marker's name in `dir`, if anything has.
+    fn clear(dir: &Dir, unfinished: &Name) -> Result<(), ResolveError> {
+        // It is a file, if no one else could ever write here.
+        match dir.stat(unfinished) {
+            Ok(None) => Ok(()),
+            Ok(Some(entry)) if entry.kind == Kind::Directory => dir.remove_dir(unfinished),
+            Ok(Some(_)) | Err(ResolveError::Symlink | ResolveError::Special) => {
+                dir.remove_file(unfinished)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Removes the marker, whole or not, from the hidden directory `dir`, which
+    /// must [admit](Marker::admits) it; `false`, with nothing changed, when `dir`
+    /// holds anything else.
+    #[cfg(unix)]
+    pub(super) fn remove(dir: &Dir) -> Result<bool, ResolveError> {
+        for name in dir.entries()? {
+            let name = name?;
+            if name != FILE.as_bytes() && name != UNFINISHED.as_bytes() {
+                return Ok(false);
+            }
+        }
+        Self::clear(dir, &Self::unfinished(dir)?)?;
+        dir.remove_file(&Self::name(dir)?)?;
+        Ok(true)
+    }
+
     /// Puts the whole marker with `tag` in `dir`, on the disk under the name
     /// returned.
     fn prepare(&self, dir: &Dir, tag: Tag) -> Result<Name, ResolveError> {
         let unfinished = Self::unfinished(dir)?;
-        // It is a file, if no one else could ever write here.
-        match dir.stat(&unfinished) {
-            Ok(None) => {}
-            Ok(Some(entry)) if entry.kind == Kind::Directory => dir.remove_dir(&unfinished)?,
-            Ok(Some(_)) | Err(ResolveError::Symlink | ResolveError::Special) => {
-                dir.remove_file(&unfinished)?;
-            }
-            Err(e) => return Err(e),
-        }
+        Self::clear(dir, &unfinished)?;
         let NewFile { file, .. } = dir.create_file(&unfinished)?;
         write_at(&file, self.with(tag).as_bytes(), 0)?;
         sync_file(&file)?;

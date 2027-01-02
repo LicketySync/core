@@ -400,6 +400,15 @@ fn unlink(at: BorrowedFd<'_>, name: &str, flags: AtFlags) -> Result<(), Errno> {
     }
 }
 
+/// Removes the hidden directory in the root `at` if it is empty; that is on the
+/// disk once this returns.
+pub(super) fn remove_hidden(at: BorrowedFd<'_>) -> Result<(), ResolveError> {
+    #[cfg(test)]
+    fault::before(Op::Remove).map_err(io_error)?;
+    unlink(at, HIDDEN_DIR, AtFlags::REMOVEDIR).map_err(io_error)?;
+    sync_dir(at).map_err(io_error)
+}
+
 /// Makes the directory `name` in `at` with `mode`, less the umask, unless
 /// something has the name, and waits until its name is on the disk: a file
 /// flushed in a directory that a crash takes away is lost with it. So is that

@@ -35,6 +35,7 @@ use crate::autostart::record::{Account, Record};
 use crate::clock::testing::CountingRandom;
 use crate::keystore::{Asking, KeyStore, KeyStoreError, PlatformKeys, StoreId, Unavailable};
 use crate::registry;
+use crate::registry::marks::MarkValue;
 use crate::service::Backend as _;
 use crate::settings::kept::Kept;
 use crate::store::SqliteStorage;
@@ -252,8 +253,11 @@ fn the_kept_rows_of_the_services_store_are_read() {
                 "tell_large_changes": false,
                 "archive_days": 10,
             },
+            "own": hex(&rising::<16>(0x70)),
         }),
     );
+    let what = "The value of this device's markers in the service's store, under the key mark";
+    let mark = row::<MarkValue>("service-mark.json", what, hex(&rising::<16>(0x60)).into());
 
     // The service starts with them.
     let dir = TestDir::new();
@@ -261,6 +265,7 @@ fn the_kept_rows_of_the_services_store_are_read() {
     let mut store = SqliteStorage::open(&dir.0.join("data/service.db")).unwrap();
     store.put(b"settings", &settings).unwrap();
     store.put(b"folder/000000000000002a", &folder).unwrap();
+    store.put(b"mark", &mark).unwrap();
     store.commit().unwrap();
     drop(store);
     let service = tests::registry(&dir.0, &Changes::default());

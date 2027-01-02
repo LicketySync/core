@@ -596,7 +596,10 @@ pub fn turns_on<'a>(
 pub fn unlinks(number: FolderRef, name: &str, files: Option<u64>) -> Vec<Consequence> {
     vec![Consequence {
         kind: ConsequenceKind::FolderUnlinked,
-        message: format!("\"{name}\" stops syncing on this device. Its files stay."),
+        message: format!(
+            "\"{name}\" stops syncing on this device. Its files stay, but this device forgets its \
+             key, so save the key first or have it on another device."
+        ),
         r#ref: Some(number),
         setting: None,
         files,
