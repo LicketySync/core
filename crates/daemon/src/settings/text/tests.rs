@@ -14,12 +14,12 @@ use super::*;
 const ALL: Has = Has {
     connectivity: SettingId::ALL,
     archive: true,
-    brake: true,
+    large_changes: true,
 };
 const LAN: Has = Has {
     connectivity: &[SettingId::LanDiscovery, SettingId::DirectConnections],
     archive: false,
-    brake: false,
+    large_changes: false,
 };
 const OFF: SettingState = SettingState::At(SettingLevel::Off);
 const ON: SettingState = SettingState::At(SettingLevel::On);

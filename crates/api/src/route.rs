@@ -17,7 +17,7 @@ use crate::folders::{
     AddFolder as AddFolderRequest, AddedFolder, ChangeFolder as ChangeFolderRequest, Confirm,
     Directories, Folder, FolderDetail, InspectedKey, KeyInput, ListDirectories, ShowKey, ShownKey,
 };
-use crate::issues::{IssueId, Issues, RunAction as RunActionRequest};
+use crate::issues::{IssueId, Issues, RunAction as RunActionRequest, TakenFiles};
 use crate::limits::{MAX_NUMBER, PAGE_ENTRIES};
 use crate::peers::{AskPath, FolderPeer, PathStatus, Peer, WaitingFiles};
 use crate::service::{
@@ -237,6 +237,8 @@ pub struct Query {
     pub after: Option<u64>,
     /// Only what is behind this issue.
     pub issue: Option<IssueId>,
+    /// The large change, by its number in the folder.
+    pub change: Option<u64>,
     /// Only this many, those that matter most first, in place of a page.
     pub top: Option<usize>,
     /// 32 fresh random bytes as base64url, for the stream's `proof`.
@@ -260,6 +262,7 @@ impl Query {
             let fresh = match name {
                 "after" => query.after.replace(number(value)?).is_none(),
                 "issue" => query.issue.replace(IssueId(number(value)?)).is_none(),
+                "change" => query.change.replace(number(value)?).is_none(),
                 "top" => query.top.replace(top(value)?).is_none(),
                 "challenge" => query.challenge.replace(value.to_owned()).is_none(),
                 _ => false,
@@ -281,6 +284,7 @@ impl fmt::Display for Query {
         let pairs = [
             ("after", self.after.map(|n| n.to_string())),
             ("issue", self.issue.map(|id| id.to_string())),
+            ("change", self.change.map(|n| n.to_string())),
             ("top", self.top.map(|n| n.to_string())),
             ("challenge", self.challenge.clone()),
         ];
@@ -436,6 +440,9 @@ routes! {
 
     /// Lists the issues.
     ListIssues: Get "/issues", () => Issues, query(&["after", "top"]);
+    /// Lists the files that a large change took.
+    ListTaken: Get "/issues/{id}/taken", () => TakenFiles,
+        query(&["after", "change", "top"]);
     /// Runs an issue's action.
     RunAction: Post "/issues/{id}/actions/{action}", RunActionRequest => Done, confirm();
     /// Looks for problems now, and answers when it has finished.

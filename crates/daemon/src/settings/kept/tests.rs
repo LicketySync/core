@@ -22,7 +22,7 @@ const DIRECT: SettingId = SettingId::DirectConnections;
 const HAS: Has = Has {
     connectivity: &[LAN, DIRECT],
     archive: false,
-    brake: false,
+    large_changes: false,
 };
 const MORE: Has = Has {
     connectivity: &[LAN, DIRECT, SettingId::HolePunching],

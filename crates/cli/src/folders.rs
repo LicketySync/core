@@ -12,7 +12,7 @@ use licketysync_api::route::{
     ResumeFolder, ShowFolderKey, UnlinkFolder, UnlockKeys,
 };
 use licketysync_api::service::{KeyStoreLock, KeyStoreState, SetPassphrase, UnlockKeyStore};
-use licketysync_api::texts::{ARCHIVE_NAME, BRAKE_NAME, KEY_GONE, NO_SYNC_YET, WORDS_WARNING};
+use licketysync_api::texts::{ARCHIVE_NAME, KEY_GONE, NO_SYNC_YET, WORDS_WARNING};
 use licketysync_api::{Empty, ErrorCode, Secret};
 use zeroize::Zeroizing;
 
@@ -117,17 +117,9 @@ impl<D: Dial, C: Console> App<D, C> {
             ),
             ("Devices connected", folder.peers_connected.to_string()),
         ];
-        if let Some(brake) = &detail.brake {
-            let brake = if brake.on {
-                format!(
-                    "On, for more than {}% of the files or more than {} within an hour",
-                    brake.percent,
-                    count(brake.files, "file", "files")
-                )
-            } else {
-                "Off".to_owned()
-            };
-            rows.push((BRAKE_NAME, brake));
+        if let Some(tell) = detail.tell_large_changes {
+            let tell = if tell { "You are told" } else { "Only listed" };
+            rows.push(("Large changes", tell.to_owned()));
         }
         if let Some(days) = &detail.archive_days {
             rows.push((ARCHIVE_NAME, count(u64::from(days.value), "day", "days")));

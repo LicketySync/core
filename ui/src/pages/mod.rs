@@ -398,7 +398,11 @@ fn Logo() -> impl IntoView {
 #[component]
 fn Menu() -> impl IntoView {
     let app = App::get();
-    let issues = move || app.issues.with(|issues| issues.count).unwrap_or(0);
+    let issues = move || {
+        app.issues
+            .with(licketysync_api::issues::Issues::open)
+            .unwrap_or(0)
+    };
     let tab = move |tab: View, icon: Icon, label: &'static str| {
         view! {
             <a

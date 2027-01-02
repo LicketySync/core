@@ -18,9 +18,11 @@ use licketysync_api::folders::{
     AddFolder, AddedFolder, ChangeFolder, Confirm, Consequence, Directories, Folder, FolderDetail,
     FolderRef, InspectedKey, KeyInput, ListDirectories, ShowKey, ShownKey,
 };
-use licketysync_api::issues::{Action, Issue, IssueId, Issues, RunAction};
+use licketysync_api::issues::{
+    Action, Issue, IssueId, Issues, PutBackState, RunAction, TakenFile, TakenFiles,
+};
 use licketysync_api::limits::PAGE_ENTRIES;
-use licketysync_api::peers::{AskPath, FolderPeer, HeldBy, PathStatus, Peer, Reason, WaitingFiles};
+use licketysync_api::peers::{AskPath, FolderPeer, PathStatus, Peer, Reason, WaitingFiles};
 use licketysync_api::route::{Listener, Query};
 use licketysync_api::service::{
     Done, ServiceInfo, SetPassphrase, SetSignInStart, SignInStart, UnlockKeyStore,
@@ -114,7 +116,10 @@ pub trait Backend: Send + Sync + 'static {
 
     /// `GET /issues`; of `query`, `after` and `top`.
     fn issues(&self, query: &Query) -> Answer<Issues>;
-    /// `POST /issues/{id}/actions/{action}`, † for `confirm` and `undo`.
+    /// `GET /issues/{id}/taken`; of `query`, `after`, `change` and `top`.
+    fn taken(&self, issue: IssueId, query: &Query) -> Answer<TakenFiles>;
+    /// `POST /issues/{id}/actions/{action}`, † for `delete-kept`, and for
+    /// `put-back` with `anyway` where the archive is off.
     fn run_action(
         &self,
         issue: IssueId,
@@ -305,24 +310,46 @@ fn page_or_top<T, K: Ord>(
 #[must_use]
 pub fn issues(all: Vec<(u64, Issue)>, query: &Query) -> Issues {
     let count = all.len() as u64;
-    let Page { items, next } = page_or_top(all, query, |issue| issue.code.urgency());
-    Issues { items, next, count }
+    let dismissed = all
+        .iter()
+        .filter(|(_, issue)| issue.dismissed == Some(true));
+    let dismissed = dismissed.count() as u64;
+    let Page { items, next } = page_or_top(all, query, Issue::urgency);
+    Issues {
+        items,
+        next,
+        count,
+        dismissed: (dismissed != 0).then_some(dismissed),
+    }
+}
+
+/// The answer about the files that a large change took, numbered as [`page`]
+/// needs: with `top`, those that were left alone come first, then those still
+/// to be done, those nobody asked for, and those that are back.
+#[must_use]
+pub fn taken_files(files: Vec<(u64, TakenFile)>, query: &Query) -> TakenFiles {
+    let count = files.len() as u64;
+    let Page { items, next } = page_or_top(files, query, |file| match file.put_back {
+        Some(PutBackState::Waiting) => 1,
+        None => 2,
+        Some(PutBackState::Back) => 3,
+        Some(_) => 0,
+    });
+    TakenFiles { items, next, count }
 }
 
 /// The answer about a folder's waiting files, numbered as [`page`] needs:
-/// with `top`, those a person is asked about come first (TM-35), then those on
-/// their way, those that are stuck, the queue in its order, and those left
-/// alone on purpose or not looked at yet.
+/// with `top`, those on their way come first, then those that are stuck, the
+/// queue in its order, and those left alone on purpose or not looked at yet.
 #[must_use]
 pub fn waiting_files(files: Vec<(u64, PathStatus)>, query: &Query) -> WaitingFiles {
     let count = files.len() as u64;
     let Page { items, next } = page_or_top(files, query, |file| {
         let group = match file.reason {
-            Some(Reason::Held) if file.by == Some(HeldBy::Brake) => 0,
-            Some(Reason::Slow) => 1,
-            Some(Reason::Queued) => 3,
-            Some(Reason::NotScanned | Reason::Held) => 4,
-            _ => 2,
+            Some(Reason::Slow) => 0,
+            Some(Reason::Queued) => 2,
+            Some(Reason::NotScanned | Reason::Held) => 3,
+            _ => 1,
         };
         (group, file.place.unwrap_or(u64::MAX))
     });
@@ -375,17 +402,6 @@ mod tests {
         (number, status)
     }
 
-    fn held(number: u64, by: HeldBy) -> (u64, PathStatus) {
-        let (number, status) = file(number, Reason::Held, None);
-        (
-            number,
-            PathStatus {
-                by: Some(by),
-                ..status
-            },
-        )
-    }
-
     fn issue(number: u64, code: IssueCode) -> (u64, Issue) {
         let issue = Issue {
             id: IssueId(number),
@@ -400,6 +416,8 @@ mod tests {
             peer: None::<PeerName>,
             actions: Vec::new(),
             versions: None,
+            changes: None,
+            dismissed: None,
         };
         (number, issue)
     }
@@ -419,20 +437,19 @@ mod tests {
             file(3, Reason::Queued, Some(4)),
             file(4, Reason::NoPeerHasIt, None),
             file(5, Reason::Slow, None),
-            held(6, HeldBy::IgnoreRule),
-            held(7, HeldBy::Brake),
+            file(6, Reason::Held, None),
         ];
         let paths = |answer: &WaitingFiles| -> Vec<String> {
             let paths = answer.items.iter().filter_map(|file| file.path.clone());
             paths.collect()
         };
-        let answer = waiting_files(files.clone(), &top(6));
-        assert_eq!(paths(&answer), ["7", "5", "4", "3", "2", "1"]);
-        assert_eq!((answer.count, answer.next), (7, None));
-        assert_eq!(waiting_files(files.clone(), &top(7)).items.len(), 7);
+        let answer = waiting_files(files.clone(), &top(5));
+        assert_eq!(paths(&answer), ["5", "4", "3", "2", "1"]);
+        assert_eq!((answer.count, answer.next), (6, None));
+        assert_eq!(waiting_files(files.clone(), &top(6)).items.len(), 6);
         // Without it, in the order of their numbers, in pages.
         let answer = waiting_files(files, &Query::default());
-        assert_eq!(paths(&answer), ["1", "2", "3", "4", "5", "6", "7"]);
+        assert_eq!(paths(&answer), ["1", "2", "3", "4", "5", "6"]);
     }
 
     /// Thousands of files never come in one answer, whichever is asked for.
@@ -446,17 +463,54 @@ mod tests {
         assert_eq!(answer.next, Some(PAGE_ENTRIES as u64));
     }
 
-    /// What others publish cannot hide the files a person decides about.
     #[test]
-    fn held_deletions_are_not_lost_behind_files_nobody_has() {
-        let mut files: Vec<_> = (1..=20)
-            .map(|n| file(n, Reason::NoPeerHasIt, None))
-            .collect();
-        files.extend((21..=40).map(|n| file(n, Reason::Slow, None)));
-        files.push(held(41, HeldBy::Brake));
-        let answer = waiting_files(files, &top(20));
-        let first = answer.items.first().and_then(|file| file.path.clone());
-        assert_eq!(first.as_deref(), Some("41"));
+    fn of_a_large_change_what_could_not_be_put_back_comes_first() {
+        let taken = |number: u64, put_back| {
+            let file = TakenFile {
+                path: number.to_string(),
+                deleted: true,
+                time: 0,
+                size: 0,
+                kept: true,
+                put_back,
+            };
+            (number, file)
+        };
+        let files = vec![
+            taken(1, Some(PutBackState::Back)),
+            taken(2, None),
+            taken(3, Some(PutBackState::Waiting)),
+            taken(4, Some(PutBackState::Conflict)),
+            taken(5, Some(PutBackState::ChangedSince)),
+        ];
+        let paths = |answer: TakenFiles| -> Vec<String> {
+            answer.items.into_iter().map(|file| file.path).collect()
+        };
+        let answer = taken_files(files.clone(), &top(5));
+        assert_eq!((answer.count, answer.next), (5, None));
+        assert_eq!(paths(answer), ["4", "5", "3", "2", "1"]);
+        let pages = taken_files(files, &Query::default());
+        assert_eq!(paths(pages), ["1", "2", "3", "4", "5"]);
+    }
+
+    /// Files that went are told of before what others publish, until the person
+    /// has seen it: then it hides nothing else.
+    #[test]
+    fn tm_35_a_large_change_comes_first_until_it_is_dismissed() {
+        let all = |dismissed| {
+            let mut gone = issue(41, IssueCode::ManyFilesChanged);
+            gone.1.dismissed = dismissed;
+            let others = (1..=40).map(|n| issue(n, IssueCode::DeviceMisbehaved));
+            let conflict = issue(42, IssueCode::Conflict);
+            others.chain([gone, conflict]).collect::<Vec<_>>()
+        };
+        let place = |answer: &Issues| answer.items.iter().position(|i| i.id == IssueId(41));
+        let answer = issues(all(None), &top(42));
+        assert_eq!((place(&answer), answer.dismissed), (Some(0), None));
+        let answer = issues(all(Some(true)), &top(42));
+        assert_eq!(place(&answer), Some(40));
+        assert_eq!((answer.count, answer.dismissed), (42, Some(1)));
+        assert_eq!(answer.open(), 41);
     }
 
     #[test]
@@ -466,7 +520,7 @@ mod tests {
             .collect();
         all.extend((21..=40).map(|n| issue(n, IssueCode::DeviceMisbehaved)));
         all.push(issue(41, IssueCode::StoredFileDamaged));
-        all.push(issue(42, IssueCode::ManyChangesHeld));
+        all.push(issue(42, IssueCode::RecordsWrong));
         let answer = issues(all, &top(20));
         let first: Vec<_> = answer
             .items
@@ -476,7 +530,7 @@ mod tests {
             .collect();
         assert_eq!(
             first,
-            [IssueCode::ManyChangesHeld, IssueCode::StoredFileDamaged]
+            [IssueCode::RecordsWrong, IssueCode::StoredFileDamaged]
         );
     }
 

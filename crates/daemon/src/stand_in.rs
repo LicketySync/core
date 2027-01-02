@@ -19,9 +19,10 @@ use licketysync_api::folders::{
     KeyInput, ListDirectories, PausedBy, ShowKey, ShownKey, Tier,
 };
 use licketysync_api::issues::{
-    Action, ConflictVersion, Issue, IssueCode, IssueId, Issues, RunAction, Urgency,
+    Action, ConflictVersion, Issue, IssueCode, IssueId, Issues, LargeChange, PutBackCounts,
+    PutBackState, RunAction, TakenFile, TakenFiles, Urgency,
 };
-use licketysync_api::limits::MAX_NUMBER;
+use licketysync_api::limits::{FIRST_ENTRIES, MAX_NUMBER};
 use licketysync_api::peers::{
     AskPath, Connection, FolderPeer, HeldBy, PathStatus, Peer, PeerName, Reason, WaitingFiles,
     WaitingTotal,
@@ -34,6 +35,7 @@ use licketysync_api::service::{
 use licketysync_api::settings::{
     ChangeSettings, PutBackSettings, SeenSettings, SettingChange, SettingId, SettingState, Settings,
 };
+use licketysync_api::texts::many_files_fix;
 use licketysync_api::{Page, Secret};
 
 use crate::api::Changes;
@@ -41,7 +43,7 @@ use crate::autostart::is;
 use crate::clock::Clock;
 use crate::registry::protocol_version;
 use crate::service::{
-    Answer, Backend, Caller, Confirming, check_room, issues, page, waiting_files,
+    Answer, Backend, Caller, Confirming, check_room, issues, page, taken_files, waiting_files,
 };
 use crate::settings::{Book, FolderBook, Has, turns_on, unlinks};
 use crate::sharing::files_there;
@@ -68,6 +70,8 @@ const GB: u64 = 1000 * MB;
 const RATE: u64 = 12 * MB;
 /// How long a download that has finished stays so before the next begins.
 const REST: Duration = Duration::from_secs(30);
+/// How many files are put back at each step.
+const PUT_BACK: usize = 150;
 /// How often things move.
 const STEP: Duration = Duration::from_secs(1);
 
@@ -103,6 +107,81 @@ struct Made {
     needed: u64,
     peers: Vec<usize>,
     waiting: Vec<PathStatus>,
+    /// Its large changes, the oldest first.
+    changes: Vec<MadeChange>,
+}
+
+/// A made-up large change.
+struct MadeChange {
+    /// What is shown of it, but for what `files` says.
+    shown: LargeChange,
+    dismissed: bool,
+    files: Vec<TakenFile>,
+}
+
+impl MadeChange {
+    /// As it is now, for a device whose key may put files back or not.
+    fn show(&self, tier: Tier) -> LargeChange {
+        let stands = |state: fn(PutBackState) -> bool| {
+            let asked = self.files.iter().filter_map(|file| file.put_back);
+            asked.filter(|now| state(*now)).count() as u64
+        };
+        let asked = self.files.iter().any(|file| file.put_back.is_some());
+        let mut actions = Vec::new();
+        if tier == Tier::Write {
+            actions.push(Action::PutBack);
+        }
+        if self.shown.kept != 0 {
+            actions.push(Action::DeleteKept);
+        }
+        LargeChange {
+            put_back: asked.then(|| PutBackCounts {
+                back: stands(|state| state == PutBackState::Back),
+                waiting: stands(|state| state == PutBackState::Waiting),
+                changed_since: stands(|state| state == PutBackState::ChangedSince),
+                stuck: stands(|state| state == PutBackState::Blocked),
+            }),
+            actions,
+            ..self.shown.clone()
+        }
+    }
+
+    /// Asks for files to be put back: `paths`, or all. Of all, `anyway` is
+    /// only for those listed as changed again since.
+    fn put_back(&mut self, paths: Option<&[String]>, anyway: bool) -> Answer<()> {
+        let known = |path: &String| self.files.iter().any(|file| file.path == *path);
+        if !paths.unwrap_or_default().iter().all(known) {
+            return Err(ErrorCode::NotFound.into());
+        }
+        for file in &mut self.files {
+            let named = paths.is_some_and(|paths| paths.contains(&file.path));
+            if (paths.is_some() && !named) || file.put_back == Some(PutBackState::Waiting) {
+                continue;
+            }
+            let over = anyway && (named || file.put_back == Some(PutBackState::ChangedSince));
+            let changed = file.path.ends_with("budget.ods");
+            file.put_back = Some(if file.path.ends_with("letters.odt") {
+                PutBackState::Blocked
+            } else if changed && !over && file.put_back != Some(PutBackState::Back) {
+                PutBackState::ChangedSince
+            } else {
+                PutBackState::Waiting
+            });
+        }
+        Ok(())
+    }
+
+    /// Puts a few files back; whether there were any.
+    fn step(&mut self) -> bool {
+        let waiting = self.files.iter_mut();
+        let waiting = waiting.filter(|file| file.put_back == Some(PutBackState::Waiting));
+        let mut moved = false;
+        for file in waiting.take(PUT_BACK) {
+            file.put_back = Some(PutBackState::Back);
+            moved = true;
+        }
+        moved
+    }
 }
 
 impl Made {
@@ -145,7 +224,7 @@ const HAS: Has = Has {
         SettingId::InternetDirectory,
     ],
     archive: true,
-    brake: true,
+    large_changes: true,
 };
 
 /// The directories there are to choose from, below [`HOME`].
@@ -195,6 +274,7 @@ fn made(path: &str, tier: Tier, size: u64, files: u64, peers: &[usize]) -> Made 
         needed: 0,
         peers: peers.to_vec(),
         waiting: Vec::new(),
+        changes: Vec::new(),
     }
 }
 
@@ -272,7 +352,15 @@ impl StandIn {
             .is_some_and(|at| now.saturating_sub(at) >= REST);
         let came = RATE * time.as_millis().try_into().unwrap_or(u64::MAX / RATE) / 1000;
         let mut finished = None;
+        let mut came_back = Vec::new();
         for (folder, made) in &mut state.folders {
+            let mut back = false;
+            for change in &mut made.changes {
+                back |= !made.book.paused && change.step();
+            }
+            if back {
+                came_back.push(*folder);
+            }
             if made.book.paused || made.peers.is_empty() {
                 continue;
             }
@@ -292,6 +380,10 @@ impl StandIn {
         }
         state.finished = finished.or(state.finished);
         drop(state);
+        for folder in came_back {
+            self.changes.mark(Changed::Issues, None);
+            self.changes.mark(Changed::Folder, Some(folder));
+        }
         for folder in moved {
             self.changes.mark(Changed::Folder, Some(folder));
             self.changes.mark(Changed::Waiting, Some(folder));
@@ -339,7 +431,7 @@ impl StandIn {
 #[expect(clippy::too_many_lines, reason = "a list of made-up things")]
 fn busy_scene(state: &mut State, now: u64) {
     let conflict = IssueId(1);
-    let held = IssueId(2);
+    let gone = IssueId(2);
     let full = IssueId(3);
 
     let mut videos = made(
@@ -379,22 +471,13 @@ fn busy_scene(state: &mut State, now: u64) {
     let mut documents = made("/home/robin/Documents", Tier::Write, 3 * GB, 4_812, &[0, 2]);
     documents.waiting = vec![
         PathStatus {
-            by: Some(HeldBy::Brake),
-            issue: Some(held),
-            ..waits("Archive/2019/letters.odt", Reason::Held, &[])
-        },
-        PathStatus {
-            by: Some(HeldBy::Brake),
-            issue: Some(held),
-            ..waits("Archive/2019/budget.ods", Reason::Held, &[])
-        },
-        PathStatus {
             by: Some(HeldBy::IgnoreRule),
             ..waits("Taxes/.~lock.2026.ods#", Reason::Held, &[])
         },
         waits("Taxes/2026.ods", Reason::NotScanned, &[]),
         waits("Manuals/boiler.pdf", Reason::PeerCannotTake, &[1]),
     ];
+    documents.changes = large_changes(now);
 
     let mut music = made("/home/robin/Music", Tier::Write, 61 * GB, 9_377, &[0, 3]);
     music.waiting = vec![
@@ -455,6 +538,8 @@ fn busy_scene(state: &mut State, now: u64) {
         peer: None,
         actions: actions.to_vec(),
         versions: None,
+        changes: None,
+        dismissed: None,
     };
     let issues = [
         Issue {
@@ -483,17 +568,9 @@ fn busy_scene(state: &mut State, now: u64) {
             )
         },
         Issue {
-            message: "1,204 files were deleted here within an hour, so LicketySync has not told \
-                      your other devices yet."
-                .to_owned(),
-            fix: "If you meant to, send the changes on. If not, undo them.".to_owned(),
-            count: 1_204,
-            ..issue(
-                held,
-                IssueCode::ManyChangesHeld,
-                1_822,
-                &[Action::Confirm, Action::Undo],
-            )
+            message: IssueCode::ManyFilesChanged.message().to_owned(),
+            last_seen: now - 2 * 60 * 60 * 1000,
+            ..issue(gone, IssueCode::ManyFilesChanged, 1_822, &[Action::Dismiss])
         },
         Issue {
             message: "The disk is full, so 2 files cannot be saved.".to_owned(),
@@ -507,7 +584,82 @@ fn busy_scene(state: &mut State, now: u64) {
     }
 }
 
+/// One whose files this device keeps, and an older one from before it kept any.
+fn large_changes(now: u64) -> Vec<MadeChange> {
+    const HOUR: u64 = 60 * 60 * 1000;
+    const DAY: u64 = 24 * HOUR;
+    let taken = |path: String, deleted, size| TakenFile {
+        path,
+        deleted,
+        kept: deleted,
+        time: now - 400 * DAY,
+        size,
+        put_back: None,
+    };
+    let shown = |number, began| LargeChange {
+        number,
+        began,
+        ongoing: false,
+        deleted: 0,
+        changed: 0,
+        here: false,
+        elsewhere: true,
+        away: false,
+        kept_until: began + 30 * DAY,
+        kept: 0,
+        put_back: None,
+        actions: Vec::new(),
+    };
+    let scans = (1..=312).map(|n| taken(format!("Scans/page {n}.png"), false, 2 * MB));
+    let first = ["letters.odt", "budget.ods"].map(|name| format!("Archive/2019/{name}"));
+    let notes = (3..=1_204).map(|n| format!("Archive/2019/note {n}.txt"));
+    let archive = first.into_iter().chain(notes);
+    vec![
+        MadeChange {
+            shown: LargeChange {
+                changed: 312,
+                away: true,
+                ..shown(1, now - 9 * DAY)
+            },
+            dismissed: false,
+            files: scans.collect(),
+        },
+        MadeChange {
+            shown: LargeChange {
+                deleted: 1_204,
+                kept: 1_204,
+                ..shown(2, now - 2 * HOUR)
+            },
+            dismissed: false,
+            files: archive.map(|path| taken(path, true, 21_400)).collect(),
+        },
+    ]
+}
+
 impl State {
+    /// An issue as it is now, with its folder's large changes if it is about
+    /// them.
+    fn issue(&self, issue: &Issue) -> Issue {
+        let mut issue = issue.clone();
+        let made = issue.r#ref.and_then(|number| self.folders.get(&number));
+        if let Some(made) = made.filter(|_| issue.code == IssueCode::ManyFilesChanged) {
+            issue.count = made.changes.len() as u64;
+            many_files_fix(made.tier).clone_into(&mut issue.fix);
+            let changes = made.changes.iter().rev().take(FIRST_ENTRIES);
+            issue.changes = Some(changes.map(|change| change.show(made.tier)).collect());
+            let seen = !made.book.tells()
+                || made
+                    .changes
+                    .iter()
+                    .all(|change| change.dismissed || change.show(made.tier).is_back());
+            if seen {
+                issue.dismissed = Some(true);
+                issue.actions.clear();
+            }
+        }
+        issue
+    }
+
     fn folder(&self, number: FolderRef) -> Answer<&Made> {
         self.folders
             .get(&number)
@@ -546,7 +698,9 @@ impl State {
             bytes_needed: made.needed,
             peers_connected: connected as u64,
             waiting: self.waiting(made).len() as u64,
-            issues: own().count() as u64,
+            issues: own()
+                .filter(|issue| self.issue(issue).dismissed.is_none())
+                .count() as u64,
         }
     }
 
@@ -825,6 +979,9 @@ impl Backend for StandIn {
         if request.name.is_some() {
             self.changes.mark(Changed::Folders, None);
         }
+        if request.tell_large_changes.is_some() {
+            self.changes.mark(Changed::Issues, None);
+        }
         self.folder(folder)
     }
 
@@ -1068,8 +1225,27 @@ impl Backend for StandIn {
 
     fn issues(&self, query: &Query) -> Answer<Issues> {
         let state = self.state();
-        let all = state.issues.iter().map(|(id, issue)| (*id, issue.clone()));
+        let all = state.issues.iter();
+        let all = all.map(|(id, issue)| (*id, state.issue(issue)));
         Ok(issues(all.collect(), query))
+    }
+
+    fn taken(&self, issue: IssueId, query: &Query) -> Answer<TakenFiles> {
+        let number = query.change.ok_or(ErrorCode::BadRequest)?;
+        let state = self.state();
+        let issue = state.issues.get(&issue.0).ok_or(ErrorCode::NotFound)?;
+        if issue.code != IssueCode::ManyFilesChanged {
+            return Err(ErrorCode::NotFound.into());
+        }
+        let made = state.folder(issue.r#ref.ok_or(ErrorCode::NotFound)?)?;
+        let mut changes = made.changes.iter();
+        let change = changes.find(|change| change.shown.number == number);
+        let change = change.ok_or(ErrorCode::NotFound)?;
+        if made.tier == Tier::Sealed {
+            return Err(ErrorCode::SealedFolder.into());
+        }
+        let files = (1..).zip(change.files.iter().cloned());
+        Ok(taken_files(files.collect(), query))
     }
 
     fn run_action(
@@ -1082,9 +1258,25 @@ impl Backend for StandIn {
         let now = self.clock.wall();
         let mut state = self.state();
         let State {
-            issues, folders, ..
+            book,
+            issues,
+            folders,
+            ..
         } = &mut *state;
         let found = issues.get_mut(&issue.0).ok_or(ErrorCode::NotFound)?;
+        if found.code == IssueCode::ManyFilesChanged {
+            let folder = found.r#ref.ok_or(ErrorCode::NotFound)?;
+            let made = folders.get_mut(&folder).ok_or(ErrorCode::NotFound)?;
+            let archive = made.book.archive_days(book) != 0;
+            act_on_changes(folder, made, archive, action, request, confirming)?;
+            if made.changes.is_empty() {
+                issues.remove(&issue.0);
+            }
+            drop(state);
+            self.changes.mark(Changed::Issues, None);
+            self.changes.mark(Changed::Folder, Some(folder));
+            return Ok(Done {});
+        }
         if !found.actions.contains(&action) {
             return Err(ErrorCode::NotOffered.into());
         }
@@ -1093,46 +1285,6 @@ impl Backend for StandIn {
             Action::Retry => {
                 found.count += 1;
                 found.last_seen = now;
-            }
-            Action::Confirm | Action::Undo => {
-                // Only what waits by name can be chosen by name.
-                let is_chosen = |file: &PathStatus| {
-                    let chosen = request.paths.as_ref().zip(file.path.as_ref());
-                    file.issue == Some(issue) && chosen.is_some_and(|(all, it)| all.contains(it))
-                };
-                let made = folder.and_then(|number| folders.get_mut(&number));
-                let files = if request.paths.is_none() {
-                    found.count
-                } else {
-                    let waiting = made.iter().flat_map(|made| &made.waiting);
-                    waiting.filter(|file| is_chosen(file)).count() as u64
-                };
-                if files == 0 {
-                    return Err(ErrorCode::BadRequest.into());
-                }
-                let (kind, message) = if action == Action::Confirm {
-                    (
-                        ConsequenceKind::ChangesSent,
-                        "The files are deleted on your other devices too.",
-                    )
-                } else {
-                    (ConsequenceKind::ChangesUndone, "The files come back here.")
-                };
-                let consequence = Consequence {
-                    kind,
-                    message: message.to_owned(),
-                    r#ref: folder,
-                    setting: None,
-                    files: Some(files),
-                };
-                confirming.require(vec![consequence], found.count)?;
-                if let Some(made) = made {
-                    made.waiting.retain(|file| !is_chosen(file));
-                }
-                found.count = found.count.saturating_sub(files);
-                if found.count == 0 {
-                    issues.remove(&issue.0);
-                }
             }
             Action::Keep => {
                 let versions = found.versions.as_deref().unwrap_or_default();
@@ -1143,7 +1295,11 @@ impl Backend for StandIn {
                 }
                 issues.remove(&issue.0);
             }
-            Action::KeepAll | Action::Dismiss | Action::Other => {
+            Action::KeepAll
+            | Action::Dismiss
+            | Action::PutBack
+            | Action::DeleteKept
+            | Action::Other => {
                 issues.remove(&issue.0);
             }
         }
@@ -1162,10 +1318,166 @@ impl Backend for StandIn {
     }
 }
 
+/// Runs an action of a folder's large changes; `archive` says whether the
+/// folder's is on.
+fn act_on_changes(
+    folder: FolderRef,
+    made: &mut Made,
+    archive: bool,
+    action: Action,
+    request: &RunAction,
+    confirming: &Confirming,
+) -> Answer<()> {
+    if action == Action::Dismiss {
+        let newest = request.change.unwrap_or(MAX_NUMBER);
+        for change in &mut made.changes {
+            change.dismissed |= change.shown.number <= newest;
+        }
+        return Ok(());
+    }
+    if !matches!(action, Action::PutBack | Action::DeleteKept) {
+        return Err(ErrorCode::NotOffered.into());
+    }
+    let tier = made.tier;
+    let mut changes = made.changes.iter_mut();
+    let change = changes.find(|change| Some(change.shown.number) == request.change);
+    let change = change.ok_or(ErrorCode::NotFound)?;
+    if !change.show(tier).actions.contains(&action) {
+        return Err(ErrorCode::NotOffered.into());
+    }
+    let consequence = |kind: ConsequenceKind, files| Consequence {
+        kind,
+        message: kind.message().to_owned(),
+        r#ref: Some(folder),
+        setting: None,
+        files,
+    };
+    if action == Action::PutBack {
+        let anyway = request.anyway == Some(true);
+        if anyway && !archive {
+            let replaced = consequence(ConsequenceKind::NewerReplaced, None);
+            confirming.require(vec![replaced], 0)?;
+        }
+        return change.put_back(request.paths.as_deref(), anyway);
+    }
+    let mut consequences = vec![consequence(
+        ConsequenceKind::KeptDeleted,
+        Some(change.shown.kept),
+    )];
+    let waiting = change
+        .show(tier)
+        .put_back
+        .map_or(0, |counts| counts.waiting);
+    if waiting != 0 {
+        consequences.push(consequence(ConsequenceKind::PutBackEnds, Some(waiting)));
+    }
+    // No made-up change grows, so all of it was there when it was confirmed.
+    confirming.require(consequences, 0)?;
+    made.changes
+        .retain(|change| Some(change.shown.number) != request.change);
+    Ok(())
+}
+
 fn last_seen(via: Option<Connection>, now: u64) -> u64 {
     if via.is_some() {
         now
     } else {
         now - 3 * 24 * 60 * 60 * 1000
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "test code")]
+
+    use crate::clock::testing::ManualClock;
+
+    use super::*;
+
+    const GONE: IssueId = IssueId(2);
+
+    fn with_tier(tier: Tier) -> StandIn {
+        let made = StandIn::new(Scene::Busy, Arc::new(ManualClock::new()), Changes::new());
+        let mut state = made.state();
+        for folder in state.folders.values_mut() {
+            folder.tier = tier;
+        }
+        drop(state);
+        made
+    }
+
+    /// `local-api.md` 7.5: only a write key puts files back, and a sealed
+    /// folder has no paths to give.
+    #[test]
+    fn a_large_change_offers_what_the_folder_s_key_can_do() {
+        let query = Query {
+            change: Some(2),
+            ..Query::default()
+        };
+        for (tier, offered, listed) in [
+            (
+                Tier::Write,
+                &[Action::PutBack, Action::DeleteKept][..],
+                Ok(1_204),
+            ),
+            (Tier::Read, &[Action::DeleteKept], Ok(1_204)),
+            (
+                Tier::Sealed,
+                &[Action::DeleteKept],
+                Err(ErrorCode::SealedFolder),
+            ),
+        ] {
+            let made = with_tier(tier);
+            let all = made.issues(&Query::default()).unwrap().items;
+            let issue = all.into_iter().find(|issue| issue.id == GONE).unwrap();
+            assert_eq!(issue.fix, many_files_fix(tier));
+            let newest = issue.changes.unwrap().remove(0);
+            assert_eq!(newest.actions, offered, "{tier:?}");
+            let files = made.taken(GONE, &query);
+            assert_eq!(files.map(|f| f.count).map_err(|e| e.code), listed);
+        }
+    }
+
+    /// Nobody has to dismiss what is as it was, unless it still goes on.
+    #[test]
+    fn a_large_change_that_was_put_back_is_counted_no_more() {
+        let made = with_tier(Tier::Write);
+        let put_back = |done: PutBackState, ongoing| {
+            for folder in made.state().folders.values_mut() {
+                for change in &mut folder.changes {
+                    change.shown.ongoing = ongoing;
+                    for file in &mut change.files {
+                        file.put_back = Some(done);
+                    }
+                }
+            }
+            made.issues(&Query::default()).unwrap().dismissed
+        };
+        assert_eq!(put_back(PutBackState::Waiting, false), None);
+        assert_eq!(put_back(PutBackState::Back, true), None);
+        assert_eq!(put_back(PutBackState::Back, false), Some(1));
+    }
+
+    /// A writer can cause many: an issue lists the newest alone.
+    #[test]
+    fn tm_22_an_issue_lists_the_newest_large_changes_and_counts_all() {
+        let made = with_tier(Tier::Write);
+        let mut state = made.state();
+        for folder in state.folders.values_mut().filter(|f| !f.changes.is_empty()) {
+            folder.changes = (1..=25)
+                .map(|number| {
+                    let mut change = large_changes(made.clock.wall()).remove(0);
+                    change.shown.number = number;
+                    change
+                })
+                .collect();
+        }
+        drop(state);
+        let all = made.issues(&Query::default()).unwrap().items;
+        let issue = all.into_iter().find(|issue| issue.id == GONE).unwrap();
+        assert!(issue.older_changes(false).unwrap().starts_with("5 older"));
+        let listed = issue.changes.unwrap();
+        assert_eq!((issue.count, listed.len()), (25, FIRST_ENTRIES));
+        assert_eq!(listed.first().map(|change| change.number), Some(25));
     }
 }

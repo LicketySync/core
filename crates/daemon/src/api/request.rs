@@ -18,7 +18,7 @@ use hyper::{Method, Request};
 use licketysync_api::error::{ApiError, ErrorCode};
 use licketysync_api::event::Event;
 use licketysync_api::folders::FolderRef;
-use licketysync_api::issues::{Action, IssueId};
+use licketysync_api::issues::{self, Action, IssueId};
 use licketysync_api::limits::{BODY_TIME, MAX_BODY, MAX_CONNECTIONS, MAX_REQUESTS};
 use licketysync_api::route::{self, Credential, Endpoint, Listener, Query, Route};
 use licketysync_api::service::{Done, ServiceInfo};
@@ -615,10 +615,16 @@ impl Call {
             ListWaiting => |()| backend.waiting(self.folder()?, &self.query),
             GetPathStatus => |request| backend.path_status(self.folder()?, &request),
             ListIssues => |()| backend.issues(&self.query),
-            RunAction => |mut request| {
+            ListTaken => |()| {
                 let issue = IssueId(route::number(self.part(0)?)?);
+                backend.taken(issue, &self.query)
+            },
+            RunAction => |mut request: issues::RunAction| {
+                let issue = IssueId(route::number(self.part(0)?)?);
+                let action = self.action()?;
+                request.check(action)?;
                 let confirming = self.confirming(&mut request)?;
-                backend.run_action(issue, self.action()?, &request, &confirming)
+                backend.run_action(issue, action, &request, &confirming)
             },
             RunChecks => |_| backend.run_checks(),
         });

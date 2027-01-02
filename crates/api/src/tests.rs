@@ -18,7 +18,7 @@ use crate::folders::{
     self, Consequence, ConsequenceKind, DirectoryRefusal, Folder, FolderRef, FolderState, KeyForm,
     PausedBy, ShowKey, ShownKey, Tier,
 };
-use crate::issues::{self, Action, IssueCode, IssueId, Urgency};
+use crate::issues::{self, Action, IssueCode, IssueId, PutBackState, Urgency};
 use crate::limits::MAX_NUMBER;
 use crate::openapi::{self, describe};
 use crate::peers::{Connection, HeldBy, Reason};
@@ -86,11 +86,11 @@ fn an_answer_tolerates_a_field_it_does_not_know() {
 fn an_answer_tolerates_a_new_field_deep_inside() {
     let detail = json!({
         "folder": folder(), "revision": 1, "path": "/a", "folder_id": "x", "switches": [],
-        "brake": { "on": true, "percent": 20, "files": 1000, "hours": 1 },
+        "tell_large_changes": true,
         "archive_days": { "value": 30, "default": 30, "most": 90 },
     });
     let detail: folders::FolderDetail = read(&detail).unwrap();
-    assert_eq!(detail.brake.unwrap().percent, 20);
+    assert_eq!(detail.archive_days.unwrap().value, 30);
 }
 
 #[test]
@@ -125,10 +125,10 @@ fn a_request_refuses_a_field_it_does_not_know() {
     assert!(error.contains("archive_day"), "{error}");
     assert!(read::<Empty>(&json!({ "x": 1 })).is_err());
     let mut nested = json!({
-        "revision": 1, "brake": { "on": true, "percent": 1, "files": 1 },
+        "revision": 1, "switches": [{ "id": "lan-discovery", "state": "off" }],
     });
     assert!(read::<folders::ChangeFolder>(&nested).is_ok());
-    nested["brake"]["x"] = json!(1);
+    nested["switches"][0]["x"] = json!(1);
     assert!(read::<folders::ChangeFolder>(&nested).is_err());
 }
 
@@ -206,6 +206,7 @@ fn every_word_reads_back() {
         KeyStoreLock,
         KeyStoreState,
         PausedBy,
+        PutBackState,
         Reason,
         SettingId,
         SettingLevel,
@@ -465,6 +466,7 @@ fn everything_has_its_own_words() {
     distinct(Reason::ALL, Reason::label);
     distinct(HeldBy::ALL, HeldBy::label);
     distinct(Action::ALL, Action::label);
+    distinct(PutBackState::ALL, PutBackState::label);
     distinct(IssueCode::ALL, IssueCode::message);
     distinct(IssueCode::ALL, IssueCode::fix);
 }
@@ -589,12 +591,6 @@ fn a_request_checks_its_values_before_any_applies() {
         settings.check_values(),
     ] {
         assert_eq!(checked.unwrap_err().code, ErrorCode::BadSetting);
-    }
-    for (percent, fits) in [(0, true), (100, true), (101, false)] {
-        let brake = json!({ "on": true, "percent": percent, "files": 1 });
-        let change: folders::ChangeFolder =
-            read(&json!({ "revision": 1, "brake": brake })).unwrap();
-        assert_eq!(change.check_values().is_ok(), fits, "{percent}");
     }
 }
 
@@ -1090,7 +1086,6 @@ fn the_urgency_of_every_issue_is_the_specs() {
     assert_eq!(
         group(Urgency::Stops),
         [
-            ManyChangesHeld,
             DiskFull,
             RecordsNotSaved,
             RecordsUnreadable,
@@ -1107,9 +1102,18 @@ fn the_urgency_of_every_issue_is_the_specs() {
             UpdateNeeded
         ]
     );
+    assert_eq!(group(Urgency::FilesGone), [ManyFilesChanged]);
+    assert_eq!(group(Urgency::Dismissed), []);
     assert_eq!(group(Urgency::EachFile), [Conflict]);
-    assert!(Urgency::Stops < Urgency::Here && Urgency::Here < Urgency::FromOthers);
-    assert!(Urgency::FromOthers < Urgency::EachFile);
+    let order = [
+        Urgency::Stops,
+        Urgency::FilesGone,
+        Urgency::Here,
+        Urgency::FromOthers,
+        Urgency::Dismissed,
+        Urgency::EachFile,
+    ];
+    assert!(order.is_sorted());
     let spec = local_api_spec();
     let list = spec
         .split("With `top`, the issues come in this order")
@@ -1118,7 +1122,8 @@ fn the_urgency_of_every_issue_is_the_specs() {
     let named = |from: &str, to: &str| list.split(from).nth(1).unwrap().split(to).next().unwrap();
     for (urgency, text) in [
         (Urgency::Stops, named("\n1. ", "\n2. ")),
-        (Urgency::FromOthers, named("\n3. ", "\n4. ")),
+        (Urgency::FilesGone, named("\n2. ", "\n3. ")),
+        (Urgency::FromOthers, named("\n4. ", "\n5. ")),
     ] {
         for code in IssueCode::ALL {
             let is_named = text.contains(&format!("`{}`", code.as_str()));
@@ -1145,7 +1150,7 @@ fn a_sealed_copy_is_said_to_be_encrypted() {
 
 #[test]
 fn openapi_knows_every_parameter() {
-    let numbers = ["ref", "id", "after", "issue", "top"];
+    let numbers = ["ref", "id", "after", "issue", "change", "top"];
     for route in ROUTES {
         let in_path = route.pattern.split('/').filter_map(|p| p.strip_prefix('{'));
         let in_path = in_path.map(|p| p.trim_end_matches('}'));
@@ -1179,6 +1184,208 @@ fn openapi_describes_every_event() {
         let names = properties["event"]["enum"].as_array().unwrap();
         assert!(names.contains(&line["event"]));
     }
+}
+
+fn large_change() -> issues::LargeChange {
+    read(&json!({
+        "number": 1, "began": 0, "ongoing": false, "deleted": 4210, "changed": 30,
+        "here": false, "elsewhere": true, "away": false, "kept_until": 30 * 86_400_000_u64,
+        "kept": 4240, "actions": ["put-back"],
+    }))
+    .unwrap()
+}
+
+/// `protocol.md` 4.7 item 9: how many, and where, but never which device.
+#[test]
+fn a_large_change_says_what_it_took_and_where() {
+    let says = |deleted, changed, here, elsewhere, away| {
+        issues::LargeChange {
+            deleted,
+            changed,
+            here,
+            elsewhere,
+            away,
+            ..large_change()
+        }
+        .message()
+    };
+    for (said, expected) in [
+        (
+            says(4210, 30, false, true, false),
+            "4,210 files were deleted and 30 changed on other devices.",
+        ),
+        (
+            says(1, 0, true, false, false),
+            "1 file was deleted on this device.",
+        ),
+        (
+            says(0, 12, true, true, false),
+            "12 files were changed on this device and on others.",
+        ),
+        (
+            says(12, 0, false, true, true),
+            "12 files were deleted on other devices. Some of that came after this device had been \
+             away.",
+        ),
+    ] {
+        assert_eq!(said, expected);
+    }
+}
+
+/// With the archive off nothing is kept here, which the notice has to say.
+#[test]
+fn tm_35_a_large_change_says_whether_its_files_are_kept() {
+    let day = 86_400_000;
+    let kept = large_change();
+    assert!(
+        kept.keeps(0)
+            .ends_with("as they were before for 30 more days.")
+    );
+    for now in [29 * day, 30 * day, 31 * day] {
+        assert!(kept.keeps(now).ends_with("for 1 more day."), "{now}");
+    }
+    let some = issues::LargeChange {
+        kept: 1,
+        ..kept.clone()
+    };
+    let words = some.keeps(0);
+    assert!(
+        words.starts_with("This device keeps 1 of these 4,240 files as they were"),
+        "{words}"
+    );
+    let gone = issues::LargeChange { kept: 0, ..kept };
+    assert!(
+        gone.keeps(0)
+            .starts_with("This device keeps none of these files")
+    );
+}
+
+#[test]
+fn putting_back_says_only_what_there_is() {
+    let words = |back, waiting, changed_since, stuck| {
+        issues::PutBackCounts {
+            back,
+            waiting,
+            changed_since,
+            stuck,
+        }
+        .words()
+    };
+    assert_eq!(words(0, 0, 0, 0), "");
+    assert_eq!(words(1, 0, 0, 0), "1 file was put back.");
+    assert_eq!(
+        words(1200, 2, 1, 3),
+        "1,200 files were put back, 2 files are still to come, 1 file changed again since and was \
+         left alone, 3 files could not be put back (the list of files says why). Files come back \
+         while the folder is not paused, from this device or from one that is connected."
+    );
+}
+
+/// What an action would pass over is refused, and what it needs is asked for.
+#[test]
+fn an_action_says_what_it_can_use() {
+    let all = issues::RunAction {
+        versions: Some(vec![1]),
+        change: Some(2),
+        paths: Some(vec!["a".to_owned()]),
+        anyway: Some(true),
+        confirm: None,
+    };
+    let only = |versions, change, paths, anyway| issues::RunAction {
+        versions: all.versions.clone().filter(|_| versions),
+        change: all.change.filter(|_| change),
+        paths: all.paths.clone().filter(|_| paths),
+        anyway: all.anyway.filter(|_| anyway),
+        confirm: None,
+    };
+    for action in Action::ALL.iter().copied() {
+        let fits = |versions, change, paths, anyway| {
+            only(versions, change, paths, anyway).check(action).is_ok()
+        };
+        let puts_back = action == Action::PutBack;
+        let of_change = puts_back || action == Action::DeleteKept;
+        assert_eq!(fits(false, false, false, false), !of_change, "{action}");
+        assert_eq!(
+            fits(true, false, false, false),
+            action == Action::Keep,
+            "{action}"
+        );
+        let takes = of_change || action == Action::Dismiss;
+        assert_eq!(fits(false, true, false, false), takes, "{action}");
+        assert_eq!(fits(false, true, true, false), puts_back, "{action}");
+        assert_eq!(fits(false, true, false, true), puts_back, "{action}");
+    }
+    let none = issues::RunAction {
+        paths: Some(Vec::new()),
+        ..only(false, true, false, false)
+    };
+    assert!(none.check(Action::PutBack).is_err());
+}
+
+#[test]
+fn a_large_change_asks_nothing_once_every_file_was_put_back() {
+    let mut change = large_change();
+    assert!(!change.is_back());
+    let files = change.files();
+    for (back, done) in [(files - 1, false), (files, true)] {
+        change.put_back = Some(issues::PutBackCounts {
+            back,
+            waiting: 0,
+            changed_since: 0,
+            stuck: files - back,
+        });
+        assert_eq!(change.is_back(), done);
+    }
+    // What was put back may be spoiled again, and no other change says so.
+    change.ongoing = true;
+    assert!(!change.is_back());
+}
+
+/// Only a write key puts files back, so no other is told to.
+#[test]
+fn only_a_write_key_is_told_to_put_files_back() {
+    let fix = texts::many_files_fix;
+    assert!(fix(Tier::Write).ends_with("Then put the files back."));
+    for tier in [Tier::Read, Tier::Sealed] {
+        assert!(fix(tier).ends_with("on a device that can change files."));
+    }
+}
+
+/// A dismissed issue that stays listed is not counted as one that needs the
+/// person, and hides none that does.
+#[test]
+fn a_dismissed_issue_comes_after_what_needs_the_person() {
+    let mut issue: issues::Issue = read(&json!({
+        "id": 1, "code": "many-files-changed", "message": "m", "fix": "f", "page": "p",
+        "count": 1, "last_seen": 0, "actions": [],
+    }))
+    .unwrap();
+    assert_eq!(issue.urgency(), Urgency::FilesGone);
+    issue.dismissed = Some(true);
+    assert_eq!(issue.urgency(), Urgency::Dismissed);
+    let mut all = issues::Issues {
+        items: Vec::new(),
+        next: None,
+        count: 3,
+        dismissed: None,
+    };
+    assert_eq!(all.open(), 3);
+    all.dismissed = Some(2);
+    assert_eq!(all.open(), 1);
+}
+
+#[test]
+fn thousands_stand_apart() {
+    for (n, text) in [
+        (0, "0"),
+        (999, "999"),
+        (1000, "1,000"),
+        (1_234_567, "1,234,567"),
+    ] {
+        assert_eq!(texts::number(n), text);
+    }
+    assert_eq!(texts::count(1, "file", "files"), "1 file");
+    assert_eq!(texts::count(1200, "file", "files"), "1,200 files");
 }
 
 #[test]

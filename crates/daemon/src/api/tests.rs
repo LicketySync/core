@@ -1331,13 +1331,10 @@ async fn every_change_of_the_stand_in_is_told() {
     let new = json!({ "path": "/home/robin/New", "create": true });
     client.post("/api/v1/folders", new).await.ok::<Value>();
     told(&rig, &mut stream, &[(Changed::Folders, None)]).await;
-    confirmed(&mut client, "/api/v1/issues/2/actions/undo", json!({})).await;
-    let undone = [
-        (Changed::Issues, None),
-        (Changed::Folder, Some(1_822)),
-        (Changed::Waiting, Some(1_822)),
-    ];
-    told(&rig, &mut stream, &undone).await;
+    let change = json!({ "change": 2 });
+    confirmed(&mut client, "/api/v1/issues/2/actions/delete-kept", change).await;
+    let deleted = [(Changed::Issues, None), (Changed::Folder, Some(1_822))];
+    told(&rig, &mut stream, &deleted).await;
     confirmed(&mut client, "/api/v1/folders/9055/unlink", json!({})).await;
     let unlinked = [(Changed::Folders, None), (Changed::Issues, None)];
     told(&rig, &mut stream, &unlinked).await;
@@ -2025,7 +2022,10 @@ async fn a_confirm_value_is_for_one_request() {
         .await;
     other.is(409, ErrorCode::ConfirmNeeded);
     let other = client
-        .post("/api/v1/issues/2/actions/confirm", confirm.clone())
+        .post(
+            "/api/v1/issues/2/actions/delete-kept",
+            json!({ "change": 2, "confirm": confirm["confirm"] }),
+        )
         .await;
     other.is(409, ErrorCode::ConfirmNeeded);
     // Another body.
@@ -2053,10 +2053,18 @@ async fn a_confirm_value_is_for_one_request() {
 #[test]
 fn a_list_that_grows_is_confirmed_as_it_was() {
     let state = std::hash::RandomState::new();
-    let ask = |given| Confirming::new(&state, "POST", "/issues/2/actions/confirm", b"{}", given);
+    let ask = |given| {
+        Confirming::new(
+            &state,
+            "POST",
+            "/issues/2/actions/delete-kept",
+            b"{}",
+            given,
+        )
+    };
     let consequence = |files, folder| {
         vec![Consequence {
-            kind: ConsequenceKind::ChangesSent,
+            kind: ConsequenceKind::KeptDeleted,
             message: format!("{files} files"),
             r#ref: FolderRef::new(folder),
             setting: None,
@@ -2251,34 +2259,206 @@ async fn one_request_at_a_time_carries_a_passphrase() {
     client.post(read, show).await.ok::<Value>();
 }
 
+/// Section 7.5: what became of each file of a large change, and that only
+/// those asked for are put back.
 #[tokio::test]
-async fn the_stand_in_confirms_only_the_chosen_files() {
+async fn files_of_a_large_change_are_listed_and_put_back() {
+    let mut stand_in = None;
+    let rig = Rig::around(TestDir::new(), |clock, changes, _| {
+        let made = StandIn::new(Scene::Busy, Arc::new(clock.clone()), changes.clone());
+        stand_in.insert(Arc::new(made)).clone()
+    });
+    let stand_in = stand_in.unwrap();
+    let mut client = rig.private().await;
+    let put_back = "/api/v1/issues/2/actions/put-back";
+    let taken = "/api/v1/issues/2/taken?change=2";
+    let first: Value = client.get(&format!("{taken}&top=3")).await.ok();
+    assert_eq!(first["count"], 1_204);
+    assert_eq!(first["items"].as_array().unwrap().len(), 3);
+    assert_eq!(first["items"][0].get("put_back"), None);
+    for (body, status, code) in [
+        (json!({}), 400, ErrorCode::BadRequest),
+        (json!({ "change": 9 }), 404, ErrorCode::NotFound),
+        (
+            json!({ "change": 2, "paths": ["not on the list"] }),
+            404,
+            ErrorCode::NotFound,
+        ),
+    ] {
+        client.post(put_back, body).await.is(status, code);
+    }
+    for (path, status, code) in [
+        ("/api/v1/issues/2/taken", 400, ErrorCode::BadRequest),
+        ("/api/v1/issues/2/taken?change=9", 404, ErrorCode::NotFound),
+        ("/api/v1/issues/1/taken?change=2", 404, ErrorCode::NotFound),
+    ] {
+        client.get(path).await.is(status, code);
+    }
+
+    // The first three: what cannot go back, what changed since, and a note.
+    let paths = ["letters.odt", "budget.ods", "note 3.txt"].map(|n| format!("Archive/2019/{n}"));
+    let some = json!({ "change": 2, "paths": paths });
+    client.post(put_back, some).await.ok::<Value>();
+    let counts = |issues: &Value| {
+        let put_back = &issues["items"][1]["changes"][0]["put_back"];
+        ["back", "waiting", "changed_since", "stuck"].map(|name| put_back[name].as_u64().unwrap())
+    };
+    let issues: Value = client.get("/api/v1/issues").await.ok();
+    assert_eq!(counts(&issues), [0, 1, 1, 1]);
+    // Asked for anyway, it stays on its way when it is asked for again.
+    let over = |path: &str| json!({ "change": 2, "paths": [path], "anyway": true });
+    client.post(put_back, over(&paths[1])).await.ok::<Value>();
+    let again = json!({ "change": 2, "paths": paths });
+    client.post(put_back, again).await.ok::<Value>();
+    let issues: Value = client.get("/api/v1/issues").await.ok();
+    assert_eq!(counts(&issues), [0, 2, 0, 1]);
+    stand_in.step();
+    let issues: Value = client.get("/api/v1/issues").await.ok();
+    assert_eq!(counts(&issues), [2, 0, 0, 1]);
+    // What was put back may be spoiled again: it can be asked for again.
+    let note = json!({ "change": 2, "paths": [paths[2]] });
+    client.post(put_back, note).await.ok::<Value>();
+    let issues: Value = client.get("/api/v1/issues").await.ok();
+    assert_eq!(counts(&issues), [1, 1, 0, 1]);
+    let first: Value = client.get(&format!("{taken}&top=1")).await.ok();
+    assert_eq!(first["items"][0]["put_back"], "blocked");
+}
+
+/// Nothing is passed over that would make an action do more than was asked.
+#[tokio::test]
+async fn an_action_takes_only_what_it_acts_on() {
     let rig = Rig::new();
     let mut client = rig.private().await;
-    let confirm = "/api/v1/issues/2/actions/confirm";
-    let none = json!({ "paths": ["not on the list"] });
-    client
-        .post(confirm, none)
-        .await
-        .is(400, ErrorCode::BadRequest);
-    let folder: Value = client.get("/api/v1/folders/1822").await.ok();
-    let folder = &folder["folder"];
+    let (version, path) = (json!([1]), json!(["Archive/2019/note 3.txt"]));
+    for (action, body) in [
+        ("delete-kept", json!({ "change": 2, "paths": path })),
+        ("delete-kept", json!({ "change": 2, "anyway": true })),
+        ("delete-kept", json!({})),
+        ("put-back", json!({ "change": 2, "versions": version })),
+        ("put-back", json!({ "change": 2, "paths": [] })),
+        ("dismiss", json!({ "paths": path })),
+        ("keep-all", json!({ "versions": version })),
+        ("retry", json!({ "change": 2 })),
+    ] {
+        let to = format!("/api/v1/issues/2/actions/{action}");
+        client.post(&to, body).await.is(400, ErrorCode::BadRequest);
+    }
+}
+
+/// What is still to come may have its only copy here.
+#[tokio::test]
+async fn deleting_what_is_kept_says_that_files_are_still_on_their_way_back() {
+    let rig = Rig::new();
+    let mut client = rig.private().await;
+    let delete = "/api/v1/issues/2/actions/delete-kept";
+    let body = json!({ "change": 2 });
+    let kinds = |error: &ApiError| {
+        let consequences = error.details.consequences.iter().flatten();
+        let all = consequences.map(|c| (c.kind, c.files));
+        all.collect::<Vec<_>>()
+    };
+    let before = client.post(delete, body.clone()).await;
+    before.is(409, ErrorCode::ConfirmNeeded);
+    let before = before.error();
+    let kept = (ConsequenceKind::KeptDeleted, Some(1_204));
+    assert_eq!(kinds(&before), [kept]);
+    let back = "/api/v1/issues/2/actions/put-back";
+    client.post(back, body.clone()).await.ok::<Value>();
+    // What was agreed to before is not enough any more.
+    let agreed = json!({ "change": 2, "confirm": before.details.confirm });
+    let after = client.post(delete, agreed).await;
+    after.is(409, ErrorCode::ConfirmNeeded);
+    let after = after.error();
     assert_eq!(
-        (&folder["state"], &folder["issue"]),
-        (&json!("problem"), &json!(2))
+        kinds(&after),
+        [kept, (ConsequenceKind::PutBackEnds, Some(1_202))]
     );
-    let one = json!({ "paths": ["Archive/2019/letters.odt"] });
-    confirmed(&mut client, confirm, one).await;
+}
+
+/// Without an archive nothing would be left of the newer versions. Of a whole
+/// change only those go that the person was told of.
+#[tokio::test]
+async fn putting_back_over_newer_versions_asks_first_when_the_archive_is_off() {
+    let rig = Rig::new();
+    let mut client = rig.private().await;
+    let back = "/api/v1/issues/2/actions/put-back";
+    let anyway = json!({ "change": 2, "anyway": true });
+    client.post(back, anyway.clone()).await.ok::<Value>();
     let issues: Value = client.get("/api/v1/issues").await.ok();
-    assert_eq!(issues["items"][1]["count"], 1_203);
-    let waiting = "/api/v1/folders/1822/waiting?issue=2";
-    let waiting: Value = client.get(waiting).await.ok();
-    assert_eq!(waiting["items"].as_array().unwrap().len(), 1);
-    confirmed(&mut client, confirm, json!({})).await;
+    assert_eq!(
+        issues["items"][1]["changes"][0]["put_back"]["changed_since"],
+        1
+    );
+
+    let folder: Value = client.get("/api/v1/folders/1822").await.ok();
+    let off = json!({ "revision": folder["revision"], "archive_days": 0 });
+    let changed = client.ask("PATCH", "/api/v1/folders/1822", Some(off)).await;
+    changed.ok::<Value>();
+    let error = client.post(back, anyway.clone()).await;
+    error.is(409, ErrorCode::ConfirmNeeded);
+    let error = error.error();
+    let kind = error.details.consequences.iter().flatten().map(|c| c.kind);
+    assert!(kind.eq([ConsequenceKind::NewerReplaced]));
+    let agreed = json!({ "change": 2, "anyway": true, "confirm": error.details.confirm });
+    client.post(back, agreed).await.ok::<Value>();
     let issues: Value = client.get("/api/v1/issues").await.ok();
-    assert_eq!(issues["items"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        issues["items"][1]["changes"][0]["put_back"]["changed_since"],
+        0
+    );
+}
+
+/// `protocol.md` 4.7 item 9: seen or not, it stays listed until nothing of it
+/// is kept, and stops nothing.
+#[tokio::test]
+async fn a_dismissed_large_change_stays_listed_until_what_it_kept_is_deleted() {
+    let rig = Rig::new();
+    let mut client = rig.private().await;
     let folder: Value = client.get("/api/v1/folders/1822").await.ok();
     assert_ne!(folder["folder"]["state"], "problem");
+    assert_eq!(folder["folder"]["issues"], 1);
+    let dismiss = "/api/v1/issues/2/actions/dismiss";
+    // Seen with the older one alone on show.
+    let older = json!({ "change": 1 });
+    client.post(dismiss, older).await.ok::<Value>();
+    let issues: Value = client.get("/api/v1/issues").await.ok();
+    assert_eq!(issues.get("dismissed"), None);
+    client.post(dismiss, json!({})).await.ok::<Value>();
+    let issues: Value = client.get("/api/v1/issues").await.ok();
+    assert_eq!(
+        (&issues["count"], &issues["dismissed"]),
+        (&json!(3), &json!(1))
+    );
+    assert_eq!(issues["items"][1]["dismissed"], true);
+    assert_eq!(issues["items"][1]["changes"].as_array().unwrap().len(), 2);
+    let folder: Value = client.get("/api/v1/folders/1822").await.ok();
+    assert_eq!(folder["folder"]["issues"], 0);
+
+    let delete = "/api/v1/issues/2/actions/delete-kept";
+    // This device kept nothing of the older one.
+    let none = client.post(delete, json!({ "change": 1 })).await;
+    none.is(409, ErrorCode::NotOffered);
+    confirmed(&mut client, delete, json!({ "change": 2 })).await;
+    let issues: Value = client.get("/api/v1/issues").await.ok();
+    let left = issues["items"][1]["changes"].as_array().unwrap();
+    assert_eq!((left.len(), &left[0]["number"]), (1, &json!(1)));
+}
+
+/// With the folder's notices off a large change is listed as if it was seen.
+#[tokio::test]
+async fn a_folder_that_does_not_tell_of_large_changes_still_lists_them() {
+    let rig = Rig::new();
+    let mut client = rig.private().await;
+    let folder = "/api/v1/folders/1822";
+    let detail: Value = client.get(folder).await.ok();
+    assert_eq!(detail["tell_large_changes"], true);
+    let off = json!({ "revision": detail["revision"], "tell_large_changes": false });
+    client.ask("PATCH", folder, Some(off)).await.ok::<Value>();
+    let issues: Value = client.get("/api/v1/issues").await.ok();
+    assert_eq!(
+        (&issues["count"], &issues["dismissed"]),
+        (&json!(3), &json!(1))
+    );
 }
 
 /// Section 4: `top` reaches the backend, through the whole request.

@@ -229,6 +229,7 @@ async fn command_with<
             folder, issue, all, ..
         } => app.waiting(&folder, issue, all).await,
         Task::Issues { all } => app.issues(all).await.map(|_| ()),
+        Task::IssuesFiles { id, change, all } => app.taken_files(id, change, all).await,
         Task::IssuesRun {
             id,
             action,

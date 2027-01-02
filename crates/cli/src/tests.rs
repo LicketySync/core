@@ -23,9 +23,10 @@ use hyper::service::service_fn;
 use hyper::{Request, Response};
 use licketysync_api::error::KeyProblem;
 use licketysync_api::folders::{
-    Brake, Consequence, ConsequenceKind, Folder, FolderDetail, FolderRef, FolderState, KeyForm,
-    PausedBy, Tier,
+    Consequence, ConsequenceKind, Folder, FolderDetail, FolderRef, FolderState, KeyForm, PausedBy,
+    Tier,
 };
+use licketysync_api::issues::PutBackState;
 use licketysync_api::peers::Reason;
 use licketysync_api::service::{SignInState, UpdateState};
 use licketysync_api::settings::{
@@ -33,10 +34,10 @@ use licketysync_api::settings::{
     SettingLevel, SettingState, Settings, SettingsFile, Setup, SwitchSetting, TextSetting,
 };
 use licketysync_api::texts::{
-    ADVANCED_NAME, ARCHIVE_NAME, ARCHIVE_OFF, BRAKE_NAME, DEVICE_NAME, FOLDERS_NOT_CHECKED,
-    ONLY_WHEN_OPENED, OPENS_AGAIN, SIGN_IN_NAME, SIGN_IN_QUESTION, keep_note, test_version_warning,
+    ADVANCED_NAME, ARCHIVE_NAME, ARCHIVE_OFF, DEVICE_NAME, FOLDERS_NOT_CHECKED, ONLY_WHEN_OPENED,
+    OPENS_AGAIN, SIGN_IN_NAME, SIGN_IN_QUESTION, keep_note, test_version_warning,
 };
-use licketysync_api::{ApiError, ErrorCode, Secret, limits};
+use licketysync_api::{ApiError, ErrorCode, Secret, limits, texts};
 use serde_json::{Value, json};
 use tokio::io::DuplexStream;
 
@@ -711,11 +712,7 @@ fn detail(number: u64, place: &str) -> FolderDetail {
         path: place.to_owned(),
         folder_id: "abc".to_owned(),
         switches: vec![connectivity(SettingId::HolePunching, SettingState::Default)],
-        brake: Some(Brake {
-            on: true,
-            percent: 25,
-            files: 1000,
-        }),
+        tell_large_changes: Some(true),
         archive_days: Some(NumberSetting {
             value: 30,
             default: 30,
@@ -758,7 +755,7 @@ async fn a_folder_is_shown_with_everything() {
     for part in [
         "/home/me/Photos",
         "3 files, 2.5 MB",
-        "more than 25% of the files or more than 1000 files within an hour",
+        "You are told",
         "As on this device",
         "30 days",
         "abc",
@@ -1186,7 +1183,7 @@ async fn what_the_service_does_not_have_yet_is_not_listed() {
     let mut now = settings(SettingState::Default);
     now.archive_days = None;
     let mut folder = detail(7, "/a/Photos");
-    (folder.archive_days, folder.brake) = (None, None);
+    (folder.archive_days, folder.tell_large_changes) = (None, None);
     let without = with_folder()
         .with_settings(json!(now))
         .on("GET /folders/7", json!(folder));
@@ -1207,7 +1204,7 @@ async fn what_the_service_does_not_have_yet_is_not_listed() {
         let ran = run(&fake, Lines::default(), &["folder", "show", "7"]).await;
         let out = ran.console.out();
         assert_eq!(out.contains(ARCHIVE_NAME), shown, "{out}");
-        assert_eq!(out.contains(BRAKE_NAME), shown, "{out}");
+        assert_eq!(out.contains("Large changes:"), shown, "{out}");
     }
 }
 
@@ -2098,18 +2095,184 @@ async fn an_issues_action_runs_with_its_choices() {
     assert_eq!(run(&fake, Lines::default(), &line).await.code(), 0);
     assert_eq!(fake.seen()[0].body, json!({ "versions": [2, 1] }));
 
-    let undo = "POST /issues/3/actions/undo";
-    let fake = Fake::default()
-        .with(undo, 409, confirm_needed("c", "x"))
-        .on(undo, json!({}));
+    let put_back = "POST /issues/3/actions/put-back";
+    let fake = Fake::default().on(put_back, json!({}));
     let line = [
-        "issues", "run", "3", "undo", "--path", "a", "--path", "b", "--yes",
+        "issues", "run", "3", "put-back", "--change", "2", "--path", "a", "--path", "b", "--anyway",
+    ];
+    let ran = run(&fake, Lines::default(), &line).await;
+    assert_eq!(
+        (ran.code(), ran.console.out().as_str()),
+        (0, texts::PUTTING_BACK)
+    );
+    assert_eq!(
+        fake.bodies(put_back),
+        [json!({ "change": 2, "paths": ["a", "b"], "anyway": true })]
+    );
+
+    let delete = "POST /issues/3/actions/delete-kept";
+    let fake = Fake::default()
+        .with(delete, 409, confirm_needed("c", "x"))
+        .on(delete, json!({}));
+    let line = [
+        "issues",
+        "run",
+        "3",
+        "delete-kept",
+        "--change",
+        "2",
+        "--yes",
     ];
     assert_eq!(run(&fake, Lines::default(), &line).await.code(), 0);
     assert_eq!(
-        fake.bodies(undo)[1],
-        json!({ "paths": ["a", "b"], "confirm": "c" })
+        fake.bodies(delete)[1],
+        json!({ "change": 2, "confirm": "c" })
     );
+}
+
+fn large_change_issue() -> Value {
+    json!({
+        "id": 5, "code": "many-files-changed", "message": "Many files went.", "fix": "Look.",
+        "page": "many-files-changed", "count": 1, "last_seen": 0, "ref": 7,
+        "actions": ["dismiss"],
+        "changes": [{
+            "number": 2, "began": 0, "ongoing": true, "deleted": 1200, "changed": 0,
+            "here": false, "elsewhere": true, "away": false,
+            "kept_until": 600_000 + 29 * 86_400_000_u64, "kept": 1200,
+            "put_back": { "back": 7, "waiting": 0, "changed_since": 1, "stuck": 0 },
+            "actions": ["put-back", "delete-kept", "from-the-future"],
+        }],
+    })
+}
+
+#[tokio::test]
+async fn a_large_change_is_shown_with_what_can_be_done() {
+    let list = json!({ "items": [large_change_issue()], "count": 1 });
+    let fake = with_folder().on("GET /issues?top=20", list);
+    let out = run(&fake, Lines::default(), &["issues"])
+        .await
+        .console
+        .out();
+    for part in [
+        "Large change 2: 1,200 files were deleted on other devices. Began 10 minutes ago, and \
+         still going on.",
+        "as they were before for 29 more days.",
+        "7 files were put back, 1 file changed again since",
+        "licketysync issues files 5 --change 2",
+        "Put them back: licketysync issues run 5 put-back --change 2\n",
+        "licketysync issues run 5 put-back --change 2 --anyway",
+        "licketysync issues run 5 delete-kept --change 2",
+        texts::PUT_BACK_ANYWAY_NOTE,
+        // One that comes after this list was not seen.
+        "licketysync issues run 5 dismiss --change 2",
+    ] {
+        assert!(out.contains(part), "{part} in {out}");
+    }
+    assert!(!out.contains("run 5 other"), "{out}");
+    assert!(!out.contains("Seen:"), "{out}");
+}
+
+/// A sealed folder has no paths, so no command that lists them is named.
+#[tokio::test]
+async fn a_large_change_of_a_sealed_folder_offers_no_list_of_files() {
+    let mut issue = large_change_issue();
+    issue["count"] = json!(3);
+    for (tier, listed) in [(Tier::Write, true), (Tier::Sealed, false)] {
+        let mut folder = folder(7, "Photos");
+        folder.tier = tier;
+        let fake = Fake::default()
+            .on("GET /folders", json!({ "items": [folder] }))
+            .on(
+                "GET /issues?top=20",
+                json!({ "items": [issue], "count": 1 }),
+            );
+        let out = run(&fake, Lines::default(), &["issues"])
+            .await
+            .console
+            .out();
+        assert!(
+            out.contains("2 older large changes are not shown, with numbers below 2."),
+            "{out}"
+        );
+        assert_eq!(out.contains("issues files"), listed, "{out}");
+    }
+}
+
+#[tokio::test]
+async fn the_files_of_a_large_change_say_what_became_of_them() {
+    let file = |path: &str, deleted: bool| json!({ "path": path, "deleted": deleted, "kept": true, "time": 0, "size": 2000 });
+    let mut stuck = file("b.txt", false);
+    stuck["put_back"] = json!("blocked");
+    let mut gone = file("a.txt", true);
+    gone["kept"] = json!(false);
+    let first = json!({ "items": [stuck, gone], "count": 1_500 });
+    let fake = Fake::default().on("GET /issues/5/taken?change=2&top=20", first);
+    let line = ["issues", "files", "5", "--change", "2"];
+    let ran = run(&fake, Lines::default(), &line).await;
+    let blocked = format!(
+        "  Changed. Before: 2.0 kB, saved 10 minutes ago. {}",
+        PutBackState::Blocked.label()
+    );
+    assert_eq!(
+        ran.console.out,
+        [
+            "b.txt",
+            blocked.as_str(),
+            "a.txt",
+            "  Deleted, and not kept on this device. Before: 2.0 kB, saved 10 minutes ago",
+            "1,498 more files. Add --all to list every one.",
+        ]
+    );
+    let fake = Fake::default()
+        .on(
+            "GET /issues/5/taken?change=2",
+            json!({ "items": [file("a", true)], "count": 2, "next": 1 }),
+        )
+        .on(
+            "GET /issues/5/taken?after=1&change=2",
+            json!({ "items": [file("b", true)], "count": 2 }),
+        );
+    let line = ["issues", "files", "5", "--change", "2", "--all"];
+    let out = run(&fake, Lines::default(), &line).await.console.out();
+    assert!(out.starts_with("a\n") && out.contains("\nb\n"), "{out}");
+    assert!(!out.contains("more file"), "{out}");
+}
+
+/// What the person has seen is listed, and no reason to call for help.
+#[tokio::test]
+async fn a_dismissed_issue_is_listed_and_not_counted() {
+    let mut seen = large_change_issue();
+    seen["dismissed"] = json!(true);
+    seen["actions"] = json!([]);
+    let list = json!({ "items": [seen], "count": 1, "dismissed": 1 });
+    let fake = with_folder()
+        .with_settings(json!(settings(SettingState::Default)))
+        .on("POST /checks", json!({}))
+        .on("GET /issues?top=1", list.clone())
+        .on("GET /issues?top=20", list.clone())
+        .on("GET /issues", list);
+    for line in [&["doctor"][..], &["doctor", "--json"]] {
+        let ran = run(&fake, Lines::default(), line).await;
+        assert_eq!(ran.code(), 0, "{line:?}");
+        assert!(ran.console.out().contains("Many files went."), "{line:?}");
+    }
+    let out = run(&fake, Lines::default(), &["doctor"])
+        .await
+        .console
+        .out();
+    let apart = format!("{}\n\n{FOLDERS_NOT_CHECKED}", texts::DISMISSED_NOTE);
+    assert!(out.contains(&apart), "{out}");
+    let out = run(&fake, Lines::default(), &["issues"])
+        .await
+        .console
+        .out();
+    assert!(out.contains(texts::DISMISSED_NOTE), "{out}");
+    assert!(!out.contains("more issue"), "{out}");
+    let out = run(&fake, Lines::default(), &["status"])
+        .await
+        .console
+        .out();
+    assert!(!out.contains("licketysync issues"), "{out}");
 }
 
 #[tokio::test]
@@ -2172,7 +2335,7 @@ async fn devices_are_listed_with_their_folders() {
 #[tokio::test]
 async fn waiting_files_say_why() {
     let file = json!({
-        "path": "a.txt", "reason": "held", "by": "brake", "issue": 3, "place": 2, "rate": 1000,
+        "path": "a.txt", "reason": "held", "by": "ignore-rule", "issue": 3, "place": 2, "rate": 1000,
         "peers": [{ "device": "id1", "name": "Laptop" }], "retry_at": 720_000,
     });
     let hidden = json!({ "reason": "cannot-read", "peers": [] });
@@ -2251,7 +2414,10 @@ async fn many_waiting_files_are_cut_unless_all_are_asked_for() {
         short.contains("a.txt") && !short.contains("b.txt"),
         "{short}"
     );
-    assert!(short.contains("4980 more files wait. Add --all"), "{short}");
+    assert!(
+        short.contains("4,980 more files wait. Add --all"),
+        "{short}"
+    );
     let every = out(&["waiting", "Photos", "--all"]).await;
     assert!(
         every.contains("b.txt") && !every.contains("more file"),
@@ -2284,7 +2450,7 @@ async fn many_issues_are_cut_unless_all_are_asked_for() {
     for line in ["issues", "doctor"] {
         let out = run(&fake, Lines::default(), &[line]).await.console.out();
         assert!(
-            out.contains("4998 more issues. \"licketysync issues --all\""),
+            out.contains("4,998 more issues. \"licketysync issues --all\""),
             "{out}"
         );
     }

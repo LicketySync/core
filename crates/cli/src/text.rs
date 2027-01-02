@@ -6,6 +6,8 @@
 
 use std::time::Duration;
 
+pub(crate) use licketysync_api::texts::count;
+
 /// Text as it may reach a terminal (TM-20): without control characters, which
 /// could move the cursor, change the title or hide what follows, line breaks
 /// among them; and without the marks that reverse the order of the text around
@@ -64,11 +66,6 @@ pub(crate) fn size(bytes: u64) -> String {
         ("bytes", _) => format!("{whole} bytes"),
         _ => format!("{whole}.{tenths} {unit}"),
     }
-}
-
-/// A number with its word: "1 file", "3 files".
-pub(crate) fn count(n: u64, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// How long ago `then` was; both in milliseconds since 1970.

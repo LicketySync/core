@@ -8,7 +8,7 @@ use leptos::prelude::*;
 use licketysync_api::ErrorCode;
 use licketysync_api::event::Changed;
 use licketysync_api::folders::{
-    Brake, Confirm, ConsequenceKind, FolderDetail, FolderRef, FolderState, Tier,
+    Confirm, ConsequenceKind, FolderDetail, FolderRef, FolderState, Tier,
 };
 use licketysync_api::limits::FIRST_ENTRIES;
 use licketysync_api::peers::{FolderPeer, HeldBy, PathStatus, Reason, WaitingFiles, WaitingTotal};
@@ -16,7 +16,7 @@ use licketysync_api::route::{
     ChangeFolder, GetFolder, ListFolderPeers, ListWaiting, Query, UnlinkFolder,
 };
 use licketysync_api::settings::SettingState;
-use licketysync_api::texts::{BRAKE_NAME, KEEP_OUT, KEY_GONE};
+use licketysync_api::texts::{KEEP_OUT, KEY_GONE, LARGE_CHANGES_HINT, LARGE_CHANGES_NAME};
 
 use crate::app::{App, Doing, Feed, all, first};
 use crate::draft::{Edit, FolderDraft};
@@ -24,8 +24,8 @@ use crate::format;
 use crate::pages::folders::{Facts, PauseButton, StateLine, whereabouts};
 use crate::parts::{
     ActionButton, AllDevices, ApplyBar, ArchiveField, DeviceName, DeviceNames, FailureNote,
-    Heading, Icon, More, NumberField, Numbers, Pic, Piece, Setting, TextField, Tick, Zippy, shown,
-    state, theirs,
+    Heading, Icon, More, Numbers, Pic, Piece, Setting, TextField, Tick, Zippy, shown, state,
+    theirs,
 };
 use crate::view::View;
 
@@ -349,18 +349,8 @@ fn FolderSettings(folder: FolderRef, detail: Feed<FolderDetail>) -> impl IntoVie
     };
     let doing = Doing::default();
     let numbers = Numbers::default();
-    let brakes = Memo::new(move |_| {
-        detail.with(|d| d.folder.tier == Tier::Write && d.brake.is_some()) == Some(true)
-    });
-    let brake = Signal::derive(move || {
-        let brake = detail.with(|now| draft.with(|d| d.own(now))).flatten();
-        brake.unwrap_or(Brake {
-            on: false,
-            percent: 0,
-            files: 0,
-        })
-    });
-    let edit = move |edit: Edit<Option<Brake>>| {
+    let tells = Memo::new(move |_| detail.with(|d| d.tell_large_changes.is_some()) == Some(true));
+    let edit = move |edit: Edit<Option<bool>>| {
         if let Some(now) = detail.now() {
             change(&|d| d.edit(&now, edit.clone()));
         }
@@ -450,9 +440,15 @@ fn FolderSettings(folder: FolderRef, detail: Feed<FolderDetail>) -> impl IntoVie
                 numbers
                 on_input=move |days| edit(Edit::ArchiveDays(days))
             />
-            // Only a write key's changes go out, so only they can be held back.
-            <Show when=move || brakes.get()>
-                <BrakeFields detail brake numbers on_edit=move |brake| edit(Edit::Own(Some(brake)))/>
+            <Show when=move || tells.get()>
+                <Tick
+                    label=LARGE_CHANGES_NAME
+                    value=Signal::derive(move || {
+                        detail.with(|now| draft.with(|d| d.own(now))).flatten() == Some(true)
+                    })
+                    on_change=move |on| edit(Edit::Own(Some(on)))
+                />
+                <p class="hint">{LARGE_CHANGES_HINT}</p>
             </Show>
             <details class="more">
                 <summary>"How this folder may connect"</summary>
@@ -473,67 +469,6 @@ fn FolderSettings(folder: FolderRef, detail: Feed<FolderDetail>) -> impl IntoVie
                 doing.clear();
             }
         />
-    }
-}
-
-/// The change brake (TM-35), as the screen has it.
-#[component]
-fn BrakeFields(
-    detail: Feed<FolderDetail>,
-    brake: Signal<Brake>,
-    numbers: Numbers,
-    #[prop(into)] on_edit: Callback<Brake>,
-) -> impl IntoView {
-    // A field that holds no number stages what the brake is now.
-    let now = move || detail.now().and_then(|d| d.brake);
-    let percent_typed = move |percent: Option<u32>| {
-        if let Some(percent) = percent.or_else(|| Some(now()?.percent)) {
-            on_edit.run(Brake {
-                percent,
-                ..brake.get_untracked()
-            });
-        }
-    };
-    let files_typed = move |files: Option<u32>| {
-        let files = files.map(u64::from);
-        if let Some(files) = files.or_else(|| Some(now()?.files)) {
-            on_edit.run(Brake {
-                files,
-                ..brake.get_untracked()
-            });
-        }
-    };
-    view! {
-        <Tick
-            label=BRAKE_NAME
-            value=Signal::derive(move || brake.get().on)
-            on_change=move |on| on_edit.run(Brake { on, ..brake.get_untracked() })
-        />
-        <p class="hint">
-            "If a program goes wild and changes or deletes many files here, your other devices keep theirs until you say so."
-        </p>
-        <Show when=move || brake.get().on>
-            <div class="pair">
-                <NumberField
-                    label="More than this share of the files"
-                    unit="%"
-                    max=100
-                    numbers
-                    value=Signal::derive(move || brake.get().percent)
-                    on_input=percent_typed
-                />
-                <NumberField
-                    label="or more than this many"
-                    unit="files, within an hour"
-                    max=1_000_000
-                    numbers
-                    value=Signal::derive(move || {
-                        u32::try_from(brake.get().files).unwrap_or(u32::MAX)
-                    })
-                    on_input=files_typed
-                />
-            </div>
-        </Show>
     }
 }
 

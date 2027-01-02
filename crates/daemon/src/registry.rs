@@ -19,7 +19,7 @@ use licketysync_api::folders::{
     FolderState, InspectedKey, KeyForm, KeyInput, ListDirectories, PausedBy, ShowKey, ShownKey,
     Tier,
 };
-use licketysync_api::issues::{Action, Issue, IssueCode, IssueId, Issues, RunAction};
+use licketysync_api::issues::{Action, Issue, IssueCode, IssueId, Issues, RunAction, TakenFiles};
 use licketysync_api::limits::MAX_NUMBER;
 use licketysync_api::peers::{AskPath, FolderPeer, PathStatus, Peer, PeerName, WaitingFiles};
 use licketysync_api::route::Query;
@@ -79,12 +79,12 @@ pub(crate) fn protocol_version() -> String {
 }
 
 /// The settings that do something in this release. No file syncs, so none is
-/// kept in an archive or held back. Before `archive` is on, a last right
+/// kept in an archive, and no large change is told of. Before `archive` is on, a last right
 /// settings file must be read again: its `archive-days` was not looked at.
 pub(crate) const HAS: Has = Has {
     connectivity: &[SettingId::LanDiscovery, SettingId::DirectConnections],
     archive: false,
-    brake: false,
+    large_changes: false,
 };
 
 /// A folder of this device, as it is kept.
@@ -433,6 +433,8 @@ fn new_issue(number: u64, code: IssueCode, seen: (u64, u64), action: Action) -> 
         peer: None,
         actions: vec![action],
         versions: None,
+        changes: None,
+        dismissed: None,
     }
 }
 
@@ -1352,6 +1354,11 @@ impl Backend for Registry {
             (problem.number, issue)
         }));
         Ok(issues(all.collect(), query))
+    }
+
+    fn taken(&self, _: IssueId, _: &Query) -> Answer<TakenFiles> {
+        // No file syncs, so none was lost to a large change.
+        Err(ErrorCode::NotFound.into())
     }
 
     fn run_action(

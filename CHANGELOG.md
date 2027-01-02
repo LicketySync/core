@@ -5,6 +5,24 @@ changed and why.
 
 ## Unreleased
 
+- Page, command line and local API: when many of a folder's files are deleted or changed within an
+  hour, one issue says so, and the files can be put back from there. The engine keeps what such a
+  change took for 30 days, but nothing showed it, and the API still described changes that are held
+  back until the person agrees, which LicketySync does not do. The service runs no engine yet, so
+  this is tried on the stand-in service only.
+  - The issue `many-files-changed` lists each large change: how many files, when, here or on other
+    devices, until when this device keeps the files as they were, and how far putting them back has
+    come. `GET /issues/{id}/taken` lists its files, those that need the person first.
+  - `put-back` takes all files or some, and leaves alone what changed again since unless told
+    otherwise, which it asks about when the archive is off. `delete-kept` deletes what is kept, after
+    a question that says how many files are still on their way back. What an action does not use is
+    refused: `delete-kept` with `paths` would delete more than was asked. `dismiss` ends the notice: the
+    issue stays listed as long as its files are, but is no longer counted and no longer makes
+    `licketysync doctor` fail. In the command line: `licketysync issues files` and
+    `licketysync issues run`.
+  - A folder's setting says whether large changes are told at all. It replaces the two limits above
+    which changes were to be held back, `brake`.
+  - Large numbers in the command line have their thousands apart, as on the page.
 - Service: the runner finds changes in a folder by itself, with the disk's watcher on Linux and by the
   clock everywhere. Until now something had to ask for each scan. The service does not start the
   runner yet, so no files sync.

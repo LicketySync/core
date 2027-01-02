@@ -38,8 +38,6 @@ words! {
 
     /// What holds a file.
     pub enum HeldBy {
-        /// The change brake.
-        Brake = "brake",
         /// Selective sync.
         SelectiveSync = "selective-sync",
         /// An ignore rule.

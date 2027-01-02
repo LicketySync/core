@@ -7,14 +7,18 @@
 use leptos::prelude::*;
 use licketysync_api::Empty;
 use licketysync_api::event::Changed;
-use licketysync_api::folders::{FolderDetail, FolderRef};
+use licketysync_api::folders::{Folder, FolderDetail, FolderRef, Tier};
 use licketysync_api::issues::{
-    Action, ConflictVersion, Issue, IssueCode, IssueId, RunAction as Run,
+    Action, ConflictVersion, Issue, IssueCode, IssueId, LargeChange, PutBackCounts, PutBackState,
+    RunAction as Run, TakenFile, TakenFiles,
 };
 use licketysync_api::limits::FIRST_ENTRIES;
 use licketysync_api::peers::PeerName;
-use licketysync_api::route::{GetFolder, Query, RunAction, RunChecks};
-use licketysync_api::texts::{FOLDERS_NOT_CHECKED, in_quotes, keep_note};
+use licketysync_api::route::{GetFolder, ListTaken, Query, RunAction, RunChecks};
+use licketysync_api::texts::{
+    DISMISSED_NOTE, FOLDERS_NOT_CHECKED, PUT_BACK_ANYWAY, PUT_BACK_ANYWAY_NOTE, PUTTING_BACK,
+    in_quotes, keep_note,
+};
 
 use crate::app::{App, Doing, Feed};
 use crate::browser;
@@ -123,9 +127,62 @@ fn IssueRow(id: IssueId) -> impl IntoView {
             }
         });
     });
+    let of = move |issue: &Issue| issue.changes.clone().unwrap_or_default();
+    let changes = Memo::new(move |_| {
+        issue
+            .with(|issue| issue.as_ref().map(of))
+            .unwrap_or_default()
+    });
+    let actions = Memo::new(move |_| {
+        issue
+            .with(|issue| issue.as_ref().map(|i| i.actions.clone()))
+            .unwrap_or_default()
+    });
+    // Apart from what is drawn by itself below, so that files coming back do
+    // not draw the rest again, which would take the keyboard's place away.
+    let text = Memo::new(move |_| {
+        issue.get().map(|issue| Issue {
+            changes: None,
+            actions: Vec::new(),
+            ..issue
+        })
+    });
+    // A sealed folder has no paths to list.
+    let sealed = Memo::new(move |_| {
+        let place = issue.with(|issue| issue.as_ref().and_then(|issue| issue.r#ref));
+        let sealed = |all: &[Folder]| {
+            let folder = all.iter().find(|folder| Some(folder.r#ref) == place);
+            folder.is_some_and(|folder| folder.tier == Tier::Sealed)
+        };
+        app.folders.with(|all| sealed(all)) == Some(true)
+    });
+    let buttons = move || {
+        let actions = actions.get().into_iter().enumerate();
+        let actions = actions.map(|(i, action)| {
+            view! { <IssueAction id action first=i == 0 doing chosen changes/> }
+        });
+        actions.collect_view()
+    };
     view! {
         <li class="card issue">
-            {move || issue.get().map(|issue| view! { <IssueText issue doing chosen/> })}
+            {move || text.get().map(|issue| view! { <IssueText issue chosen/> })}
+            <Show when=move || changes.with(|changes| !changes.is_empty())>
+                <ul class="changes">
+                    <For
+                        each=move || changes.get()
+                        key=|change| change.number
+                        let:change
+                    >
+                        <ChangeRow id number=change.number changes sealed/>
+                    </For>
+                </ul>
+            </Show>
+            <p class="hint">
+                {move || {
+                    issue.with(|issue| issue.as_ref().and_then(|i| i.older_changes(sealed.get())))
+                }}
+            </p>
+            <div class="form-actions form-actions-start">{buttons}</div>
             <FailureNote failure=Signal::derive(move || doing.failure())/>
         </li>
     }
@@ -152,8 +209,8 @@ fn tick(chosen: &mut Vec<u64>, number: u64, on: bool) {
 const fn question(action: Action) -> (&'static str, &'static str) {
     match action {
         Action::Retry => ("Try again now?", "Try again"),
-        Action::Confirm => ("Send these changes?", "Send them"),
-        Action::Undo => ("Bring the files back?", "Bring them back"),
+        Action::PutBack => ("Put the files back?", "Put them back"),
+        Action::DeleteKept => ("Delete the kept files for good?", "Delete them"),
         Action::Keep => ("Keep the chosen versions?", "Keep them"),
         Action::KeepAll => ("Keep all versions?", "Keep them all"),
         Action::Dismiss => ("Take this off the list?", "Take it off"),
@@ -162,7 +219,7 @@ const fn question(action: Action) -> (&'static str, &'static str) {
 }
 
 #[component]
-fn IssueText(issue: Issue, doing: Doing, chosen: RwSignal<Vec<u64>>) -> impl IntoView {
+fn IssueText(issue: Issue, chosen: RwSignal<Vec<u64>>) -> impl IntoView {
     let app = App::get();
     let place = issue.r#ref;
     let folder = place.map(|folder| {
@@ -181,8 +238,8 @@ fn IssueText(issue: Issue, doing: Doing, chosen: RwSignal<Vec<u64>>) -> impl Int
             " · "
         }
     });
-    // The brake's message counts its files itself.
-    let many = issue.count > 1 && issue.code != IssueCode::ManyChangesHeld;
+    // Large changes are listed one by one.
+    let many = issue.count > 1 && issue.code != IssueCode::ManyFilesChanged;
     let (count, last_seen) = (issue.count, issue.last_seen);
     let when = move || {
         let ago = format::ago(app.clock.get(), last_seen);
@@ -197,11 +254,6 @@ fn IssueText(issue: Issue, doing: Doing, chosen: RwSignal<Vec<u64>>) -> impl Int
     } else {
         Icon::Alert
     };
-    let id = issue.id;
-    let actions = issue.actions.into_iter().enumerate();
-    let actions = actions.map(|(i, action)| {
-        view! { <IssueAction id action first=i == 0 doing chosen/> }
-    });
     // Most messages name the file themselves, or the device.
     let path_named = issue.path.as_ref();
     let path_named = path_named.and_then(|path| quoted(&issue.message, path));
@@ -232,8 +284,8 @@ fn IssueText(issue: Issue, doing: Doing, chosen: RwSignal<Vec<u64>>) -> impl Int
             </div>
         </div>
         <p>{issue.fix}</p>
+        {(issue.dismissed == Some(true)).then(|| view! { <p class="hint">{DISMISSED_NOTE}</p> })}
         {issue.versions.map(|versions| view! { <Versions versions folder=place chosen/> })}
-        <div class="form-actions form-actions-start">{actions.collect_view()}</div>
     }
 }
 
@@ -309,6 +361,37 @@ fn Kept(folder: FolderRef) -> impl IntoView {
     }
 }
 
+/// Runs an action, asked about first where the service wants that, and says
+/// `done` after it.
+fn run(app: &App, doing: Doing, id: IssueId, action: Action, request: Run, done: &'static str) {
+    let app = *app;
+    doing.start(async move {
+        let part = id.to_string();
+        let send = |confirm| {
+            let part = part.clone();
+            let request = Run {
+                confirm,
+                ..request.clone()
+            };
+            async move {
+                let parts = [part.as_str(), action.as_str()];
+                app.link
+                    .call::<RunAction>(&parts, &Query::default(), &request)
+                    .await
+            }
+        };
+        let (title, button) = question(action);
+        let title = vec![Piece::Ours(title.to_owned())];
+        let ran = app.confirmed(title, button, send).await;
+        // It leaves the list when the problem is gone.
+        app.issues.refresh();
+        if ran?.is_some() {
+            app.say(done);
+        }
+        Ok(())
+    });
+}
+
 /// A button that does something about an issue.
 #[component]
 fn IssueAction(
@@ -317,40 +400,23 @@ fn IssueAction(
     first: bool,
     doing: Doing,
     chosen: RwSignal<Vec<u64>>,
+    changes: Memo<Vec<LargeChange>>,
 ) -> impl IntoView {
     let app = App::get();
-    let run = move |()| {
-        let versions = (action == Action::Keep).then(|| chosen.get_untracked());
-        doing.start(async move {
-            let part = id.to_string();
-            let send = |confirm| {
-                let part = part.clone();
-                let request = Run {
-                    versions: versions.clone(),
-                    paths: None,
-                    confirm,
-                };
-                async move {
-                    let parts = [part.as_str(), action.as_str()];
-                    app.link
-                        .call::<RunAction>(&parts, &Query::default(), &request)
-                        .await
-                }
-            };
-            let (title, button) = question(action);
-            let title = vec![Piece::Ours(title.to_owned())];
-            let done = app.confirmed(title, button, send).await;
-            // It leaves the list when the problem is gone.
-            app.issues.refresh();
-            if done?.is_some() {
-                app.say(if action == Action::Retry {
-                    "Tried again. If it helped, the issue is gone."
-                } else {
-                    "Done."
-                });
-            }
-            Ok(())
-        });
+    let start = move |()| {
+        let newest = changes.with_untracked(|all| all.iter().map(|change| change.number).max());
+        let request = Run {
+            versions: (action == Action::Keep).then(|| chosen.get_untracked()),
+            // One that came since was not seen.
+            change: newest.filter(|_| action == Action::Dismiss),
+            ..Run::default()
+        };
+        let done = if action == Action::Retry {
+            "Tried again. If it helped, the issue is gone."
+        } else {
+            "Done."
+        };
+        run(&app, doing, id, action, request, done);
     };
     let none_chosen = Signal::derive(move || action == Action::Keep && chosen.with(Vec::is_empty));
     (action != Action::Other).then(|| {
@@ -358,12 +424,232 @@ fn IssueAction(
             <ActionButton
                 doing
                 label=action.label()
-                class=if first { "button button-primary" } else { "button" }
+                class=if first && action != Action::Dismiss {
+                    "button button-primary"
+                } else {
+                    "button"
+                }
                 disabled=none_chosen
-                on_click=Callback::new(run)
+                on_click=Callback::new(start)
             />
         }
     })
+}
+
+/// A large change of the list, which follows the list: what it took, and the
+/// ways back.
+#[component]
+fn ChangeRow(
+    id: IssueId,
+    number: u64,
+    changes: Memo<Vec<LargeChange>>,
+    sealed: Memo<bool>,
+) -> impl IntoView {
+    let app = App::get();
+    let doing = Doing::default();
+    let change = Memo::new(move |_| {
+        changes.with(|all| all.iter().find(|change| change.number == number).cloned())
+    });
+    let words = move |words: &dyn Fn(&LargeChange) -> String| {
+        change
+            .with(|change| change.as_ref().map(words))
+            .unwrap_or_default()
+    };
+    let when = move || words(&|c| c.when(&format::ago(app.clock.get(), c.began)));
+    let progress = Memo::new(move |_| {
+        words(&|c| {
+            c.put_back
+                .as_ref()
+                .map(PutBackCounts::words)
+                .unwrap_or_default()
+        })
+    });
+    let offers = move |action| {
+        Signal::derive(move || {
+            change.with(|c| c.as_ref().is_some_and(|c| c.actions.contains(&action)))
+        })
+    };
+    let puts_back = offers(Action::PutBack);
+    let deletes = offers(Action::DeleteKept);
+    let left_alone = Memo::new(move |_| {
+        change.with(|change| {
+            let counts = change.as_ref().and_then(|c| c.put_back.as_ref());
+            counts.is_some_and(|counts| counts.changed_since != 0)
+        })
+    });
+    let put_back = move |anyway: bool, paths: Option<Vec<String>>| {
+        let request = Run {
+            change: Some(number),
+            paths,
+            anyway: anyway.then_some(true),
+            ..Run::default()
+        };
+        run(&app, doing, id, Action::PutBack, request, PUTTING_BACK);
+    };
+    let delete = move |()| {
+        let request = Run {
+            change: Some(number),
+            ..Run::default()
+        };
+        run(&app, doing, id, Action::DeleteKept, request, "Deleted.");
+    };
+    let open = RwSignal::new(false);
+    view! {
+        <li class="change">
+            <p><strong>{move || words(&LargeChange::message)}</strong></p>
+            <p class="fine">{when}</p>
+            <p>{move || words(&|change| change.keeps(app.clock.get()))}</p>
+            <p role="status">{progress}</p>
+            <Show when=move || puts_back.get() && left_alone.get()>
+                <p class="hint">{PUT_BACK_ANYWAY_NOTE}</p>
+            </Show>
+            <div class="form-actions form-actions-start">
+                <Show when=move || puts_back.get()>
+                    <ActionButton
+                        doing
+                        label=Action::PutBack.label()
+                        on_click=Callback::new(move |()| put_back(false, None))
+                    />
+                </Show>
+                <Show when=move || puts_back.get() && left_alone.get()>
+                    <ActionButton
+                        doing
+                        label=PUT_BACK_ANYWAY
+                        class="button"
+                        on_click=Callback::new(move |()| put_back(true, None))
+                    />
+                </Show>
+                <Show when=move || !sealed.get()>
+                <button
+                    type="button"
+                    class="button"
+                    aria-expanded=move || open.get().to_string()
+                    on:click=move |_| open.update(|open| *open = !*open)
+                >
+                    {move || if open.get() { "Hide the files" } else { "Show the files" }}
+                </button>
+                </Show>
+                <Show when=move || deletes.get()>
+                    <ActionButton
+                        doing
+                        label=Action::DeleteKept.label()
+                        class="button"
+                        on_click=Callback::new(delete)
+                    />
+                </Show>
+            </div>
+            <FailureNote failure=Signal::derive(move || doing.failure())/>
+            <Show when=move || open.get()>
+                <Taken
+                    id
+                    change
+                    number
+                    doing
+                    puts_back
+                    on_put_back=Callback::new(move |(anyway, path)| {
+                        put_back(anyway, Some(vec![path]));
+                    })
+                />
+            </Show>
+        </li>
+    }
+}
+
+/// The files that a large change took, which follow how far it is.
+#[component]
+fn Taken(
+    id: IssueId,
+    change: Memo<Option<LargeChange>>,
+    number: u64,
+    doing: Doing,
+    puts_back: Signal<bool>,
+    /// Puts one file back: whether also if it changed again since, and its
+    /// path.
+    on_put_back: Callback<(bool, String)>,
+) -> impl IntoView {
+    let link = App::get().link;
+    let shown = RwSignal::new(FIRST_ENTRIES);
+    let files: Feed<TakenFiles> = Feed::new(move || async move {
+        let query = Query {
+            change: Some(number),
+            top: shown.try_get_untracked(),
+            ..Query::default()
+        };
+        link.call::<ListTaken>(&[&id.to_string()], &query, &())
+            .await
+    });
+    Effect::new(move |_| {
+        change.track();
+        files.refresh();
+    });
+    let more = move || {
+        let left = files.with(|files| files.count.saturating_sub(files.items.len() as u64));
+        left.unwrap_or(0)
+    };
+    view! {
+        <FailureNote failure=Signal::derive(move || files.failure())/>
+        <ul class="taken">
+            <For
+                each=move || files.get().map(|files| files.items).unwrap_or_default()
+                key=|file| (file.path.clone(), file.put_back)
+                let:file
+            >
+                <TakenRow file doing puts_back on_put_back/>
+            </For>
+        </ul>
+        <More
+            more=Signal::derive(more)
+            shown
+            words=("more file", "more files")
+            last="\"licketysync issues files\" lists every one."
+            on_more=move |()| files.refresh()
+        />
+    }
+}
+
+#[component]
+fn TakenRow(
+    file: TakenFile,
+    doing: Doing,
+    puts_back: Signal<bool>,
+    on_put_back: Callback<(bool, String)>,
+) -> impl IntoView {
+    let state = file.put_back;
+    let facts = format!(
+        "{}. Before: {} · {}",
+        file.what(),
+        format::size(file.size),
+        browser::date(file.time)
+    );
+    let waits = state == Some(PutBackState::Waiting);
+    let anyway = state == Some(PutBackState::ChangedSince);
+    let label = match state {
+        Some(PutBackState::ChangedSince) => "Put back anyway",
+        // It may have been spoiled again.
+        Some(PutBackState::Back) => "Put back again",
+        _ => "Put back",
+    };
+    let path = file.path.clone();
+    view! {
+        <li>
+            <div>
+                <p class="path">{theirs(&file.path)}</p>
+                <p class="fine">{facts}</p>
+                {state.map(|state| view! { <p class="fine">{state.label()}</p> })}
+            </div>
+            <Show when=move || puts_back.get() && !waits>
+                <ActionButton
+                    doing
+                    label=label
+                    class="button"
+                    on_click={
+                        let path = path.clone();
+                        Callback::new(move |()| on_put_back.run((anyway, path.clone())))
+                    }
+                />
+            </Show>
+        </li>
+    }
 }
 
 /// An issue's message with the name of the device that it quotes cut out.

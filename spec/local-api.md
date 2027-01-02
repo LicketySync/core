@@ -163,7 +163,8 @@ The page loads nothing from any other host.
   can take the prompt away, for instance by ending the program that shows it: it sets a passphrase
   and gives that (TM-39).
 - A browser extension allowed to read the page, or script injected into it, holds the session, and
-  can share, read and change files, not only look (TM-21). §7.3 keeps the browser listener from the
+  can share, read and change files, not only look, and delete what is kept of a large change for good
+  (TM-21). §7.3 keeps the browser listener from the
   usual directories of settings and keys; others that hold programs or scripts, such as `~/bin` or a
   source tree, stay within reach. So does a directory with a plain name that a hidden link leads to,
   such as `~/dotfiles/ssh` behind `~/.ssh`. It can also read the names of directories and links
@@ -205,10 +206,11 @@ The page loads nothing from any other host.
   not know, so a misspelled setting is never silently dropped. Any other change makes `v2`.
   `GET /api/v1/openapi.json` describes the API and is generated from the code.
 - **Lists** come in pages with `next`, a number to pass as `after`. An entry that is there
-  throughout comes exactly once, whatever changes between pages. Waiting files and issues can be
-  many: `?top=` with a number up to a page's gives instead that many of them, those that matter most
-  first, with no `next`; `top` and `after` together are refused. Their answers have the `count` of
-  all, and the clients show the first few and how many more there are (§9).
+  throughout comes exactly once, whatever changes between pages. Waiting files, issues and the
+  files of a large change can be many: `?top=` with a number up to a page's gives instead that many
+  of them, those that matter most first, with no `next`; `top` and `after` together are refused.
+  Their answers have the `count` of all, and the clients show the first few and how many more there
+  are (§9).
 - **Confirming.** A request marked † first answers 409 `confirm-needed` and changes nothing; the
   answer lists the `consequences` and gives a `confirm` value bound to the method, the address, the
   body and the consequences. Repeating the request with `confirm` added to its body acts, unless the
@@ -556,7 +558,7 @@ say the same.
 | Route | Does |
 | --- | --- |
 | `GET /folders` | The list: `ref`, name, tier, state, size, files, bytes needed, peers connected, waiting, issues |
-| `GET /folders/{ref}` | The same, with its path, folder ID, connectivity switches, whether large changes are told, archive days and `revision` |
+| `GET /folders/{ref}` | The same, with its path, folder ID, connectivity switches, whether large changes are told (`tell_large_changes`), archive days and `revision` |
 | `PATCH /folders/{ref}` | Applies staged changes to the name (this device's label only), the switches, that notice and the archive days |
 | `POST /folders` † | Makes a folder, or joins one when the body has `key` |
 | `POST /folders/{ref}/pause`, `/resume` | At once, not staged |
@@ -658,29 +660,57 @@ ufw. Installing opens nothing.
 With `top`, the issues come in this order, so that what other devices cause cannot hide what the
 person must see (TM-22, TM-35):
 
-1. those that make the folder's state `problem`: `many-changes-held` (until `many-files-changed`,
-   which stops nothing and comes first in 2, takes its place), `disk-full`,
-   `records-not-saved`, `records-unreadable`, `records-wrong` and `folder-worn-out`;
-2. what else is wrong on this device;
-3. what other devices or their records cause: `file-damaged`, `change-unreadable`,
+1. those that make the folder's state `problem`: `disk-full`, `records-not-saved`,
+   `records-unreadable`, `records-wrong` and `folder-worn-out`;
+2. `many-files-changed`, which stops nothing;
+3. what else is wrong on this device;
+4. what other devices or their records cause: `file-damaged`, `change-unreadable`,
    `device-misbehaved` and `update-needed`;
-4. conflicts.
+5. those that were dismissed and are still listed;
+6. conflicts.
 
 `POST /issues/{id}/actions/{action}` runs one:
 
 | Action | For |
 | --- | --- |
 | `retry` | Any issue the service retries by itself: now instead. It answers when that is over (§9), and the issue is gone if it worked; `licketysync issues run` looks, and ends with exit code 1 if it is still there |
-| `put-back` | A large change (`protocol.md` §4.7 item 9), whole or for the `paths` in the body: puts back what it took. Only with the write key |
-| `delete-kept` † | A large change: deletes what this device keeps of it, for good |
+| `put-back` with `change` | A large change (`protocol.md` §4.7 item 9), whole or for the `paths` in the body: puts back what it took. With `anyway`, also over files that changed again since († with the archive off). Only with the write key |
+| `delete-kept` † with `change` | A large change: deletes what this device keeps of it, for good |
 | `keep` with `versions`, `keep-all` | A conflict, whose issue lists the path's versions: a number, device, time and size for each |
-| `dismiss` | An issue that only informs |
+| `dismiss` | An issue that only informs; the notice of large changes up to `change`, or of all |
 
-`delete-kept` acts only on what was kept when the `confirm` value was given. `put-back` answers at
-once; the issue then counts what is back, what is waited for and what was left alone because it
-changed since, and lists each. A folder has one issue for its large changes, which lists each with the
-time it began until its files are no longer kept; `dismiss` and the folder's switch end only its
-notice. Both actions name the change they are for.
+An action refuses with `bad-request` what it does not use (`paths` and `anyway` are for `put-back`
+only), since to pass over it would do more than was asked.
+
+A folder has one issue for its large changes, `many-files-changed`, whose `count` says how many
+there are. Its `changes` has the newest 20, since a write key can cause many, the newest first, each
+until what it took is no longer kept or listed: its number, when it began, how many files it deleted
+and changed, whether here or elsewhere (never on which device), how many of them this device keeps
+and until when, and the actions it offers. Older ones are reached by their number.
+
+`GET /issues/{id}/taken` with `?change=` lists the files of one, in pages or with `top` the first
+few: those that were left alone come first, then those still to be done, those nobody asked for and
+those that were put back. Each path comes once: as the version that `put-back` takes (`protocol.md`
+§4.7 item 9), whether this device keeps that version, where putting it back stands, and whether the
+file was deleted or changed in the end. A sealed folder has no paths to give: `sealed-folder`.
+
+`put-back` answers at once. The change then counts in `put_back` what was put back, what is waited
+for, what was left alone because it changed since and what is stuck for another reason. Files on
+their way already stay so; one that was put back can be asked for again, since it may have been
+spoiled again. `anyway` replaces newer versions: of a whole change only those of files that the list
+already gives as changed since. Where the folder's archive is off it asks first (†,
+`newer-replaced`), since nothing of them would be left here.
+
+`delete-kept` acts only on what was kept when the `confirm` value was given, and a change with
+nothing left is no longer listed. While files are on their way back, which may need what is kept,
+its consequences say how many (`put-back-ends`). It and `put-back` answer `bad-request` without a
+`change`, and `not-found` for a change or path that is not in the list.
+
+`dismiss` and the folder's switch end only the notice: the issue stays listed with `dismissed` until
+another large change comes. Dismissing one that still goes on covers the rest of it. An issue is
+also `dismissed` once every change is over and all its files were put back. `GET /issues` counts
+such issues in `dismissed`, a folder's `issues` leaves them out, and the clients do when they say
+how many issues there are; `licketysync doctor` does not end with exit code 1 for them.
 
 Both conflict actions write the path as `protocol.md` §4.4 ("What becomes of a conflict copy") has
 it, which settles the conflict on every device. `keep-all` leaves the version shown at the path and
@@ -750,6 +780,7 @@ under §3.3's referrer policy, which §3.2 refuses.
 | Event streams | 1 for each browser session, 16 on the private listener |
 | Events | 4 a second for each thing that changed; `alive` every 30 s |
 | Entries | 500 in a page of a list, 20 shown at once; 10 000 read from a directory |
+| Large changes in an issue (§7.5) | the newest 20 |
 | Archive days | 3650 |
 | Write-key prompt | 60 s; 10 s after a refusal |
 | A key on show in the GUI | 2 minutes; words 10 minutes |

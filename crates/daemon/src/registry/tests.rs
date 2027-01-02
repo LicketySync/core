@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use licketysync_api::Secret;
-use licketysync_api::folders::{ConsequenceKind, DirectoryRefusal, SetBrake};
+use licketysync_api::folders::{ConsequenceKind, DirectoryRefusal};
 use licketysync_api::limits::PROMPT_PAUSE;
 use licketysync_api::peers::Connection;
 use licketysync_api::route::Listener;
@@ -1238,7 +1238,8 @@ fn a_store_of_an_older_release_still_reads() {
     store.put(SETTINGS, book).unwrap();
     let folder = br#"{"path":"/a","folder_id":"id","tier":"write","book":{"name":"A",
         "paused":true,"revision":2,"switches":{"lan-discovery":"off"},
-        "brake":{"on":false,"percent":10,"files":20},"archive_days":3}}"#;
+        "brake":{"on":false,"percent":10,"files":20},"tell_large_changes":false,
+        "archive_days":3}}"#;
     store.put(&folder_key(number(1)), folder).unwrap();
     let least = br#"{"path":"/b","folder_id":"id","tier":"read","book":{"name":"B"}}"#;
     store.put(&folder_key(number(2)), least).unwrap();
@@ -1248,7 +1249,7 @@ fn a_store_of_an_older_release_still_reads() {
     // Kept, though this release does not show it.
     let all = Has {
         archive: true,
-        brake: true,
+        large_changes: true,
         ..HAS
     };
     let view = state.book().view(&all, "tower");
@@ -1257,6 +1258,7 @@ fn a_store_of_an_older_release_still_reads() {
     assert_eq!(view.device_name.value, "Attic");
     let first = &state.folders.get(&number(1)).unwrap().book;
     assert_eq!((first.name.as_deref(), first.paused), (Some("A"), true));
+    assert!(!first.tells());
     let second = &state.folders.get(&number(2)).unwrap().book;
     assert_eq!(*second, FolderBook::new(Some("B"), None, &HAS).unwrap());
 
@@ -1608,7 +1610,7 @@ fn what_syncs_hears_of_every_change_to_the_name_and_the_switches() {
         revision: registry.folder(photos).unwrap().revision,
         name: None,
         switches: off(SettingId::DirectConnections),
-        brake: None,
+        tell_large_changes: None,
         archive_days: None,
     };
     registry.change_folder(photos, &change).unwrap();
@@ -1647,7 +1649,7 @@ fn a_folders_name_is_kept_only_when_the_person_typed_it() {
         revision: 1,
         name: Some("Pictures".to_owned()),
         switches: None,
-        brake: None,
+        tell_large_changes: None,
         archive_days: None,
     };
     registry.change_folder(photos, &change).unwrap();
@@ -2091,7 +2093,8 @@ fn a_setting_that_does_nothing_yet_is_neither_shown_nor_taken() {
     let settings = registry.settings().unwrap();
     assert_eq!(settings.archive_days, None);
     let folder = registry.folder(photos).unwrap();
-    assert_eq!((&folder.brake, &folder.archive_days), (&None, &None));
+    assert_eq!(folder.tell_large_changes, None);
+    assert_eq!(folder.archive_days, None);
 
     let change = ChangeSettings {
         revision: settings.revision,
@@ -2107,7 +2110,7 @@ fn a_setting_that_does_nothing_yet_is_neither_shown_nor_taken() {
         revision: folder.revision,
         name: Some("Pictures".to_owned()),
         switches: None,
-        brake: None,
+        tell_large_changes: None,
         archive_days: None,
     };
     let punch = Some(vec![SettingChange {
@@ -2119,14 +2122,9 @@ fn a_setting_that_does_nothing_yet_is_neither_shown_nor_taken() {
     let refused = rig.add(&registry, &add).unwrap_err();
     assert_eq!(refused.code, ErrorCode::BadSetting);
     assert_eq!(refused.details.setting, Some(SettingId::HolePunching));
-    let brake = SetBrake {
-        on: true,
-        percent: 1,
-        files: 1,
-    };
     for change in [
         ChangeFolder {
-            brake: Some(brake),
+            tell_large_changes: Some(true),
             ..none.clone()
         },
         ChangeFolder {

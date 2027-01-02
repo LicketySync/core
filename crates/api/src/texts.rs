@@ -7,7 +7,9 @@
 
 use crate::error::KeyProblem;
 use crate::folders::{ConsequenceKind, DirectoryRefusal, FolderState, Tier};
-use crate::issues::{Action, IssueCode};
+use crate::issues::{
+    Action, Issue, IssueCode, LargeChange, PutBackCounts, PutBackState, TakenFile,
+};
 use crate::peers::{Connection, HeldBy, Reason};
 use crate::service::{KeyStoreLock, KeyStoreState, SignInState, UpdateState};
 use crate::settings::{
@@ -48,8 +50,217 @@ pub const ARCHIVE_OFF: &str = "With 0 days this device keeps no replaced or dele
 /// The setting `advanced`.
 pub const ADVANCED_NAME: &str = "Show advanced details";
 
-/// A folder's change brake.
-pub const BRAKE_NAME: &str = "Ask me before sending many changes at once";
+/// The folder setting `tell_large_changes`.
+pub const LARGE_CHANGES_NAME: &str = "Tell me when many files are deleted or changed at once";
+
+/// What [`LARGE_CHANGES_NAME`] does not change.
+pub const LARGE_CHANGES_HINT: &str = "Nothing is held back, and what can be kept is kept either \
+    way. Without this, a large change is listed but not brought to your attention.";
+
+/// The button that puts back what [`Action::PutBack`] left alone, since it
+/// changed again.
+pub const PUT_BACK_ANYWAY: &str = "Put back those that changed again too";
+
+/// What [`PUT_BACK_ANYWAY`] does to those files.
+pub const PUT_BACK_ANYWAY_NOTE: &str = "If you put those back too, their newer versions are \
+    replaced. They go to the archive, if it is on.";
+
+/// Said of an issue that was dismissed and is still listed.
+pub const DISMISSED_NOTE: &str = "This asks nothing of you. It stays listed so that you can come \
+    back to it.";
+
+/// Said once files are to be put back, which takes its time.
+pub const PUTTING_BACK: &str = "LicketySync puts the files back. The issue says how far it is.";
+
+/// A number with its thousands apart: "12,345".
+#[must_use]
+pub fn number(n: u64) -> String {
+    let digits = n.to_string();
+    let mut text = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
+/// "1 file", "1,200 files".
+#[must_use]
+pub fn count(n: u64, one: &str, many: &str) -> String {
+    format!("{} {}", number(n), if n == 1 { one } else { many })
+}
+
+/// What to do about [`IssueCode::ManyFilesChanged`] with a key of `tier`:
+/// only a write key can put files back.
+#[must_use]
+pub const fn many_files_fix(tier: Tier) -> &'static str {
+    if matches!(tier, Tier::Write) {
+        IssueCode::ManyFilesChanged.fix()
+    } else {
+        "If that was meant, all is well. If not, first stop the program that did it, or disconnect \
+         the computer it runs on. Then put the files back on a device that can change files."
+    }
+}
+
+impl LargeChange {
+    /// What happened, in words.
+    #[must_use]
+    pub fn message(&self) -> String {
+        let were = |n| count(n, "file was", "files were");
+        let what = match (self.deleted, self.changed) {
+            (deleted, 0) => format!("{} deleted", were(deleted)),
+            (0, changed) => format!("{} changed", were(changed)),
+            (deleted, changed) => {
+                format!("{} deleted and {} changed", were(deleted), number(changed))
+            }
+        };
+        let place = match (self.here, self.elsewhere) {
+            (true, true) => " on this device and on others",
+            (true, false) => " on this device",
+            (false, true) => " on other devices",
+            (false, false) => "",
+        };
+        let away = if self.away {
+            " Some of that came after this device had been away."
+        } else {
+            ""
+        };
+        format!("{what}{place}.{away}")
+    }
+
+    /// When it began, in words: `ago` is how long ago.
+    #[must_use]
+    pub fn when(&self, ago: &str) -> String {
+        let still = if self.ongoing {
+            ", and still going on"
+        } else {
+            ""
+        };
+        format!("Began {ago}{still}.")
+    }
+
+    /// Whether the files can come back from this device, and for how long:
+    /// `now` is in milliseconds since 1970.
+    #[must_use]
+    pub fn keeps(&self, now: u64) -> String {
+        const DAY: u64 = 24 * 60 * 60 * 1000;
+        let days = self.kept_until.saturating_sub(now).div_ceil(DAY).max(1);
+        let days = count(days, "more day", "more days");
+        if self.kept == 0 {
+            format!(
+                "This device keeps none of these files, only the list, for {days}. They can come \
+                 back only from another device that kept them."
+            )
+        } else if self.kept >= self.files() {
+            format!("This device keeps the files as they were before for {days}.")
+        } else {
+            format!(
+                "This device keeps {} of these {} as they were before for {days}. The others can \
+                 come back only from another device that kept them.",
+                number(self.kept),
+                count(self.files(), "file", "files")
+            )
+        }
+    }
+}
+
+impl TakenFile {
+    /// What happened to it, in words.
+    #[must_use]
+    pub const fn what(&self) -> &'static str {
+        match (self.deleted, self.kept) {
+            (true, true) => "Deleted",
+            (false, true) => "Changed",
+            (true, false) => "Deleted, and not kept on this device",
+            (false, false) => "Changed, and not kept on this device",
+        }
+    }
+}
+
+impl Issue {
+    /// How many large changes it is about beyond those it lists, in words.
+    /// Those of a `sealed` folder have no list of files.
+    #[must_use]
+    pub fn older_changes(&self, sealed: bool) -> Option<String> {
+        let listed = self.changes.as_ref()?;
+        let oldest = listed.iter().map(|change| change.number).min()?;
+        let more = self.count.saturating_sub(listed.len() as u64);
+        if more == 0 {
+            return None;
+        }
+        let more = count(more, "older large change is", "older large changes are");
+        let files = if sealed {
+            String::new()
+        } else {
+            format!(
+                " \"licketysync issues files {} --change NUMBER\" lists the files of one.",
+                self.id
+            )
+        };
+        Some(format!(
+            "{more} not shown, with numbers below {oldest}.{files}"
+        ))
+    }
+}
+
+impl PutBackCounts {
+    /// How far it has come, in words; empty when there is nothing to say.
+    #[must_use]
+    pub fn words(&self) -> String {
+        let mut parts = Vec::new();
+        for (n, one, many) in [
+            (self.back, "file was put back", "files were put back"),
+            (
+                self.waiting,
+                "file is still to come",
+                "files are still to come",
+            ),
+            (
+                self.changed_since,
+                "file changed again since and was left alone",
+                "files changed again since and were left alone",
+            ),
+            (
+                self.stuck,
+                "file could not be put back (the list of files says why)",
+                "files could not be put back (the list of files says why)",
+            ),
+        ] {
+            if n != 0 {
+                parts.push(count(n, one, many));
+            }
+        }
+        if parts.is_empty() {
+            return String::new();
+        }
+        let waits = if self.waiting == 0 {
+            ""
+        } else {
+            " Files come back while the folder is not paused, from this device or from one \
+             that is connected."
+        };
+        format!("{}.{waits}", parts.join(", "))
+    }
+}
+
+impl PutBackState {
+    /// Where putting the file back stands, in words.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Waiting => "On its way back, or waiting for a device that kept it",
+            Self::Back => "Was put back",
+            Self::ChangedSince => "Changed again since, so it was left alone",
+            Self::Conflict => "Has a conflict: choose which versions to keep first",
+            Self::Blocked => "Something else is in its place: move that away first",
+            Self::NotHere => "This device has no copy of it",
+            Self::Failed => "Could not be written",
+            Self::Other => "Other",
+        }
+    }
+}
 
 /// What happens to the versions that [`Action::Keep`] leaves out, in a folder
 /// that keeps replaced files for `archive_days`, or has no archive.
@@ -465,11 +676,18 @@ impl ConsequenceKind {
                  or have it on another device."
             }
             Self::SettingTurnsOn => "This turns on for the folder.",
-            Self::ChangesSent => {
-                "The changes and deletions held on this device go to every device with the folder."
+            Self::KeptDeleted => {
+                "This device deletes what it kept from before that change, for good. After that, \
+                 only another device that kept the files can bring them back. The files in the \
+                 folder now stay as they are."
             }
-            Self::ChangesUndone => {
-                "The files go back to how they were before the held changes and deletions."
+            Self::PutBackEnds => {
+                "Some of these files are still on their way back. Those will come back only if \
+                 another device has them."
+            }
+            Self::NewerReplaced => {
+                "Files that changed again since are replaced by how they were before. The archive \
+                 is off, so this device keeps nothing of their newer versions."
             }
             Self::Other => {
                 "This does something this version does not know. Update LicketySync first."
@@ -549,7 +767,6 @@ impl HeldBy {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Brake => "Many files changed at once, so LicketySync asks you first",
             Self::SelectiveSync => "You chose not to keep it on this device",
             Self::IgnoreRule => "It is on the ignore list",
             Self::Schedule => "The schedule says to wait",
@@ -565,8 +782,8 @@ impl Action {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Retry => "Try again now",
-            Self::Confirm => "Yes, send these changes",
-            Self::Undo => "No, bring the files back",
+            Self::PutBack => "Put them back",
+            Self::DeleteKept => "Delete the kept files",
             Self::Keep => "Keep the chosen versions",
             Self::KeepAll => "Keep all versions",
             Self::Dismiss => "Got it",
@@ -630,9 +847,8 @@ impl IssueCode {
     pub const fn message(self) -> &'static str {
         match self {
             Self::Conflict => "This file was changed in two places at once.",
-            Self::ManyChangesHeld => {
-                "Many files were changed or deleted on this device at once, so LicketySync has \
-                 not sent these changes to your other devices yet."
+            Self::ManyFilesChanged => {
+                "Many or all of the files in this folder were deleted or changed at once."
             }
             Self::DiskFull => "The disk is full, so this folder is paused.",
             Self::RecordsNotSaved => {
@@ -686,8 +902,9 @@ impl IssueCode {
     pub const fn fix(self) -> &'static str {
         match self {
             Self::Conflict => "On a device that can change files, choose which versions to keep.",
-            Self::ManyChangesHeld => {
-                "If you made these changes, send them. If not, bring the files back."
+            Self::ManyFilesChanged => {
+                "If that was meant, all is well. If not, first stop the program that did it, or \
+                 disconnect the computer it runs on. Then put the files back."
             }
             Self::DiskFull => "Free some space. The folder then goes on by itself.",
             Self::RecordsNotSaved => {

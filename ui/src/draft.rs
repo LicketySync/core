@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use licketysync_api::folders::{Brake, ChangeFolder, FolderDetail, SetBrake};
+use licketysync_api::folders::{ChangeFolder, FolderDetail};
 use licketysync_api::settings::{
     ChangeSettings, ConnectivitySetting, SettingChange, SettingId, SettingState, Settings,
 };
@@ -103,9 +103,9 @@ impl Screen for Settings {
     }
 }
 
-/// A folder, whose own is the change brake, where there is one.
+/// A folder, whose own is whether large changes are told, where it has that.
 impl Screen for FolderDetail {
-    type Own = Option<Brake>;
+    type Own = Option<bool>;
     fn revision(&self) -> u64 {
         self.revision
     }
@@ -118,8 +118,8 @@ impl Screen for FolderDetail {
     fn switches(&self) -> &[ConnectivitySetting] {
         &self.switches
     }
-    fn own(&self) -> &Option<Brake> {
-        &self.brake
+    fn own(&self) -> &Option<bool> {
+        &self.tell_large_changes
     }
 }
 
@@ -140,7 +140,7 @@ pub struct Draft<O> {
 /// Staged changes to the device's settings.
 pub type SettingsDraft = Draft<bool>;
 /// Staged changes to a folder.
-pub type FolderDraft = Draft<Option<Brake>>;
+pub type FolderDraft = Draft<Option<bool>>;
 
 impl<O> Default for Draft<O> {
     fn default() -> Self {
@@ -360,15 +360,7 @@ impl FolderDraft {
             revision: self.revision?,
             name: self.name.clone(),
             switches: self.switches.changes(),
-            brake: self
-                .own
-                .as_ref()
-                .and_then(Option::as_ref)
-                .map(|brake| SetBrake {
-                    on: brake.on,
-                    percent: brake.percent,
-                    files: brake.files,
-                }),
+            tell_large_changes: self.own.flatten(),
             archive_days: self.archive_days,
         })
     }
@@ -672,7 +664,7 @@ pub mod tests {
                 "id": "lan-discovery", "state": "default", "default": "on", "effective": "on",
                 "restarts": true,
             }],
-            "brake": { "on": true, "percent": 20, "files": 1000 },
+            "tell_large_changes": true,
             "archive_days": { "value": 30, "default": 30 },
         }))
         .unwrap()
@@ -684,23 +676,20 @@ pub mod tests {
         let mut draft = FolderDraft::default();
         assert!(draft.request().is_none());
         draft.edit(&now, Edit::Name("Pictures".into()));
-        draft.edit(
-            &now,
-            Edit::Own(now.brake.clone().map(|brake| Brake { files: 50, ..brake })),
-        );
+        draft.edit(&now, Edit::Own(Some(false)));
         let switch = &now.switches[0];
         draft.switch(&now, switch, SettingState::At(SettingLevel::Off));
         assert_eq!(draft.count(), 3);
-        assert_eq!(draft.own(&now).unwrap().files, 50);
+        assert_eq!(draft.own(&now), Some(false));
         assert_eq!(draft.name(&now), "Pictures");
         assert!(draft.restarts(&now));
         let request = draft.request().unwrap();
         assert_eq!(request.revision, now.revision);
         assert_eq!(request.name.as_deref(), Some("Pictures"));
-        assert_eq!(request.brake.unwrap().files, 50);
+        assert_eq!(request.tell_large_changes, Some(false));
         assert_eq!(request.switches.unwrap().len(), 1);
         assert_eq!(request.archive_days, None);
-        draft.edit(&now, Edit::Own(now.brake.clone()));
+        draft.edit(&now, Edit::Own(now.tell_large_changes));
         draft.edit(&now, Edit::Name(now.folder.name.clone()));
         draft.switch(&now, switch, switch.state);
         assert_eq!(draft, FolderDraft::default());

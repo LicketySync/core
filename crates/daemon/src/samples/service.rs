@@ -249,7 +249,7 @@ fn the_kept_rows_of_the_services_store_are_read() {
                 "paused": true,
                 "revision": 3,
                 "switches": { "lan-discovery": "off" },
-                "brake": { "on": false, "percent": 30, "files": 500 },
+                "tell_large_changes": false,
                 "archive_days": 10,
             },
         }),

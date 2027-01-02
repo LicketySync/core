@@ -7,19 +7,25 @@
 
 use std::collections::BTreeMap;
 
-use licketysync_api::folders::{Folder, FolderRef};
-use licketysync_api::issues::{Action, Issue, IssueId, Issues, RunAction as RunActionRequest};
+use licketysync_api::folders::{Folder, FolderRef, Tier};
+use licketysync_api::issues::{
+    Action, Issue, IssueCode, IssueId, Issues, LargeChange, PutBackCounts,
+    RunAction as RunActionRequest, TakenFiles,
+};
 use licketysync_api::limits::FIRST_ENTRIES;
 use licketysync_api::peers::{
     AskPath, Connection, FolderPeer, PathStatus, Peer, PeerName, Reason, WaitingFiles,
 };
 use licketysync_api::route::{
     GetFolder, GetPathStatus, GetService, GetSettings, ListFolderPeers, ListIssues, ListPeers,
-    ListWaiting, Query, RunAction, RunChecks,
+    ListTaken, ListWaiting, Query, RunAction, RunChecks,
 };
 use licketysync_api::service::{KeyStoreState, UpdateState};
 use licketysync_api::settings::{SettingId, SettingLevel, Settings};
-use licketysync_api::texts::{FOLDERS_NOT_CHECKED, keep_note};
+use licketysync_api::texts::{
+    DISMISSED_NOTE, FOLDERS_NOT_CHECKED, PUT_BACK_ANYWAY, PUT_BACK_ANYWAY_NOTE, PUTTING_BACK,
+    keep_note,
+};
 use licketysync_api::{Empty, Page, body};
 use serde_json::{Value, json};
 
@@ -38,7 +44,8 @@ impl<D: Dial, C: Console> App<D, C> {
         let (folders, all_folders) = self.folders().await?;
         // To say how many there are, one is enough.
         let top = (!self.json).then_some(1);
-        let (_, issues, all_issues) = self.list_issues(top).await?;
+        let (issues, all_issues) = self.list_issues(top).await?;
+        let issues = issues.open();
         if self.json {
             let service: Value = body::read(&service.raw).unwrap_or_default();
             let whole = json!({
@@ -289,31 +296,39 @@ impl<D: Dial, C: Console> App<D, C> {
         self.say(&format!("  {why}"))
     }
 
-    /// The issues: all of them, or the first `top`; how many there are, and
-    /// the list as it came.
-    async fn list_issues(&self, top: Option<usize>) -> Result<(Vec<Issue>, u64, Value), Failure> {
+    /// The issues, all of them or the first `top`, and the list as it came.
+    async fn list_issues(&self, top: Option<usize>) -> Result<(Issues, Value), Failure> {
         let next = |page: &Issues| page.next;
         let query = Query {
             top,
             ..Query::default()
         };
         let (pages, whole) = self.client.list::<ListIssues>(&[], query, next).await?;
-        let count = pages.last().map_or(0, |page| page.count);
-        let issues = pages.into_iter().flat_map(|page| page.items).collect();
-        Ok((issues, count, whole))
+        let last = pages.last();
+        Ok((
+            Issues {
+                count: last.map_or(0, |page| page.count),
+                dismissed: last.and_then(|page| page.dismissed),
+                next: None,
+                items: pages.into_iter().flat_map(|page| page.items).collect(),
+            },
+            whole,
+        ))
     }
 
-    /// `issues`: the first ones, or all of them; whether there are any.
-    pub(crate) async fn issues(&mut self, all: bool) -> Result<bool, Failure> {
+    /// `issues`: the first ones, or all of them; whether it listed any, and how
+    /// many there are that the person has not dismissed.
+    pub(crate) async fn issues(&mut self, all: bool) -> Result<(bool, u64), Failure> {
         let top = (!all && !self.json).then_some(FIRST_ENTRIES);
-        let (issues, in_all, whole) = self.list_issues(top).await?;
+        let (list, whole) = self.list_issues(top).await?;
+        let (open, in_all, issues) = (list.open(), list.count, list.items);
         if self.json {
             self.print_value(&whole)?;
-            return Ok(!issues.is_empty());
+            return Ok((!issues.is_empty(), open));
         }
         if issues.is_empty() {
             self.say("No issues found.")?;
-            return Ok(false);
+            return Ok((false, open));
         }
         let (folders, _) = self.folders().await?;
         let now = self.console.now();
@@ -347,7 +362,7 @@ impl<D: Dial, C: Console> App<D, C> {
                 count(more, "more issue", "more issues")
             ))?;
         }
-        Ok(true)
+        Ok((true, open))
     }
 
     fn show_issue(&mut self, issue: &Issue, folders: &[Folder], now: u64) -> Result<(), Failure> {
@@ -362,11 +377,14 @@ impl<D: Dial, C: Console> App<D, C> {
         if let Some(peer) = &issue.peer {
             self.say(&format!("  Device: {}", peer_name(peer)))?;
         }
-        let times = count(issue.count, "time", "times");
-        self.say(&format!(
-            "  Seen: {times}, last {}",
-            ago(now, issue.last_seen)
-        ))?;
+        // Large changes are listed one by one.
+        if issue.code != IssueCode::ManyFilesChanged {
+            let times = count(issue.count, "time", "times");
+            self.say(&format!(
+                "  Seen: {times}, last {}",
+                ago(now, issue.last_seen)
+            ))?;
+        }
         for version in issue.versions.iter().flatten() {
             self.say(&format!(
                 "  Version {}: from {}, {}, changed {}",
@@ -376,22 +394,124 @@ impl<D: Dial, C: Console> App<D, C> {
                 ago(now, version.time)
             ))?;
         }
+        // A sealed folder has no paths to list.
+        let folder = folders.iter().find(|f| Some(f.r#ref) == issue.r#ref);
+        let sealed = folder.is_some_and(|folder| folder.tier == Tier::Sealed);
+        for change in issue.changes.iter().flatten() {
+            self.show_change(issue.id, change, sealed, now)?;
+        }
+        if let Some(older) = issue.older_changes(sealed) {
+            self.say(&format!("  {older}"))?;
+        }
+        if issue.dismissed == Some(true) {
+            self.say(&format!("  {DISMISSED_NOTE}"))?;
+        }
         // An action this version does not know cannot be asked for.
         for action in issue
             .actions
             .iter()
             .filter(|action| **action != Action::Other)
         {
-            let versions = if *action == Action::Keep {
-                " --versions NUMBER"
-            } else {
-                ""
+            let newest = issue.changes.iter().flatten().map(|change| change.number);
+            let with = match (action, newest.max()) {
+                (Action::Keep, _) => " --versions NUMBER".to_owned(),
+                // One that comes after this list was not seen.
+                (Action::Dismiss, Some(newest)) => format!(" --change {newest}"),
+                _ => String::new(),
             };
             self.say(&format!(
-                "  {}: licketysync issues run {} {action}{versions}",
+                "  {}: licketysync issues run {} {action}{with}",
                 action.label(),
                 issue.id
             ))?;
+        }
+        Ok(())
+    }
+
+    /// A large change, and what can be done about it.
+    fn show_change(
+        &mut self,
+        issue: IssueId,
+        change: &LargeChange,
+        sealed: bool,
+        now: u64,
+    ) -> Result<(), Failure> {
+        let number = change.number;
+        self.say(&format!(
+            "  Large change {number}: {} {}",
+            change.message(),
+            change.when(&ago(now, change.began))
+        ))?;
+        self.say(&format!("    {}", change.keeps(now)))?;
+        if let Some(words) = change.put_back.as_ref().map(PutBackCounts::words)
+            && !words.is_empty()
+        {
+            self.say(&format!("    {words}"))?;
+        }
+        if !sealed {
+            self.say(&format!(
+                "    Show the files: licketysync issues files {issue} --change {number}"
+            ))?;
+        }
+        let left = change.put_back.as_ref();
+        let left = left.is_some_and(|counts| counts.changed_since != 0);
+        for action in &change.actions {
+            if *action == Action::Other {
+                continue;
+            }
+            self.say(&format!(
+                "    {}: licketysync issues run {issue} {action} --change {number}",
+                action.label()
+            ))?;
+            if *action == Action::PutBack && left {
+                self.say(&format!("    {PUT_BACK_ANYWAY_NOTE}"))?;
+                self.say(&format!(
+                    "    {PUT_BACK_ANYWAY}: licketysync issues run {issue} {action} --change \
+                     {number} --anyway"
+                ))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `issues files`: the first files that a large change took, or all.
+    pub(crate) async fn taken_files(
+        &mut self,
+        issue: IssueId,
+        change: u64,
+        all: bool,
+    ) -> Result<(), Failure> {
+        let query = Query {
+            change: Some(change),
+            top: (!all && !self.json).then_some(FIRST_ENTRIES),
+            ..Query::default()
+        };
+        let number = issue.to_string();
+        let next = |page: &TakenFiles| page.next;
+        let parts = [number.as_str()];
+        let list = self.client.list::<ListTaken>(&parts, query, next);
+        let (pages, whole) = list.await?;
+        if self.json {
+            return self.print_value(&whole);
+        }
+        let now = self.console.now();
+        let in_all = pages.last().map_or(0, |page| page.count);
+        let mut shown = 0;
+        for file in pages.into_iter().flat_map(|page| page.items) {
+            shown += 1;
+            self.say(&file.path)?;
+            let what = file.what();
+            let state = file.put_back.map(|state| format!(". {}", state.label()));
+            self.say(&format!(
+                "  {what}. Before: {}, saved {}{}",
+                size(file.size),
+                ago(now, file.time),
+                state.unwrap_or_default()
+            ))?;
+        }
+        if !all && in_all > shown {
+            let more = count(in_all - shown, "more file", "more files");
+            self.say(&format!("{more}. Add --all to list every one."))?;
         }
         Ok(())
     }
@@ -411,13 +531,20 @@ impl<D: Dial, C: Console> App<D, C> {
         let parts = [number.as_str(), action.as_str()];
         let answer = self.confirmed::<RunAction>(&parts, make).await?;
         if action == Action::Retry {
-            let (issues, ..) = self.list_issues(None).await?;
-            if issues.iter().any(|issue| issue.id == id) {
+            let (issues, _) = self.list_issues(None).await?;
+            if issues.items.iter().any(|issue| issue.id == id) {
                 self.finish(&answer, "Tried again, but the issue is still there.")?;
                 return Err(Failure::Found);
             }
         }
-        self.finish(&answer, "Done.")
+        self.finish(
+            &answer,
+            if action == Action::PutBack {
+                PUTTING_BACK
+            } else {
+                "Done."
+            },
+        )
     }
 
     /// What there is to know of the settings file: who keeps it, what was
@@ -464,7 +591,7 @@ impl<D: Dial, C: Console> App<D, C> {
         let firewall = firewall.filter(|_| lan);
         let wrong = settings.value.file_problem().is_some();
         if self.json {
-            let (_, issues, mut whole) = self.list_issues(None).await?;
+            let (issues, mut whole) = self.list_issues(None).await?;
             if let Some(whole) = whole.as_object_mut() {
                 whole.insert("settings_file".to_owned(), settings_file(&settings.raw));
                 let firewall = firewall.map(
@@ -474,19 +601,19 @@ impl<D: Dial, C: Console> App<D, C> {
                 whole.insert("folders_checked".to_owned(), json!(false));
             }
             self.print_value(&whole)?;
-            return found(wrong || issues != 0);
+            return found(wrong || issues.open() != 0);
         }
         self.look_at_firewall(firewall)?;
         self.look_at_file(&settings.value)?;
         if wrong {
             self.say("")?;
         }
-        let issues = self.issues(false).await?;
-        if issues {
+        let (listed, open) = self.issues(false).await?;
+        if listed {
             self.say("")?;
         }
         self.say(FOLDERS_NOT_CHECKED)?;
-        found(wrong || issues)
+        found(wrong || open != 0)
     }
 }
 

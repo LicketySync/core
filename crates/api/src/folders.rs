@@ -10,7 +10,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::error::{ApiError, ErrorCode};
+use crate::error::ApiError;
 use crate::issues::IssueId;
 use crate::limits::MAX_NUMBER;
 use crate::secret::Secret;
@@ -147,10 +147,12 @@ words! {
         FolderUnlinked = "folder-unlinked",
         /// The setting turns on in a folder.
         SettingTurnsOn = "setting-turns-on",
-        /// Held changes go to every other device.
-        ChangesSent = "changes-sent",
-        /// Held changes are undone and the files come back.
-        ChangesUndone = "changes-undone",
+        /// What this device keeps of a large change is deleted.
+        KeptDeleted = "kept-deleted",
+        /// Files still on their way back may not come back.
+        PutBackEnds = "put-back-ends",
+        /// Newer versions are replaced, and this device keeps none of them.
+        NewerReplaced = "newer-replaced",
     }
 }
 
@@ -179,7 +181,7 @@ answers! {
         pub peers_connected: u64,
         /// Files not in sync.
         pub waiting: u64,
-        /// Issues that concern it.
+        /// Issues that concern it, but for those the person has dismissed.
         pub issues: u64,
     }
 
@@ -195,23 +197,12 @@ answers! {
         pub folder_id: String,
         /// Its connectivity switches.
         pub switches: Vec<ConnectivitySetting>,
-        /// Its change brake. Missing where nothing is held back yet.
-        pub brake: Option<Brake>,
+        /// Whether the person is told when many of its files are deleted or
+        /// changed at once. Missing where that is not noticed yet.
+        pub tell_large_changes: Option<bool>,
         /// How many days its replaced and deleted files are kept. Missing
         /// where nothing is kept yet.
         pub archive_days: Option<NumberSetting>,
-    }
-
-    /// The change brake: holds back deletions and rewrites found on this
-    /// device when more than the smaller of `percent` of the folder's files
-    /// and `files` come within an hour.
-    pub struct Brake {
-        /// Whether it is on.
-        pub on: bool,
-        /// The share of the folder's files, in percent.
-        pub percent: u32,
-        /// The number of files.
-        pub files: u64,
     }
 
     /// The folder just made or joined.
@@ -276,16 +267,6 @@ answers! {
 }
 
 requests! {
-    /// Sets the change brake, as [`Brake`] describes it.
-    pub struct SetBrake {
-        /// Whether it is on.
-        pub on: bool,
-        /// The share of the folder's files, in percent, at most 100.
-        pub percent: u32,
-        /// The number of files.
-        pub files: u64,
-    }
-
     /// Makes a folder, or joins one.
     pub struct AddFolder {
         /// The directory: an absolute path.
@@ -310,8 +291,9 @@ requests! {
         pub name: Option<String>,
         /// The switches to change.
         pub switches: Option<Vec<SettingChange>>,
-        /// Its change brake, where [`FolderDetail`] has it.
-        pub brake: Option<SetBrake>,
+        /// Whether the person is told of large changes, where
+        /// [`FolderDetail`] has it.
+        pub tell_large_changes: Option<bool>,
         /// How many days its replaced and deleted files are kept, where
         /// [`FolderDetail`] has it.
         pub archive_days: Option<u32>,
@@ -380,13 +362,8 @@ impl ChangeFolder {
     ///
     /// # Errors
     ///
-    /// `bad-setting`: as [`check_changes`] has it, or for a brake above 100
-    /// percent.
+    /// `bad-setting`, as [`check_changes`] has it.
     pub fn check_values(&self) -> Result<(), ApiError> {
-        check_changes(self.switches.as_deref().unwrap_or_default(), true)?;
-        if self.brake.as_ref().is_some_and(|brake| brake.percent > 100) {
-            return Err(ErrorCode::BadSetting.into());
-        }
-        Ok(())
+        check_changes(self.switches.as_deref().unwrap_or_default(), true)
     }
 }

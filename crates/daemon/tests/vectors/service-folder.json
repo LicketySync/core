@@ -5,19 +5,16 @@
     ],
     "book": {
       "archive_days": 10,
-      "brake": {
-        "files": 500,
-        "on": false,
-        "percent": 30
-      },
       "name": "Our photos",
       "paused": true,
       "revision": 3,
       "switches": {
         "lan-discovery": "off"
-      }
+      },
+      "tell_large_changes": false
     },
     "folder_id": "55ef95d66eeee0949ff9c84e37a143f031d960869af34d29a13f81a2286d648a",
+    "full_control_seen": null,
     "path": "/home/robin/Photos",
     "tier": "read"
   },

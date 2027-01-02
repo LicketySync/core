@@ -4,6 +4,8 @@
 
 //! Numbers and times as people read them.
 
+pub use licketysync_api::texts::{count, number};
+
 /// A size: "0 bytes", "12.4 MB". Thousands, as file managers and shops count.
 #[must_use]
 pub fn size(bytes: u64) -> String {
@@ -27,20 +29,6 @@ pub fn size(bytes: u64) -> String {
     }
 }
 
-/// A number with its thousands apart: "12,345".
-#[must_use]
-pub fn number(n: u64) -> String {
-    let digits = n.to_string();
-    let mut text = String::new();
-    for (i, digit) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            text.push(',');
-        }
-        text.push(digit);
-    }
-    text
-}
-
 /// The number a person typed, with or without the separators [`number`]
 /// writes; `None` for anything else or above `max`.
 #[must_use]
@@ -62,12 +50,6 @@ pub fn read_number(text: &str, max: u32) -> Option<u32> {
         return None;
     }
     digits.parse().ok().filter(|n| *n <= max)
-}
-
-/// "1 file", "12 files".
-#[must_use]
-pub fn count(n: u64, one: &str, many: &str) -> String {
-    format!("{} {}", number(n), if n == 1 { one } else { many })
 }
 
 /// A count in the menu, where there is room for two digits.
@@ -145,18 +127,6 @@ mod tests {
             (2_000_000_000_000_000_000, "2,000 PB"),
         ] {
             assert_eq!(size(bytes), text);
-        }
-    }
-
-    #[test]
-    fn thousands_stand_apart() {
-        for (n, text) in [
-            (0, "0"),
-            (999, "999"),
-            (1000, "1,000"),
-            (1_234_567, "1,234,567"),
-        ] {
-            assert_eq!(number(n), text);
         }
     }
 

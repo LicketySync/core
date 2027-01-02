@@ -282,11 +282,6 @@ const LAYOUTS: &[(&str, &str, &str)] = &[
         "daemon/src/settings.rs",
         "struct FolderBook ",
     ),
-    (
-        "service folder, brake",
-        "api/src/folders.rs",
-        "struct Brake ",
-    ),
 ];
 
 fn crates() -> PathBuf {

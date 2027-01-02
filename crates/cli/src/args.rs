@@ -109,6 +109,15 @@ pub(crate) enum Task {
         /// Every one, not only the first few.
         all: bool,
     },
+    /// List the files of a large change.
+    IssuesFiles {
+        /// Which issue.
+        id: IssueId,
+        /// Which large change.
+        change: u64,
+        /// Every file, not only the first few.
+        all: bool,
+    },
     /// Do something about one.
     IssuesRun {
         /// Which issue.
@@ -289,6 +298,11 @@ fn task(name: &str, found: &mut ArgMatches) -> Result<Task, clap::Error> {
         "issues" => Task::Issues {
             all: flag(found, "all"),
         },
+        "issues files" => Task::IssuesFiles {
+            id: IssueId(found.remove_one("number").ok_or_else(misread)?),
+            change: found.remove_one("change").ok_or_else(misread)?,
+            all: flag(found, "all"),
+        },
         "issues run" => issues_run(found)?,
         "doctor" => Task::Doctor,
         "setup" => Task::Setup {
@@ -359,17 +373,46 @@ fn key_show(found: &mut ArgMatches) -> Result<Task, clap::Error> {
     })
 }
 
+fn issue_number() -> Arg {
+    Arg::new("number")
+        .required(true)
+        .value_parser(value_parser!(u64).range(..=MAX_NUMBER))
+        .help("The issue's number")
+}
+
+fn large_change() -> Arg {
+    Arg::new("change")
+        .long("change")
+        .value_name("NUMBER")
+        .value_parser(value_parser!(u64).range(..=MAX_NUMBER))
+}
+
 fn issues_run(found: &mut ArgMatches) -> Result<Task, clap::Error> {
     let action = Action::from_word(&text(found, "action")?);
     let request = RunAction {
         versions: found.remove_many("versions").map(Iterator::collect),
+        change: found.remove_one("change"),
         paths: found.remove_many("path").map(Iterator::collect),
+        anyway: flag(found, "anyway").then_some(true),
         confirm: None,
     };
+    let of_change = matches!(action, Action::PutBack | Action::DeleteKept);
+    if of_change && request.change.is_none() {
+        return Err(wrong(
+            "Say which large change you mean with --change NUMBER. \"licketysync issues\" lists \
+             them.",
+        ));
+    }
     if action == Action::Keep && request.versions.is_none() {
         return Err(wrong(
             "Say which versions to keep with --versions NUMBER,... \
              \"licketysync issues\" lists them.",
+        ));
+    }
+    if request.check(action).is_err() {
+        return Err(wrong(
+            "--versions is for keep, --path and --anyway for put-back, and --change for put-back, \
+             delete-kept and dismiss.",
         ));
     }
     Ok(Task::IssuesRun {
@@ -664,13 +707,19 @@ pub(crate) fn command() -> Command {
                 .about("List issues, and do something about them")
                 .arg(every("issue"))
                 .subcommand(
+                    Command::new("files")
+                        .about("List the files that a large change deleted or changed")
+                        .args([
+                            issue_number(),
+                            large_change().required(true).help("Which large change"),
+                            every("file"),
+                        ]),
+                )
+                .subcommand(
                     Command::new("run")
                         .about("Do something about an issue")
                         .args([
-                            Arg::new("number")
-                                .required(true)
-                                .value_parser(value_parser!(u64).range(..=MAX_NUMBER))
-                                .help("The issue's number"),
+                            issue_number(),
                             Arg::new("action")
                                 .required(true)
                                 .value_parser(words(Action::ALL.iter().map(|a| a.as_str())))
@@ -681,10 +730,21 @@ pub(crate) fn command() -> Command {
                                 .value_delimiter(',')
                                 .value_parser(value_parser!(u64).range(..=MAX_NUMBER))
                                 .help("For keep: the versions to keep, the main one first"),
+                            large_change().help(
+                                "For put-back and delete-kept: which large change; for dismiss: \
+                                 the newest you have seen",
+                            ),
                             Arg::new("path")
                                 .long("path")
                                 .action(ArgAction::Append)
-                                .help("For confirm and undo: only this file; may be repeated"),
+                                .help("For put-back: only this file; may be repeated"),
+                            Arg::new("anyway")
+                                .long("anyway")
+                                .action(ArgAction::SetTrue)
+                                .help(
+                                    "For put-back: also over files that changed again since; \
+                                     without --path, only those already listed as such",
+                                ),
                             yes(),
                         ])
                         .after_help(
@@ -906,7 +966,7 @@ mod tests {
     fn global_flags_work_after_the_command_too() {
         let options = read(&["folder", "unlink", "Photos", "--yes", "--json"]).unwrap();
         assert!(options.yes && options.json);
-        let options = read(&["--data-dir", "/d", "issues", "run", "1", "undo", "--yes"]).unwrap();
+        let options = read(&["--data-dir", "/d", "issues", "run", "1", "retry", "--yes"]).unwrap();
         assert!(options.yes && !options.json);
         assert_eq!(options.data_dir, Some("/d".into()));
         assert!(!read(&["status"]).unwrap().yes);
@@ -1014,7 +1074,7 @@ mod tests {
 
     #[test]
     fn plain_file_names_after_options_are_not_a_key() {
-        let start = ["issues", "run", "3", "undo"];
+        let start = ["issues", "run", "3", "put-back", "--change", "1"];
         let paths = ["README", "LICENSE", "Makefile", "notes", "todo"];
         let named = |paths: &[&'static str]| -> Vec<&str> {
             let paths = paths.iter().flat_map(|path| ["--path", path]);
@@ -1044,6 +1104,34 @@ mod tests {
             let error = place(&format!("{nowhere}/../x")).unwrap_err();
             assert!(error.contains("nothing at all"), "{error}");
         }
+    }
+
+    #[test]
+    fn a_large_change_is_named_by_its_number() {
+        let run = |line: &[&'static str]| {
+            let line: Vec<_> = ["issues", "run", "1"].iter().chain(line).copied().collect();
+            read(&line)
+        };
+        for action in ["put-back", "delete-kept"] {
+            let error = run(&[action]).unwrap_err();
+            assert_eq!(error.exit_code(), 2);
+            assert!(error.to_string().contains("--change"), "{error}");
+            assert!(run(&[action, "--change", "2"]).is_ok());
+        }
+        assert!(run(&["dismiss"]).is_ok());
+        assert!(run(&["put-back", "--change", "2", "--path", "a", "--anyway"]).is_ok());
+        // Else it would delete what was kept of every file.
+        assert!(run(&["delete-kept", "--change", "2", "--path", "a"]).is_err());
+        assert!(run(&["dismiss", "--anyway"]).is_err());
+        assert!(run(&["retry", "--change", "2"]).is_err());
+        let files = Task::IssuesFiles {
+            id: IssueId(1),
+            change: 2,
+            all: true,
+        };
+        let line = ["issues", "files", "1", "--change", "2", "--all"];
+        assert_eq!(task_of(&line), files);
+        assert!(read(&["issues", "files", "1"]).is_err());
     }
 
     #[test]

@@ -1223,8 +1223,9 @@ browser listener closes (a stop, a restart, the last sign-out), another user's p
 address and show an old tab a page that looks like the UI, which could ask for a folder key; and a
 browser extension allowed to read the page, or script injected into it, holds the session, with
 which it can share the person's directories, take read keys and join directories to folders of its
-own, so that it reads and changes files, though the browser's listener refuses the home directory
-itself and the directories of hidden files and settings. The service has no more rights than an
+own, so that it reads and changes files, and delete for good what this device keeps of a large change
+(TM-35), though the browser's listener refuses the home directory itself and the directories of
+hidden files and settings. The service has no more rights than an
 ordinary program of the person, whoever starts it: it refuses to run as root, and on Windows gives
 up an administrator's rights before it reads anything the person controls (Windows to come,
 `local-api.md` §11.1). Only the private listener stops the service (§7.1) or erases the device's

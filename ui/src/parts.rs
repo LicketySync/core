@@ -317,6 +317,9 @@ pub fn More(
     shown: RwSignal<usize>,
     /// What they are: one, and many.
     words: (&'static str, &'static str),
+    /// Said of those past a page, which come up as others go if missing.
+    #[prop(optional)]
+    last: Option<&'static str>,
     /// Reads the list again.
     #[prop(into)]
     on_more: Callback<()>,
@@ -324,7 +327,10 @@ pub fn More(
     let text = move || {
         let left = format::count(more.get(), words.0, words.1);
         if shown.get() == PAGE_ENTRIES {
-            format!("{left}, shown as these go.")
+            match last {
+                Some(last) => format!("{left} not shown. {last}"),
+                None => format!("{left}, shown as these go."),
+            }
         } else {
             format!("{left} not shown.")
         }

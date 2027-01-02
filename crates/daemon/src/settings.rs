@@ -12,7 +12,7 @@ use std::path::Path;
 
 use licketysync_api::error::{ApiError, ErrorCode};
 use licketysync_api::folders::{
-    Brake, ChangeFolder, Consequence, ConsequenceKind, Folder, FolderDetail, FolderRef,
+    ChangeFolder, Consequence, ConsequenceKind, Folder, FolderDetail, FolderRef,
 };
 use licketysync_api::limits::MAX_ARCHIVE_DAYS;
 use licketysync_api::settings::{
@@ -30,10 +30,6 @@ mod text;
 /// How long replaced and deleted files are kept unless the person says
 /// otherwise.
 const ARCHIVE_DAYS: u32 = 30;
-/// The change brake's threshold unless the person says otherwise: a share of the
-/// folder's files in percent, and a number of them.
-const BRAKE_PERCENT: u32 = 20;
-const BRAKE_FILES: u64 = 1000;
 /// The longest name of a device or a folder, in characters.
 const MAX_NAME: usize = 64;
 
@@ -44,8 +40,8 @@ pub struct Has {
     pub connectivity: &'static [SettingId],
     /// Whether replaced and deleted files are kept.
     pub archive: bool,
-    /// Whether the change brake holds anything back.
-    pub brake: bool,
+    /// Whether large changes are noticed.
+    pub large_changes: bool,
 }
 
 impl Has {
@@ -406,7 +402,8 @@ pub struct FolderBook {
     revision: u64,
     /// The switches that are not at default.
     switches: BTreeMap<SettingId, SettingState>,
-    brake: Brake,
+    /// Whether the person is told of large changes.
+    tell_large_changes: bool,
     /// `None` is the device's setting.
     archive_days: Option<u32>,
 }
@@ -418,11 +415,7 @@ impl Default for FolderBook {
             paused: false,
             revision: 1,
             switches: BTreeMap::new(),
-            brake: Brake {
-                on: true,
-                percent: BRAKE_PERCENT,
-                files: BRAKE_FILES,
-            },
+            tell_large_changes: true,
             archive_days: None,
         }
     }
@@ -457,6 +450,12 @@ impl FolderBook {
         self.name.clone().unwrap_or_else(|| name_of(path))
     }
 
+    /// Whether the person is told of its large changes.
+    #[must_use]
+    pub const fn tells(&self) -> bool {
+        self.tell_large_changes
+    }
+
     fn set_switches(&mut self, changes: &[SettingChange]) {
         for change in changes {
             if change.state == SettingState::Default {
@@ -480,15 +479,11 @@ impl FolderBook {
             new.name = Some(checked_name(name)?);
         }
         new.set_switches(change.switches.as_deref().unwrap_or_default());
-        if let Some(brake) = &change.brake {
-            if !has.brake {
+        if let Some(tell) = change.tell_large_changes {
+            if !has.large_changes {
                 return Err(ErrorCode::BadSetting.into());
             }
-            new.brake = Brake {
-                on: brake.on,
-                percent: brake.percent,
-                files: brake.files,
-            };
+            new.tell_large_changes = tell;
         }
         if let Some(days) = change.archive_days {
             new.archive_days = Some(has.archive_days(days)?);
@@ -514,12 +509,18 @@ impl FolderBook {
             path,
             folder_id,
             switches: self.switches(device, has),
-            brake: has.brake.then(|| self.brake.clone()),
+            tell_large_changes: has.large_changes.then_some(self.tell_large_changes),
             archive_days: has.archive.then(|| NumberSetting {
-                value: self.archive_days.unwrap_or(device.archive_days),
+                value: self.archive_days(device),
                 default: device.archive_days,
             }),
         }
+    }
+
+    /// How many days the folder's archive keeps files; 0 when it is off.
+    #[must_use]
+    pub fn archive_days(&self, device: &Book) -> u32 {
+        self.archive_days.unwrap_or(device.archive_days)
     }
 
     /// The switches as the API shows them: a folder's default is the device's
@@ -635,7 +636,7 @@ fn checked_name(name: &str) -> Answer<String> {
 mod tests {
     #![allow(clippy::unwrap_used, reason = "test code")]
 
-    use licketysync_api::folders::{Brake, ChangeFolder};
+    use licketysync_api::folders::ChangeFolder;
     use serde_json::json;
 
     use super::*;
@@ -643,7 +644,7 @@ mod tests {
     const ALL: Has = Has {
         connectivity: SettingId::ALL,
         archive: true,
-        brake: true,
+        large_changes: true,
     };
 
     fn change(change: &serde_json::Value) -> ChangeFolder {
@@ -684,24 +685,16 @@ mod tests {
     #[test]
     fn a_folders_change_applies_wholly_or_not_at_all() {
         let book = FolderBook::new(Some("Photos"), None, &ALL).unwrap();
-        let brake = |percent| json!({ "on": false, "percent": percent, "files": 5 });
         let good = change(&json!({
-            "revision": 1, "name": "Pictures", "brake": brake(100), "archive_days": 3650,
+            "revision": 1, "name": "Pictures", "tell_large_changes": false,
+            "archive_days": 3650,
         }));
         let new = book.changed(&good, &ALL).unwrap();
         assert_eq!((new.name.as_deref(), new.revision), (Some("Pictures"), 2));
         assert_eq!(new.archive_days, Some(3650));
-        assert_eq!(
-            new.brake,
-            Brake {
-                on: false,
-                percent: 100,
-                files: 5
-            }
-        );
+        assert!(!new.tell_large_changes);
         assert_eq!(code(new.changed(&good, &ALL)), ErrorCode::ChangedElsewhere);
         for bad in [
-            json!({ "revision": 1, "brake": brake(101) }),
             json!({ "revision": 1, "archive_days": 3651 }),
             json!({ "revision": 1, "name": "" }),
         ] {
@@ -713,11 +706,8 @@ mod tests {
     }
 
     #[test]
-    fn a_new_folder_has_the_change_brake_on() {
-        let brake = FolderBook::default().brake;
-        assert!(brake.on);
-        assert_eq!(brake.percent, 20);
-        assert_eq!(brake.files, 1000);
+    fn tm_35_a_new_folder_tells_of_large_changes() {
+        assert!(FolderBook::default().tell_large_changes);
     }
 
     #[test]

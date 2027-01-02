@@ -443,7 +443,7 @@ test("a question names the action, and goes with its view", async (t) => {
   await page.run(`location.hash = "#/issues"`);
   await page.until(`document.querySelector(".issue")`, "the issues");
   const ask = async () => {
-    await page.click("No, bring the files back");
+    await page.click("Delete the kept files");
     await page.until(`document.querySelector("dialog[open]")`, "the question");
   };
   await ask();
@@ -451,14 +451,15 @@ test("a question names the action, and goes with its view", async (t) => {
     const dialog = document.querySelector("dialog");
     return [dialog.querySelector("h2").innerText,
       ...[...dialog.querySelectorAll("button")].map((b) => b.innerText)]`),
-    ["Bring the files back?", "Cancel", "Bring them back"]);
+    ["Delete the kept files for good?", "Cancel", "Delete them"]);
   await page.run(`location.hash = "#/"`);
   await page.until(`document.querySelector(".folders")`, "the folders");
   assert.equal(await page.run(`return document.querySelector("dialog")`), null);
   await page.run(`location.hash = "#/issues"`);
   await ask();
-  await page.click("Bring them back");
-  await page.says("Done.");
+  await page.click("Delete them");
+  await page.says("Deleted.");
+  await page.until(`document.querySelectorAll(".change").length === 1`, "the other change alone");
 });
 
 test("a file name in an issue cannot turn the words around it", async (t) => {
@@ -476,6 +477,98 @@ test("a file name in an issue cannot turn the words around it", async (t) => {
     document.querySelector(".issue h2 bdi").textContent, document.body.innerText]`);
   assert.equal(name, "a\ufffdgpj.exe\ufffd\ufffd");
   assert.ok(!/[\u202a-\u202e\u2066-\u2069]/.test(all));
+});
+
+test("the files of a large change are shown, and put back", async (t) => {
+  const { page } = await signedIn(t);
+  const badge = () => page.run(`return Number(document.querySelector(".menu .badge").innerText)`);
+  await page.run(`location.hash = "#/issues"`);
+  await page.says("1,204 files were deleted on other devices.");
+  await page.says("This device keeps none of these files");
+  const before = await badge();
+  // The newest first, and only what the change offers.
+  const buttons = (change) => page.run(`return [...document.querySelectorAll(".change")[${change}]
+    .querySelectorAll(".form-actions button")].map((b) => b.innerText)`);
+  assert.deepEqual(await buttons(0), ["Put them back", "Show the files", "Delete the kept files"]);
+  assert.deepEqual(await buttons(1), ["Put them back", "Show the files"]);
+  const first = (words) => page.run(`[...document.querySelectorAll(".change")[0]
+    .querySelectorAll("button")].find((b) => b.innerText === ${JSON.stringify(words)}).click()`);
+  await first("Show the files");
+  await page.until(`document.querySelectorAll(".taken > li").length === 20`, "the first 20 files");
+  await page.says("1,184 more files not shown.");
+  await first("Show more");
+  await page.until(`document.querySelectorAll(".taken > li").length === 40`, "20 more");
+  // One file by itself.
+  const row = (name) => `[...document.querySelectorAll(".taken > li")]
+    .find((li) => li.querySelector(".path").innerText.endsWith(${JSON.stringify(name)}))`;
+  await page.run(`${row("note 3.txt")}.querySelector("button").click()`);
+  await page.says("1 file was put back.");
+  // All of them, which keeps the keyboard's place while the files come back.
+  await page.run(`window.pressed = [...document.querySelectorAll(".change button")]
+    .find((b) => b.innerText === "Put them back"); window.pressed.focus()`);
+  await first("Put them back");
+  await page.says("1,202 files were put back, 1 file changed again since and was left alone, 1 file could not be put back");
+  assert.ok(await page.run(`return document.activeElement === window.pressed`));
+  // One that is spoiled again can be put back again.
+  await page.until(`${row("note 4.txt")}?.innerText.includes("Put back again")`, "a way to do it again");
+  // What needs the person comes first in the list, with the reason.
+  await page.until(`${row("budget.ods")}?.innerText.includes("Changed again since")`, "its state");
+  await page.until(`${row("letters.odt")}?.innerText.includes("Something else is in its place")`, "its state");
+  await page.says("their newer versions are replaced");
+  await page.run(`${row("budget.ods")}.querySelector("button").click()`);
+  await page.says("1,203 files were put back, 1 file could not be put back");
+  // Seen: it stays listed and is counted no more.
+  await page.click("Got it");
+  await page.says("This asks nothing of you.");
+  assert.equal(await badge(), before - 1);
+  assert.equal(await page.run(`return document.querySelectorAll(".change").length`), 2);
+});
+
+test("a path that a large change took cannot turn the words around it", async (t) => {
+  const { page } = await signedIn(t);
+  await answers(page, "/taken", `(list) => {
+    list.items[0].path = "a\\u202egnp.exe";
+    return list;
+  }`);
+  await page.run(`location.hash = "#/issues"`);
+  await page.click("Show the files");
+  await page.until(`document.querySelector(".taken bdi")`, "the files");
+  assert.equal(await page.run(`return document.querySelector(".taken bdi").textContent`),
+    "a\ufffdgnp.exe");
+});
+
+test("a large change of a sealed folder offers no list of files", async (t) => {
+  const { page } = await signedIn(t);
+  // As a service would answer that has 25 in the folder of a friend's backup.
+  const sealed = await page.run(`return Number([...document.querySelectorAll(".folder h2 a")]
+    .find((a) => a.innerText === "Sam's backup").hash.split("/")[2])`);
+  await answers(page, "/issues", `(list) => {
+    for (const issue of list.items.filter((i) => i.changes)) {
+      issue.ref = ${sealed};
+      issue.count = 25;
+      for (const change of issue.changes) change.actions = ["delete-kept"];
+    }
+    return list;
+  }`);
+  await page.run(`location.hash = "#/issues"`);
+  await page.says("23 older large changes are not shown, with numbers below 1.");
+  assert.ok(!(await page.run(`return document.body.innerText`)).includes("issues files"));
+  await page.until(`document.querySelector(".change button")`, "the buttons");
+  assert.deepEqual(await page.run(`return [...new Set([...document.querySelectorAll(".change button")]
+    .map((b) => b.innerText))]`), ["Delete the kept files"]);
+});
+
+test("a folder can be told to only list large changes", async (t) => {
+  const { page } = await signedIn(t);
+  await page.run(`[...document.querySelectorAll(".folder h2 a")]
+    .find((a) => a.innerText === "Documents").click()`);
+  await page.says("Tell me when many files are deleted or changed at once");
+  await page.run(`[...document.querySelectorAll(".tick")]
+    .find((l) => l.innerText.startsWith("Tell me when")).querySelector("input").click()`);
+  await page.click("Apply");
+  await page.says("Applied.");
+  await page.run(`location.hash = "#/issues"`);
+  await page.says("This asks nothing of you.");
 });
 
 test("a conflict says what happens to the versions left out", async (t) => {
@@ -572,7 +665,7 @@ test("a folder's changes are still there after a look elsewhere", async (t) => {
   await page.until(`!document.querySelector(".apply")`);
 });
 
-test("only a folder that can send changes offers to hold them back", async (t) => {
+test("a folder of every kind of key offers to tell of large changes", async (t) => {
   const { service, page } = await signedIn(t);
   const folders = await page.run(`return [...document.querySelectorAll(".folder h2 a")]
     .map((a) => a.getAttribute("href"))`);
@@ -585,7 +678,7 @@ test("only a folder that can send changes offers to hold them back", async (t) =
     const [text, writes] = await page.run(`return [
       document.querySelector("main").innerText,
       document.querySelector(".about").innerText.includes("write key")]`);
-    assert.equal(text.includes("before sending many changes"), writes);
+    assert.ok(text.includes("Tell me when many files are deleted or changed at once"));
     seen.add(writes);
   }
   assert.equal(seen.size, 2, "a folder of each kind");
@@ -686,7 +779,7 @@ test("a folder's picture is grey when paused, red when it stopped, yellow otherw
     const [yellow, grey, red] = ["rgb(255, 201, 74)", "rgb(201, 196, 207)", "rgb(255, 146, 131)"];
     assert.deepEqual(seen, {
       Photos: yellow, "Holiday videos": yellow, "Sam's backup": yellow,
-      Documents: red, Music: red, Recipes: grey,
+      Documents: yellow, Music: red, Recipes: grey,
     });
   }
 });
